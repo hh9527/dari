@@ -10,20 +10,20 @@ const [service,model,dataFile]=process.argv.slice(2).map(p=>resolve(p));
 const root=mkdtempSync(join(tmpdir(),'dari-adapter-'));
 const saved=new Map<string,string>(),messages:any[]=[];
 const session={id:'dari-adapter'};
-const options:any={config:{service,integration:fileURLToPath(new URL('../src/dari-integration.ts',import.meta.url))},knowledge:{ensureWorkspace:()=>({root,settings:{model,dataFile,requireRunApproval:false}}),ensureIndex:async()=>({knowledge:{datasets:{device_kpi:{dimensions:{device_kpi_res_id:{}},measures:{cpu_usage:{}},subjects:[{entity:'entities/device',field:'datasets/device_kpi#fields/id'}]}},entities:{device:{}},types:{},relations:{frame_belongs_to_device:{}},tools:{},items:[]}})},timeContext:{zones:new Map([[session,{kind:'resolved',timeZone:'Asia/Shanghai'}]])},attachments:()=>({async saveFile({data,name}:any){saved.set(name,Buffer.from(data).toString());return {name,attachmentId:name,bytes:data.length};},fileHostPath:({name}:any)=>'/attachments/'+name})};
+const options:any={config:{service,integration:fileURLToPath(new URL('../../../dari-model/src/dari-integration.ts',import.meta.url))},knowledge:{ensureWorkspace:()=>({root,settings:{model,dataFile,requireRunApproval:false}}),ensureIndex:async()=>({knowledge:{datasets:{device_kpi:{dimensions:{device_kpi_res_id:{}},measures:{cpu_usage:{}},subjects:[{entity:'entities/device',field:'datasets/device_kpi#fields/id'}]}},entities:{device:{}},types:{},relations:{server_belongs_to_tenant:{}},tools:{},items:[]}})},timeContext:{zones:new Map([[session,{kind:'resolved',timeZone:'Asia/Shanghai'}]])},attachments:()=>({async saveFile({data,name}:any){saved.set(name,Buffer.from(data).toString());return {name,attachmentId:name,bytes:data.length};},fileHostPath:({name}:any)=>'/attachments/'+name})};
 const runtime=createDariTools(options),tools=guidedTools(runtime.tools,options.knowledge,runtime.infoContracts),exec:any={agent:{session,inject:(message:any)=>messages.push(message)}};
 const call=(name:string,args:any)=>tools.find(t=>t.name===name)!.execute(args as never,exec);
 try{
  assert(!tools.some(t=>t.name==='dari_symbols'));
  assert(!tools.some(t=>t.name==='dari_'+'resolve'));
  assert(tools.some(t=>t.name==='dari_submit'));
- const info:any=await call('dari_kg_info',{ids:['datasets/device_kpi','datasets/device_kpi/measures/cpu_usage','entities/device','relations/frame_belongs_to_device','datasets/missing']});
+ const info:any=await call('dari_kg_info',{ids:['datasets/device_kpi','ic::NETWORK_DEVICE_KPI::cpu_usage','entities/device','relations/server_belongs_to_tenant','datasets/missing']});
  const text=renderInfo({},info)[0].text!;
- assert.match(text,/ic::device_kpi/);assert.match(text,/symbol:.*cpu_usage/);assert.match(text,/Percent|CpuUtilization/);assert.match(text,/ic::relations::frame_belongs_to_device/);assert.match(text,/读取失败/);
- assert.equal(info.data.items.find((i:any)=>i.id==='datasets/device_kpi/measures/cpu_usage').dari.dataset,'ic::device_kpi');
- assert.equal(info.data.items.find((i:any)=>i.id==='entities/device').dari.datasets[0].symbol,'ic::device_kpi');
+ assert.match(text,/ic::NETWORK_DEVICE_KPI/);assert.match(text,/cpu_usage/);assert.match(text,/Percent|CpuUtilization/);assert.match(text,/ic::server_belongs_to_tenant/);assert.match(text,/读取失败/);
+ assert.equal(info.data.items.find((i:any)=>i.id==='datasets/device_kpi/measures/cpu_usage').dari.dataset,'ic::NETWORK_DEVICE_KPI');
+ assert.equal(info.data.items.find((i:any)=>i.id==='entities/device').dari.datasets[0].symbol,'ic::NETWORK_DEVICE_KPI');
  writeFileSync(join(root,'test.dari'),`data ctx = context! { epoch_millis: Context::Now, time_zone: Context::ClientTz };
- data rows = query_remote! {let a = from(ic::device_kpi);let output = a |> group_by_identity(a)
+ data rows = query_remote! {let a = from(ic::NETWORK_DEVICE_KPI);let output = a |> group_by_identity(a)
  |> project({device:a.device_kpi_res_id,cpu:a.cpu_usage}); output |> order_by(desc(output.cpu)) |> top(5)};
 
  data local=query! {from(rows).as!(r) |> project({device:r.device,cpu:r.cpu}).as!(out) |> top(5)};
@@ -42,7 +42,7 @@ try{
   assert.match(error.message,/CheckFailed\n-----------/);assert.match(error.message,/Unknown binding missing/);assert.match(error.message,/Unknown binding absent/);assert.match(error.message,/Node attributes use/);assert.match(error.message,/修复建议/);assert(!error.message.includes('Unknown binding bad'));return true;
  });
  assert.equal(saved.size,beforeFiles);assert.equal(messages.length,beforeMessages);
- writeFileSync(join(root,'empty.dari'),'data rows:Table(Schema({label:String,n:Int}))=table([]);answer tree! {Answer [BarChart(data = rows,spec = {category:$.label,value:$.n})]};');
+ writeFileSync(join(root,'empty.dari'),'data rows:Table(Schema({label:String,n:Int}))=table([]);answer tree! {Answer [BarChart(data = rows, spec = {allow_no_data:False,category:$.label,value:$.n})]};');
  await call('dari_check',{src_path:'empty.dari'});
  await assert.rejects(()=>call('dari_submit',{src_path:'empty.dari'}),/SubmitFailed\n------------/);
  assert.equal(saved.size,beforeFiles);assert.equal(messages.length,beforeMessages);

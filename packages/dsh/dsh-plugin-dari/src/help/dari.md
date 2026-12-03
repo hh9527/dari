@@ -46,7 +46,7 @@ IC 的跨设备域清单要求各分支先用模型发布的共同类型对齐�
 ```telora
 data devices = query_remote! {
     let servers = from(ic::SERVER_DEVICE).as!(s)
-        |> filter(s.server_ip_address == target_ip)
+        |> filter(s.ip_address == target_ip)
         |> cast_as(ic::DeviceBase);
     let storage = from(ic::STORAGE_DEVICE).as!(d)
         |> filter(d.storage_device__ipAddress == target_ip)
