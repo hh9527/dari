@@ -72,6 +72,13 @@ export function renderInfo(_args:unknown,value:{data:ReturnType<typeof readPoint
   for(const item of value.data.items){
     const c=item.dari;
     const heading=item.requestedSymbol??(c?.dataset&&c?.symbol?c.dataset+'::'+c.symbol:c?.symbol??c?.typeSymbol??c?.dataset??item.id);
+    if(item.kind==='Relation'&&c?.symbol&&c.from&&c.to){
+      const cardinality:Record<string,string>={One:'恰好一个',Optional:'至多一个',Many0:'零个或多个',Many1:'至少一个'};
+      sections.push([`### ${c.symbol}`,'',...(item.doc?.trim()?[item.doc.trim(),'']:[]),
+        `- \`${c.from}\` → \`${c.to}\`，每条来源记录可匹配${cardinality[c.toCardinality]??'数量未声明的'}目标记录`,
+        `- 反向遍历时，每条目标记录可匹配${cardinality[c.fromCardinality]??"数量未声明的"}来源记录`].join("\n"));
+      continue;
+    }
     const declaration=publicDeclaration(item,heading);
     if(declaration){
       const facts=item.facts;
@@ -88,8 +95,6 @@ export function renderInfo(_args:unknown,value:{data:ReturnType<typeof readPoint
       if(item.kind==='Measure'&&!description&&!facts.computed&&facts.aggregate==='Count'){
         const predicate=facts.predicate;
         if(!predicate)details.push('统计查询范围内的记录数。');
-        else if(predicate.op==='Eq'&&typeof predicate.input?.Text==='string')
-          details.push('只统计满足 '+(item.predicateMember??'模型预设分类')+' 为 `'+predicate.input.Text.replace(/[`\r\n]/g,' ')+'` 的记录。');
         else details.push('统计符合模型预设条件的记录数。');
       }
       const body=item.kind==='Type'&&declaration.some(line=>line.startsWith('type '))

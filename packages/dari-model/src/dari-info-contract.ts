@@ -41,7 +41,12 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
   }
   const dataset=datasets.find(d=>d.id===point.dataset);
   let value:unknown;
-  if(point.relation)value=relations.find(r=>r.id===point.relation);
+  if(point.relation){
+   const relation=relations.find(r=>r.id===point.relation);
+   if(relation)value={...relation,
+    from:datasets.find(d=>d.id===relation.from)?.symbol,
+    to:datasets.find(d=>d.id===relation.to)?.symbol};
+  }
   else if(dataset){
    const id=point.dimension??point.measure;
    const castTargets=[...model.castTargets??[]].filter(([,cast])=>cast.sources.includes(dataset.symbol)).map(([target])=>target);
