@@ -110,9 +110,10 @@ export function discoverConcepts(graph:SemanticGraph,args:Record<string,unknown>
   })};
 }
 
-export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof discoverConcepts>;contracts?:Record<string,{dataset?:string;symbol?:string;type?:string;variants?:string[];castTargets?:string[]}>;clocks?:Record<string,string>}){
+export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof discoverConcepts>;contracts?:Record<string,{dataset?:string;rowType?:string;symbol?:string;type?:string;variants?:string[];castTargets?:string[]}>;clocks?:Record<string,string>}){
   const classificationLines=new Map<string,Set<string>>();
   const publicMembers=new Map<string,Map<string,DirectoryMember>>();
+  const rowTypes=new Map<string,string>();
   const casts=new Map<string,Set<string>>();
   const clockLines=new Map<string,string>();
   const groups=new Map<string,Map<string,Map<string,string>>>();
@@ -136,6 +137,7 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
     for(const entry of item.entries){
       if(entry.id===clockId&&clock?.symbol&&clock.type)continue;
       const contract=value.contracts?.[entry.id];
+      if(contract?.rowType)rowTypes.set(dataset,contract.rowType);
       if(contract?.castTargets?.length){
         const targets=casts.get(dataset)??new Set<string>();
         for(const target of contract.castTargets)targets.add(target);
@@ -157,7 +159,11 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
       const clockLine=clockLines.get(dataset);
       const notes=[...(clockLine?[clockLine]:[]),...(classificationLines.get(dataset)??[]),
         ...[...casts.get(dataset)??[]].map(target=>`- 对齐到公共设备属性：`+'`cast_as('+target+')`')];
-      if(members?.size)lines.push(...memberDirectory(dataset,[...members.values()],2,true,notes),'');
+      if(members?.size){
+        const rowType=rowTypes.get(dataset);
+        if(rowType)lines.push('## `'+dataset+': Dataset('+rowType+')`','');
+        lines.push(...memberDirectory(rowType??dataset,[...members.values()],rowType?3:2,true,notes),'');
+      }
       else lines.push('## '+dataset,'',...notes);
       for(const [name,type] of [...entries].sort(([a],[b])=>compare(a,b)))lines.push('- '+name+': '+type);
       lines.push('');

@@ -76,8 +76,8 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         for(const item of data.items){
           item.dari=contracts[item.id];
           item.origin = (item.facts.origin ?? []).flatMap((id:string) => {
-            const source = contracts[id] as {dataset?:string;symbol?:string;kind?:string}|undefined;
-            return source?.dataset && source.symbol ? [{symbol:source.dataset+'::'+source.symbol,kind:source.kind}] : [];
+            const source = contracts[id] as {dataset?:string;rowType?:string;symbol?:string;kind?:string}|undefined;
+            return source?.dataset && source.symbol ? [{symbol:(source.rowType??source.dataset)+'::'+source.symbol,kind:source.kind}] : [];
           });
           const field=item.facts.predicate?.field;
           if(item.kind!=='Measure'||typeof field!=='string')continue;

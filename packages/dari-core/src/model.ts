@@ -9,7 +9,7 @@ export type ValueCodec={variants?:readonly string[];order?:readonly string[];ope
 
 // Exported identities are static model symbols, never runtime String parameters.
 export type DatasetSymbol = {
-    kind:'dataset'; id:string; symbol:string; members:Record<string,MemberSymbol>;
+    kind:'dataset'; id:string; symbol:string; rowType?:string; members:Record<string,MemberSymbol>;
 };
 export type MemberCapabilities = {projectable:boolean;groupable:boolean;filters:readonly string[];orderable:boolean};
 export type MemberSymbol = {

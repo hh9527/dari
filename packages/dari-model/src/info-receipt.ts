@@ -71,7 +71,7 @@ export function renderInfo(_args:unknown,value:{data:ReturnType<typeof readPoint
   const literal=(v:unknown)=>JSON.stringify(v);
   for(const item of value.data.items){
     const c=item.dari;
-    const heading=item.requestedSymbol??(c?.dataset&&c?.symbol?c.dataset+'::'+c.symbol:c?.symbol??c?.typeSymbol??c?.dataset??item.id);
+    const heading=item.requestedSymbol??(c?.dataset&&c?.symbol?(c.rowType??c.dataset)+'::'+c.symbol:c?.symbol??c?.typeSymbol??c?.dataset??item.id);
     if(item.kind==='Relation'&&c?.symbol&&c.from&&c.to){
       const cardinality:Record<string,string>={One:'恰好一个',Optional:'至多一个',Many0:'零个或多个',Many1:'至少一个'};
       sections.push([`### ${c.symbol}`,'',...(item.doc?.trim()?[item.doc.trim(),'']:[]),
@@ -86,6 +86,7 @@ export function renderInfo(_args:unknown,value:{data:ReturnType<typeof readPoint
       const label=description||item.names?.[0]||(item.kind==='Dataset'?'可查询数据集。':undefined);
       const details:string[]=[];
       if(item.kind==='Dataset'){
+        if(c.rowType)details.push('`'+c.dataset+': Dataset('+c.rowType+')`');
         if(facts.kind==='Event')details.push('每行是一条事件记录。');
         if(facts.clock&&facts.kind==='Event')details.push('时间口径为事件发生时间。');
       }
@@ -102,7 +103,7 @@ export function renderInfo(_args:unknown,value:{data:ReturnType<typeof readPoint
         :declaration.map(line=>'- '+line.replace(/^# /,''));
       sections.push([`### ${heading}`,...(label?['',String(label)]:[]),...(details.length?['',...details]:[]),
         ...(body.length?['',...body]:[]),
-        ...(item.kind==='Dataset'&&c?.dataset&&c.members?.length?['',...memberDirectory(c.dataset,c.members,4)]:[])].join('\n'));
+        ...(item.kind==='Dataset'&&c?.dataset&&c.members?.length?['',...memberDirectory(c.rowType??c.dataset,c.members,4)]:[])].join('\n'));
       continue;
     }
     const lines=[`## ${heading}`,'',`- kind: ${item.kind}`];
