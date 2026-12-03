@@ -100,7 +100,7 @@ export class LanguageServer {
    if(type)return {contents:renderDataHover(word.name,formatType(type)),range};
    if(published)return {contents:renderTypeHover(word.name,formatType(published.fields?published:published.inner??published)),range};
    if(!type&&Object.hasOwn(typeConstructors,word.name))return reply({signature:word.name,description:typeConstructors[word.name]});
-   if(dataset)return reply({signature:'Dataset '+dataset.symbol,details:Object.entries(dataset.members).map(([name,m])=>'`'+name+'`：`'+formatType(m.type)+'`')});
+   if(dataset)return reply({signature:dataset.rowType?dataset.symbol+': Dataset('+dataset.rowType+')':'Dataset '+dataset.symbol,details:Object.entries(dataset.members).map(([name,m])=>'`'+name+'`：`'+formatType(m.type)+'`')});
    return null;
   }
   if(method==='textDocument/definition'){
@@ -137,7 +137,7 @@ export class LanguageServer {
   keywords.forEach(name=>add(name,14));functions.forEach(name=>add(name,3));Object.keys(typeConstructors).forEach(name=>add(name,7));
   [...components,...this.integration.options?.host?.components??[]].forEach(name=>add(name,7));
   visible(doc,at).forEach(e=>add(e.name,e.kind==='type'?7:6,typeOf(doc,e.name,at)?show(typeOf(doc,e.name,at)!):e.kind));
-  Object.keys(model?.datasets??{}).forEach(name=>add(name,6,'Dataset'));
+  Object.values(model?.datasets??{}).forEach(dataset=>add(dataset.symbol,6,dataset.rowType?'Dataset('+dataset.rowType+')':'Dataset'));
   Object.keys(model?.relations??{}).forEach(name=>add(name,6,'Relation'));
   add('Context',9,'context! 选择器命名空间');
   for(const [name,c]of Object.entries(contextSelectors))add(name,20,show(c.type));
