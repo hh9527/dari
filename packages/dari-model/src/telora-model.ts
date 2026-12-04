@@ -13,6 +13,18 @@ import type {ModelDialect} from './dialect.ts';
 type WireMember={id:string;symbol:string;kind:'dimension'|'measure';logical:string;storage:string;nullable:boolean;sum_source?:string|null}&Partial<import("../../dari-core/src/model.ts").MemberCapabilities>;
 type WireDataset={id:string;symbol:string;row_type?:string|null;members:WireMember[]};
 type WireTemplate={union_branches?:Pick<WireTemplate,'sql'|'bindings'>[];pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;container:'table'|'option';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings:any[];columns:(ResultColumn&{logical:string})[];max_rows:number|null};
+const RFC3339_UTC=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+// OneQuery accepts `YYYY-MM-DD HH:MM:SS` second-precision datetime literals only and rejects
+// RFC3339 `YYYY-MM-DDTHH:MM:SS.sssZ` text. On the UQL dialect the typed DateTimeUtc parameter
+// binding carries the engine wire form here: fractional milliseconds truncate without rounding,
+// mirroring `uql::datetime_literal` in lab-ontology. The primary codec always emits canonical
+// RFC3339 text, so the conversion stays a pure string operation; non-canonical text fails fast
+// instead of reaching the engine as a rejected literal. Untyped bare `?` occurrences carry no
+// type information and keep their model-side value unchanged.
+const uqlDatetimeLiteral=(value:string):string=>{
+    if(!RFC3339_UTC.test(value))throw Error('DateTimeUtc binding is not canonical RFC3339 UTC text: '+value);
+    return value.slice(0,19).replace('T',' ');
+};
 export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
     accessSync(artifact);
     const buffer=new SharedArrayBuffer(8+8*1024*1024),state=new Int32Array(buffer,0,2),bytes=new Uint8Array(buffer,8);
@@ -157,7 +169,9 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
                 if(type?.kind==='option')type=type.inner;
                 const unwrapped=value?.tag==='None'?null:value?.tag==='Some'?value.value:value;
                 const encoded=parameter!==undefined&&unwrapped!==null&&type?.codec?type.codec.encode(unwrapped):unwrapped;
-                bindings.push(dialect==='Postgres'&&typeof unwrapped==='boolean'&&type?.name==='Bool'?unwrapped:encoded);
+                let binding=dialect==='Postgres'&&typeof unwrapped==='boolean'&&type?.name==='Bool'?unwrapped:encoded;
+                if(dialect==='Uql'&&type?.name==='DateTimeUtc'&&typeof binding==='string')binding=uqlDatetimeLiteral(binding);
+                bindings.push(binding);
                 positions.set(token,bindings.length);
                 return dialect==='Postgres'?'$'+bindings.length:'?';
                 });
