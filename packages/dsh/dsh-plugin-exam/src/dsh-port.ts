@@ -5,7 +5,8 @@ type ClientReader = () => string | undefined;
 type DshSocket = WebSocket & {clientId?: string};
 type DshSocketOptions = {headers: Record<string, string>};
 type DshSocketConstructor = new (url: string, options: DshSocketOptions) => DshSocket;
-const DshWebSocket = WebSocket as unknown as DshSocketConstructor;
+// 每次订阅时取当前全局 WebSocket，便于测试替换。
+const dshWebSocket = () => (globalThis as any).WebSocket as DshSocketConstructor;
 
 // DSH 考生驱动。协议细节：/api/<method> RPC、/api/remote.mux WebSocket 事件流、
 // $events/result 回投待办结论、session/events 分页拉取轨迹。
@@ -65,7 +66,12 @@ function findApproval(node) {
 }
 
 export class DshPort implements CandidatePort {
-  constructor(private readonly loadState: () => DshCredentials, private readonly workspaceDir?: string | null) {}
+  private readonly loadState: () => DshCredentials;
+  private readonly workspaceDir?: string | null;
+  constructor(loadState: () => DshCredentials, workspaceDir?: string | null) {
+    this.loadState = loadState;
+    this.workspaceDir = workspaceDir;
+  }
 
   async createSession(spec: {title?: string; agentPreset?: string; cwd?: string | null}) {
     const created = await rpc(this.loadState(), 'session/create',
@@ -106,7 +112,7 @@ export class DshPort implements CandidatePort {
       if (stopped) return;
       // 每次重连都重新读 state：cookie 可能已更换。
       const fresh = this.loadState();
-      const socket = new DshWebSocket(
+      const socket = new (dshWebSocket())(
         `${fresh.base.replace(/^http/, 'ws')}/api/remote.mux`, { headers: { cookie: fresh.cookie ?? '' } });
       ws = socket;
       socket.addEventListener('open', () => socket.send(JSON.stringify({ type: 'open', streamId: randomUUID(), endpoint: '$events', payload: { args: {} } })));

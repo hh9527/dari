@@ -1,11 +1,20 @@
 # DSH 考官插件
 
-在考官 profile 中启用 `@local/dsh-plugin-exam`。用 `exam_connect` 建立具名连接，用 `kind: "local-dsh-port"` 按端口连接本机部署，或用 `kind: "dsh"` 和 `url` 直接连接。
+在考官 profile 中启用 `@local/dsh-plugin-exam`。用 `exam_connect` 建立具名连接，考生可以是 DSH 或 NextAgent。DSH 考生用 `kind: "local-dsh-port"` 按端口连接本机部署，或用 `kind: "dsh"` 和 `url` 直接连接；NextAgent 考生用 `kind: "nextagent"` 和 `url` 连接，可选 `agentId`。
 
 ```js
 exam_connect({ ic: { kind: "local-dsh-port", port: 10924 } })
 exam_create_sessions({ s1: { connection: "ic" }, s2: { connection: "ic", ws_rpath: "shared" } })
 ```
+
+```js
+exam_connect({ na: { kind: "nextagent", url: "http://127.0.0.1:55937/dataseer" } })
+exam_create_sessions({ n1: { connection: "na" } })
+```
+
+同一个考官会话可以同时接入两类考生，`exam_enqueue_tasks`、`exam_decide` 与 `exam_report` 对它们的用法相同。回执的 `driver` 标明考生框架。NextAgent 连接不接受 `workspace_dir`，会话也不指定工作区：工作区由考生侧 Agent 的隔离模式决定，稿件配置须在部署考生时放在其工作区根。本期只支持 `channel.auth.mode: none` 的 NextAgent 实例。
+
+NextAgent 待办按下列规则映射到考官侧：澄清表单的问题按顺序编号为 `q0`、`q1`，回答时若文本与某个选项标签一致则回投该选项，否则按自由文本回投；`AUTHORIZATION` 与 `CONFIRMATION` 作为审批待办，`HUMAN_HANDOFF` 同样呈现为审批并注明需人工处理。
 
 本机端口连接从伞仓的 `.deploy/<port>/dsh/token` 读取登录 URL，`workspace_dir` 默认为 `.deploy/<port>/exam_ws`。直接 URL 连接默认使用考官工作区下的 `.exam-ws`，`ws_rpath` 默认为会话名。同机的回环连接会创建工作区目录。跨机器连接时，路径须在目标机器上可用。会话名在当前考官会话内唯一。创建成功后，插件用该名称设置 DSH 会话标题。若标题设置失败，创建回执仍包含会话 ID，并通过 `title_error` 报告原因。
 
