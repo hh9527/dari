@@ -2,6 +2,7 @@ import {mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile} from 'node:fs
 import {isAbsolute, join, relative, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createExamRuntime, sessionName, waitForItems} from './runtime.ts';
+import {DshPort} from './dsh-port.ts';
 import {runDecisions} from './decisions.ts';
 import {defaultProfile, parseProfile, type Profile} from './profile.ts';
 import {questionKey, renderReport, type Assessment, type Row} from './report.ts';
@@ -223,7 +224,7 @@ export function apply(ctx) {
           const credentials = await connect(url, signal);
           signal?.throwIfAborted();
           if (state.connections.has(name)) throw Error('连接名已存在：' + name);
-          const runtime = createExamRuntime({loadState: () => credentials});
+          const runtime = createExamRuntime({port: new DshPort(() => credentials, workspaceDir)});
           state.connections.set(name, {runtime, base: credentials.base, workspaceDir});
           return {name, base: credentials.base, workspace_dir: workspaceDir};
         } catch (error) {

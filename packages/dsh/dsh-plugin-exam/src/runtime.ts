@@ -1,68 +1,20 @@
 import type {Profile} from './profile.ts';
 import {measureQuestions, type Dispatch, type PlannedQuestion} from './report.ts';
-import {resolve} from 'node:path';
+import type {CandidatePort, PortEvent} from './port.ts';
 import {randomUUID} from 'node:crypto';
+import {resolve} from 'node:path';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function rpc(state, method: string, body: object, signal?: AbortSignal) {
-  const res = await fetch(`${state.base}/api/${method}`, {
-    method: 'POST',
-    signal,
-    headers: { 'content-type': 'application/json', cookie: state.cookie ?? '' },
-    body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method, payload: { args: { request: body } } }),
-  });
-  if (res.status === 401) throw new Error('401 未认证');
-  const json = JSON.parse(await res.text());
-  if (!json.result?.ok) throw new Error(`${method}: ${json.result?.error?.code ?? 'unknown'} ${json.result?.error?.message ?? ''}`);
-  return json.result.value;
-}
-
-const textOf = (ev) => {
-  const content = ev?.data?.message?.content ?? ev?.data?.content;
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) return content.filter((p) => p?.type === 'text').map((p) => p.text).join('');
-  return '';
-};
-
-function findQuestions(node) {
-  const queue = [node];
-  while (queue.length) {
-    const item = queue.shift();
-    if (!item || typeof item !== 'object') continue;
-    if (Array.isArray(item.questions) && item.questions.length && item.questions[0]?.id) return item.questions;
-    for (const value of Object.values(item)) if (value && typeof value === 'object') queue.push(value);
-  }
-  return undefined;
-}
-
-// 审批是「带固定动作的阻塞请求」：客户端监听 approval/request，返回审批结论字符串。
-// 结论词表由宿主定义：allowed-once / rejected（另有 cancelled、unavailable 用于异常路径）。
-function findApproval(node) {
-  const queue = [node];
-  while (queue.length) {
-    const item = queue.shift();
-    if (!item || typeof item !== 'object') continue;
-    if (item.toolName) {
-      return {
-        toolName: String(item.toolName),
-        callId: item.callId ?? null,
-        reason: item.reason ?? item.displayReason ?? '',
-      };
-    }
-    for (const value of Object.values(item)) if (value && typeof value === 'object') queue.push(value);
-  }
-  return undefined;
-}
 
 // 交给调用方看的形状：只暴露「是什么、要我决定什么」，不带投递用的内部字段。
 function publicItem(item) {
-  if (item.kind === 'question') return { kind: 'question', questions: item.questions };
-  return { kind: 'approval', toolName: item.toolName, reason: item.reason };
+  if (item.kind === 'question') return {kind: 'question', questions: item.questions};
+  return {kind: 'approval', toolName: item.toolName, reason: item.reason};
 }
 
 // ── 服务 ───────────────────────────────────────────────────────────────────────
 
-function sessionHandler(state, cwd, loadState) {
+function sessionHandler(state, cwd, port: CandidatePort) {
   // 状态机：none → idle → running → pending → running → idle
   let sessionId = state.sessionId;
   let phase = state.phase ?? (sessionId ? 'running' : 'none');
@@ -91,64 +43,39 @@ function sessionHandler(state, cwd, loadState) {
   let recovering = false;
   let inputRevision = 0;
   let generation = 0;
-  // 事件流必须能自愈：DSH 重启会关掉旧的 WebSocket，不重连就再也收不到澄清请求。
-  let ws;
-  let stopping = false;
-  const onFrame = (socket, message) => {
-    if (socket !== ws) return;
-    let frame;
-    try { frame = JSON.parse(String(message.data)); } catch { return; }
-    const value = frame?.value;
-    if (!value) return;
-    if (value.type === 'ready') {
-      socket.clientId = value.clientId;
-      return;
-    }
-    if (value.type === 'cancel') {
-      const index = pendingInputs.findIndex(item => item.eventId === value.eventId);
-      if (index >= 0) pendingInputs.splice(index, 1);
-      if (phase === 'pending' && !pendingInputs.length) phase = 'running';
-      return;
-    }
-    if (value.type !== 'waterfall' || phase === 'idle' || !sessionId || !socket.clientId ||
-        String(value.agentId ?? value.request?.agentId) !== sessionId) return;
-    let details;
-    if (value.event === 'user-questions/request') {
-      const questions = findQuestions(value.request);
-      if (questions) details = { kind: 'question', questions };
-    } else if (value.event === 'approval/request') {
-      const view = findApproval(value.request);
-      if (view) details = { kind: 'approval', ...view };
-    }
-    if (!details) return;
-    const existing = pendingInputs.find(item => item.eventId === value.eventId);
-    if (existing) Object.assign(existing, details, { clientId: socket.clientId });
-    else pendingInputs.push({ ...details, context, eventId: value.eventId, clientId: socket.clientId });
-    inputRevision += 1;
-    recovering = false;
-    phase = 'pending';
-  };
-  const openEvents = () => {
-    if (stopping) return;
-    // 每次重连都重新读 state：run-tester 可能已换过 Cookie。
-    const fresh = loadState();
-    const socket = new (WebSocket as unknown as new (url: string, options: {headers: Record<string, string>}) => WebSocket & {clientId?: string})(`${fresh.base.replace(/^http/, 'ws')}/api/remote.mux`, { headers: { cookie: fresh.cookie ?? '' } });
-    ws = socket;
-    socket.addEventListener('open', () => socket.send(JSON.stringify({ type: 'open', streamId: randomUUID(), endpoint: '$events', payload: { args: {} } })));
-    socket.addEventListener('message', message => onFrame(socket, message));
-    socket.addEventListener('error', () => { try { socket.close(); } catch {} });
-    socket.addEventListener('close', () => {
-      if (socket !== ws) return;
-      ws = undefined;
+  // 事件流由驱动归一化后推入；断线时清空待办并转入对账。
+  const onEvent = (event: PortEvent) => {
+    if (event.type === 'stream-broken') {
       pendingInputs.length = 0;
       if (phase === 'pending') {
         phase = 'running';
         recovering = true;
       }
-      if (!stopping) setTimeout(openEvents, 1000);
-    });
+      return;
+    }
+    if (phase === 'idle' || !sessionId) return;
+    if (event.type === 'pending-cancelled') {
+      const index = pendingInputs.findIndex(item => item.eventId === event.pendingId);
+      if (index >= 0) pendingInputs.splice(index, 1);
+      if (phase === 'pending' && !pendingInputs.length) phase = 'running';
+      return;
+    }
+    const details = event.type === 'question-raised'
+      ? {kind: 'question', questions: event.questions}
+      : {kind: 'approval', toolName: event.toolName, reason: event.reason};
+    const existing = pendingInputs.find(item => item.eventId === event.pendingId);
+    if (existing) Object.assign(existing, details);
+    else pendingInputs.push({...details, context, eventId: event.pendingId});
+    inputRevision += 1;
+    recovering = false;
+    phase = 'pending';
   };
-  openEvents();
+  let unsubscribe = () => {};
+  function subscribe() {
+    unsubscribe();
+    if (sessionId) unsubscribe = port.subscribe(sessionId, onEvent);
+  }
+  subscribe();
 
   async function reconcile(timeoutMs) {
     if (reconciliation) return reconciliation;
@@ -156,20 +83,16 @@ function sessionHandler(state, cwd, loadState) {
     const observedInputRevision = inputRevision;
     lastReconcile = performance.now();
     reconciliation = (async () => {
-      const result = await rpc(loadState(), 'session/wait', {
-        sessionId, afterSeq: seqAtTurnStart, timeoutMs, maxMessages: 20,
-      }, AbortSignal.timeout(timeoutMs + 3000));
+      const result = await port.settle(sessionId, seqAtTurnStart, timeoutMs);
       if (currentGeneration !== generation) return;
-      if (result.reason === 'idle' && observedInputRevision === inputRevision && !result.state.queue?.length &&
-          result.state.cursor > seqAtTurnStart) {
+      if (result.phase === 'idle' && observedInputRevision === inputRevision) {
         pendingInputs.length = 0;
         recovering = false;
         phase = 'idle';
-        lastReply = result.output.records.map(record => textOf(record.event)).find(Boolean) ?? '';
+        lastReply = result.reply ?? '';
         if (seqAtTurnStart >= 0 && state.acknowledged !== JSON.stringify([sessionId, seqAtTurnStart])) completed = {kind: 'completed', id: JSON.stringify([sessionId, seqAtTurnStart]), reply: lastReply, context};
-      } else if (result.reason === 'input-required' && !pendingInputs.length) {
+      } else if (result.phase === 'pending' && !pendingInputs.length) {
         recovering = true;
-        ws?.close();
       }
     })();
     try { await reconciliation; } finally { reconciliation = undefined; }
@@ -205,28 +128,16 @@ function sessionHandler(state, cwd, loadState) {
   const answerPending = async (item, byQuestion, next?: PlannedQuestion) => {
     if (!item) throw new Error('当前没有待澄清的问题');
     const currentGeneration = generation;
-    const { eventId, clientId, questions } = item;
-    const answers = questions.map(q => ({id: q.id, selected: [], custom: byQuestion[q.id]}));
+    const answers = Object.fromEntries(item.questions.map(q => [q.id, byQuestion[q.id] ?? '']));
     if (next) {
-      const last = answers.at(-1);
-      last.custom = [last.custom, next.text].filter(Boolean).join('\n\n');
+      const last = item.questions.at(-1);
+      answers[last.id] = [answers[last.id], next.text].filter(Boolean).join('\n\n');
     }
     const previousContext = context;
     const nextContext = next && questionContext(next);
     if (next) context = nextContext;
     try {
-      const res = await fetch(`${loadState().base}/api/$events/result`, {
-        signal: AbortSignal.timeout(5000),
-        method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: loadState().cookie ?? '' },
-        body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method: '$events/result', payload: { args: { clientId, eventId, outcome: { kind: 'result', value: { answers } } } } }),
-      });
-      const raw = await res.text().catch(() => '');
-      let body;
-      try { body = JSON.parse(raw); } catch { body = undefined; }
-      if (!res.ok || body?.result?.ok !== true) {
-        throw new Error(`回答未被接受（HTTP ${res.status}）：${(body?.result?.error?.message ?? raw).slice(0, 200)}`);
-      }
+      await port.answerQuestion(sessionId, item.eventId, answers);
       const index = pendingInputs.indexOf(item);
       if (currentGeneration !== generation) throw Error('会话已更换');
       if (index >= 0) pendingInputs.splice(index, 1);
@@ -234,7 +145,7 @@ function sessionHandler(state, cwd, loadState) {
       lastReconcile = -Infinity;
       phase = pendingInputs.length ? 'pending' : 'running';
       if (next) {
-        dispatches.push({question: next, after: seqAtTurnStart, answers});
+        dispatches.push({question: next, after: seqAtTurnStart, answers: item.questions.map(q => ({id: q.id, custom: answers[q.id]}))});
         position += 1;
       }
     } catch (error) {
@@ -248,26 +159,12 @@ function sessionHandler(state, cwd, loadState) {
     }
   };
 
-  // 审批结论就是宿主 answerer 的返回值：把字符串作为事件结果回投。
+  // 审批结论交给驱动按框架词表编码。
   async function answerApproval(item, decision) {
     if (decision !== 'allow' && decision !== 'reject') throw new Error('approve 需要 allow 或 reject');
     if (!item) throw new Error('当前没有待审批的请求');
     const currentGeneration = generation;
-    const { eventId, clientId } = item;
-    const value = decision === 'allow' ? 'allowed-once' : 'rejected';
-    const res = await fetch(`${loadState().base}/api/$events/result`, {
-      signal: AbortSignal.timeout(5000),
-      method: 'POST',
-      headers: { 'content-type': 'application/json', cookie: loadState().cookie ?? '' },
-      body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method: '$events/result', payload: { args: { clientId, eventId, outcome: { kind: 'result', value } } } }),
-    });
-    const text = await res.text().catch(() => '');
-    // 检查宿主 RPC 的响应状态。
-    let body;
-    try { body = JSON.parse(text); } catch { body = undefined; }
-    if (!res.ok || body?.result?.ok !== true) {
-      throw new Error(`审批未被接受（HTTP ${res.status}）：${(body?.result?.error?.message ?? text).slice(0, 200)}`);
-    }
+    await port.answerApproval(sessionId, item.eventId, decision);
     const index = pendingInputs.indexOf(item);
     if (currentGeneration !== generation) throw Error('会话已更换');
     if (index >= 0) pendingInputs.splice(index, 1);
@@ -303,9 +200,7 @@ function sessionHandler(state, cwd, loadState) {
 
   let creating = false;
   function deliverPrompt(requestId: string, text: string) {
-    return rpc(loadState(), 'session/prompt', {
-      requestId, sessionId, mode: 'queue', content: [{type: 'text', text}], clientTimeZone: 'Asia/Shanghai',
-    }, AbortSignal.timeout(5000));
+    return port.sendPrompt(sessionId, requestId, text);
   }
 
   const handle = async (method: string, path: string, payload: {itemId?: string | null; items?: {item_id: string; answers: Record<string, string>}[]; advance?: boolean; [key: string]: unknown} = {}) => {
@@ -390,25 +285,9 @@ function sessionHandler(state, cwd, loadState) {
       const snapshot = [...dispatches];
       if (!snapshot.length) return send(200, {rows: []});
       if (advancing || sendingPrompt || phase !== 'idle') throw Error('请在当前问完成后生成考官报告');
-      const events = new Map();
-      let throughSeq: number | undefined;
-      let beforeSeq: number | undefined;
       const after = snapshot[0].after;
-      while (true) {
-        const page = await rpc(loadState(), 'session/events', {
-          address: {kind: 'session', sessionId}, throughSeq, beforeSeq, maxMessages: 100,
-        }, AbortSignal.timeout(10000));
-        throughSeq ??= page.cursor;
-        const records = page.records.map(record => record.event);
-        for (const event of records) if (event.seq > after) events.set(event.seq, event);
-        if (!page.hasMore || records.some(event => event.seq <= after)) break;
-        const oldest = records[0]?.seq;
-        if (oldest === undefined || (beforeSeq !== undefined && oldest >= beforeSeq)) {
-          throw Error('DSH 轨迹分页未推进');
-        }
-        beforeSeq = oldest;
-      }
-      return send(200, {rows: measureQuestions([...events.values()].sort((a, b) => a.seq - b.seq), snapshot, payload.profile as Profile)});
+      const events = await port.timeline(sessionId, after);
+      return send(200, {rows: measureQuestions(events, snapshot, payload.profile as Profile)});
     }
 
     if (method === 'GET' && path === '/state') return send(200, { sessionId: sessionId ?? null, cwd, phase, pending: pendingInputs.map(publicItem) });
@@ -424,14 +303,13 @@ function sessionHandler(state, cwd, loadState) {
     }
 
     if (method === 'POST' && path === '/new-session') {
-      return read(async ({ cwd: requestedCwd, title, agentPreset }) => {
+      return read(async ({cwd: requestedCwd, title, agentPreset}) => {
         if (creating) return send(409, {error: '正在创建会话'});
         creating = true;
         try {
           const directory = requestedCwd === undefined ? cwd : resolveWorkspace(requestedCwd);
-
-          const created = await rpc(loadState(), 'session/create', { cwd: directory, agentPreset }, AbortSignal.timeout(5000));
-          cwd = directory;
+          const created = await port.createSession({title, agentPreset, cwd: directory});
+          cwd = created.workspace ?? directory;
           sessionId = created.sessionId;          // 放弃旧会话
           generation += 1;                        // 旧一轮的等待一并作废
           offered.clear();
@@ -439,16 +317,12 @@ function sessionHandler(state, cwd, loadState) {
           completed = undefined; question = null; context = null;
           plan = []; position = -1; queueFinished = false; unconfirmedPrompt = undefined;
           recovering = false; lastReconcile = -Infinity;
-          if (title) {
-            try {
-              const renamed = await rpc(loadState(), 'session/rename', {sessionId, title}, AbortSignal.timeout(5000));
-              return send(200, {sessionId, cwd, title: renamed.title});
-            } catch (error) {
-              return send(200, {sessionId, cwd, title_error: String(error?.message ?? error)});
-            }
-          }
-          return send(200, { sessionId, cwd });
-        } catch (error) { return send(409, { error: String(error?.message ?? error) }); }
+          unsubscribe();
+          subscribe();
+          const reply = {sessionId, cwd};
+          if (title) return send(200, created.title_error ? {...reply, title_error: created.title_error} : {...reply, title: created.title});
+          return send(200, reply);
+        } catch (error) { return send(409, {error: String(error?.message ?? error)}); }
         finally { creating = false; }
       });
     }
@@ -484,9 +358,9 @@ function sessionHandler(state, cwd, loadState) {
           const target = sessionId;
           sendingPrompt = true;
           try {
-            const view = await rpc(loadState(), 'session/state', { sessionId: target }, AbortSignal.timeout(5000));
+            const view = await port.snapshot(target);
             if (currentGeneration !== generation) throw Error('会话已更换');
-            if (view.running || view.queue?.length || view.pendingInput.length) {
+            if (view.running) {
               phase = 'running';
               throw Error('当前会话仍有活动，请用 wait 查看');
             }
@@ -516,7 +390,7 @@ function sessionHandler(state, cwd, loadState) {
 
     return send(404, { error: 'not found' });
   };
-  return {handle, nextItems, created: () => Boolean(sessionId), id: () => sessionId, close() { stopping = true; ws?.close(); }};
+  return {handle, nextItems, created: () => Boolean(sessionId), id: () => sessionId, close() { unsubscribe(); }};
 }
 
 export function resolveWorkspace(cwd) {
@@ -531,10 +405,7 @@ export function sessionName(name) {
   return name;
 }
 
-export function createExamRuntime({defaultCwd, loadState}: {
-  defaultCwd?: string;
-  loadState: () => {base: string; cookie?: string};
-}) {
+export function createExamRuntime({port, defaultCwd}: {port: CandidatePort; defaultCwd?: string}) {
   let closed = false;
   const sessions = new Map<string, ReturnType<typeof sessionHandler>>();
   const followed = new Set<string>();
@@ -544,7 +415,7 @@ export function createExamRuntime({defaultCwd, loadState}: {
     let session = sessions.get(name);
     if (!create && !session?.created()) throw Error('会话不存在：' + name);
     if (!session) {
-      session = sessionHandler(initialState ?? {}, initialState?.cwd ?? defaultCwd ?? null, loadState);
+      session = sessionHandler(initialState ?? {}, initialState?.cwd ?? defaultCwd ?? null, port);
       sessions.set(name, session);
     }
     return session;
@@ -565,16 +436,13 @@ export function createExamRuntime({defaultCwd, loadState}: {
       if (method === 'POST' && url.pathname === '/attach') {
         sessionName(name);
         const {sessionId} = payload;
-        if (typeof sessionId !== 'string' || !sessionId.trim()) throw Error('需要 DSH 会话 ID');
-        const timeout = AbortSignal.timeout(5000);
-        const view = await rpc(loadState(), 'session/state', {sessionId}, signal ? AbortSignal.any([signal, timeout]) : timeout);
+        if (typeof sessionId !== 'string' || !sessionId.trim()) throw Error('需要考生会话 ID');
         if (closed) throw Error('考官连接已关闭');
         if (sessions.has(name)) throw Error('会话名已存在：' + name);
-        if ([...sessions.values()].some(session => session.id() === sessionId)) throw Error('该 DSH 会话已接入');
-        const cwd = view.cwd ?? view.header?.cwd ?? null;
-        const phase = view.running || view.queue?.length || view.pendingInput?.length ? 'running' : 'idle';
-        getSession(name, true, {sessionId, cwd, phase, seqAtTurnStart: phase === 'running' ? view.cursor : -1});
-        return send({name, sessionId, cwd, phase});
+        if ([...sessions.values()].some(session => session.id() === sessionId)) throw Error('该考生会话已接入');
+        const view = await port.attachSession(sessionId);
+        getSession(name, true, {sessionId, cwd: view.workspace ?? null, phase: view.phase, seqAtTurnStart: view.phase === 'running' ? view.cursor : -1});
+        return send({name, sessionId, cwd: view.workspace ?? null, phase: view.phase});
       }
       if (method === 'GET' && url.pathname === '/sessions') {
         const entries = await Promise.all([...sessions].filter(([, session]) => session.created()).map(async ([name, session]) => {
@@ -598,6 +466,7 @@ export function createExamRuntime({defaultCwd, loadState}: {
 
   return {
     dispatch,
+    port,
     pending() {
       return {
         active: !closed && followed.size > 0,
@@ -608,6 +477,7 @@ export function createExamRuntime({defaultCwd, loadState}: {
     close() {
       closed = true;
       for (const session of sessions.values()) session.close();
+      port.close();
     },
   };
 }
