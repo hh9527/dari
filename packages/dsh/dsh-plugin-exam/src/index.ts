@@ -146,11 +146,20 @@ export function apply(ctx) {
     examiners.clear();
   });
 
+  // 工具回执必须能无损序列化为 JSON，剔除值为 undefined 的字段。
+  function compact(value) {
+    if (Array.isArray(value)) return value.map(compact);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined).map(([key, item]) => [key, compact(item)]));
+    }
+    return value;
+  }
+
   async function dispatch(connection: Connection, method: string, path: string, session, payload, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const {code, body} = await connection.runtime.dispatch(method, path, session, payload, signal);
     if (code >= 400 || body.error) throw Error(body.error ?? 'HTTP ' + code);
-    return body;
+    return compact(body);
   }
 
   async function manageSessions(entries, exec, attach: boolean) {
@@ -171,8 +180,9 @@ export function apply(ctx) {
         if (cwd && isLocal(connection.base)) await prepareLocalWorkspace(connection.workspaceDir, cwd);
         const result = await dispatch(connection, 'POST', attach ? '/attach' : '/new-session', name,
           attach ? {sessionId: spec.session_id} : {cwd, title: name, agentPreset: state.configuration?.profile.agentPreset}, exec?.signal);
-        const {cwd: _cwd, ...rest} = result;
-        return {name, connection: spec.connection, driver: connection.driver, ...(connection.driver === 'dsh' ? result : rest)};
+        // NextAgent 的工作区由框架决定，回执不带 cwd。
+        const {cwd: createdCwd, ...rest} = result;
+        return {name, connection: spec.connection, driver: connection.driver, ...(connection.driver === 'nextagent' ? rest : result)};
       } catch (error) {
         state.sessions.delete(name);
         return {name, connection: spec.connection, error: error.message};

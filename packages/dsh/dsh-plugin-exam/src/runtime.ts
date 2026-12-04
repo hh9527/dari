@@ -319,8 +319,10 @@ function sessionHandler(state, cwd, port: CandidatePort) {
           recovering = false; lastReconcile = -Infinity;
           unsubscribe();
           subscribe();
-          const reply = {sessionId, cwd};
-          if (title) return send(200, created.title_error ? {...reply, title_error: created.title_error} : {...reply, title: created.title});
+          // 回执只带有值的字段：NextAgent 不支持改标题，DSH 改标题失败时不带 title。
+          const reply: Record<string, unknown> = {sessionId, cwd};
+          if (created.title !== undefined) reply.title = created.title;
+          if (created.title_error !== undefined) reply.title_error = created.title_error;
           return send(200, reply);
         } catch (error) { return send(409, {error: String(error?.message ?? error)}); }
         finally { creating = false; }

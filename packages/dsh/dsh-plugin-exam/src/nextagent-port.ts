@@ -8,8 +8,8 @@ import {randomUUID} from 'node:crypto';
 export class NextAgentPort implements CandidatePort {
   private readonly base: string;
   private readonly agentId?: string;
-  /** 会话 → 最近一次请求的坐标。runId 用于拉轨迹，requestId 用于查摘要。 */
-  private readonly runs = new Map<string, {requestId: string; runId: string}>();
+  /** 会话 → 最近一次请求的坐标。dispatchId 是考官生成的派发号，requestId 是 NextAgent 返回的请求号。 */
+  private readonly runs = new Map<string, {dispatchId: string; requestId: string; runId: string}>();
   private readonly aborts = new Map<string, AbortController>();
   /** 待办 ID → 原始表单，回答时用它把文本映射回选项 value。 */
   private readonly forms = new Map<string, any[]>();
@@ -46,19 +46,22 @@ export class NextAgentPort implements CandidatePort {
 
   async attachSession(sessionId: string) {
     const {activeRun} = await this.call<{activeRun: {requestId: string; runId: string} | null}>('GET', `/sessions/${sessionId}/active-run`);
-    if (activeRun) this.runs.set(sessionId, activeRun);
-    return {phase: activeRun ? 'running' as const : 'idle' as const, cursor: 0, workspace: null};
+    // 接入的会话没有考官派发号，用 NextAgent 的请求号兜底。
+    if (activeRun) this.runs.set(sessionId, {dispatchId: activeRun.requestId, requestId: activeRun.requestId, runId: activeRun.runId});
+    return {phase: activeRun ? 'running' as const : 'idle' as const, cursor: activeRun ? 1 : -1, workspace: null};
   }
 
   async snapshot(sessionId: string): Promise<PortSnapshot> {
     const {activeRun} = await this.call<{activeRun: {runId: string} | null}>('GET', `/sessions/${sessionId}/active-run`);
+    // 游标只用于状态机判断回合是否开始：-1 表示尚未派发。
     return {running: Boolean(activeRun), cursor: 0};
   }
 
   async sendPrompt(sessionId: string, requestId: string, text: string) {
     // NextAgent 的幂等键由调用方给定；重试同一问时沿用同一 requestId。
-    const accepted = await this.call<{runId: string}>('POST', `/sessions/${sessionId}/requests`, {inputText: text, idempotencyKey: requestId});
-    this.runs.set(sessionId, {requestId, runId: accepted.runId});
+    // 幂等键用考官给的 requestId；摘要接口只认 NextAgent 自己返回的 requestId。
+    const accepted = await this.call<{requestId: string; runId: string}>('POST', `/sessions/${sessionId}/requests`, {inputText: text, idempotencyKey: requestId});
+    this.runs.set(sessionId, {dispatchId: requestId, requestId: accepted.requestId, runId: accepted.runId});
   }
 
   subscribe(sessionId: string, sink: (event: PortEvent) => void) {
@@ -137,8 +140,14 @@ export class NextAgentPort implements CandidatePort {
   }
 
   async settle(sessionId: string, _cursor: number, _timeoutMs: number) {
-    const run = this.runs.get(sessionId);
-    if (!run) return {phase: 'idle' as const};
+    let run = this.runs.get(sessionId);
+    // 进程重启或接入已有会话后没有请求记录：以考生侧的活动请求为准，有则补记，无则已结束。
+    if (!run) {
+      const {activeRun} = await this.call<{activeRun: {requestId: string; runId: string} | null}>('GET', `/sessions/${sessionId}/active-run`);
+      if (!activeRun) return {phase: 'idle' as const, reply: await this.lastReply(sessionId)};
+      run = {dispatchId: activeRun.requestId, requestId: activeRun.requestId, runId: activeRun.runId};
+      this.runs.set(sessionId, run);
+    }
     const detail = await this.call<{status: string; activePendingInputs: {id: string}[]; terminalResult?: {content?: string}}>(
       'GET', `/sessions/${sessionId}/requests/${encodeURIComponent(run.requestId)}`);
     if (detail.activePendingInputs?.length) return {phase: 'pending' as const};
@@ -146,6 +155,23 @@ export class NextAgentPort implements CandidatePort {
       return {phase: 'idle' as const, reply: detail.terminalResult?.content ?? ''};
     }
     return {phase: 'running' as const};
+  }
+
+  /** 进程重启后取不到派发记录，从会话最近一次请求的终态读取回复。 */
+  private async lastReply(sessionId: string) {
+    // 没有请求坐标时读会话消息，取最后一条助手文本。
+    const page = await this.call<{items: {role?: string; content?: unknown; message?: {role?: string; content?: unknown}}[]}>(
+      'GET', `/sessions/${sessionId}/messages?limit=20`);
+    const text = (content: unknown) => typeof content === 'string' ? content
+      : Array.isArray(content) ? content.filter(part => part?.type === 'text').map(part => part.text).join('') : '';
+    const items = page.items ?? [];
+    for (let index = items.length - 1; index >= 0; index--) {
+      const item = items[index];
+      const role = item.role ?? item.message?.role;
+      const body = item.content ?? item.message?.content;
+      if (role === 'assistant' && text(body)) return text(body);
+    }
+    return '';
   }
 
   async answerQuestion(sessionId: string, pendingId: string, answers: Record<string, string>) {
@@ -170,7 +196,7 @@ export class NextAgentPort implements CandidatePort {
 
   async timeline(sessionId: string, after: number): Promise<PortTimelineEvent[]> {
     const run = this.runs.get(sessionId);
-    if (!run) return [];
+    if (!run) return [];  // 没有请求坐标时无法定位 run，报告层会提示轨迹缺失
     const runId = run.runId;
     const events: PortTimelineEvent[] = [];
     let afterSequence = Math.max(0, after);
@@ -196,10 +222,11 @@ export class NextAgentPort implements CandidatePort {
     if (type === 'REQUEST_ACCEPTED') {
       // 报告按 rpcId 定位派发点，并回看它之前的 turn/start 作为作答起点。
       // NextAgent 不公开幂等键，由驱动按会话记录的请求坐标补上。
-      const requestId = this.runs.get(sessionId)?.requestId;
+      // 报告按考官的派发号定位，与状态机记录的 dispatches 对齐。
+      const dispatchId = this.runs.get(sessionId)?.dispatchId;
       return [
         {seq: seq - 0.5, time, type: 'turn/start', data: {turn: 1}},
-        {seq, time, type: 'user/message', data: {source: {kind: 'user', rpcId: requestId}, role: 'user'}},
+        {seq, time, type: 'user/message', data: {source: {kind: 'user', rpcId: dispatchId}, role: 'user'}},
       ];
     }
     return [this.toTimelineOne(sessionId, envelope)];
