@@ -302,4 +302,60 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
   }
 }
 
+// ── 三段统计：阶段规则按 DSH 的小写工具名与回执前缀书写 ─────────────────────
+// NextAgent 的内置工具以大写开头，工具结果在进度事件里，完成事件只带状态。
+{
+  const fake = fakeNextAgent();
+  const base = await fake.listen();
+  const port = new NextAgentPort({url: base});
+  const runtime = createExamRuntime({port, defaultCwd: '/tmp'});
+  // 与 exam/profiles/dari.json 相同的阶段规则。
+  const profile = {version: 1, stages: [
+    {name: '学习'},
+    {name: '创作', start: {tools: ['write', 'edit'], pathSuffix: '.dari'}},
+    {name: '回看', start: {tools: ['dari_submit'], resultPrefix: 'Succeed'}},
+  ], failurePrefixes: {dari_check: 'CheckFailed'}} as const;
+  try {
+    const {body: created} = await runtime.dispatch('POST', '/new-session', 's1', {});
+    const sessionId = created.sessionId;
+    await runtime.dispatch('POST', '/enqueue-tasks', 's1', {plan: [{task_index: 0, task_id: 'A1-001', question_number: 0, question_count: 1, text: '任务 A1-001'}]});
+    runtime.dispatch('POST', '/follow', 's1', {});
+    await runtime.dispatch('POST', '/advance', 's1', {});
+    await tick();
+    const tool = async (executionId: string, capabilityId: string, output: string, failed = false) => {
+      // 参数字段与真实考生一致：写稿工具用 path，DARI 工具用 src_path。
+      const args = ['Write', 'Edit'].includes(capabilityId) ? {path: 'workspace/A1-001.dari'} : {src_path: 'workspace/A1-001.dari'};
+      fake.push(sessionId, 'CAPABILITY_STARTED', {executionId, capabilityId, args});
+      fake.push(sessionId, 'CAPABILITY_PROGRESS', {executionId, capabilityId, toolEventType: 'DETAIL', content: `**输出**\n\n~~~text\n${output}\n~~~`});
+      fake.push(sessionId, 'CAPABILITY_COMPLETED', failed ? {executionId, capabilityId, status: 'FAILED', error: {message: 'CheckFailed: 类型不匹配'}}
+        : {executionId, capabilityId, status: 'SUCCEEDED'});
+      await tick(20);
+    };
+    await tool('c1', 'dari_kg_info', 'knowledge');
+    await tool('c2', 'Write', 'written');                                   // 创作起点
+    await tool('c3', 'dari_check', 'CheckFailed: 类型不匹配', true);         // 失败一次
+    await tool('c4', 'Edit', 'edited');
+    await tool('c5', 'dari_check', 'Succeed\n-------\n- rows: Table');
+    await tool('c6', 'dari_submit', 'Succeed\n-------\n- answer message: a1');  // 回看起点
+    fake.state.status.set(sessionId, 'idle');
+    fake.push(sessionId, 'REQUEST_COMPLETED', {status: 'COMPLETED'});
+    for (let i = 0; i < 300 && !runtime.pending().items.some(item => item.kind === 'completed'); i++) await tick(100);
+
+    const report = await runtime.dispatch('GET', '/report', 's1', {profile});
+    assert.equal(report.code, 200, JSON.stringify(report.body));
+    const [row] = report.body.rows;
+    const [learn, create, review] = row.phases;
+    assert.deepEqual(Object.keys(learn.tools).sort(), ['dari_kg_info']);
+    // 阶段按调用发生的时刻归段：dari_submit 的调用在创作段内，它成功返回后才开始回看段。
+    assert.deepEqual(Object.keys(create.tools).sort(), ['dari_check', 'dari_submit', 'edit', 'write'], '创作段从首次写稿到首次提交成功');
+    assert.equal(create.tools.dari_check.failures, 1, '失败的 dari_check 按回执前缀计入');
+    assert.equal(create.tools.dari_check.calls, 2);
+    assert.deepEqual(Object.keys(review.tools), [], '提交之后没有新的调用，回看段为空');
+    assert.ok(review.ms >= 0 && create.ms > 0 && learn.ms > 0, '三段时长均可计算');
+  } finally {
+    runtime.close();
+    await fake.close();
+  }
+}
+
 console.log('nextagent-port-test passed');

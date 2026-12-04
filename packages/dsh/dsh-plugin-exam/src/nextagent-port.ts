@@ -7,6 +7,12 @@ import {randomUUID} from 'node:crypto';
 
 type Run = {dispatchId: string; requestId: string; runId: string};
 
+/** NextAgent 内置工具以大写开头，报告的阶段规则按 DSH 的小写工具名书写。 */
+const toolName = (id: unknown) => {
+  const name = String(id ?? '');
+  return ['Write', 'Edit', 'Read', 'Glob', 'Grep'].includes(name) ? name.toLowerCase() : name;
+};
+
 export class NextAgentPort implements CandidatePort {
   private readonly base: string;
   private readonly agentId?: string;
@@ -219,6 +225,8 @@ export class NextAgentPort implements CandidatePort {
     const events: PortTimelineEvent[] = [];
     // 每次派发对应一个 run；报告核对该会话的全部派发记录，因此逐个 run 拉取后合并。
     // 各 run 的 sequence 从 1 重新计数，这里按派发顺序给后面的 run 加偏移，保证合并后单调递增。
+    // 调用 ID → 该次调用的输出文本。NextAgent 把工具结果放在进度事件里，完成事件只带状态。
+    const outputs = new Map<string, string>();
     for (const [index, run] of runs.entries()) {
       const offset = index * 1_000_000;
       let afterSequence = Math.max(0, after - offset);
@@ -226,7 +234,16 @@ export class NextAgentPort implements CandidatePort {
         const page = await this.call<{events: any[]; nextAfterSequence?: number}>(
           'GET', `/sessions/${sessionId}/runs/${encodeURIComponent(run.runId)}/events?afterSequence=${afterSequence}&limit=1000`);
         for (const envelope of page.events ?? []) {
-          events.push(...this.toTimeline(sessionId, envelope, run, offset));
+          const payload = envelope.payload ?? {};
+          // 工具回执是进度事件里带「输出」标记的那一段；其余 DETAIL 是输入、SQL 等过程说明，不计入回执。
+          if (envelope.eventType === 'CAPABILITY_PROGRESS' && payload.toolEventType === 'DETAIL' && typeof payload.content === 'string' &&
+              payload.content.includes('**输出**')) {
+            const key = String(payload.executionId ?? '');
+            const output = payload.content.slice(payload.content.indexOf('**输出**') + '**输出**'.length)
+              .replace(/^\s*~~~(?:text)?\s*\n/, '').replace(/\n~~~\s*$/, '');
+            outputs.set(key, (outputs.get(key) ?? '') + output);
+          }
+          events.push(...this.toTimeline(sessionId, envelope, run, offset, outputs));
         }
         if (page.nextAfterSequence === undefined) break;
         afterSequence = page.nextAfterSequence;
@@ -237,7 +254,7 @@ export class NextAgentPort implements CandidatePort {
 
   /** 把 NextAgent 信封映射为报告统计所需的 DSH 事件形状。 */
   /** 一个信封可以映射为零到多条 DSH 事件。 */
-  private toTimeline(sessionId: string, envelope: any, run: Run, offset: number): PortTimelineEvent[] {
+  private toTimeline(sessionId: string, envelope: any, run: Run, offset: number, outputs: Map<string, string>): PortTimelineEvent[] {
     const seq = offset + Number(envelope.sequence ?? 0);
     const time = Number(envelope.createdAt ?? 0);
     const type = envelope.eventType;
@@ -250,22 +267,25 @@ export class NextAgentPort implements CandidatePort {
         {seq, time, type: 'user/message', data: {source: {kind: 'user', rpcId: run.dispatchId}, role: 'user'}},
       ];
     }
-    return [this.toTimelineOne(sessionId, envelope, offset)];
+    return [this.toTimelineOne(sessionId, envelope, offset, outputs)];
   }
 
-  private toTimelineOne(sessionId: string, envelope: any, offset: number): PortTimelineEvent {
+  private toTimelineOne(sessionId: string, envelope: any, offset: number, outputs: Map<string, string>): PortTimelineEvent {
     const seq = offset + Number(envelope.sequence ?? 0);
     const time = Number(envelope.createdAt ?? 0);
     const type = envelope.eventType;
     const payload = envelope.payload ?? {};
     if (type === 'CAPABILITY_STARTED') {
       const callId = String(payload.executionId ?? seq);
-      return {seq, time, type: 'tool/call', data: {callId, name: String(payload.capabilityId ?? ''), arguments: JSON.stringify(payload.args ?? {})}};
+      return {seq, time, type: 'tool/call', data: {callId, name: toolName(payload.capabilityId), arguments: JSON.stringify(payload.args ?? {})}};
     }
     if (type === 'CAPABILITY_COMPLETED') {
       const callId = String(payload.executionId ?? seq);
-      return {seq, time, type: 'tool/result', data: {callId, message: {toolCallId: callId, isError: payload.error !== undefined,
-        content: [{type: 'text', text: typeof payload.result === 'string' ? payload.result : JSON.stringify(payload.result ?? payload.error ?? '')}]}}};
+      const failed = payload.status === 'FAILED' || payload.error !== undefined;
+      // 成功时回执是该次调用积累的输出文本，以 Succeed 等前缀开头；失败时回执是错误文本。
+      const text = failed ? String(payload.error?.message ?? payload.safeSummary ?? payload.error ?? 'Error')
+        : (outputs.get(callId) ?? '').trim();
+      return {seq, time, type: 'tool/result', data: {callId, message: {toolCallId: callId, isError: failed, content: [{type: 'text', text}]}}};
     }
     if (type === 'USER_INPUT_REQUIRED') {
       return {seq, time, type: 'tool/call', data: {callId: String(payload.pendingInputId), name: 'ask_user_question', arguments: JSON.stringify({questions: payload.interaction?.content?.questions ?? []})}};
