@@ -105,7 +105,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
  const remoteInputs=new Map<string,{intent:IntentType;take?:Node;complete?:boolean}>();
  function probeRemote(intent:IntentType):CheckedIntent|undefined {
   try {
-   const encoded=encodeIntent(intent,sourceEvidence);
+   const encoded=encodeIntent(intent,sourceEvidence,model?.supportsLiteralFalse);
    const shape=model!.check_type(intent,encoded);
    verifyReceipt(shape.receipt,proofTarget(intent,model!.contractId,encoded));
    return shape;
@@ -853,7 +853,8 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    const published=base.name&&sharedTypes[base.name]&&Object.values(model!.types??{}).find(t=>t.modelLogical&&same(t,base));
    const t=published?(inferred.kind==='option'?optional(published):published):inferred;
    if(!['scalar','nominal'].includes(present(t).kind))err(value,'Query parameters must be logical scalars');
-   return {kind:'parameter',index:parameters.push(value)-1,type:t};
+   const literalFalse=value.k==='literal'&&value.value===false;
+   return {kind:'parameter',index:parameters.push(value)-1,type:t,...(literalFalse?{literalFalse:true}:{})};
   }
   const steps:QueryOperation[]=[];
   for(const step of n.steps){
@@ -1257,7 +1258,7 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
   else if(d.value.k==='query'){
    if(!model)err(d,'query requires a model type/transform adapter');
    const intent=modelQuery(d.value,parameters);
-   const encoded=encodeIntent(intent,sourceEvidence);
+   const encoded=encodeIntent(intent,sourceEvidence,model?.supportsLiteralFalse);
    const expectedProof=proofTarget(intent,model!.contractId,encoded);
    let shape!:CheckedIntent;try{shape=model!.check_type(intent,encoded);}catch(error){throw modelFailure(error,intent,d.value);}
    try{verifyReceipt(shape.receipt,expectedProof);}catch(e){err(d,(e as Error).message);}

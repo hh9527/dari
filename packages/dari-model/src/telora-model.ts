@@ -63,7 +63,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         return published;
     }
     const started=performance.now();
-    let contract:{cast_targets?:{target:string;source:string;dimensions:{name:string;type_name:string}[];measures:{name:string;type_name:string}[]}[];contract_id:string;abi_version:string;datasets:WireDataset[];relations:Omit<RelationSymbol,'kind'>[];types:{name:string;logical:string;storage:string;preferred?:boolean}[];codec_module:string};
+    let contract:{supports_literal_false?:boolean;cast_targets?:{target:string;source:string;dimensions:{name:string;type_name:string}[];measures:{name:string;type_name:string}[]}[];contract_id:string;abi_version:string;datasets:WireDataset[];relations:Omit<RelationSymbol,'kind'>[];types:{name:string;logical:string;storage:string;preferred?:boolean}[];codec_module:string};
     try{
         contract=request('ontology/model',{method:'contract',input:{}});
         if(contract.abi_version!==MODEL_ABI_VERSION)throw Error('Unsupported model proof ABI '+contract.abi_version);
@@ -113,6 +113,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
     }
     const model:ModelCheckPort={
         contractId:contract.contract_id,
+        supportsLiteralFalse:contract.supports_literal_false===true,
         implementationId,
         datasets,types,castTargets,relations:Object.fromEntries(contract.relations.map(r=>[r.symbol,{...r,kind:'relation' as const}])),
         check_type(intent:IntentType,encoded:EncodedIntent){
@@ -157,7 +158,9 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
                 if(type?.kind==='option')type=type.inner;
                 const unwrapped=value?.tag==='None'?null:value?.tag==='Some'?value.value:value;
                 const encoded=parameter!==undefined&&unwrapped!==null&&type?.codec?type.codec.encode(unwrapped):unwrapped;
-                bindings.push(dialect==='Postgres'&&typeof unwrapped==='boolean'&&type?.name==='Bool'?unwrapped:encoded);
+                const nativeBoolean = (dialect === 'Postgres' || positional) &&
+                    typeof unwrapped === 'boolean' && type?.name === 'Bool';
+                bindings.push(nativeBoolean ? unwrapped : encoded);
                 positions.set(token,bindings.length);
                 return dialect==='Postgres'?'$'+bindings.length:'?';
                 });

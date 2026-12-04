@@ -19,7 +19,7 @@ export type RelationSymbol={kind:'relation';id:string;symbol:string;from:string;
 export type NodeType = {kind:'node';index:number;id:string;dataset:DatasetSymbol};
 export type QueryExprType =
     {kind:'literal';value:null|boolean|number|string;type:Type} |
-    {kind:'parameter';index:number;type:Type} |
+    {kind:'parameter';index:number;type:Type;literalFalse?:true} |
     {kind:'member';node:number;member:MemberSymbol} |
     {kind:'subnet';value:QueryExprType;cidr:string;negate:boolean} |
     {kind:'mapped_comparison';node:number;member:MemberSymbol;logical:string;value:string;op:'Eq'|'Ne'} |
@@ -55,6 +55,7 @@ export type ModelCheckPort = {
     contractId:string;
     implementationId:string;
     types?:Record<string,Type>;
+    supportsLiteralFalse?:boolean;
     castTargets?:ReadonlyMap<string, {
         sources:string[];
         dimensions:{name:string;type_name:string}[];
@@ -88,7 +89,7 @@ export function storage(t:Type):{type:string;nullable:boolean}{
 }
 
 // This encodes the complete finite intent. It performs no domain lowering.
-export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEvidence|undefined=()=>undefined){
+export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEvidence|undefined=()=>undefined,supportsLiteralFalse=false){
     const evidence=new WeakMap<object,SourceEvidence>();
     function mark<T extends object>(wire:T,source:object):T{const entry=sourceOf(source);if(entry)evidence.set(wire,entry);return wire;}
     const constants=new Map<number,unknown>(),parameterTypes=new Map<number,Type>();
@@ -120,7 +121,9 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                     parameterTypes.set(index,e.type);
                     const base=e.type.kind==='option'?e.type.inner!:e.type;
                     const logical=base.semantic==='TimeZone'||base.name==='TimeZone'?'TimeZone':base.modelLogical??(base.kind==='nominal'?base.name:undefined);
-                    return {kind:'parameter',index,input_type:storage(e.type).type,nullable:e.type.kind==='option',...(logical?{logical}:{})};
+                    const literalFalse = e.kind === 'literal' ? e.value === false : e.literalFalse;
+                    return {kind:'parameter',index,input_type:storage(e.type).type,nullable:e.type.kind==='option',
+                        ...(logical?{logical}:{}), ...(supportsLiteralFalse && literalFalse ? {literal_false:true} : {})};
                 }
                 default:throw Error('Unsupported intent expression '+(e as {kind:string}).kind);
             }
