@@ -5,14 +5,18 @@ import {randomUUID} from 'node:crypto';
 // pending-inputs/:id/answer 回答待办、runs/:runId/events 分页拉取轨迹。
 // 本期只支持 channel.auth.mode: none，不带凭据。
 
+type Run = {dispatchId: string; requestId: string; runId: string};
+
 export class NextAgentPort implements CandidatePort {
   private readonly base: string;
   private readonly agentId?: string;
-  /** 会话 → 最近一次请求的坐标。dispatchId 是考官生成的派发号，requestId 是 NextAgent 返回的请求号。 */
-  private readonly runs = new Map<string, {dispatchId: string; requestId: string; runId: string}>();
+  /** 会话 → 按派发顺序保存的请求坐标。dispatchId 是考官生成的派发号，requestId 是 NextAgent 返回的请求号。 */
+  private readonly runs = new Map<string, Run[]>();
   private readonly aborts = new Map<string, AbortController>();
   /** 待办 ID → 原始表单，回答时用它把文本映射回选项 value。 */
   private readonly forms = new Map<string, any[]>();
+  /** 待办 ID → 已投递的答复，形状与 DSH 的 ask_user_question 回执一致，报告据此定位推进下一问的澄清。 */
+  private readonly delivered = new Map<string, {id: string; custom: string}[]>();
 
   constructor(options: {url: string; agentId?: string}) {
     this.base = options.url.replace(/\/+$/, '');
@@ -44,10 +48,23 @@ export class NextAgentPort implements CandidatePort {
     return {sessionId: created.sessionId, workspace: null};
   }
 
+  /** 该会话最近一次请求；没有派发过时为 undefined。 */
+  private latestRun(sessionId: string) {
+    return this.runs.get(sessionId)?.at(-1);
+  }
+
+  private recordRun(sessionId: string, run: Run) {
+    const runs = this.runs.get(sessionId) ?? [];
+    // 同一派发号重试时替换原记录，不同派发号追加。
+    const index = runs.findIndex(item => item.dispatchId === run.dispatchId);
+    if (index >= 0) runs[index] = run; else runs.push(run);
+    this.runs.set(sessionId, runs);
+  }
+
   async attachSession(sessionId: string) {
     const {activeRun} = await this.call<{activeRun: {requestId: string; runId: string} | null}>('GET', `/sessions/${sessionId}/active-run`);
     // 接入的会话没有考官派发号，用 NextAgent 的请求号兜底。
-    if (activeRun) this.runs.set(sessionId, {dispatchId: activeRun.requestId, requestId: activeRun.requestId, runId: activeRun.runId});
+    if (activeRun) this.recordRun(sessionId, {dispatchId: activeRun.requestId, requestId: activeRun.requestId, runId: activeRun.runId});
     return {phase: activeRun ? 'running' as const : 'idle' as const, cursor: activeRun ? 1 : -1, workspace: null};
   }
 
@@ -61,7 +78,7 @@ export class NextAgentPort implements CandidatePort {
     // NextAgent 的幂等键由调用方给定；重试同一问时沿用同一 requestId。
     // 幂等键用考官给的 requestId；摘要接口只认 NextAgent 自己返回的 requestId。
     const accepted = await this.call<{requestId: string; runId: string}>('POST', `/sessions/${sessionId}/requests`, {inputText: text, idempotencyKey: requestId});
-    this.runs.set(sessionId, {dispatchId: requestId, requestId: accepted.requestId, runId: accepted.runId});
+    this.recordRun(sessionId, {dispatchId: requestId, requestId: accepted.requestId, runId: accepted.runId});
   }
 
   subscribe(sessionId: string, sink: (event: PortEvent) => void) {
@@ -140,13 +157,13 @@ export class NextAgentPort implements CandidatePort {
   }
 
   async settle(sessionId: string, _cursor: number, _timeoutMs: number) {
-    let run = this.runs.get(sessionId);
+    let run = this.latestRun(sessionId);
     // 进程重启或接入已有会话后没有请求记录：以考生侧的活动请求为准，有则补记，无则已结束。
     if (!run) {
       const {activeRun} = await this.call<{activeRun: {requestId: string; runId: string} | null}>('GET', `/sessions/${sessionId}/active-run`);
       if (!activeRun) return {phase: 'idle' as const, reply: await this.lastReply(sessionId)};
       run = {dispatchId: activeRun.requestId, requestId: activeRun.requestId, runId: activeRun.runId};
-      this.runs.set(sessionId, run);
+      this.recordRun(sessionId, run);
     }
     const detail = await this.call<{status: string; activePendingInputs: {id: string}[]; terminalResult?: {content?: string}}>(
       'GET', `/sessions/${sessionId}/requests/${encodeURIComponent(run.requestId)}`);
@@ -187,6 +204,8 @@ export class NextAgentPort implements CandidatePort {
     }
     const body = values.length ? {answers: values, answerKinds: kinds} : {answers: Object.values(answers).map(text => [text])};
     await this.call('POST', `/sessions/${sessionId}/pending-inputs/${encodeURIComponent(pendingId)}/answer`, body);
+    // 记录考官给出的原始答复，供接收事件生成与 DSH 同形的回执。
+    this.delivered.set(pendingId, Object.entries(answers).map(([id, custom]) => ({id, custom})));
   }
 
   async answerApproval(sessionId: string, pendingId: string, decision: 'allow' | 'reject') {
@@ -195,53 +214,50 @@ export class NextAgentPort implements CandidatePort {
   }
 
   async timeline(sessionId: string, after: number): Promise<PortTimelineEvent[]> {
-    const run = this.runs.get(sessionId);
-    if (!run) return [];  // 没有请求坐标时无法定位 run，报告层会提示轨迹缺失
-    const runId = run.runId;
+    const runs = this.runs.get(sessionId) ?? [];
+    if (!runs.length) return [];  // 没有请求坐标时无法定位 run，报告层会提示轨迹缺失
     const events: PortTimelineEvent[] = [];
-    let afterSequence = Math.max(0, after);
-    for (;;) {
-      const page = await this.call<{events: any[]; nextAfterSequence?: number}>(
-        'GET', `/sessions/${sessionId}/runs/${encodeURIComponent(runId)}/events?afterSequence=${afterSequence}&limit=1000`);
-      for (const envelope of page.events ?? []) {
-        events.push(...this.toTimeline(sessionId, envelope));
+    // 每次派发对应一个 run；报告核对该会话的全部派发记录，因此逐个 run 拉取后合并。
+    // 各 run 的 sequence 从 1 重新计数，这里按派发顺序给后面的 run 加偏移，保证合并后单调递增。
+    for (const [index, run] of runs.entries()) {
+      const offset = index * 1_000_000;
+      let afterSequence = Math.max(0, after - offset);
+      for (;;) {
+        const page = await this.call<{events: any[]; nextAfterSequence?: number}>(
+          'GET', `/sessions/${sessionId}/runs/${encodeURIComponent(run.runId)}/events?afterSequence=${afterSequence}&limit=1000`);
+        for (const envelope of page.events ?? []) {
+          events.push(...this.toTimeline(sessionId, envelope, run, offset));
+        }
+        if (page.nextAfterSequence === undefined) break;
+        afterSequence = page.nextAfterSequence;
       }
-      if (page.nextAfterSequence === undefined) break;
-      afterSequence = page.nextAfterSequence;
     }
     return events;
   }
 
   /** 把 NextAgent 信封映射为报告统计所需的 DSH 事件形状。 */
   /** 一个信封可以映射为零到多条 DSH 事件。 */
-  private toTimeline(sessionId: string, envelope: any): PortTimelineEvent[] {
-    const seq = Number(envelope.sequence ?? 0);
+  private toTimeline(sessionId: string, envelope: any, run: Run, offset: number): PortTimelineEvent[] {
+    const seq = offset + Number(envelope.sequence ?? 0);
     const time = Number(envelope.createdAt ?? 0);
     const type = envelope.eventType;
     const payload = envelope.payload ?? {};
     if (type === 'REQUEST_ACCEPTED') {
-      // 报告按 rpcId 定位派发点，并回看它之前的 turn/start 作为作答起点。
-      // NextAgent 不公开幂等键，由驱动按会话记录的请求坐标补上。
-      // 报告按考官的派发号定位，与状态机记录的 dispatches 对齐。
-      const dispatchId = this.runs.get(sessionId)?.dispatchId;
+      // 报告按考官的派发号定位派发点，并回看它之前的 turn/start 作为作答起点。
+      // NextAgent 不公开幂等键，派发号取自本次 run 的记录。
       return [
         {seq: seq - 0.5, time, type: 'turn/start', data: {turn: 1}},
-        {seq, time, type: 'user/message', data: {source: {kind: 'user', rpcId: dispatchId}, role: 'user'}},
+        {seq, time, type: 'user/message', data: {source: {kind: 'user', rpcId: run.dispatchId}, role: 'user'}},
       ];
     }
-    return [this.toTimelineOne(sessionId, envelope)];
+    return [this.toTimelineOne(sessionId, envelope, offset)];
   }
 
-  private toTimelineOne(sessionId: string, envelope: any): PortTimelineEvent {
-    const seq = Number(envelope.sequence ?? 0);
+  private toTimelineOne(sessionId: string, envelope: any, offset: number): PortTimelineEvent {
+    const seq = offset + Number(envelope.sequence ?? 0);
     const time = Number(envelope.createdAt ?? 0);
     const type = envelope.eventType;
     const payload = envelope.payload ?? {};
-    if (type === 'REQUEST_ACCEPTED') {
-      // 报告按 rpcId 定位派发点；NextAgent 不公开幂等键，由驱动按会话记录的请求坐标补上。
-      const requestId = this.runs.get(sessionId)?.requestId;
-      return {seq, time, type: 'user/message', data: {source: {kind: 'user', rpcId: requestId}, role: 'user'}};
-    }
     if (type === 'CAPABILITY_STARTED') {
       const callId = String(payload.executionId ?? seq);
       return {seq, time, type: 'tool/call', data: {callId, name: String(payload.capabilityId ?? ''), arguments: JSON.stringify(payload.args ?? {})}};
@@ -254,8 +270,15 @@ export class NextAgentPort implements CandidatePort {
     if (type === 'USER_INPUT_REQUIRED') {
       return {seq, time, type: 'tool/call', data: {callId: String(payload.pendingInputId), name: 'ask_user_question', arguments: JSON.stringify({questions: payload.interaction?.content?.questions ?? []})}};
     }
-    if (type === 'USER_INPUT_RECEIVED' || type === 'USER_INPUT_TIMEOUT' || type === 'USER_INPUT_CANCELED') {
-      return {seq, time, type: 'tool/result', data: {callId: String(payload.pendingInputId), message: {toolCallId: String(payload.pendingInputId), content: [{type: 'text', text: ''}]}}};
+    if (type === 'USER_INPUT_RECEIVED') {
+      // 带上已投递的答复：报告用澄清回执里的 answers 定位 advance 推进的下一问。
+      const answers = this.delivered.get(String(payload.pendingInputId)) ?? [];
+      return {seq, time, type: 'tool/result', data: {callId: String(payload.pendingInputId),
+        message: {toolCallId: String(payload.pendingInputId), content: [{type: 'text', text: JSON.stringify({answers})}]}}};
+    }
+    if (type === 'USER_INPUT_TIMEOUT' || type === 'USER_INPUT_CANCELED') {
+      return {seq, time, type: 'tool/result', data: {callId: String(payload.pendingInputId), message: {toolCallId: String(payload.pendingInputId),
+        isError: true, content: [{type: 'text', text: 'Error: 待办已失效'}]}}};
     }
     if (type === 'REQUEST_COMPLETED' || type === 'REQUEST_CANCELED' || type === 'REQUEST_SUPERSEDED') {
       return {seq, time, type: 'turn/end', data: {reason: {kind: type === 'REQUEST_COMPLETED' ? 'completed' : 'canceled'}}};

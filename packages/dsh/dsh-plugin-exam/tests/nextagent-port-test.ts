@@ -14,13 +14,20 @@ function fakeNextAgent() {
     requests: [] as {sessionId: string; text: string; idempotencyKey: string}[],
     answers: [] as {sessionId: string; pendingId: string; body: any}[],
     streams: new Map<string, Held[]>(),
+    /** runId → 该次请求的事件；sequence 在每个 run 内从 1 计数，与 NextAgent 一致 */
     events: new Map<string, any[]>(),
+    /** sessionId → 最近一次请求的 requestId 与 runId */
+    current: new Map<string, {requestId: string; runId: string}>(),
+    /** 请求计数，用于分配 requestId 与 runId */
+    counter: 0,
     sequence: 0,
     status: new Map<string, string>(),
   };
   const push = (sessionId: string, eventType: string, payload: unknown) => {
-    const envelope = {eventId: `e${++state.sequence}`, sessionId, sequence: state.sequence, eventType, payload, createdAt: Date.now()};
-    (state.events.get(sessionId) ?? state.events.set(sessionId, []).get(sessionId)!).push(envelope);
+    const runId = state.current.get(sessionId)?.runId ?? 'run0';
+    const sequence = (state.events.get(runId)?.length ?? 0) + 1;
+    const envelope = {eventId: `${runId}-e${sequence}`, sessionId, sequence, eventType, payload, createdAt: Date.now()};
+    (state.events.get(runId) ?? state.events.set(runId, []).get(runId)!).push(envelope);
     for (const held of state.streams.get(sessionId) ?? []) held.respond(envelope);
   };
   const server = createServer((req, res) => {
@@ -36,7 +43,8 @@ function fakeNextAgent() {
     const active = /^\/sessions\/([^/]+)\/active-run$/.exec(path);
     if (req.method === 'GET' && active) {
       const running = state.status.get(active[1]) === 'running';
-      return json(200, {activeRun: running ? {requestId: 'r1', runId: 'run1', status: 'EXECUTING'} : null});
+      const current = state.current.get(active[1]);
+      return json(200, {activeRun: running && current ? {...current, status: 'EXECUTING'} : null});
     }
     const submit = /^\/sessions\/([^/]+)\/requests$/.exec(path);
     if (req.method === 'POST' && submit) {
@@ -46,14 +54,17 @@ function fakeNextAgent() {
         const input = JSON.parse(body);
         state.requests.push({sessionId: submit[1], text: input.inputText, idempotencyKey: input.idempotencyKey});
         state.status.set(submit[1], 'running');
+        const n = ++state.counter;
+        state.current.set(submit[1], {requestId: `r${n}`, runId: `run${n}`});
         push(submit[1], 'REQUEST_ACCEPTED', {status: 'ACCEPTED'});
-        json(200, {sessionId: submit[1], requestId: 'r1', runId: 'run1', attempt: 1});
+        json(200, {sessionId: submit[1], requestId: `r${n}`, runId: `run${n}`, attempt: 1});
       });
       return;
     }
     const summary = /^\/sessions\/([^/]+)\/requests\/([^/]+)$/.exec(path);
     if (req.method === 'GET' && summary) {
-      const status = state.status.get(summary[1]) ?? 'idle';
+      const current = state.current.get(summary[1]);
+      const status = current?.requestId === summary[2] ? state.status.get(summary[1]) : 'idle';
       if (status === 'running') return json(200, {sessionId: summary[1], requestId: summary[2], status: 'EXECUTING', updatedAt: 0, activePendingInputs: [], hasActivePendingInputs: false, pendingReadSequence: 0});
       return json(200, {sessionId: summary[1], requestId: summary[2], status: 'COMPLETED', updatedAt: 0, activePendingInputs: [], hasActivePendingInputs: false, pendingReadSequence: 0,
         terminalResult: {content: '已交付', contentType: 'text/markdown'}});
@@ -66,12 +77,14 @@ function fakeNextAgent() {
       return;
     }
     const events = /^\/sessions\/([^/]+)\/runs\/([^/]+)\/events$/.exec(path);
-    if (req.method === 'GET' && events) return json(200, {availability: 'AVAILABLE', events: state.events.get(events[1]) ?? []});
+    if (req.method === 'GET' && events) return json(200, {availability: 'AVAILABLE', events: state.events.get(events[2]) ?? []});
     const stream = /^\/sessions\/([^/]+)\/stream$/.exec(path);
     if (req.method === 'GET' && stream) {
       res.writeHead(200, {'content-type': 'text/event-stream'});
       // 先回放已有事件，再挂起等待新事件。
-      for (const envelope of state.events.get(stream[1]) ?? []) res.write(`data: ${JSON.stringify(envelope)}\n\n`);
+      for (const runId of state.current.get(stream[1]) ? [...state.events.keys()] : []) {
+        for (const envelope of state.events.get(runId) ?? []) res.write(`data: ${JSON.stringify(envelope)}\n\n`);
+      }
       const held = {respond: (envelope: unknown) => res.write(`data: ${JSON.stringify(envelope)}\n\n`)};
       state.streams.set(stream[1], [...(state.streams.get(stream[1]) ?? []), held]);
       req.on('close', () => state.streams.set(stream[1], (state.streams.get(stream[1]) ?? []).filter(item => item !== held)));
@@ -183,6 +196,108 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
     assert.deepEqual(fake.state.answers[0].body, {answers: [['approve']], answerKinds: ['OPTION_SELECTION']});
   } finally {
     port.close();
+    await fake.close();
+  }
+}
+
+// ── 同一会话连续答两题：报告包含两题 ─────────────────────────────────────────
+// 每次派发对应一个 run，timeline 须合并该会话的全部 run，而不是只取最后一次。
+{
+  const fake = fakeNextAgent();
+  const base = await fake.listen();
+  const port = new NextAgentPort({url: base});
+  const runtime = createExamRuntime({port, defaultCwd: '/tmp'});
+  const profile = {version: 1, stages: [{name: '作答'}]} as const;
+  try {
+    const {body: created} = await runtime.dispatch('POST', '/new-session', 's1', {});
+    const sessionId = created.sessionId;
+    await runtime.dispatch('POST', '/enqueue-tasks', 's1', {plan: [
+      {task_index: 0, task_id: 'A1-001', question_number: 0, question_count: 1, text: '任务 A1-001：第一题'},
+      {task_index: 1, task_id: 'A1-002', question_number: 0, question_count: 1, text: '任务 A1-002：第二题'},
+    ]});
+    const finishRun = async (tool: string) => {
+      await tick();
+      fake.push(sessionId, 'CAPABILITY_STARTED', {executionId: `${tool}-c`, capabilityId: tool, args: {}});
+      fake.push(sessionId, 'CAPABILITY_COMPLETED', {executionId: `${tool}-c`, capabilityId: tool, result: 'ok'});
+      fake.state.status.set(sessionId, 'idle');
+      fake.push(sessionId, 'REQUEST_COMPLETED', {status: 'COMPLETED'});
+    };
+    // 每题：派发 → 考生完成 → 等 Completed → 再 Advance 消费它并派发下一题。
+    const waitCompleted = async () => { for (let i = 0; i < 30 && !runtime.pending().items.some(item => item.kind === 'completed'); i++) await tick(100); };
+    runtime.dispatch('POST', '/follow', 's1', {});
+    await runtime.dispatch('POST', '/advance', 's1', {}); await finishRun('dari_submit'); await waitCompleted();
+    await runtime.dispatch('POST', '/advance', 's1', {}); await finishRun('dari_check'); await waitCompleted();
+    await runtime.dispatch('POST', '/advance', 's1', {});
+
+    assert.deepEqual(fake.state.requests.map(request => request.text), ['任务 A1-001：第一题', '任务 A1-002：第二题']);
+    const events = await port.timeline(sessionId, 0);
+    assert.equal(events.filter(event => event.type === 'user/message').length, 2, '两次派发都应有派发点');
+    assert.ok(events.every((event, index) => index === 0 || event.seq > events[index - 1].seq), '合并后 seq 须单调递增');
+    const report = await runtime.dispatch('GET', '/report', 's1', {profile});
+    assert.equal(report.code, 200, JSON.stringify(report.body));
+    assert.deepEqual(report.body.rows.map(row => row.task_id), ['A1-001', 'A1-002']);
+    assert.deepEqual(report.body.rows.map(row => Object.keys(row.phases[0].tools)), [['dari_submit'], ['dari_check']]);
+  } finally {
+    runtime.close();
+    await fake.close();
+  }
+}
+
+// ── 同一运行内用澄清推进下一问：两问各自归档 ───────────────────────────────
+// 带下一问题面的澄清答复是第二问的起点；接收事件的回执须带上已投递的答复。
+{
+  const fake = fakeNextAgent();
+  const base = await fake.listen();
+  const port = new NextAgentPort({url: base});
+  const runtime = createExamRuntime({port, defaultCwd: '/tmp'});
+  const profile = {version: 1, stages: [{name: '作答'}]} as const;
+  try {
+    const {body: created} = await runtime.dispatch('POST', '/new-session', 's1', {});
+    const sessionId = created.sessionId;
+    // 同一任务文件的两问：第 0 问的澄清带 advance，第 1 问由此开始。
+    await runtime.dispatch('POST', '/enqueue-tasks', 's1', {plan: [
+      {task_index: 0, task_id: 'T1-016', question_number: 0, question_count: 2, text: '任务 T1-016：首问'},
+      {task_index: 0, task_id: 'T1-016', question_number: 1, question_count: 2, text: '追问 1'},
+    ]});
+    for (let i = 0; i < 20 && !fake.state.streams.get(sessionId)?.length; i++) await tick(50);
+    runtime.dispatch('POST', '/advance', 's1', {});
+    await tick();
+    fake.push(sessionId, 'CAPABILITY_STARTED', {executionId: 'first', capabilityId: 'dari_kg_info', args: {}});
+    fake.push(sessionId, 'USER_INPUT_REQUIRED', {pendingInputId: 'p-advance', kind: 'QUESTION', interaction: {contentType: 'application/vnd.nextagent.form+json',
+      content: {questions: [{prompt: '窗口？', options: [{label: '近 3 天', value: 'v1'}]}]}}});
+    for (let i = 0; i < 20 && !runtime.pending().items.length; i++) await tick(50);
+
+    // 回答澄清并推进：答复里会追加下一问的题面。
+    const clarified = await runtime.dispatch('POST', '/clarify', 's1', {items: [{item_id: 'p-advance', answers: {q0: '近 3 天'}}], advance: true});
+    assert.equal(clarified.code, 200, JSON.stringify(clarified.body));
+    fake.push(sessionId, 'USER_INPUT_RECEIVED', {pendingInputId: 'p-advance', kind: 'QUESTION'});
+    fake.push(sessionId, 'CAPABILITY_COMPLETED', {executionId: 'first', capabilityId: 'dari_kg_info', result: 'ok'});
+    await tick();
+    fake.push(sessionId, 'CAPABILITY_STARTED', {executionId: 'second', capabilityId: 'dari_submit', args: {}});
+    fake.push(sessionId, 'CAPABILITY_COMPLETED', {executionId: 'second', capabilityId: 'dari_submit', result: 'Succeed'});
+    fake.state.status.set(sessionId, 'idle');
+    fake.push(sessionId, 'REQUEST_COMPLETED', {status: 'COMPLETED'});
+    runtime.dispatch('POST', '/follow', 's1', {});
+    // 第二问完成后由对账产生 Completed，最多等 30 秒（对账间隔 10 秒）。
+    for (let i = 0; i < 300 && !runtime.pending().items.some(item => item.kind === 'completed'); i++) await tick(100);
+    assert.ok(runtime.pending().items.some(item => item.kind === 'completed'), '第二问应产生 Completed');
+
+    const events = await port.timeline(sessionId, 0);
+    const received = events.find(event => event.type === 'tool/result' && event.data.callId === 'p-advance');
+    assert.ok(received, '应有澄清接收回执');
+    const answers = JSON.parse(received.data.message.content[0].text).answers as {id: string; custom: string}[];
+    assert.equal(answers[0].id, 'q0');
+    assert.ok(answers[0].custom.startsWith('近 3 天'), '回执应带上已投递的答复');
+    assert.ok(answers[0].custom.includes('追问 1'), '答复应带下一问题面');
+
+    const report = await runtime.dispatch('GET', '/report', 's1', {profile});
+    assert.equal(report.code, 200, JSON.stringify(report.body));
+    assert.deepEqual(report.body.rows.map(row => `${row.task_id}:${row.question_number}`), ['T1-016:0', 'T1-016:1']);
+    // 首问止于澄清调用，第二问从澄清回执开始，两问的工具调用各自归档。
+    assert.deepEqual(report.body.rows[0].phases[0].tools, {dari_kg_info: {calls: 1, failures: 0}, ask_user_question: {calls: 1, failures: 0}});
+    assert.deepEqual(report.body.rows[1].phases[0].tools, {dari_submit: {calls: 1, failures: 0}});
+  } finally {
+    runtime.close();
     await fake.close();
   }
 }
