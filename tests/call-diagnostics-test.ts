@@ -33,3 +33,34 @@ assert.equal(show(p.bindings.get('labeled')!.type),'Table(Schema({label: String,
 const db=new DatabaseSync(':memory:');
 try{db.exec('CREATE TABLE ports(device TEXT,port TEXT);INSERT INTO ports VALUES(NULL,\'PON-1\')');assert.deepEqual(resolve(p,sqlite(db)).values.labeled,[{label:'未登记设备 / PON-1',device:'未登记设备',port:'PON-1'}]);}finally{db.close();}
 console.log('Call diagnostics: precise prefix/postfix targets, independent findings and preserved optional defaults passed');
+
+for(const [expression,type,direction] of [
+ ['max(g.ts)','DateTimeUtc','desc'],
+ ['min(g.ts)','DateTimeUtc','asc'],
+ ['max(to_epoch_millis(g.ts))','EpochMillis','desc'],
+] as const){
+ const aggregateSource=`data rows=table([{id:1,ts:DateTimeUtc("2025-01-01T00:00:00Z")}]);
+ data ranked=query! {
+  let r=from(rows);
+  let g=r |> group_by({id:r.id});
+  let extrema=g |> project({id:g.id,ts:${expression}});
+  let joined=r |> join(extrema,r.id==extrema.id);
+  joined |> project({ts:r.ts})
+ };
+ answer tree! {Answer [Table(data=ranked)]};`;
+ assert.throws(()=>check(aggregateSource),error=>{
+  assert.ok(error instanceof DiagnosticFailure);
+  const [diagnostic]=error.diagnostics;
+  assert.equal(diagnostic.code,'aggregate-temporal');
+  assert.equal(diagnostic.asset,'ranked / right input');
+  assert.equal(diagnostic.expression,expression);
+  assert.ok(diagnostic.message.includes(type));
+  assert.match(diagnostic.reason!,/to_epoch_millis.*EpochMillis/);
+  assert.ok(diagnostic.suggestion?.includes('order_by('+direction+'(rows.ts))'));
+  assert.match(diagnostic.suggestion!,/top_per/);
+  return true;
+ });
+}
+
+const aggregateOnText='data rows=table([{label:"A"}]);data result=query! {let r=from(rows);r |> project({n:max(r.label)})};answer tree! {Answer []};';
+assert.throws(()=>check(aggregateOnText),/Aggregate requires numeric column/);

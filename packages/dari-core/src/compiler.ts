@@ -531,7 +531,21 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
    if(n.name==='input')err(n,'input() requires an explicitly typed declaration: data request: Params = input();');
    if(['count','sum','avg','min','max'].includes(n.name)){
     if(!aggregate)err(n,'Aggregate only allowed in grouped projection');if(n.name==='count'){if(n.args.length>1)err(n,'count accepts zero or one column');if(n.args.length)infer(n.args[0],env);return scalar('Int');}
-    if(n.args.length!==1)err(n,'Aggregate requires one column');const t=present(infer(n.args[0],env));if(!numeric(t))err(n,'Aggregate requires numeric column');calculation(n,t,({sum:'Sum',avg:'Mean',min:'Min',max:'Max'} as Record<string,string>)[n.name]);if(n.name==='avg'&&t.kind==='nominal'&&storage(t).type==='Int'&&!t.meanResult)err(n,'Nominal integer avg requires a model-declared floating meanResult',{code:'mean-result-type',reason:'整数业务类型不能保证均值仍为整数',suggestion:'由模型发布对应的浮点业务均值类型；不要剥离业务类型来绕过检查'});if(n.name==='avg'&&t.meanResult&&(!numeric(t.meanResult)||storage(t.meanResult).type!=='Float'||storage(t.meanResult).nullable))err(n,'Model meanResult requires a non-optional floating type',{code:'mean-result-type',reason:'均值可以包含小数；模型应提供浮点业务类型，聚合器统一处理空集',suggestion:'修正模型发布的 meanResult 类型，保留业务身份，不将结果降为原始数值'});return optional(n.name==='avg'?(t.meanResult??(t.kind==='nominal'?t:scalar('Float'))):t);
+    if(n.args.length!==1)err(n,'Aggregate requires one column');
+    const t=present(infer(n.args[0],env));
+    if(!numeric(t)){
+     const temporal=timeType(t)||semantic(t)==='LocalDate'||t.name==='Date';
+     if(temporal&&(n.name==='min'||n.name==='max')){
+      const direction=n.name==='max'?'desc':'asc';
+      err(n,'Aggregate '+n.name+' does not accept '+show(t),{
+       code:'aggregate-temporal',
+       reason:'时间字段可比较和排序。to_epoch_millis(...) 返回 EpochMillis，仍是时间类型。',
+       suggestion:'取整份输入的极值行时，用 order_by('+direction+'(rows.ts)) |> take(1)。若要每组取一行，使用 top_per({key: rows.key}, '+direction+'(rows.ts), 1)，并按需要追加稳定的排序键。'
+      });
+     }
+     err(n,'Aggregate requires numeric column');
+    }
+    calculation(n,t,({sum:'Sum',avg:'Mean',min:'Min',max:'Max'} as Record<string,string>)[n.name]);if(n.name==='avg'&&t.kind==='nominal'&&storage(t).type==='Int'&&!t.meanResult)err(n,'Nominal integer avg requires a model-declared floating meanResult',{code:'mean-result-type',reason:'整数业务类型不能保证均值仍为整数',suggestion:'由模型发布对应的浮点业务均值类型；不要剥离业务类型来绕过检查'});if(n.name==='avg'&&t.meanResult&&(!numeric(t.meanResult)||storage(t.meanResult).type!=='Float'||storage(t.meanResult).nullable))err(n,'Model meanResult requires a non-optional floating type',{code:'mean-result-type',reason:'均值可以包含小数；模型应提供浮点业务类型，聚合器统一处理空集',suggestion:'修正模型发布的 meanResult 类型，保留业务身份，不将结果降为原始数值'});return optional(n.name==='avg'?(t.meanResult??(t.kind==='nominal'?t:scalar('Float'))):t);
    }
    if(n.name==='unwrap_or'){
     if(n.args.length!==2)err(n,'unwrap_or! requires value and fallback');
