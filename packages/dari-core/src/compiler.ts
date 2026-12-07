@@ -874,7 +874,27 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     if(!r)err(relation,'Unknown published Relation symbol '+relation.path[0]);
     if(a===undefined||b===undefined)err(step,'connect endpoints must be declared model nodes');
     if(step.name==='exists')steps.push({kind:'exists',relation:r!,from:a!,to:b!,predicate:expression(predicate)});
-    else steps.push({kind:'connect',relation:r!,from:a!,to:b!});
+    else {
+     const actualFrom=nodes[a!].dataset;
+     const actualTo=nodes[b!].dataset;
+     if(r!.from!==actualFrom.id||r!.to!==actualTo.id){
+      const publishedDatasets=Object.values(model!.datasets);
+      const datasetSymbol=(id:string)=>publishedDatasets.find(dataset=>dataset.id===id)?.symbol??id;
+      const candidates=[...new Set(Object.values(model!.relations??{})
+       .filter(candidate=>candidate.from===actualFrom.id&&candidate.to===actualTo.id)
+       .map(candidate=>candidate.symbol))].sort();
+      err(step,'Relation '+r!.symbol+' does not match the declared connect endpoints',{
+       code:'relation-endpoint-mismatch',
+       end:step.end,
+       reason:'实际端点为 '+actualFrom.symbol+' → '+actualTo.symbol+
+        '。该关系要求 '+datasetSymbol(r!.from)+' → '+datasetSymbol(r!.to)+'。',
+       suggestion:candidates.length
+        ?'按业务含义选择连接实际端点的已发布关系 '+candidates.join('、')+'，或按原关系声明的顺序传入对应节点。'
+        :'按原关系声明的 from/to 顺序传入对应节点，或查找连接实际端点的已发布关系。'
+      });
+     }
+     steps.push({kind:'connect',relation:r!,from:a!,to:b!});
+    }
    }else if(step.name==='cast_as'){
     const [target]=step.args;
     if(step.args.length!==1||target.k!=='ref'||target.path.length!==1)err(step,'cast_as requires a published model type symbol');
