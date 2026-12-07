@@ -54,7 +54,19 @@ export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
    if(!source)fail(step,'connect requires a current model node before projection');
    if(relation!.from===relation!.to)fail(step,'Self Relation requires connect(Relation, from_node, to_node); declare each endpoint with from(Dataset), in the Relation’s published from/to order');
    const forward=relation!.from===source!.id;
-   if(!forward&&relation!.to!==source!.id)fail(step,'Relation does not connect the current Dataset '+source!.symbol);
+   if (!forward && relation!.to !== source!.id) {
+    const publishedDatasets = Object.values(model!.datasets);
+    const endpointSymbol = (id: string) => publishedDatasets.find(dataset => dataset.id === id)?.symbol ?? id;
+    throw new Fault(
+     `Relation does not connect the current Dataset ${source!.symbol}`,
+     step.at,
+     {
+      code: 'relation-endpoint-mismatch',
+      reason: `关系 ${relation!.symbol} 的端点为 ${endpointSymbol(relation!.from)} → ${endpointSymbol(relation!.to)}。`,
+      suggestion: '单参数 connect 从管道当前节点继续。若要从当前计划中先前接入的节点分支，请声明所需节点，并按关系发布的端点顺序使用 connect(Relation, from_node, to_node)。',
+     },
+    );
+   }
    const peerId=forward?relation!.to:relation!.from;
    const peers=Object.values(model!.datasets).filter(d=>d.id===peerId);
    if(peers.length!==1)fail(step,'Relation peer must resolve to exactly one published Dataset');

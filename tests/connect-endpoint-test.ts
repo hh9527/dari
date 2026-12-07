@@ -1,0 +1,40 @@
+import assert from 'node:assert/strict';
+import {check} from '../packages/dari-core/src/compiler.ts';
+import {DiagnosticFailure} from '../packages/dari-core/src/diagnostics.ts';
+import type {DatasetSymbol,ModelCheckPort,RelationSymbol} from '../packages/dari-core/src/model.ts';
+
+function dataset(id:string,symbol:string):DatasetSymbol {
+ return {kind:'dataset',id,symbol,members:{}};
+}
+function relation(symbol:string,from:string,to:string):RelationSymbol {
+ return {kind:'relation',id:symbol,symbol,from,to,fromCardinality:'One',toCardinality:'Many0'};
+}
+const model:ModelCheckPort={
+ contractId:'fixture',
+ implementationId:'fixture',
+ datasets:{
+  'demo::Hub':dataset('hub','demo::Hub'),
+  'demo::Left':dataset('left','demo::Left'),
+  'demo::Right':dataset('right','demo::Right'),
+ },
+ relations:{
+  'demo::left':relation('demo::left','hub','left'),
+  'demo::right':relation('demo::right','hub','right'),
+ },
+ check_type(){throw new Error('The invalid connection should fail before model checking');},
+};
+const source=`data rows = query_remote! {
+ let linked = from(demo::Hub).as!(hub) |> connect(demo::left).as!(left);
+ linked |> connect(demo::right).as!(right)
+};`;
+assert.throws(()=>check(source,model),error=>{
+ assert.ok(error instanceof DiagnosticFailure);
+ const diagnostic=error.diagnostics.find(entry=>entry.code==='relation-endpoint-mismatch');
+ assert.ok(diagnostic);
+ assert.equal(diagnostic.at,source.indexOf('connect(demo::right)'));
+ assert.match(diagnostic.message,/current Dataset demo::Left/);
+ assert.match(diagnostic.reason!,/demo::right.*demo::Hub → demo::Right/);
+ assert.match(diagnostic.suggestion!,/connect\(Relation, from_node, to_node\)/);
+ assert.ok(error.message.includes(diagnostic.suggestion!));
+ return true;
+});
