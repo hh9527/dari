@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
-import {check} from '../packages/dari-core/src/compiler.ts';
+import {analyze,check} from '../packages/dari-core/src/compiler.ts';
 import {resolve} from './support.ts';
 import {sqlite} from '../packages/dari/src/adapters/sqlite.ts';
 const db=new DatabaseSync(':memory:');
@@ -23,6 +23,20 @@ assert.throws(()=>evaluate('LocalDate("2026-02-29")'),/Invalid LocalDate/);
 assert.throws(()=>evaluate('date_range(LocalDate("2026-02-02"),LocalDate("2026-02-01"))'),/start <= end/);
 assert.equal(evaluate('is_empty(intersection(date_range(LocalDate("2026-02-01"),LocalDate("2026-02-02")),date_range(LocalDate("2026-03-01"),LocalDate("2026-03-02"))))'),'true');
 assert.equal(evaluate('contains(date_range(LocalDate("2026-02-01"),LocalDate("2026-02-02")),LocalDate("2026-02-02"))'),'false');
+for(const expression of [
+ 'to_epoch_millis(LocalDate("2025-01-02"))',
+ 'to_datetime_utc(LocalDate("2025-01-02"))',
+ 'to_datetime_tz(LocalDate("2025-01-02"), TimeZone("UTC"))',
+]){
+ const [diagnostic]=analyze(`data result=${expression};answer tree! {Answer []};`).diagnostics;
+ assert.equal(diagnostic.code,'time-semantics');
+ assert.equal(diagnostic.expression,expression);
+ assert.match(diagnostic.message,/got LocalDate/);
+ assert.match(diagnostic.reason!,/业务时区/);
+ assert.match(diagnostic.suggestion!,/date_range.*at_zone.*EpochMillis/);
+}
+const [integerDiagnostic]=analyze('data result=to_datetime_utc(42);answer tree! {Answer []};').diagnostics;
+assert.match(integerDiagnostic.suggestion!,/毫秒整数/);
 const periods=check(`data february=calendar_period(LocalDate("2026-02-01"),CalendarUnit::Month);
 data first=do {let week=calendar_period(february.start,CalendarUnit::Week);at_zone(intersection(week,february),TimeZone("Asia/Shanghai"))};
 data second=do {let week=calendar_period(february.start,CalendarUnit::Week);at_zone(intersection(shift_dates(week,CalendarUnit::Week,1),february),TimeZone("Asia/Shanghai"))};

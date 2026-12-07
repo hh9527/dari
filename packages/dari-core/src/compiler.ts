@@ -471,7 +471,17 @@ function checkProgram(source:string,model?:ModelPort,options:{allowTestSources?:
     const arity=n.name==='to_datetime_tz'?2:1;
     if(n.args.length!==arity)err(n,n.name+' requires an instant'+(arity===2?' and an IANA time zone':''));
     const source=infer(n.args[0],env,aggregate,groupKeys);
-    if(!timeType(source))err(n,'Time conversion requires EpochMillis, DateTimeUtc or DateTimeTz; got '+show(source),{code:'time-semantics',reason:'Int 或 String 的存储表示没有自动赋予时间语义',suggestion:'先核对来源的时间编码和单位；确为毫秒整数时用 EpochMillis 构造，确为 ISO 时间字符串时用 DateTimeUtc 构造，再显式转换；不要猜测秒与毫秒'});
+    if(!timeType(source)){
+     const message='Time conversion requires EpochMillis, DateTimeUtc or DateTimeTz; got '+show(source);
+     if(present(source).name==='LocalDate'){
+      err(n,message,{
+       code:'time-semantics',
+       reason:'LocalDate 只表示日历日期。确定日期边界对应的时刻需要业务时区。',
+       suggestion:'在顶层 data 或 do 中，用 date_range(start_date, end_date) 构造半开日期区间，单个自然日也可用 calendar_period(date, CalendarUnit::Day)。用 at_zone(dates, zone) 按查询口径指定的时区得到 TimeRange。若口径明确为 UTC，可用 TimeZone("UTC")。区间的 .start 和 .end 已是 EpochMillis。'
+      });
+     }
+     err(n,message,{code:'time-semantics',reason:'Int 或 String 的存储表示没有自动赋予时间语义',suggestion:'先核对来源的时间编码和单位；确为毫秒整数时用 EpochMillis 构造，确为 ISO 时间字符串时用 DateTimeUtc 构造，再显式转换；不要猜测秒与毫秒'});
+    }
     let nullable=source.kind==='option';
     if(arity===2){const zone=infer(n.args[1],env,aggregate,groupKeys);if(semantic(present(zone))!=='TimeZone')err(n,'Time zone requires TimeZone; use ctx.tz from context! or TimeZone("Asia/Shanghai")');nullable ||= zone.kind==='option';}
     const output=scalar(n.name==='to_epoch_millis'?'EpochMillis':n.name==='to_datetime_utc'?'DateTimeUtc':'DateTimeTz');return n.resolvedType=nullable?optional(output):output;
