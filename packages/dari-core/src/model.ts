@@ -33,6 +33,7 @@ export type QueryExprType =
     {kind:'unary';op:string;value:QueryExprType};
 export type PivotOptions = {index:string;columns:string;values:string;max_rows:number;max_columns:number;rank_columns?:'SumDescKeyAsc'|'WindowMeasureDescKeyAsc'|'FirstLastDeclineDescKeyAsc'};
 export type QueryOperation =
+    {kind:'include_empty'} |
     {kind:'cast_as';target:string} |
     {kind:'pivot';options:PivotOptions} |
     {kind:'exists';relation:RelationSymbol;from:number;to:number;predicate:QueryExprType;minCount?:number} |
@@ -151,7 +152,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'group_by_identity':body={node:intent.nodes[step.node].id};break;
                 case 'take':body={count:step.count};break;
                 case 'count_distinct':body={column:step.column};break;
-                case 'take_opt':body={};break;
+                case 'include_empty':case 'take_opt':body={};break;
                 case 'pivot':body=mark(step.options,step.options);break;
                 default:throw Error('Unsupported model operation '+(step as {kind:string}).kind);
             }

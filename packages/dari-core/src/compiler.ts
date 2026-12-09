@@ -921,7 +921,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const steps:QueryOperation[]=[];
   for(const step of n.steps){
    const before=steps.length;
-   if(step.name==='connect'||step.name==='exists'){
+   if(step.name==='include_empty'){
+    if(step.args.length)err(step,'include_empty takes no arguments');
+    steps.push({kind:'include_empty'});
+   }else if(step.name==='connect'||step.name==='exists'){
     const [relation,from,to,predicate,minCount]=step.args;
     if(step.args.length!==(step.name==='exists'?(minCount?5:4):3)||relation.k!=='ref'||relation.path.length!==1||from.k!=='ref'||from.path.length!==1||to.k!=='ref'||to.path.length!==1)err(step,step.name+' requires a published Relation symbol and two bound nodes'+(step.name==='exists'?' followed by a peer predicate':''));
     const r=model!.relations?.[relation.path[0]],a=aliases.get(from.path[0]),b=aliases.get(to.path[0]);
@@ -974,11 +977,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }else if(n.regroup&&step.name==='filter'){
     const [predicate]=step.args;
     if(step.args.length!==1||predicate.k!=='binary'||!['<','>','<=','>=','==','!='].includes(predicate.op)||
-     predicate.right.k!=='call'||predicate.right.name!=='avg'||predicate.right.args.length!==1)
-     err(step,'Remote relative filter requires a projected column compared with avg(projected.column)');
-    const left=expression(predicate.left),operand=expression(predicate.right.args[0]);
-    if(left.kind!=='output'||operand.kind!=='output')err(step,'Remote relative filter requires projected columns');
-    steps.push({kind:'filter',predicate:{kind:'binary',op:predicate.op,left,right:{kind:'call',name:'avg',args:[operand]}}});
+     predicate.right.k!=='call'||predicate.right.name!=='avg'||![1,2].includes(predicate.right.args.length))
+     err(step,'Compare projected columns with avg(column) or avg(column, partition_key)');
+    const left=expression(predicate.left),args=predicate.right.args.map(expression);
+    if(left.kind!=='output'||args.some(arg=>arg.kind!=='output'))err(step,'Remote relative filter requires projected columns');
+    steps.push({kind:'filter',predicate:{kind:'binary',op:predicate.op,left,right:{kind:'call',name:'avg',args}}});
    }else if(['filter','project'].includes(step.name)){
     if(step.args.length!==1)err(step,step.name+' requires one expression');
     steps.push(step.name==='filter'?{kind:'filter',predicate:expression(step.args[0])}:{kind:'project',value:expression(step.args[0])});

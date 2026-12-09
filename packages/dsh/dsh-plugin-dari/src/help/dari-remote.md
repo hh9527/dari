@@ -163,3 +163,7 @@ names |> order_by(asc(names.vendor)) |> truncate(100)
 ```
 
 结果的 `total_count` 是截断前的去重厂商数。
+
+远端投影后的相对筛选可用 `rows |> filter(rows.value > avg(rows.value, rows.device_id))`。第二个参数是分区键，比较后仍保留原行。先投影到业务比较所需的粒度，再计算分区均值。
+
+按主体身份统计关联子项时，在 `connect` 后、`project` 前调用 `include_empty()`。从要保留的主体开始查询，按该主体 `group_by_identity`，投影模型发布的关联子项计数度量。模型验证计数粒度，保留无子项的主体并返回 0。
