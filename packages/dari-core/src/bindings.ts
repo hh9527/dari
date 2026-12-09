@@ -173,6 +173,15 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(joins.has(operation.name)||sets.has(operation.name)||operation.name==='pair')return combine(input,operation);
   if(operation.name==='cast_as'&&input.language!=='query')fail(operation,'cast_as requires a remote model query');
   if(input.steps.some(s=>s.name==='pivot'))fail(operation,'pivot is terminal');
+  if(input.language==='query'&&operation.name==='filter'&&
+     input.steps.some(step=>['top_per','truncate_per'].includes(step.name))&&
+     !input.steps.some(step=>['top','truncate','take_opt'].includes(step.name))){
+   fail(operation,'Remote filtering after partition ranking is not supported',{
+    code:'remote-ranked-filter',end:operation.end,
+    reason:'此 filter 需要筛选各分区已经排名的结果，移到排名前会改变参与排名的记录。',
+    suggestion:'若模型发布了等价的聚合度量，按主体分组后使用该度量筛选。'
+   });
+  }
   let r={...input,steps:[...input.steps],scope:new Map(input.scope)};
   if(['connect','exists'].includes(operation.name)&&r.language==='query'&&!r.projected){
    const args=operation.args;
