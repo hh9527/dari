@@ -90,10 +90,10 @@ export class NextAgentPort implements CandidatePort {
   subscribe(sessionId: string, sink: (event: PortEvent) => void) {
     const controller = new AbortController();
     this.aborts.set(sessionId, controller);
-    let lastSeen: string | undefined;
+    let lastSeen = 0;
     let stopped = false;
     const open = async () => {
-      while (!stopped) {
+      while (!stopped && !controller.signal.aborted) {
         try {
           const query = lastSeen ? `?lastSeenSequence=${encodeURIComponent(lastSeen)}` : '';
           const timeout = AbortSignal.timeout(24 * 60 * 60 * 1000);
@@ -116,7 +116,9 @@ export class NextAgentPort implements CandidatePort {
               if (!data) continue;
               let envelope;
               try { envelope = JSON.parse(data); } catch { continue; }
-              if (envelope.sequence !== undefined) lastSeen = String(envelope.sequence);
+              // 只有持久化时间线事件可作为服务端回放锚点。
+              if (typeof envelope.timelineEventRef === 'string' && envelope.timelineEventRef.trim() &&
+                  Number.isSafeInteger(envelope.sequence)) lastSeen = Math.max(lastSeen, envelope.sequence);
               for (const event of this.translate(sessionId, envelope)) sink(event);
             }
           }
@@ -171,9 +173,14 @@ export class NextAgentPort implements CandidatePort {
       run = {dispatchId: activeRun.requestId, requestId: activeRun.requestId, runId: activeRun.runId};
       this.recordRun(sessionId, run);
     }
-    const detail = await this.call<{status: string; activePendingInputs: {id: string}[]; terminalResult?: {content?: string}}>(
+    const detail = await this.call<{status: string; activePendingInputs: {id: string; kind: string; interaction: unknown; source?: unknown}[]; terminalResult?: {content?: string}}>(
       'GET', `/sessions/${sessionId}/requests/${encodeURIComponent(run.requestId)}`);
-    if (detail.activePendingInputs?.length) return {phase: 'pending' as const};
+    if (detail.activePendingInputs?.length) {
+      const pending = detail.activePendingInputs.flatMap(input => this.translate(sessionId, {
+        eventType: 'USER_INPUT_REQUIRED', payload: {...input, pendingInputId: input.id},
+      }));
+      return {phase: 'pending' as const, pending};
+    }
     if (detail.status === 'COMPLETED' || detail.status === 'FAILED' || detail.status === 'CANCELED' || detail.status === 'SUPERSEDED') {
       return {phase: 'idle' as const, reply: detail.terminalResult?.content ?? ''};
     }

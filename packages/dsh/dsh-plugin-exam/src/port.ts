@@ -36,7 +36,7 @@ export interface SessionPort {
   /** 订阅会话事件。返回取消订阅函数。 */
   subscribe(sessionId: string, sink: (event: PortEvent) => void): () => void;
   /** 事件流断开后用框架查询接口补齐状态。 */
-  settle(sessionId: string, cursor: number, timeoutMs: number): Promise<{phase: 'idle' | 'running' | 'pending'; reply?: string}>;
+  settle(sessionId: string, cursor: number, timeoutMs: number): Promise<{phase: 'idle' | 'running' | 'pending'; reply?: string; pending?: PortEvent[]}>;
   /** 请求驱动重新投递考官尚未收到的待办。 */
   recoverPending?(sessionId: string): void;
   /** 回答一条澄清待办。answers 按问题 id 给出文本。 */

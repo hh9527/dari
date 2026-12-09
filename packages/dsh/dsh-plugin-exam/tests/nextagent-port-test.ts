@@ -7,12 +7,14 @@ import type {PortEvent} from '../src/port.ts';
 // 用内存假服务模拟 NextAgent Web 通道，验证 NextAgentPort 的协议翻译与状态机的完整流程。
 // 场景：发题后直接完成、发题后提澄清再完成、审批待办、SSE 断线后对账。
 
-type Held = {respond: (body: unknown) => void};
+type Held = {disconnect: () => void; respond: (body: unknown) => void};
 function fakeNextAgent() {
   const state = {
     sessions: [] as string[],
     requests: [] as {sessionId: string; text: string; idempotencyKey: string}[],
     answers: [] as {sessionId: string; pendingId: string; body: any}[],
+    anchors: [] as (string | null)[],
+    pending: new Map<string, any>(),
     streams: new Map<string, Held[]>(),
     /** runId → 该次请求的事件；sequence 在每个 run 内从 1 计数，与 NextAgent 一致 */
     events: new Map<string, any[]>(),
@@ -26,7 +28,9 @@ function fakeNextAgent() {
   const push = (sessionId: string, eventType: string, payload: unknown) => {
     const runId = state.current.get(sessionId)?.runId ?? 'run0';
     const sequence = (state.events.get(runId)?.length ?? 0) + 1;
-    const envelope = {eventId: `${runId}-e${sequence}`, sessionId, sequence, eventType, payload, createdAt: Date.now()};
+    if (eventType === 'USER_INPUT_REQUIRED') state.pending.set(sessionId, payload);
+    if (eventType === 'USER_INPUT_RECEIVED') state.pending.delete(sessionId);
+    const envelope = {timelineEventRef: runId + ':' + sequence, eventId: `${runId}-e${sequence}`, sessionId, sequence, eventType, payload, createdAt: Date.now()};
     (state.events.get(runId) ?? state.events.set(runId, []).get(runId)!).push(envelope);
     for (const held of state.streams.get(sessionId) ?? []) held.respond(envelope);
   };
@@ -65,6 +69,8 @@ function fakeNextAgent() {
     if (req.method === 'GET' && summary) {
       const current = state.current.get(summary[1]);
       const status = current?.requestId === summary[2] ? state.status.get(summary[1]) : 'idle';
+      const input = state.pending.get(summary[1]);
+      if (input && status === 'running') return json(200, {status: 'EXECUTING', activePendingInputs: [{...input, id: input.pendingInputId}]});
       if (status === 'running') return json(200, {sessionId: summary[1], requestId: summary[2], status: 'EXECUTING', updatedAt: 0, activePendingInputs: [], hasActivePendingInputs: false, pendingReadSequence: 0});
       return json(200, {sessionId: summary[1], requestId: summary[2], status: 'COMPLETED', updatedAt: 0, activePendingInputs: [], hasActivePendingInputs: false, pendingReadSequence: 0,
         terminalResult: {content: '已交付', contentType: 'text/markdown'}});
@@ -81,11 +87,12 @@ function fakeNextAgent() {
     const stream = /^\/sessions\/([^/]+)\/stream$/.exec(path);
     if (req.method === 'GET' && stream) {
       res.writeHead(200, {'content-type': 'text/event-stream'});
-      // 先回放已有事件，再挂起等待新事件。
+      const anchor = url.searchParams.get('lastSeenSequence');
+      state.anchors.push(anchor);
       for (const runId of state.current.get(stream[1]) ? [...state.events.keys()] : []) {
-        for (const envelope of state.events.get(runId) ?? []) res.write(`data: ${JSON.stringify(envelope)}\n\n`);
+        for (const envelope of state.events.get(runId) ?? []) if (envelope.sequence > Number(anchor)) res.write(`data: ${JSON.stringify(envelope)}\n\n`);
       }
-      const held = {respond: (envelope: unknown) => res.write(`data: ${JSON.stringify(envelope)}\n\n`)};
+      const held = {disconnect: () => res.end(), respond: (envelope: unknown) => res.write(`data: ${JSON.stringify(envelope)}\n\n`)};
       state.streams.set(stream[1], [...(state.streams.get(stream[1]) ?? []), held]);
       req.on('close', () => state.streams.set(stream[1], (state.streams.get(stream[1]) ?? []).filter(item => item !== held)));
       return;
@@ -148,6 +155,15 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(items[0].kind, 'question');
     assert.deepEqual(items[0].questions, [{id: 'q0', text: '窗口？', options: ['近 3 天'], multiSelect: false}]);
 
+    // 临时帧序号不可用于回放。原澄清已在锚点处，重连后只能从请求摘要恢复。
+    const anchor = fake.state.events.get('run1')!.at(-1).sequence;
+    const held = fake.state.streams.get(sessionId)![0];
+    held.respond({sequence: 9999, eventType: 'HEARTBEAT'});
+    held.disconnect();
+    for (let i = 0; i < 40 && fake.state.anchors.length < 2; i++) await tick();
+    assert.deepEqual(fake.state.anchors, [null, String(anchor)]);
+    for (let i = 0; i < 240 && !runtime.pending().items.length; i++) await tick();
+    assert.deepEqual(runtime.pending().items[0]?.questions, items[0].questions);
     // 回答澄清：文本匹配选项标签时回投选项 value。
     const clarified = await runtime.dispatch('POST', '/clarify', 's1', {items: [{item_id: 'p1', answers: {q0: '近 3 天'}}]});
     assert.equal(clarified.code, 200, JSON.stringify(clarified.body));
@@ -160,7 +176,7 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
     fake.state.status.set(sessionId, 'idle');
     fake.push(sessionId, 'REQUEST_COMPLETED', {status: 'COMPLETED'});
     // 完成后 nextItems 产生 Completed 待办。
-    for (let i = 0; i < 20 && !runtime.pending().items.some(item => item.kind === 'completed'); i++) await tick(100);
+    for (let i = 0; i < 130 && !runtime.pending().items.some(item => item.kind === 'completed'); i++) await tick(100);
     const done = runtime.pending().items.find(item => item.kind === 'completed');
     assert.ok(done, JSON.stringify(runtime.pending().items));
     assert.equal(done.reply, '已交付');

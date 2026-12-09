@@ -45,6 +45,7 @@ function sessionHandler(state, cwd, port: CandidatePort) {
   let generation = 0;
   // 事件流由驱动归一化后推入；断线时清空待办并转入对账。
   const onEvent = (event: PortEvent) => {
+    inputRevision += 1;
     if (event.type === 'stream-broken') {
       pendingInputs.length = 0;
       if (phase === 'pending') {
@@ -66,7 +67,6 @@ function sessionHandler(state, cwd, port: CandidatePort) {
     const existing = pendingInputs.find(item => item.eventId === event.pendingId);
     if (existing) Object.assign(existing, details);
     else pendingInputs.push({...details, context, eventId: event.pendingId});
-    inputRevision += 1;
     recovering = false;
     phase = 'pending';
   };
@@ -91,7 +91,12 @@ function sessionHandler(state, cwd, port: CandidatePort) {
         phase = 'idle';
         lastReply = result.reply ?? '';
         if (seqAtTurnStart >= 0 && state.acknowledged !== JSON.stringify([sessionId, seqAtTurnStart])) completed = {kind: 'completed', id: JSON.stringify([sessionId, seqAtTurnStart]), reply: lastReply, context};
-      } else if (result.phase === 'pending' && !pendingInputs.length) {
+      } else if (result.phase === 'pending' && observedInputRevision === inputRevision) {
+        if (result.pending?.length) {
+          for (const event of result.pending) onEvent(event);
+          return;
+        }
+        if (pendingInputs.length) return;
         recovering = true;
         port.recoverPending?.(sessionId);
       }
