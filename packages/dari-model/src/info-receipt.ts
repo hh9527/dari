@@ -101,6 +101,7 @@ ${manual.body}`);
       if(item.kind==='AbstractDatasetUnionRelation'){
         sections.push([`## ${heading}`,'',
           '从 `'+item.facts.source+'` 使用 `exists('+heading+', 集合节点, 对端节点, 对端谓词)` 筛选。',
+          '对端至多匹配一行时，可用 `connect(allow_none('+heading+'), 集合节点, 对端节点)` 保留集合行，并投影对端字段。',
           ...relations].join('\n'));
         continue;
       }
@@ -116,7 +117,7 @@ ${manual.body}`);
         }),
         ...Object.entries(item.facts.attributeSymbols??item.facts.attributes??{}).map(([name,members])=>
           '- `'+name+'` · '+((members as string[]).length===item.facts.datasets.length?'全部成员':(members as string[]).map(id=>'`'+id+'`').join('、'))),
-        ...(relations.length?['','### 关联筛选',...relations]:[])].join('\n'));
+        ...(relations.length?['','### 关系',...relations]:[])].join('\n'));
       continue;
     }
     if(item.kind==='Relation'&&c?.symbol&&c.from&&c.to){

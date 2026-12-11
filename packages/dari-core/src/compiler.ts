@@ -1127,6 +1127,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }else if(!branches&&(n.start.k!=='ref'||n.start.path.length!==1||!aliases.has(n.start.path[0])))err(n.start,'Model plan requires a bound model node or a lowered pair input');
   function expression(value:Node,allowNotNone=false):QueryExprType {const result=expressionValue(value,allowNotNone);modelLocations.set(result,value);return result;}
   function expressionValue(value:Node,allowNotNone=false):QueryExprType {
+   if(value.k==='cast_null')return {kind:'cast_null',dataset:value.dataset,member:value.member};
    if(value.k==='call'&&['count','count_if','count_distinct','sum','avg','min','max'].includes(value.name)){
     if(pair&&allowNotNone&&['sum','avg','min','max'].includes(value.name)){
      if(value.args.length!==1)err(value,'Pair aggregation requires one source column');

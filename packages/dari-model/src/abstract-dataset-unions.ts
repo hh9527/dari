@@ -48,8 +48,8 @@ export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>
         const seen=new Set<string>();
         const mappings=relation.members.map(mapping=>{
           if(!isRecord(mapping)||typeof mapping.dataset!=='string'||!datasets.includes(mapping.dataset)||seen.has(mapping.dataset)||
-             (mapping.absent===true?(mapping.relation!==undefined||mapping.reversed!==undefined):
-               (mapping.absent!==undefined||typeof mapping.relation!=='string'||!mapping.relation||
+             (mapping.absent===true?(mapping.relation!=null||mapping.reversed!==undefined):
+               (mapping.absent!=null||typeof mapping.relation!=='string'||!mapping.relation||
                 (mapping.reversed!==undefined&&typeof mapping.reversed!=='boolean'))))
             throw Error('Invalid abstract dataset union relation member');
           seen.add(mapping.dataset);

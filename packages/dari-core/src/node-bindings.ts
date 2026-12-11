@@ -92,6 +92,17 @@ export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
    const policy=step.args[0];
    const symbol=policy.k==='call'&&['allow_none','deny_none'].includes(policy.name)?policy.args[0]:policy;
    if(!symbol)fail(policy,'Missing Relation symbol');
+   const union=model?.abstractDatasetUnions?.get(datasets.get(current)?.id??'');
+   const unionRelation=union?.relations?.find(relation=>relation.symbol===symbol.path?.[0]);
+   if(unionRelation){
+    const dataset=Object.values(model!.datasets).find(candidate=>candidate.id===unionRelation.peer);
+    if(!dataset)return fail(step,'Relation peer must resolve to a published Dataset');
+    const peer=binding?.name??'__node_'+next++;
+    add(peer,dataset,step.at,binding);
+    result.push({...step,args:[policy,ref(current,step.at),ref(peer,step.at)]});
+    current=peer;
+    continue;
+   }
    const relation=symbol.k==='ref'&&symbol.path.length===1?model?.relations?.[symbol.path[0]]:undefined;
    if(!relation)fail(step,'connect requires a published Relation symbol');
    const source=datasets.get(current);

@@ -69,23 +69,14 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
  const filters:Node[]=query.steps.slice(0,projectionIndex);
  const tail:Node[]=query.steps.slice(projectionIndex+1);
  for(const step of filters){
-  if(step.name!=='filter'&&!existenceOperators.has(step.name))fail(step,'Use filter or a published exists relation before projecting '+union.id);
+  if(step.name!=='filter'&&step.name!=='connect'&&!existenceOperators.has(step.name))
+   fail(step,'Use filter, exists or connect before projecting '+union.id);
  }
  const composed=tail[0]?.name==='group_by'||tail[0]?.name==='filter';
  for(const step of tail){
   if(!['filter','group_by','project','order_by','top','truncate'].includes(step.name))
    fail(step,'Use projected columns for filtering, grouping or ranking '+union.id);
  }
- const fields=projection.args[0].fields.map((field:Node)=>{
-  const value=field.value;
-  if(value.k!=='ref'||value.path.length!==2||value.path[0]!==binding.name)
-   fail(value,'Project a direct '+union.id+' attribute');
-  const name=value.path[1];
-  if(!mappings.some(mapping=>mapping.has(name)))
-   fail(value,'Attribute '+name+' has no mapping in the selected members of '+union.id);
-  return {...field,value:{...value,path:['out',name]}};
- });
- const projected={...projection,args:[{...projection.args[0],fields}]};
  const candidates=selected.map((member,index)=>{
   const dataset=sources.get(member.dataset)!;
   const mapping=mappings[index];
@@ -119,8 +110,11 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   return {member,dataset,mapping,predicates,empty};
  });
  const survivors=candidates.filter(candidate=>!candidate.empty);
- const relations=filters.filter(step=>existenceOperators.has(step.name)).map(step=>{
-  const [symbol,root,peer]=step.args;
+ const relations=filters.filter(step=>step.name==='connect'||existenceOperators.has(step.name)).map(step=>{
+  const [argument,root,peer]=step.args;
+  const policy=step.name==='connect'&&argument?.k==='call'&&['allow_none','deny_none'].includes(argument.name)?argument:undefined;
+  if(policy&&policy.args.length!==1)fail(policy,'Relation policy requires one published relation');
+  const symbol=policy?policy.args[0]:argument;
   const relation=union.relations?.find(relation=>relation.symbol===symbol?.path?.[0]);
   if(!relation||root?.path?.[0]!==binding.name) return fail(step,'Use a published '+union.id+' relation with the union as the first endpoint');
   const peerBinding=query.bindings.find((node:Node)=>node.name===peer?.path?.[0]);
@@ -133,9 +127,24 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    reason:'所选成员中，'+uncovered.join('、')+' 尚未发布该关系的映射。',
    suggestion:'用 dari_kg_info 查看 '+union.id+' 的关系覆盖范围。题意允许缩小范围时，在 from 中显式选择已有映射的成员。'
   });
-  return {step,relation,peerBinding,mappings};
+  if(step.name==='connect'&&!policy&&survivors.some(({member})=>mappings.get(member.dataset)?.absent))
+   fail(symbol,'Connection may have no match; choose allow_none or deny_none for '+relation.symbol);
+  return {step,relation,peerBinding,mappings,symbol,policy};
  });
- const matched=survivors.filter(({member})=>relations.every(({step,mappings})=>step.name==='not_exists'||!mappings.get(member.dataset)?.absent));
+ const connectedPeers=new Set(relations.filter(({step})=>step.name==='connect').map(({peerBinding})=>peerBinding.name));
+ const fields=projection.args[0].fields.map((field:Node)=>{
+  const value=field.value;
+  if(value.k!=='ref'||value.path.length!==2)fail(value,'Project a direct '+union.id+' attribute or connected member');
+  if(connectedPeers.has(value.path[0]))return field;
+  if(value.path[0]!==binding.name)fail(value,'Project a direct '+union.id+' attribute or connected member');
+  const name=value.path[1];
+  if(!mappings.some(mapping=>mapping.has(name)))
+   fail(value,'Attribute '+name+' has no mapping in the selected members of '+union.id);
+  return {...field,value:{...value,path:['out',name]}};
+ });
+ const projected={...projection,args:[{...projection.args[0],fields}]};
+ const matched=survivors.filter(({member})=>relations.every(({step,mappings,policy})=>
+  step.name==='not_exists'||policy?.name==='allow_none'||!mappings.get(member.dataset)?.absent));
  const branches=(matched.length?matched:[candidates[0]]).map(({member,dataset,mapping,predicates,empty})=>{
   function lowerPredicate(node:Node):Node{
    if(node.k==='ref'&&node.path[0]===binding.name){
@@ -152,24 +161,49 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   const cast:Node={k:'call',name:'cast_as',args:[{...source,path:[union.rowType]}],at:source.at};
   const branchSource={...binding.value,args:[{...source,path:[dataset.symbol]}]};
   const peers=new Set<Node>();
+  const missingPeers=new Map<string,string>();
   const conditions=matched.length?predicates.flatMap(step=>{
    if(step.args.length===1&&step.args[0].k==='literal'&&step.args[0].value===true)return [];
    return [lowerPredicate(step)];
   }):[{k:'call',name:'filter',at:(empty??source).at,args:[{k:'literal',literal:'Bool',value:false,at:(empty??source).at}]}];
-  if(matched.length)for(const {step,relation,peerBinding,mappings} of relations){
-   const entry=mappings.get(member.dataset)!;
-   if(entry.absent)continue;
+  for(const {step,relation,peerBinding,mappings,symbol,policy} of relations){
+   if(!matched.length&&step.name!=='connect')continue;
+   const entry=mappings.get(member.dataset);
+   if(!entry||entry.absent){
+    if(step.name==='connect'&&entry?.absent&&(policy?.name==='allow_none'||!matched.length)){
+     missingPeers.set(peerBinding.name,relation.peer);
+     continue;
+    }
+    if(step.name==='connect')fail(symbol,'Cannot project an unmapped endpoint of '+relation.symbol+' for '+dataset.symbol);
+    continue;
+   }
    const concrete=entry.relation&&model.relations?.[entry.relation];
    const [from,to]=entry.reversed?[relation.peer,dataset.id]:[dataset.id,relation.peer];
    if(!concrete||concrete.from!==from||concrete.to!==to)
     fail(step,'Invalid '+relation.symbol+' mapping for '+dataset.symbol);
-   const [symbol,root,peer,...args]=step.args;
+   const [,root,peer,...args]=step.args;
+   if(step.name==='connect'){
+    const cardinality=entry.reversed?concrete!.fromCardinality:concrete!.toCardinality;
+    if(cardinality!=='One'&&cardinality!=='Optional')
+     fail(symbol,'Connection '+relation.symbol+' can multiply rows of '+dataset.symbol);
+   }
    peers.add(peerBinding);
-   conditions.push({...step,args:[{...symbol,path:[entry.relation]},...(entry.reversed?[peer,root]:[root,peer]),...args]});
+   const concreteSymbol={...symbol,path:[entry.relation]};
+   conditions.push({...step,args:[policy?{...policy,args:[concreteSymbol]}:concreteSymbol,...(entry.reversed?[peer,root]:[root,peer]),...args]});
   }
-  return {...query,bindings:[{...binding,value:branchSource},...peers],steps:[...conditions,cast,projected],
+  const branchFields=fields.map((field:Node)=>{
+   const peer=missingPeers.get(field.value.path[0]);
+   if(!peer)return field;
+   const dataset=sources.get(peer);
+   const member=dataset?.members[field.value.path[1]];
+   if(!dataset||!member||member.kind!=='dimension'||member.capabilities?.projectable===false)
+    return fail(field.value,'Project a published dimension of the optional endpoint');
+   return {...field,value:{...field.value,k:'cast_null',dataset:dataset.symbol,member:member.symbol}};
+  });
+  const branchProject={...projected,args:[{...projected.args[0],fields:branchFields}]};
+  return {...query,bindings:[{...binding,value:branchSource},...peers],steps:[...conditions,cast,branchProject],
    editorBindings:undefined};
  });
- if(branches.length===1&&!composed)return {...branches[0],steps:[...branches[0].steps,...tail]};
+ if(branches.length===1&&!composed&&!relations.some(({step})=>step.name==='connect'))return {...branches[0],steps:[...branches[0].steps,...tail]};
  return {...query,bindings:[],branches,steps:tail,abstractUnion:true,...(branches.length===1?{regroup:true}:{}),editorBindings:undefined};
 }

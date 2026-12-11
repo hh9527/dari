@@ -29,6 +29,7 @@ export type QueryExprType =
     {kind:'literal';value:null|boolean|number|string;type:Type} |
     {kind:'parameter';index:number;type:Type;literalFalse?:true} |
     {kind:'member';node:number;member:MemberSymbol} |
+    {kind:'cast_null';dataset:string;member:string} |
     {kind:'subnet';value:QueryExprType;cidr:string;negate:boolean} |
     {kind:'mapped_comparison';node:number;member:MemberSymbol;logical:string;value:string;op:'Eq'|'Ne'} |
     {kind:'calendar_bucket';node:number;member:MemberSymbol;conversion?:true;unit:'Year'|'Quarter'|'Month'|'Week'|'Day';timeZone:QueryExprType} |
@@ -115,7 +116,9 @@ export function storage(t:Type):{type:string;nullable:boolean}{
     const nullable=t.kind==='option';let base=nullable?t.inner!:t;
     while(base.kind==='nominal')base=base.inner!;
     if(base.kind!=='scalar')throw Error('Model transport columns require logical scalars');
-    return {type:base.name==='Rfc3339'?'DateTimeUtc':base.name==='TimeZone'?'String':base.name!,nullable};
+    const name=base.name!;
+    const type=name==='Rfc3339'?'DateTimeUtc':['TimeZone','LocalDate'].includes(name)?'String':name;
+    return {type,nullable};
 }
 
 // This encodes the complete finite intent. It performs no domain lowering.
@@ -143,6 +146,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
         function expressionValue(e:QueryExprType):unknown{
             switch(e.kind){
                 case 'member':return {kind:e.kind,node:intent.nodes[e.node].id,member:e.member.symbol};
+                case 'cast_null':return {kind:e.kind,dataset:e.dataset,member:e.member};
                 case 'subnet':return {kind:e.kind,value:expression(e.value),cidr:e.cidr,negate:e.negate};
                 case 'mapped_comparison':return {kind:e.kind,value:expression({kind:'member',node:e.node,member:e.member}),logical:e.logical,member:e.value,op:e.op};
                 case 'calendar_bucket':return {kind:e.kind,value:expression({kind:e.conversion?'to_datetime_utc':'member',node:e.node,member:e.member}),unit:e.unit,timeZone:expression(e.timeZone)};
