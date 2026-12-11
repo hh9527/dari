@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {analyze, check, resolve, proofTarget, type ModelPort} from '../packages/dari-core/src/index.ts';
 import {dariHost} from '../packages/dari-model/src/dari-host.ts';
-import {sqlite} from '../packages/dari/src/adapters/sqlite.ts';
 
 const type = {kind:'scalar',name:'Int'};
 const key = {kind:'scalar',name:'String'};
@@ -48,7 +47,7 @@ assert.equal(topLevelDiagnostic.code,'plan-operator-context');
 assert.match(topLevelDiagnostic.suggestion!,/ops::pivot/);
 for (const limit of ['top', 'truncate']) {
  const invalid=source.replace(' grouped |> pivot(', ` let limited=grouped |> order_by(asc(grouped.hour)) |> ${limit}(4);\n limited |> pivot(`);
- const [diagnostic]=analyze(invalid,model,{host:dariHost,enableLocalQuery:false}).diagnostics;
+ const [diagnostic]=analyze(invalid,model,{host:dariHost}).diagnostics;
  assert.equal(diagnostic.code,'pivot-after-row-limit');
  assert.equal(diagnostic.at,invalid.indexOf('pivot('));
  assert.ok(diagnostic.reason?.includes(limit));
@@ -99,7 +98,7 @@ assert.equal(calls,0);
 const program=check(source,model,{host:dariHost});
 const db=new DatabaseSync(':memory:');
 try{
- const run=()=>resolve(program,sqlite(db),{},{model});
+ const run=()=>resolve(program,{},{model});
  payload=Array.from({length:48},(_,hour)=>({
   index:hour,cells:Array.from({length:12},(_,device)=>['d'+device,hour*100+device])
  }));
@@ -142,7 +141,7 @@ try{
  const dated='data day_format = {time_zone: TimeZone("Asia/Shanghai"), date_style: DateStyle::Date};\n'+source
   .replace('UseReport(ref=overview),LineChart', 'UseReport(ref=overview),Table(data=hourly),LineChart')
   .replaceAll('data=hourly)', 'data=hourly, spec={formats:{hour:day_format}})');
- const formatted=resolve(check(dated,dateModel,{host:dariHost}),sqlite(db),{},{model:dateModel});
+ const formatted=resolve(check(dated,dateModel,{host:dariHost}),{},{model:dateModel});
  assert.match(formatted.artifacts['overview.html'],/<td>2026-12-06<\/td><td>7<\/td>/);
  assert.match(formatted.answer,/\| 2026-12-06 \| 7 \|/);
  assert.match(formatted.dataDocument,/hour,d0\n2026-12-06,7/);

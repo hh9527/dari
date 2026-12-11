@@ -20,10 +20,10 @@ assert.deepEqual(domainSummary(graph,'demo'),summary);
 const calls: unknown[] = [];
 const stub = (name:string):ToolDefinition => ({name,description:'stub',parameters:{type:'object'},output:{schema:{},render(){return [];}},async execute(args){calls.push(args);return args;}});
 const knowledge = {ensureWorkspace(){return {modelHash:'demo-test',settings:{domain:'demo'}} as WorkspaceEntry;},async ensureIndex(){return {knowledge:graph};}} as unknown as Knowledge;
-const tools=guidedTools(['report_extract_dari','move_entry','remove_file','dari_vocab','dari_check','dari_submit','dari_renew_context'].map(stub),knowledge,createManuals(false));
+const tools=guidedTools(['report_extract_dari','move_entry','remove_file','dari_vocab','dari_check','dari_submit','dari_renew_context'].map(stub),knowledge,createManuals());
 const call=async(name:string,args:object)=>tools.find(t=>t.name===name)!.execute(args as never,{});
 assert.deepEqual(tools.map(t=>t.name).sort(),['report_extract_dari','move_entry','remove_file','dari_vocab','dari_check','dari_submit','dari_renew_context','dari_kg_discover','dari_kg_routes','dari_kg_info'].sort());
-const toolsWithContracts=guidedTools([],knowledge,createManuals(false),async points=>infoContracts({
+const toolsWithContracts=guidedTools([],knowledge,createManuals(),async points=>infoContracts({
  datasets:{'demo::D':{id:'d',symbol:'demo::D',rowType:'demo::DRow',kind:'dataset',members:{}}},
  contractId:'routes-test',implementationId:'routes-test',check_type(){throw Error('unused');}
 },points));
@@ -42,7 +42,7 @@ const info=await call('dari_kg_info',{ids:['datasets/d']}) as any;
 assert.equal(info.data.items[0].dataset,'d');assert(!('dimensions' in info.data.items[0].facts));
 await assert.rejects(call('dari_kg_routes',{dataset:'d'}));
 assert.equal((await call('dari_kg_info',{ids:['datasets/d/dimensions/id']}) as any).data.items[0].dimension,'id');
-const aliases=guidedTools([],knowledge,createManuals(false),async points=>Object.fromEntries(points.map(point=>[
+const aliases=guidedTools([],knowledge,createManuals(),async points=>Object.fromEntries(points.map(point=>[
  point.id,point.kind==='Symbol'?{knowledgeId:'datasets/d'}:{dataset:'demo::D',rowType:'demo::DRow'},
 ]))).find(tool=>tool.name==='dari_kg_info')!;
 const aliasInfo=await aliases.execute({ids:['demo::DRow','demo::D','datasets/d']} as never, {}) as typeof info;

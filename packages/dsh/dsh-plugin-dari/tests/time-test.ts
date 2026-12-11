@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import {check,resolve} from '@local/dari-core';
 import {DatabaseSync} from 'node:sqlite';
-import {sqlite} from '../../../dari/src/adapters/sqlite.ts';
 import {TIME_WINDOW_UNITS} from '../../../dari-model/src/time-windows.ts';
 import {dariHost} from '../../../dari-model/src/dari-host.ts';
 import {timeWindows,timeWindowOptions} from '@local/dari-model';
@@ -79,7 +78,7 @@ try {
         data end = windows[1].end.rfc3339;
         answer tree! { Answer [UseValue(ref = end)] };
       `;
-      resolve(check(source,undefined,{host:dariHost}),sqlite(db));
+      resolve(check(source,undefined,{host:dariHost}));
     }
   }
 } finally {

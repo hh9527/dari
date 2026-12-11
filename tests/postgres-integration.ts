@@ -8,7 +8,6 @@ import {createRequire} from 'node:module';
 import {check, resolve} from '@local/dari-core';
 import {createIntegration} from '../packages/dari-model/src/dari-integration.ts';
 import {pivotSql} from '../packages/dari-model/src/sqlite-pivot.ts';
-import {sqlite} from '../packages/dari/src/adapters/sqlite.ts';
 
 const model = process.argv[2];
 const postgres = process.env.DARI_TEST_POSTGRES;
@@ -23,8 +22,10 @@ scoped.searchParams.set('options', '-c search_path=' + schema);
 const directory = mkdtempSync(join(tmpdir(), 'dari-postgres-'));
 const database = join(directory, 'fixture.sqlite');
 const local = new DatabaseSync(':memory:');
-const seed = `CREATE TABLE "EntNetworkElementView" (name text, "ipAddress" text);
-INSERT INTO "EntNetworkElementView" VALUES ('Alpha', '10.4.2.3'), ('Beta', '10.40.2.3'), ('Beta', '10.4.2.4');
+const seed = `CREATE TABLE "EntNetworkElementView" (id text, name text, "ipAddress" text,
+    classification text, "unifiedStatus" text, sn text, productmodel text, manufacturer text);
+INSERT INTO "EntNetworkElementView" (id, name, "ipAddress") VALUES
+    ('a', 'Alpha', '10.4.2.3'), ('b', 'Beta', '10.40.2.3'), ('c', 'Beta', '10.4.2.4');
 CREATE TABLE "NetworkDeviceKPI" ("resId" bigint, "tenantId" bigint, ts TIME_TYPE,
     "cpuUsage" double precision);
 INSERT INTO "NetworkDeviceKPI" VALUES
@@ -34,18 +35,14 @@ INSERT INTO "NetworkDeviceKPI" VALUES
 
 function source(filter = '', terminal = 'truncate(4)') {
     return `data rows = query_remote! {
-        let a = from(ic::device);
-        let b = from(ic::device);
-        let x = a ${filter} |> project({branch: "A", Name: a.device_name});
-        let y = b |> project({branch: "B", Name: b.device_name});
-        let both = x |> union_all(y);
-        both |> order_by(asc(both.branch), asc(both.Name)) |> ${terminal}
+        let a = from(ic::NETWORK_DEVICE);
+        let b = from(ic::NETWORK_DEVICE);
+        let x = a ${filter};
+        let both = union_all!(ic::DeviceBase, [x, b]);
+        let projected = both |> project({id:both.device_id, Name:both.name});
+        projected |> order_by(asc(projected.Name), asc(projected.id)) |> ${terminal}
     };
-    data local_rows = query_local! {
-        let remote = from(rows);
-        remote |> project({branch: remote.branch, Name: remote.Name})
-    };
-    answer tree! {Answer [Table(data=rows), Table(data=local_rows)]};`;
+    answer tree! {Answer [Table(data=rows)]};`;
 }
 
 const grouped = `data rows = query_remote! {
@@ -77,7 +74,7 @@ try {
     for (const [draft, expectedCount] of [
         [source(), /共 6 条，展示 4 条/],
         [source('|> filter(a.device_name == "Beta" || a.device_name == "Beta")'), /共 5 条，展示 4 条/],
-        [source('', 'top(4)'), /\| A \| Beta \|/],
+        [source('', 'top(4)'), /\| b \| Beta \|/],
         [source('|> filter(in_subnet(a.device_ip_address_ipv4, "10.4.0.0/16") |> unwrap_or(False))'), /共 5 条，展示 4 条/],
         [grouped, /20/],
         [paired, /展示 1 条/],
@@ -86,8 +83,8 @@ try {
     ] as const) {
         const output = integrations.map(integration => {
             const program = check(draft, integration.checker, integration.options);
-            if(draft.includes('union_all'))assert.ok(program.bindings.get('rows')?.type.inner?.fields?.Name);
-            return resolve(program, sqlite(local), {}, {
+            if(draft.includes('union_all!'))assert.ok(program.bindings.get('rows')?.type.inner?.fields?.Name);
+            return resolve(program, {}, {
                 model: integration.executor,
                 contextContractId: integration.options.contextContractId
             }).answer;
@@ -103,7 +100,7 @@ try {
     assert.deepEqual(pgGrid.map(row => JSON.parse(row.cells)), sqliteGrid.map(row => JSON.parse(String(row.cells))));
     assert.deepEqual(JSON.parse(pgGrid[0].cells), [['B', 40]]);
     console.log('PostgreSQL and SQLite agree on UTC grouping and ranked sparse Pivot packing');
-    console.log('SQLite and PostgreSQL agree on union_all, bindings, duplicate rows, ordering, counts and local materialization');
+    console.log('SQLite and PostgreSQL agree on union_all, bindings, duplicate rows, ordering, and counts');
 } finally {
     await Promise.all(integrations.map(integration => integration.close()));
     if (seeded) await client.query('DROP SCHEMA ' + schema + ' CASCADE');

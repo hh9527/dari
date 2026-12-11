@@ -12,7 +12,7 @@ const root=mkdtempSync(join(tmpdir(),'dari-adapter-'));
 const saved=new Map<string,string>(),messages:any[]=[];
 const session={id:'dari-adapter'};
 const options:any={config:{service,integration:fileURLToPath(new URL('../../../dari-model/src/dari-integration.ts',import.meta.url))},knowledge:{ensureWorkspace:()=>({root,settings:{model,dataFile,requireRunApproval:false}}),ensureIndex:async()=>({knowledge:{datasets:{device_kpi:{dimensions:{device_kpi_res_id:{}},measures:{cpu_usage:{}},subjects:[{entity:'entities/device',field:'datasets/device_kpi#fields/id'}]}},entities:{device:{}},types:{},relations:{server_belongs_to_tenant:{}},tools:{},items:[]}})},timeContext:{zones:new Map([[session,{kind:'resolved',timeZone:'Asia/Shanghai'}]])},attachments:()=>({async saveFile({data,name}:any){saved.set(name,Buffer.from(data).toString());return {name,attachmentId:name,bytes:data.length};},fileHostPath:({name}:any)=>'/attachments/'+name})};
-const runtime=createDariTools(options),tools=guidedTools(runtime.tools,options.knowledge,createManuals(false),runtime.infoContracts),exec:any={agent:{session,inject:(message:any)=>messages.push(message)}};
+const runtime=createDariTools(options),tools=guidedTools(runtime.tools,options.knowledge,createManuals(),runtime.infoContracts),exec:any={agent:{session,inject:(message:any)=>messages.push(message)}};
 const call=(name:string,args:any)=>tools.find(t=>t.name===name)!.execute(args as never,exec);
 try{
  assert(!tools.some(t=>t.name==='dari_symbols'));
@@ -27,9 +27,8 @@ try{
  data rows = query_remote! {let a = from(ic::NETWORK_DEVICE_KPI);let output = a |> group_by_identity(a)
  |> project({device:a.device_kpi_res_id,cpu:a.cpu_usage}); output |> order_by(desc(output.cpu)) |> top(5)};
 
- data local=query_local! {from(rows).as!(r) |> project({device:r.device,cpu:r.cpu}).as!(out) |> top(5)};
  report report = tree! {Report [h1 ["CPU"],Table(data = rows),BarChart(data = rows, spec = {category:$.device,value:$.cpu})]};
- answer tree! {Answer [UseValue(ref = ctx.time_zone),Table(data = local),UseReport(ref = report),BarChart(data = rows, spec = {category:$.device,value:$.cpu})]};`);
+ answer tree! {Answer [UseValue(ref = ctx.time_zone),Table(data = rows),UseReport(ref = report),BarChart(data = rows, spec = {category:$.device,value:$.cpu})]};`);
  const checked:any=await call('dari_check',{src_path:'test.dari'});assert.match(checked.text,/Succeed/);
  const receipt:any=await call('dari_submit',{src_path:'test.dari'});assert.match(receipt.text,/answer message/);assert.equal(messages.length,1);
  assert.equal(messages[0].source.kind,'push-to-user');assert(messages[0].source.href.startsWith('file:///'));assert.match(messages[0].source.href,/-answer.md$/);assert(!messages[0].content[0].text.includes('Asia/Shanghai'));assert.match(receipt.text,/reports\/report\/figures\/1/);const answer=saved.get(messages[0].source.href.split('/').at(-1))!;assert.match(answer,/Asia\/Shanghai/);assert.match(answer,/\| device \| cpu \|/);assert.match(answer,/\/attachments\/chart_1.svg/);assert.match(answer,/\/attachments\/report.html/);

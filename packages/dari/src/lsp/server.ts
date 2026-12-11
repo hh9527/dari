@@ -6,7 +6,7 @@ import {formatType,renderDataHover,renderHover,renderTypeHover,trimText,type Hov
 
 type Entry={name:string;at:number;end:number;visible:number;scope:number;scopeEnd:number;kind:string};
 type Document={uri:string;text:string;version:number;program?:Program;entries:Entry[]};
-const keywords=['data','type','report','answer','let','query_local!','query_remote!','tree!','context!','do','if','else','Some','None','True','False'];
+const keywords=['data','type','report','answer','let','query_remote!','tree!','context!','do','if','else','Some','None','True','False'];
 const typeConstructors:Record<string,string>={Schema:'Schema({field: Type, ...})：具名记录类型',Table:'Table(Schema({...}))：表类型',Option:'Option(T)：可空标量或可选行类型'};
 const components=Object.keys(builtinComponents);
 function entries(source:string):Entry[]{
@@ -16,7 +16,7 @@ function entries(source:string):Entry[]{
  for(let i=0;i<tokens.length;i++){
   const t=tokens[i],next=tokens[i+1];
   if(t.text==='{'){
-   const isScope=tokens[i-1]?.text==='do'||tokens[i-1]?.text==='!'&&['query_remote','query_local'].includes(tokens[i-2]?.text);
+   const isScope=tokens[i-1]?.text==='do'||tokens[i-1]?.text==='!'&&tokens[i-2]?.text==='query_remote';
    if(isScope){scopes.push({start:t.at,end:source.length});stack.push(scopes.length-1);braces.push(scopes.length-1);}else braces.push(-1);
   }else if(t.text==='}'){
    const scope=braces.pop();if(scope!==undefined&&scope>=0){scopes[scope].end=t.at;stack.pop();}

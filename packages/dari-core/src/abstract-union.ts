@@ -177,7 +177,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
     if(step.name==='connect')fail(symbol,'Cannot project an unmapped endpoint of '+relation.symbol+' for '+dataset.symbol);
     continue;
    }
-   const concrete=entry.relation&&model.relations?.[entry.relation];
+   const concrete=entry.relation?model.relations?.[entry.relation]:undefined;
    const [from,to]=entry.reversed?[relation.peer,dataset.id]:[dataset.id,relation.peer];
    if(!concrete||concrete.from!==from||concrete.to!==to)
     fail(step,'Invalid '+relation.symbol+' mapping for '+dataset.symbol);

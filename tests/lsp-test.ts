@@ -14,11 +14,6 @@ open('data a=missing;data b=other;answer tree! {Answer []};');assert.equal(notif
 const text='data a=42;data b=a+1;answer tree! {Answer [UseValue(ref=b)]};';
 assert.match(ask('hover',text,text.indexOf('a+1')).contents.value,/Int/);
 assert.equal(ask('definition',text,text.indexOf('a+1')).range.start.character,5);
-const local='data samples=table([{name:"a",value:1}]);data rows=query_local! {let a=from(samples);let result=a |> project({name:a.name,value:a.value});result |> order_by(asc(result.name)) |> top(1)};answer tree! {Answer [Table(data=rows)]};';
-assert.equal(ask('definition',local,local.indexOf('a.name')).range.start.character,local.indexOf('a=from'));
-const complete=local.replace('a.name','a.');
-const items=ask('completion',complete,complete.indexOf('a.')+2).items;
-assert(items.some((i:any)=>i.label==='name'),JSON.stringify(items));assert(items.some((i:any)=>i.label==='value'));
 const selector='data rows=table([{name:"A",value:1}]);answer tree! {Answer [Table(data=rows,spec={columns:[$.]})]};';
 assert(ask('completion',selector,selector.indexOf('$.')+2).items.some((i:any)=>i.label==='value'));
 const emoji='data title="中文😀";data a=missing;answer tree! {Answer []};';open(emoji);assert.equal(notifications.at(-1).params.diagnostics[0].range.start.character,emoji.indexOf('missing'));
@@ -35,22 +30,10 @@ assert.match(data.toString(),/"id":1/);assert.match(data.toString(),/"id":2/);as
 console.log('LSP: shared diagnostics/types, local definitions, incomplete member completion, UTF-16 edits, offline proof status and framed transport passed');
 
 // Declaration hovers use compiler-owned lexical binding types, before any use.
-for(const [name,offset,pattern] of [
- ['a',local.indexOf('a=from'),/name: String/],
- ['result',local.indexOf('result=a'),/value: Int/],
- ['a',local.indexOf('a.name'),/name: String/]
-] as const){const hover=ask('hover',local,offset);assert(hover,`${name} hover missing at ${offset}`);assert.match(hover.contents.value,pattern);}
 const block='data x=do {let n=1;let m=n+1;m};answer tree! {Answer [UseValue(ref=x)]};';
 assert.match(ask('hover',block,block.indexOf('n=1')).contents.value,/data n: Int/);
-const shadow='data input=table([{id:1}]);data rows=query_local! {let r=from(input);let r=r |> project({label:"A"});r |> order_by(asc(r.label)) |> top(1)};answer tree! {Answer []};';
-assert.match(ask('hover',shadow,shadow.indexOf('r=from')).contents.value,/id: Int/);
-assert.match(ask('hover',shadow,shadow.indexOf('r=r')).contents.value,/label: String/);
-const alias=local.replace('let a=from(samples);','let unused=from(samples).as!(a);');
-assert.match(ask('hover',alias,alias.indexOf('as!(a)')+4).contents.value,/name: String/);
 remoteServer.handle('textDocument/didOpen',{textDocument:{uri,text:remote,version:3}});
 for(const offset of [remote.indexOf('d=from'),remote.indexOf('result=d')])assert((remoteServer.handle('textDocument/hover',{textDocument:{uri},position:positionAt(remote,offset)}) as any)?.contents.value);
-const stageAlias=local.replace('let result=a |> project({name:a.name,value:a.value});','let unused=a |> project({name:a.name,value:a.value}).as!(result);');
-assert.match(ask('hover',stageAlias,stageAlias.indexOf('as!(result)')+4).contents.value,/value: Int/);
 const remoteAlias=remote.replace('let d=from(demo::DeviceKpi);','let unused=from(demo::DeviceKpi).as!(d);');
 remoteServer.handle('textDocument/didOpen',{textDocument:{uri,text:remoteAlias,version:4}});
 assert.match((remoteServer.handle('textDocument/hover',{textDocument:{uri},position:positionAt(remoteAlias,remoteAlias.indexOf('as!(d)')+4)}) as any).contents.value,/cpu_usage:/);

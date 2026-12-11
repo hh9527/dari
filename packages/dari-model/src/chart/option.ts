@@ -103,7 +103,7 @@ const group = (rows: readonly Row[], spec: OptionInput) => {
     const name = spec.series === null ? '' : toLabel(row[spec.series]);
     const coordinate = JSON.stringify([key, name]);
     if (spec.kind !== 'box' && coordinates.has(coordinate)) {
-      throw new Error(`${spec.kind}: 第 ${coordinates.get(coordinate)! + 1}、${index + 1} 行映射到同一坐标 ${JSON.stringify([label, name])}；请补充类别/序列身份或在 query_local! 中显式聚合，渲染层不会合并或覆盖。`);
+      throw new Error(`${spec.kind}: 第 ${coordinates.get(coordinate)! + 1}、${index + 1} 行映射到同一坐标 ${JSON.stringify([label, name])}；请补充类别/序列身份或在 query_remote! 中按展示维度显式聚合，渲染层不会合并或覆盖。`);
     }
     coordinates.set(coordinate, index);
     if (!labels.has(key)) { categories.push(key); labels.set(key, label); rowByCategory.set(key, row); }

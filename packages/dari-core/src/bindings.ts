@@ -1,11 +1,11 @@
 import {Fault,type Node} from './syntax.ts';
 import type {Diagnostic} from './diagnostics.ts';
 
-// Resolve lexical relation bindings to a DAG of ordinary typed query/select plans.
+// Resolve lexical relation bindings to a DAG of ordinary typed query plans.
 // This phase resolves names and input dependencies; the compiler/model still owns typing.
 type Scope=Map<string,Node>;
 type Relation={
- kind:'relation';language:'query'|'select';bindings:Node[];start:Node;steps:Node[];
+ kind:'relation';bindings:Node[];start:Node;steps:Node[];
  branches?:Node[];regroup?:boolean;editorBindings?:Node[];scope:Scope;orderingScope?:Scope;
  existsPeers?:ReadonlySet<string>;projectedInputs?:ReadonlySet<string>;row:Node;projected:boolean;key:object;
 };
@@ -37,7 +37,7 @@ function findExists(node:Node):Node|undefined{
 // Give every lexical binding its own identity before plans are expanded or
 // model nodes are hoisted. Resolve each RHS before publishing its new name.
 export function resolvePlanNames(block:Node,report?:(diagnostic:Diagnostic)=>void):Node{
- if(!['query','select'].includes(block.k)||block.loweredBindings||block.resolvedNames)return block;
+ if(block.k!=='query'||block.loweredBindings||block.resolvedNames)return block;
  const names=new Map<string,string>();let next=0;
  const bind=(name:string)=>{const id='@local/'+next+++'/'+name;names.set(name,id);return id;};
  function expression(n:Node):Node{
@@ -82,21 +82,17 @@ export function resolvePlanNames(block:Node,report?:(diagnostic:Diagnostic)=>voi
 }
 
 export function hasPlanBindings(n:Node):boolean{
- return ['query','select'].includes(n.k)&&!n.loweredBindings;
+ return n.k==='query'&&!n.loweredBindings;
 }
 
 export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:ReadonlySet<string>=new Set(),isAbstractUnion:(symbol:string)=>boolean=()=>false):Node[]{
  const block=declaration.value,locals=new Map<string,Local>(),definitions:Node[]=[];
- let aliasIndex=0;const materialized=new Map<object,string>(),captures=new Map<string,string>();
+ let aliasIndex=0;const captures=new Map<string,string>();
  const alias=(at:number)=>ref('r'+aliasIndex++,at);
  function emit(value:Node,label:string):string{
   const name=fresh();definitions.push({k:'internal_plan',name,value,at:value.at,internal:true,owner:declaration.owner??declaration.name,label});return name;
  }
- function ast(r:Relation):Node{return {k:r.language,bindings:r.bindings,start:r.start,branches:r.branches,regroup:r.regroup,steps:r.steps,editorBindings:r.editorBindings,at:block.at,end:block.end,loweredBindings:true};}
- function materialize(r:Relation,label:string):string{
-  const previous=materialized.get(r.key);if(previous)return previous;
-  const name=emit(ast(r),label);materialized.set(r.key,name);return name;
- }
+ function ast(r:Relation):Node{return {k:'query',bindings:r.bindings,start:r.start,branches:r.branches,regroup:r.regroup,steps:r.steps,editorBindings:r.editorBindings,at:block.at,end:block.end,loweredBindings:true};}
  function observe(r:Relation,b:Node){
   if(b.nameAt===undefined)return;
   r.editorBindings=[...r.editorBindings??[],{k:'ref',path:r.row.path,displayPath:[b.displayName??b.name],at:b.nameAt,after:r.steps.length}];
@@ -137,13 +133,9 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    suggestion:'按键分组写为 '+name+' |> group_by({key: '+name+'.field})，随后 |> project({...})；全表计数使用 '+name+' |> group_by({}) |> project({n: count()})'
   });
  }
- function fromTable(name:string,at:number):Relation{
-  const a=alias(at);
-  return {kind:'relation',language:'select',bindings:[{k:'let',name:a.path[0],value:call('from',[ref(name,at)],at),at}],start:a,steps:[],scope:new Map(),row:a,projected:false,key:{}};
- }
  function useRelation(name:string,n:Node):Relation{
   const local=locals.get(name);
-  if(!local||local.kind!=='relation')fail(n,'Unknown relation binding '+display(n),{code:'relation-input',reason:'此算子需要当前查询块中的关系绑定',suggestion:block.k==='query'?'在当前查询块中用 let 绑定模型 Dataset 或已有查询管道，再传入该绑定。':'先写 let a = from(data_a); let b = from(data_b); 再写 a |> semi_join(b, a.id == b.id) 或 a |> intersect(b)'});
+  if(!local||local.kind!=='relation')fail(n,'Unknown relation binding '+display(n),{code:'relation-input',reason:'此算子需要当前查询块中的关系绑定',suggestion:'在当前查询块中用 let 绑定模型 Dataset 或已有查询管道，再传入该绑定。'});
   // Bindings are immutable: composing a plan never alters its sibling branches.
   return {...local,scope:new Map(local.scope),steps:[...local.steps],bindings:[...local.bindings]};
  }
@@ -165,17 +157,12 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const inputs=[left,useRelation(right.path[0],right)];
   if(inputs[0].key===inputs[1].key)fail(n,'Use distinct bound relation inputs; introduce a separate from(...) binding for a self join');
   if(pair){
-   if(block.k!=='query'||inputs.some(r=>r.language!=='query'||r.projected||r.steps.length))fail(n,'pair requires two independent bound model nodes');
+   if(inputs.some(r=>r.projected||r.steps.length))fail(n,'pair requires two independent bound model nodes');
    const scope=new Map<string,Node>(),bindings=inputs.flatMap(r=>r.bindings);
    inputs.forEach(r=>{for(const [key,value]of r.scope)scope.set(key,value);});
-   return {kind:'relation',language:'query',bindings,start:call('pair',inputs.map(r=>r.row),n.at),steps:[],scope,row:inputs[0].row,projected:false,key:{}};
+   return {kind:'relation',bindings,start:call('pair',inputs.map(r=>r.row),n.at),steps:[],scope,row:inputs[0].row,projected:false,key:{}};
   }
-  if(n.name==='union_all'&&inputs.every(r=>r.language==='query'&&r.projected&&!r.steps.some(step=>['truncate','top','take_opt','pivot'].includes(step.name)))){
-   const branches=inputs.flatMap(r=>r.branches&&r.steps.length===0?r.branches:[{...ast(r),at:r.steps.at(-1)!.at,end:r.steps.at(-1)!.end}]);
-   return {kind:'relation',language:'query',bindings:[],start:n,branches,steps:[],
-    scope:new Map(),row:ref('out',n.at),projected:true,key:{}};
-  }
-  if(block.k==='query'&&['semi_join','anti_join','left_join'].includes(n.name)&&inputs.every(r=>r.projected)){
+  if(['semi_join','anti_join','left_join'].includes(n.name)&&inputs.every(r=>r.projected)){
    const keys:Array<{left:string;right:string}>=[];
    function collect(condition:Node):void{
     if(condition.k==='binary'&&condition.op==='&&'){
@@ -195,20 +182,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    const step={...n,name:'identity_join',keys,mode:n.name};
    return {...left,bindings:[],branches:inputs.map(ast),regroup:true,steps:[step],scope:n.name==='left_join'?new Map():left.scope,orderingScope:undefined,key:{}};
   }
-  if(block.k==='query')remoteUnsupported(n);
-  const scope=new Map<string,Node>(),bindings:Node[]=[],members:Node[]=[];
-  inputs.forEach((r,i)=>{
-   const a=alias(n.at),source=materialize(r,i?'right input':'left input');
-   bindings.push({k:'let',name:a.path[0],value:call('from',[ref(source,n.at)],n.at),at:n.at});
-   for(const [name,value]of r.scope){
-    if(joined&&scope.has(name))fail(n,'Join inputs share a relation binding; introduce independent from(...) bindings');
-    scope.set(name,value.path[0]==='out'||value.path[0]===r.row.path[0]&&r.start.k==='ref'?a:{...a,path:[...a.path,...value.path]});
-   }
-   members.push(a);
-  });
-  const start:Node={k:'combine',name:n.name,inputs:members,condition:joined?rewrite(n.args[1],scope):undefined,at:n.at};
-  const resultScope=joined?scope:new Map([...left.scope.keys()].map(name=>[name,ref('out',n.at)]));
-  return {kind:'relation',language:'select',bindings,start,steps:[],scope:resultScope,row:ref('out',n.at),projected:!joined,key:{}};
+  return remoteUnsupported(n);
  }
  function remoteUnsupported(operation:Node):never{
   return fail(operation,'Unsupported remote query operator '+operation.name,{
@@ -216,11 +190,16 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   });
  }
  function apply(input:Relation,operation:Node):Relation{
+  if(operation.name==='union_all'){
+   fail(operation,'Remote union_all requires an explicit row type',{
+    code:'remote-union-type',end:operation.end,
+    suggestion:'同一公共类型的多个数据集用 from_union!(Type, [Dataset, ...])。分支需要独立筛选时，用 union_all!(Type, [a, b, ...])，随后投影公共字段。'
+   });
+  }
   if(input.steps.at(-1)?.name==='into_opt')fail(operation,'into_opt must end the query');
   if(joins.has(operation.name)||sets.has(operation.name)||operation.name==='pair')return combine(input,operation);
-  if(operation.name==='cast_as'&&input.language!=='query')fail(operation,'cast_as requires a remote model query');
   if(input.steps.some(s=>s.name==='pivot'))fail(operation,'pivot is terminal');
-  if(operation.name==='pivot'&&input.language==='query'){
+  if(operation.name==='pivot'){
    const limit=input.steps.find(step=>step.name==='top'||step.name==='truncate');
    if(limit){
     const options=operation.args[0];
@@ -239,7 +218,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     });
    }
   }
-  if(input.language==='query'&&existenceOperators.has(operation.name)&&operation.args[3]){
+  if(existenceOperators.has(operation.name)&&operation.args[3]){
    const nested=findExists(operation.args[3]);
    if(nested)fail(nested,'Nested exists is not supported',{
     code:'nested-exists',end:nested.end,
@@ -249,39 +228,39 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   }
   let r={...input,steps:[...input.steps],scope:new Map(input.scope)};
   if(operation.name==='lookup_identity'){
-   if(r.language!=='query'||!r.projected)
+   if(!r.projected)
     fail(operation,'lookup_identity requires a projected remote result');
    const step=rewrite(operation,r.scope);
    return {...r,bindings:[],branches:[ast(r)],regroup:true,steps:[step],key:{}};
   }
-  if(operation.name==='distinct'&&r.language==='query'&&r.projected&&
+  if(operation.name==='distinct'&&r.projected&&
      !r.steps.some(step=>['top','truncate','take_opt'].includes(step.name))){
    if(operation.args.length)fail(operation,'distinct accepts no arguments');
    if(r.branches)return {...r,steps:[...r.steps,operation],key:{}};
    return {...r,bindings:[],branches:[ast(r)],regroup:true,steps:[operation],key:{}};
   }
-  if(operation.name==='filter'&&r.language==='query'&&r.steps.some(step=>step.name==='truncate_per')){
+  if(operation.name==='filter'&&r.steps.some(step=>step.name==='truncate_per')){
    fail(operation,'Use top_per when filtering the selected rows',{
     code:'remote-ranked-filter',end:operation.end,
     reason:'truncate_per 报告每组截取前的总数和实际展示数，筛掉入选行后会改变实际展示数。'
    });
   }
   const endpoints=new Map<string,Node>();
-  if((operation.name==='connect'||existenceOperators.has(operation.name))&&r.language==='query'&&!r.projected){
+  if((operation.name==='connect'||existenceOperators.has(operation.name))&&!r.projected){
    const args=operation.args;
    if((operation.name==='exists'?![4,5].includes(args.length):operation.name==='not_exists'?args.length!==4:args.length!==3)||args.slice(1,3).some((v:Node)=>v.k!=='ref'||v.path.length!==1))fail(operation,operation.name+' requires a Relation symbol and two bound nodes'+(existenceOperators.has(operation.name)?' followed by a peer predicate':''));
    for(const endpoint of args.slice(1,3)){
     const name=endpoint.path[0];
     if(!r.scope.has(name)){
      const other=useRelation(name,endpoint);
-     if(other.language!=='query'||other.projected||other.steps.length)fail(endpoint,'connect endpoints must be bound model nodes');
+     if(other.projected||other.steps.length)fail(endpoint,'connect endpoints must be bound model nodes');
      r.bindings.push(...other.bindings.filter((b:Node)=>!r.bindings.some((a:Node)=>a.name===b.name)));
      r.scope.set(name,other.row);
     }
     endpoints.set(name,endpoint);
    }
   }
-  if(r.language==='query'&&r.projected){
+  if(r.projected){
    const last=r.steps.at(-1)?.name;
    const clause=operation.name;
    const followsSelection=r.steps.some(step=>['truncate','top','take_opt'].includes(step.name));
@@ -314,7 +293,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     suggestion:'绑定 project 的结果，再用该绑定引用投影列。'
    });
   });
-  if(existenceOperators.has(operation.name)&&r.language==='query'){
+  if(existenceOperators.has(operation.name)){
    const removed=new Set(input.existsPeers);
    for(const name of endpoints.keys()){
     if(input.scope.has(name))continue;
@@ -323,13 +302,13 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    }
    if(removed.size)r.existsPeers=removed;
   }
-  if(operation.name==='connect'&&r.language==='query'){
+  if(operation.name==='connect'){
    const endpoints=step.args.slice(1);
    const peer=endpoints.find((v:Node)=>v.path[0]!==r.row.path[0]);
    if(peer)r.row=peer;
   }
   r.steps.push(step);
-  if(operation.name==='group_by'&&r.language==='query')r.row=ref('out',operation.at);
+  if(operation.name==='group_by')r.row=ref('out',operation.at);
   if(operation.name==='project'||operation.name==='cast_as'){
    r.projectedInputs=new Set([...r.projectedInputs??[],...r.scope.keys()]);
    r.orderingScope=r.scope;r.projected=true;r.row=ref('out',operation.at);
@@ -348,13 +327,13 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   else if(start.k==='ref'&&start.path.length===1)relation=useRelation(start.path[0],start);
   else if(start.k==='call'&&start.name==='union_all!'){
    const [target,list]=start.args;
-   if(block.k!=='query'||start.args.length!==2||target.k!=='ref'||target.path.length!==1||
+   if(start.args.length!==2||target.k!=='ref'||target.path.length!==1||
       list.k!=='array'||list.items.length<2)
     fail(start,'Use union_all!(Type, [branch_a, branch_b, ...]) in query_remote!');
    const branches=list.items.map((branch:Node)=>{
     if(branch.k!=='ref'||branch.path.length!==1)fail(branch,'Bind the query branch with let before passing it to union_all!');
     const input=useRelation(branch.path[0],branch);
-    if(input.language!=='query'||input.branches||input.projected||input.start.k!=='ref')
+    if(input.branches||input.projected||input.start.k!=='ref')
      fail(branch,'union_all! requires a remote Dataset branch at its source identity grain',{
       code:'union-alignment',end:branch.end,
       suggestion:'在合并前为各数据集编写筛选，合并后再投影公共字段。'
@@ -363,16 +342,14 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     const plan=ast(apply(input,cast));
     return {...plan,at:branch.at,end:branch.end};
    });
-   relation={kind:'relation',language:'query',bindings:[],start,branches,steps:[],
+   relation={kind:'relation',bindings:[],start,branches,steps:[],
     scope:new Map(),row:ref('out',start.at),projected:true,key:{}};
   }
-  else if(start.k==='call'&&start.name==='from'&&block.k==='query'){
-   const a=alias(start.at);relation={kind:'relation',language:'query',bindings:[{k:'let',name:a.path[0],value:start,at:start.at}],start:a,steps:[],scope:new Map(),row:a,projected:false,key:{}};
-  }else if(start.k==='call'&&start.name==='from'){
-   if(start.args.length!==1||start.args[0].k!=='ref'||start.args[0].path.length!==1)fail(start,'from requires a bound table');
-   const arg=start.args[0],local=locals.get(arg.path[0]);
-   relation=local?.kind==='relation'?fromTable(materialize(local,arg.path[0]),start.at):fromTable(arg.path[0],start.at);
+  else if(start.k==='call'&&start.name==='from'){
+   const a=alias(start.at);relation={kind:'relation',bindings:[{k:'let',name:a.path[0],value:start,at:start.at}],start:a,steps:[],scope:new Map(),row:a,projected:false,key:{}};
   }else if(start.k==='call'&&start.name==='project')relation=apply(inputForProjection(start),start);
+  else if(start.k==='call'&&start.name==='union_all')
+   fail(start,'Use union_all!(Type, [branch_a, branch_b, ...]) in query_remote!');
   else if(start.k==='call'&&(joins.has(start.name)||sets.has(start.name)||start.name==='pair'))fail(start,start.name+' requires a pipeline input; use left |> '+start.name+'(right'+(joins.has(start.name)?', condition':'')+')');
   else fail(start,'A relation plan starts with a bound relation, from(...) or an unambiguous project({...})');
   if(binding){
@@ -395,6 +372,6 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   observe(relation,binding);locals.set(binding.name,relation);
  }
  const result=expression({k:'pipeline',start:block.start,steps:block.steps,at:block.at});
- if((joins.has(result.start.name)||result.language==='query')&&!result.projected)fail(block,'Return a projected relation with named output fields');
+ if(!result.projected)fail(block,'Return a projected relation with named output fields');
  return [...definitions,{...declaration,value:ast(result)}];
 }

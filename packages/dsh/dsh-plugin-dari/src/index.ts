@@ -13,7 +13,6 @@ import { createIntegration } from '@local/dari-model';
 import { createKnowledge } from '@local/dari-model';
 import { loadUqlExecutor } from '@local/dari-model';
 import type { ModelDialect } from '@local/dari-model';
-import { localQueryEnabled } from '@local/dari-model';
 import { createManuals, createSkillContent } from './help-files.ts';
 import { createTimeContext } from '@local/dari-model';
 import { guidedTools } from './guided-tools.ts';
@@ -36,9 +35,8 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): void {
     }
   };
 
-  const enableLocalQuery = localQueryEnabled(config);
-  const manuals = createManuals(enableLocalQuery);
-  const skillContent = config.vocabularyHelper ? undefined : createSkillContent(manuals, enableLocalQuery);
+  const manuals = createManuals();
+  const skillContent = config.vocabularyHelper ? undefined : createSkillContent(manuals);
   const knowledge = createKnowledge({ ctx, log, config, skillContent });
   ctx.effect(() => knowledge.dispose);
   if (config.vocabularyHelper === true) {

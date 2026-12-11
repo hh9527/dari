@@ -45,20 +45,11 @@ for(const name of ['title1','lang1','ref1'])assert.equal(unknown.diagnostics.fin
 assert(!unknown.message.includes('Missing attribute'));assert(!unknown.message.includes('Unknown binding missing'));
 const invalidData='answer tree! {Answer [Table(data = 42)]};';assert.equal(failure(invalidData).diagnostics[0].at,invalidData.indexOf('42'));
 
-// A failed check retains independent warnings, including those preceding a bad plan.
-const combinedSource=`data input=table([{n:1}]);
-data warned=query_local! {let r=from(input).as!(r);r |> order_by(asc(r.n)) |> top(2)};
-data bad=query_local! {let g=group_by_identity(a);g};
-data other=unknown_value;
-answer tree! {Answer [p ["固定 3 项"]]};`;
-const combined=failure(combinedSource);
-const errors=combined.diagnostics.filter(d=>d.severity!=='warning');
-const warnings=combined.diagnostics.filter(d=>d.severity==='warning');
-assert(errors.some(d=>d.code==='group-by-identity-input'));
-assert(errors.some(d=>d.message.includes('unknown_value')));
-assert.deepEqual(warnings.map(d=>d.code).sort(),['let-alias-shadow','numeric-text']);
-assert.match(combined.message,/Warnings\n--------/);
-assert.match(combined.message,/rows \|> group_by_identity\(a\)/);
-assert.equal(errors.find(d=>d.code==='group-by-identity-input')!.at,combinedSource.indexOf('group_by_identity'));
-assert(!combined.message.includes('Relation a is not an input'));
-assert.equal(check('answer tree! {Answer [p ["固定 3 项"]]};').warnings[0].severity,'warning');
+const retired=`data rows=query_local! {from(input)};
+data broken=missing;
+answer tree! {Answer []};`;
+const rejected=failure(retired);
+assert.equal(rejected.diagnostics.length,2);
+assert.equal(rejected.diagnostics[0].at,retired.indexOf('query_local!'));
+assert.match(rejected.diagnostics[0].message,/Unknown macro query_local/);
+assert.match(rejected.diagnostics[1].message,/Unknown binding missing/);

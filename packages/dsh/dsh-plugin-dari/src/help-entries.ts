@@ -2,13 +2,12 @@
 export const operatorGroups: ReadonlyArray<{
   title: string;
   chapter: string;
-  localOnly?: boolean;
   entries: readonly (readonly [name: string, body: string, chapter?: string])[];
 }> = [
   {
     title: "查询与排序", chapter: "REMOTE_RESULTS",
     entries: [
-      ["from","`from(Dataset)` 引入远端模型数据集，`from(data)` 引入本地关系查询的表。"],
+      ["from","`from(Dataset)` 引入远端模型数据集。"],
       ["project","`rows |> project({name: rows.name})` 选择并命名输出列。"],
       ["filter","`rows |> filter(条件)` 保留条件为 `True` 的行。模型字段的筛选算子由其契约发布。"],
       ["order_by","`rows |> order_by(desc(rows.score), asc(rows.id))` 按指定优先级排序。"],
@@ -41,10 +40,12 @@ export const operatorGroups: ReadonlyArray<{
       ["connect","`rows |> connect(Relation).as!(peer)` 沿关系引入对端。可选关系须明确空值策略。"],
       ["exists","`rows |> exists(Relation, from_node, to_node, peer_predicate)` 按关联行是否存在筛选，保留当前行粒度。"],
       ["not_exists","`rows |> not_exists(Relation, from_node, to_node, peer_predicate)` 保留没有匹配对端行的输入行。"],
+      ["semi_join","`left |> semi_join(right, left.id == right.id)` 用右侧查询结果筛选左侧行，保留左侧粒度。右侧可先用 `top_per` 选最新采样，再筛阈值。"],
+      ["anti_join","`left |> anti_join(right, left.id == right.id)` 保留右侧结果中没有匹配键的左侧行。"],
+      ["left_join","`left |> left_join(right, left.id == right.id)` 保留全部左侧行。右侧连接键须已证明唯一，无匹配时右列为空。"],
       ["pair","`left |> pair(right)` 组合两个独立远端总体，按身份对齐后比较。","REMOTE_TIME"],
       ["from_union!","`from_union!(类型, [Dataset, ...])` 按模型契约查询选定成员，可用模型发布的 `类型::ALL` 作为全量成员清单。","REMOTE_UNION"],
       ["union_all!","`union_all!(类型, [a, b, ...])` 把各自筛选后的远端分支对齐到公共行类型，再保留重复行合并。","REMOTE_UNION"],
-      ["union_all","`left |> union_all(right)` 合并同一 Schema 的分支并保留重复行。","REMOTE_UNION"],
       ["include_empty","在支持的远端计划中保留空聚合分组，具体能力由模型检查。","REMOTE_GROUPING"],
       ["lookup_identity","`rows |> lookup_identity(rows.id, rows.domain, \"label\")` 通过完整结果键补实体名称。","REMOTE_IDENTITY"],
       ["pivot","`pivot` 放在 `query_remote!` 的投影之后，作为末尾管道算子。\n\n```dari\nrows |> pivot({\n    index: $.hour,\n    columns: $.port,\n    values: $.rate,\n    max_rows: 24,\n    max_columns: 4,\n    rank_columns: [desc(window_measure($.rate)), asc($.port)]\n})\n```\n\n`window_measure($.rate)` 按序列在整窗复用 `rate` 的聚合定义。若投影为 `avg(采样列)`，排名按整窗原始有效采样的均值，图上各点仍是桶内均值。","FIGURES_SERIES"],
@@ -107,18 +108,6 @@ export const operatorGroups: ReadonlyArray<{
       ["at_zone","`at_zone(date_range, zone)` 将日期区间转换成该地区时刻的区间。"],
       ["intersection","`intersection(a, b)` 计算同类时间区间的交集。"],
       ["overlaps","`overlaps(a, b)` 判断同类时间区间是否有交叠。"],
-    ],
-  },
-  {
-    title: "本地关系", chapter: "LOCAL", localOnly: true,
-    entries: [
-      ["join","`a |> join(b, a.id == b.id)` 内联接两个输入。"],
-      ["left_join","`a |> left_join(b, a.id == b.id)` 保留未匹配的左侧行。"],
-      ["semi_join","`a |> semi_join(b, a.id == b.id)` 保留存在匹配的左侧行。"],
-      ["anti_join","`a |> anti_join(b, a.id == b.id)` 保留没有匹配的左侧行。"],
-      ["union","`a |> union(b)` 合并同一 Schema 的输入并去重。"],
-      ["intersect","`a |> intersect(b)` 取两表的交集。"],
-      ["except","`a |> except(b)` 取左表中右表没有的行。"],
     ],
   },
 ];

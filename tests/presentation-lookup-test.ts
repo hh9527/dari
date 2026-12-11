@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from "node:sqlite";
-import {sqlite} from "../packages/dari/src/adapters/sqlite.ts";
 import {check,resolve} from '../packages/dari-core/src/index.ts';
 import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 
@@ -14,7 +13,7 @@ answer tree! {Answer [
 ]};
 `;
 const checked=check(source,undefined,{host:dariHost});
-const result=resolve(checked,sqlite(new DatabaseSync(':memory:')));
+const result=resolve(checked);
 assert.deepEqual(result.values.rows,[{cls:'A',n:1},{cls:'B',n:2},{cls:'C',n:3}]);
 assert.match(result.dataDocument, /cls,n\n同一标签,1\n同一标签,2\n其他,3/);
 assert.match(result.dataDocument, /\| 同一标签 \| 1 \|/);
@@ -27,7 +26,7 @@ answer tree! {Answer [LineChart(data=points,spec={
  x:$.hour,series:$.port,value:$.rate,value_labels:{port:$.port.lookup!(picked,["device","iface"])}
 })]};
 `;
-const seriesResult=resolve(check(seriesSource,undefined,{host:dariHost}),sqlite(new DatabaseSync(':memory:')));
+const seriesResult=resolve(check(seriesSource,undefined,{host:dariHost}));
 assert.match(seriesResult.dataDocument,/设备甲 \/ 端口一/);
 assert.match(seriesResult.dataDocument,/设备乙 \/ 端口一/);
 assert.deepEqual(seriesResult.values.points.map((row:{port:string})=>row.port),['a','b']);

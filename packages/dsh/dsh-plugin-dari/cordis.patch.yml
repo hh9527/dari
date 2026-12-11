@@ -5,4 +5,3 @@
     - id: oks
       name: '@local/dsh-plugin-dari'
       config:
-        enableLocalQuery: false

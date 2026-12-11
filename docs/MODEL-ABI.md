@@ -18,9 +18,9 @@ ModelCheckPort.check_type 返回 CheckedIntent：element、container、maxRows�
 
 Type 与 ValueCodec 分别保留业务名义类型、可用计算、parse/encode/decode、语义身份及 presentation。Percent、Ratio、EpochMillis、DateTimeUtc、DateTimeTz 和 TimeZone 是共同语义，不与业务命名空间绑定。映射到 SQLite 或其他后端的具体 wire 类型属于模型适配器；本地后处理固定使用独立 SQLite 工作库，远端可以使用其他方言或非 SQL 后端。核心不接收远端 SQL。
 
-远端 rows 使用发布列类型的 wire 编码，适配器先规范化驱动返回值；核心检查精确字段集合、类型/可空性、结果上界并按 codec 解码。直接展示使用解码结果；query_local! 引用远端节点时再按 codec 编码导入本地临时表。一次执行共享取数缓存和物化缓存；临时表按已检查 Schema 建立，空结果亦保留结构。远端的排序在本地通过隐藏序号保持，展示不暴露内部列。
+远端 rows 使用发布列类型的 wire 编码，适配器先规范化驱动返回值。核心核对字段集合、类型、可空性及行数上界，按 codec 解码并按节点缓存结果。
 
-每个实际执行的远端阶段都必须证明上界不超过 500，本地下游 take 不能补救无界远端；图表、表格的输入上界为 110。执行时同时核对远端元数据、实际行数与展示限制。
+每个实际执行的远端阶段都必须证明上界不超过 500；图表、表格的输入上界为 110。执行时同时核对远端元数据、实际行数与展示限制。
 
 ## 验收
 
@@ -39,5 +39,3 @@ ports-test 验证独立检查/执行端、步骤回执、实现身份与共享�
 适配器通过 `ModelCheckFailure` 携带诊断数组，每项为 message 与可选 locs。locs 保留模型规则和输入 subject；临时输入 source 为 `<input>`，start/end.offset 为原始 DARI 的 UTF-8 字节偏移，line 为 0。
 
 引擎选择第一项有效输入 subject 为主范围，将独立诊断分别报告，保留所有来源及修复建议。无有效输入范围时使用已有语义诊断或查询位置，不把模型源码坐标误当 DARI 坐标。LSP 使用完整 UTF-16 范围，并在诊断 data.modelLocations 中保留后端来源。
-
-模型可以为业务类型发布 `meanResult: Type`，声明本地 `avg` 的结果类型。例如整数上报计数的均值返回对应浮点业务类型，`min/max` 保留原类型。模型适配器从生成 codec 模块的 `meanResults` 映射构建此契约，核心只消费类型映射，不依赖 ontology 或具体领域。检查与执行沿用结果类型的 codec，不把小数均值解码为整数。

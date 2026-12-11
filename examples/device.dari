@@ -2,20 +2,12 @@
 type Params = Schema({floor: Float});
 data request: Params = input();
 
-data readings = query_remote! {
+data highest = query_remote! {
     let a = from(demo::DeviceKpi);
     let projected = a |> filter(a.cpu_usage > request.floor)
       |> project({device: a.device_id, cpu: a.cpu_usage});
     projected
       |> order_by(desc(a.cpu_usage))
-      |> top(5)
-};
-
-data highest = query_local! {
-    let a = from(readings);
-    let projected = a |> project({cpu: a.cpu});
-    projected
-      |> order_by(desc(projected.cpu))
       |> top(1) |> into_opt()
 };
 

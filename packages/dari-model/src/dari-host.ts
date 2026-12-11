@@ -247,7 +247,6 @@ const host={
  },
  functions:{
   time_bucket:{
-   sql:{jsonArgs:[1]},
    check(args:Type[],constants:unknown[]):Type{
     let t=args[0];const nullable=t?.kind==='option';let role:string|undefined;
     while(t){role??=t.semantic??(['EpochMillis','DateTimeUtc','DateTimeTz'].includes(t.name??'')?t.name:undefined);t=t.inner!;}

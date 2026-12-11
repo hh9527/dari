@@ -24,7 +24,7 @@ assert(!summary.includes('ColumnChart'));
 assert(summary.includes('identity'));
 for(const forbidden of ['forbidden reverse','vocabulary-only','local-only','referenced_by'])assert(!summary.includes(forbidden));
 assert.equal(await readDomainSummary(knowledge,exec('large')),summary);
-const tools=guidedTools([],knowledge,createManuals(false));
+const tools=guidedTools([],knowledge,createManuals());
 for(const tool of tools)assert(!JSON.stringify({description:tool.description,parameters:tool.parameters}).includes('dari://domain/'));
 const other=await readDomainSummary(knowledge,exec('other'));
 assert(other.includes('different') && !other.includes('dataset-89'));

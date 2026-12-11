@@ -103,10 +103,7 @@ assert.equal(compoundDiagnostic.reason!.match(/是可空参数/g)?.length,2);
 assert.match(compoundDiagnostic.suggestion!,/\(a.tenant_id == request\.picked \|\| a.tenant_id != request\.picked\) \|> unwrap_or\(False\)/);
 // Context diagnoses discriminate Table from an already optional row.
 const table=analyze('data rows=table([{n:1}]);data picked=take_opt(rows);answer tree! {Answer []};').diagnostics[0];
-assert.equal(table.code,'plan-operator-context');assert.match(table.suggestion!,/from\(rows\)/);
-const row=analyze('data input=table([{n:1}]);data rows=query_local! {from(input) |> take_opt()};data picked=take_opt(rows);answer tree! {Answer []};').diagnostics[0];
-assert.equal(row.code,'plan-operator-context');assert.match(row.reason!,/已经是可选单行/);assert.match(row.suggestion!,/map_opt\(rows, \$\.field\)/);
-assert.throws(()=>check('data picked=take_opt();answer tree! {Answer []};'),/requires a query pipeline context/);
+assert.equal(table.code,'plan-operator-context');assert.match(table.suggestion!,/原查询的末尾/);
 console.log('Model repairs: located grouping guidance, stable identity versus reference, explicit nullable comparison and plan-context suggestions passed');
 
 const detail=rejected(ungrouped,'graph raw projection crosses a multiplying relation; declare row_grain association for explicit relationship rows, or use correlated EXISTS to retain root row grain');

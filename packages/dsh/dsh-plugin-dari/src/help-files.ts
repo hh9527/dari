@@ -12,7 +12,6 @@ import union from './help/remote-union.md';
 import remoteTime from './help/remote-time.md';
 import time from './help/time.md';
 import nullBounds from './help/dari-null-bounds.md';
-import local from './help/dari-local.md';
 import components from './help/figures-components.md';
 import series from './help/figures-series.md';
 import formats from './help/figures-formats.md';
@@ -37,7 +36,7 @@ export function canonicalManualId(id: string): string {
   return id;
 }
 
-export function createManuals(enableLocalQuery: boolean): ReadonlyMap<string, Manual> {
+export function createManuals(): ReadonlyMap<string, Manual> {
   const files = {
     'help::RULES': rules,
     'help::WORK_METHODS': workflow,
@@ -54,14 +53,13 @@ export function createManuals(enableLocalQuery: boolean): ReadonlyMap<string, Ma
     'help::FIGURES_FORMATS': formats,
     'help::DELIVERY': delivery,
     ...(ENABLE_KNOWLEDGE_SEARCH ? {'help::SEARCH': search} : {}),
-    ...(enableLocalQuery ? {'help::LOCAL': local} : {}),
   };
   const manuals = new Map(Object.entries(files).map(([id, text]) => {
     const [heading, ...lines] = text.trim().split('\n');
     const body = lines.map(line => line.replace(/^(#{2,5})(?= )/, '$1#')).join('\n').trim();
     return [id, {id, title: heading.replace(/^# /, ''), body}];
   }));
-  const groups = operatorGroups.filter(group => enableLocalQuery || !group.localOnly);
+  const groups = operatorGroups;
   const operators = groups.map(({title, entries}) =>
     '- ' + title + ' · `ops::{' + entries.map(([name]) => name).join(', ') + '}`');
   manuals.set('help::OPERATORS', {
@@ -86,14 +84,12 @@ export function createManuals(enableLocalQuery: boolean): ReadonlyMap<string, Ma
   return manuals;
 }
 
-export function createSkillContent(manuals: ReadonlyMap<string, Manual>, enableLocalQuery: boolean): string {
+export function createSkillContent(manuals: ReadonlyMap<string, Manual>): string {
   const catalog = [
     '## 按需查阅',
     '',
     '用 `dari_kg_info({ids: [...]})` 点读所需分册，可在同一次调用中加入模型符号。清单用花括号分组，调用时逐项传完整 ID。',
-    enableLocalQuery
-      ? '当前可用 `query_local!` 对已取得的有界结果进行关系查询。'
-      : '当前关系查询使用 `query_remote!`。顶层标量和时间计算可直接在分析稿中表达。',
+    '关系查询使用 `query_remote!`。顶层标量和时间计算可直接在分析稿中表达。',
     '',
     '`help::{' + [...manuals.keys()].filter(id => id.startsWith('help::'))
       .map(id => id.slice('help::'.length)).join(', ') + '}`',

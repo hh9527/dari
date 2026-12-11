@@ -11,7 +11,7 @@ const outside=mkdtempSync(join(tmpdir(),'dari-outside-'));
 const knowledge={ensureIndex:async()=>({}),ensureWorkspace:()=>({root,modelHash:'test',settings:{workspaceRoot:root}})} as any;
 const asks:string[]=[];
 const definitions=createTools({knowledge,va:{async ask(_caller:unknown,_key:string,query:string){asks.push(query);return {helper:'session-va-test',messageId:'m',answer:'词汇参考'};}} as any,timeContext:{zones:new Map()} as any,log(){},config:undefined});
-const tools=guidedTools(definitions,knowledge,createManuals(false)),exec={callId:'resource-call',agent:{session:{id:'resources'}}} as any;
+const tools=guidedTools(definitions,knowledge,createManuals()),exec={callId:'resource-call',agent:{session:{id:'resources'}}} as any;
 const call=async(name:string,args:unknown)=>tools.find(t=>t.name===name)!.execute(args as never,exec) as Promise<any>;
 try {
  assert.deepEqual(tools.map(t=>t.name).sort(),['report_extract_dari','move_entry','remove_file','dari_vocab','dari_kg_discover','dari_kg_routes','dari_kg_info','dari_check','dari_submit','dari_renew_context'].sort());

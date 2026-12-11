@@ -1,13 +1,8 @@
 data rows = query_remote! {
-    let a = from(ic::device);
-    let b = from(ic::device);
-    let x = a |> project({branch: "A", Name: a.device_name});
-    let y = b |> project({branch: "B", Name: b.device_name});
-    let both = x |> union_all(y);
-    both |> order_by(asc(both.branch), asc(both.Name)) |> top(20)
+    let a = from(ic::NETWORK_DEVICE);
+    let b = from(ic::NETWORK_DEVICE);
+    let both = union_all!(ic::DeviceBase, [a, b]);
+    let projected = both |> project({id:both.device_id, Name:both.name});
+    projected |> order_by(asc(projected.Name), asc(projected.id)) |> top(20)
 };
-data local_rows = query_local! {
-    let remote = from(rows);
-    remote |> project({branch: remote.branch, Name: remote.Name})
-};
-answer tree! {Answer [Table(data=rows), Table(data=local_rows)]};
+answer tree! {Answer [Table(data=rows)]};

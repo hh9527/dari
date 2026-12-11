@@ -4,7 +4,7 @@
 
 ## 分析稿
 
-`data` 声明可缓存数据节点，`let` 命名节点内部计划；`query_remote!` 由模型 check_type 证明，`query_local!` 组合本地有类型关系计划，`tree!` 编排展现。上界、字段、业务类型、可空性、图表映射在检查期验证；执行绑定已经检查的参数化 SQL。
+`data` 声明可缓存数据节点，`let` 命名节点内部计划；`query_remote!` 由模型 check_type 证明，`tree!` 编排展现。上界、字段、业务类型、可空性、图表映射在检查期验证；执行绑定已经检查的参数化 SQL。
 
 `dari_check({src_path})` 检查完整分析稿，返回文本诊断、位置和适用的修复建议；`dari_submit({src_path})` 检查并执行，发布附件并投递唯一 Answer。`dari_renew_context({src_path})` 更新会话时间快照。行为纪律见 [rules.md](src/help/rules.md)，语言和图表写法见 [dari.md](src/help/dari.md) 与 [dari-figures.md](src/help/dari-figures.md)。
 
@@ -50,7 +50,7 @@ pnpm test
 
 ## 手册维护
 
-dari-work 载入工作方法、技术总览和工作纪律。使用 dari_kg_info 点读分册。部署可在插件配置中设置 enableLocalQuery，默认 false。变更语法时同步语言实现、手册、样例及 tree-sitter-dari，维护细则见 [help/README.md](src/help/README.md)。
+dari-work 载入工作方法、技术总览和工作纪律。使用 dari_kg_info 点读分册。变更语法时同步语言实现、手册、样例及 tree-sitter-dari，维护细则见 [help/README.md](src/help/README.md)。
 
 DARI 位于 `vendors/dari` Git submodule，父仓提交固定其精确版本。插件通过 link 使用 submodule 的 dari-core；构建先编译同一版本的 core 与 dari，再生成自包含运行包。产物记录 DARI 提交，不依赖相邻源码仓库。升级时先更新 submodule 指针，完成集成验收后与适配改动一起提交。
 
@@ -73,4 +73,4 @@ node tests/model-located-integration.ts /path/to/ic-dari.wasm
 
 DARI 的 query_remote! 由可信集成适配器执行已证明的计划；IC 适配器按需只读打开业务 SQLite，并注册模型所需的地区分桶函数。CLI/service 的 options.database 来自 --database。检查阶段只获取模型契约，不打开业务数据库。
 
-本地 query_local! 使用独立内存 SQLite，只在消费远端结果时按已检查 Schema 导入临时表。直接展示远端结果不导入；同次执行共享远端取数及导入缓存。远端每阶段最多 500 行，单个图表或表格最多 110 行，执行时继续核对；不拼接远端与本地 SQL。
+远端结果按节点复用。远端每阶段最多 500 行，单个图表或表格最多 110 行，执行时核对实际行数。

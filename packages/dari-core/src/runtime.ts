@@ -1,25 +1,23 @@
 import {csvCells} from './csv.ts';
-import {registerSqliteRegexp} from './database.ts';
 function readProjection(row:any,path:readonly string[]):any {
  let value=row;
  for(const segment of path){const unwrap=segment.endsWith('?'),key=unwrap?segment.slice(0,-1):segment;value=value[key];if(unwrap){if(value===null||value?.tag==='None')return null;if(value?.tag==='Some')value=value.value;}}
  return value;
 }
-import {calendarFunctions,utcBucket,calendarBucket,registerCalendarFunctions} from './calendar.ts';
+import {calendarFunctions,utcBucket,calendarBucket} from './calendar.ts';
 import {formatValue} from './format.ts';
 import type {TimeFormat} from './time-display.ts';
 import {timeFunctions,epochMillis} from './time-values.ts';
 import {timeType,sharedTypes} from './shared-types.ts';
 import {inSubnet} from './ipv4.ts';
-import {same,show,projectionType,type Program,type Type,type Plan} from './compiler.ts';
+import {same,show,projectionType,type Program,type Type} from './compiler.ts';
 import type {Node} from './syntax.ts';
 import {renderDiagnostics,type Diagnostic} from './diagnostics.ts';
-import type {DatabasePort,SqlRow,LocalColumn} from './database.ts';
+import type {SqlRow} from './database.ts';
 import type {ModelExecutionPort} from './model.ts';
 import {storage} from './model.ts';
 import {MAX_RESULT_ROWS,MAX_PRESENTATION_ROWS} from './plan.ts';
 import {createHash,randomUUID} from 'node:crypto';
-const quote=(s:string)=>'"'+s.replaceAll('"','""')+'"';
 const display=(v:any):string=>v&&typeof v==='object'&&typeof v.tag==='string'?(Object.hasOwn(v,'value')?v.tag+'('+String(v.value)+')':v.tag):String(v??'无数据');
 const html=(v:unknown)=>display(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
 const md=(v:unknown)=>display(v).replaceAll('|','\\|').replaceAll('\n',' ');
@@ -53,20 +51,12 @@ export function validateClientTimeZone(p:Program, context:unknown, status:unknow
  if(diagnostics.length)throw Error(renderDiagnostics(p.source,diagnostics,phase==='check'?'CheckFailed':'SubmitFailed'));
 }
 
-export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>={},execution:{context?:unknown;clientTimeZoneStatus?:unknown;contextContractId?:string;model?:ModelExecutionPort}={}){
- if(db.dialect!=='sqlite')throw Error('Local SQL runtime requires the sqlite dialect');
+export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{context?:unknown;clientTimeZoneStatus?:unknown;contextContractId?:string;model?:ModelExecutionPort}={}){
  const model=execution.model;
  if(p.model&&(!model||model.contractId!==p.modelContractId||model.implementationId!==p.modelImplementationId||p.model.contractId!==p.modelContractId||p.model.implementationId!==p.modelImplementationId))throw Error(renderDiagnostics(p.source,[{at:0,message:'Model contract changed; check the plan again',stage:'runtime',code:'stale-model-proof',reason:'当前模型身份或实现与检查时不同，已有查询证明不能复用',suggestion:'对同一稿件重新执行检查，再提交；不要修改业务口径或放宽类型'}],'SubmitFailed'));
  if(p.contextContractId!==execution.contextContractId)throw Error(renderDiagnostics(p.source,[{at:0,message:'Context contract changed; check the plan again',stage:'runtime',code:'stale-context-proof',reason:'当前 context 的类型契约与检查时不同',suggestion:'确认上下文契约后重新检查同一稿件，再提交'}],'SubmitFailed'));
  const context=execution.context;
  validateClientTimeZone(p,context,execution.clientTimeZoneStatus,'submit');
- registerCalendarFunctions(db);
- db.registerFunction('dari_utc_bucket',{deterministic:true},(value:any,unit:any)=>utcBucket(value,unit));
- registerSqliteRegexp(db);
- db.registerFunction('dari_in_subnet',{deterministic:true},(address:any,subnet:any)=>address===null||subnet===null?null:inSubnet(address,subnet));
- for(const [name,run] of Object.entries(timeFunctions))db.registerFunction('dari_'+name,{deterministic:true,varargs:true},(...args:any[])=>args.some(v=>v===null)?null:(run as (...args:any[])=>any)(...args));
- for(const [name,fn]of Object.entries(p.host?.functions??{}))if(fn.sql)db.registerFunction('dari_host_'+name,{deterministic:true,varargs:true},(...args:any[])=>fn.run(args.map((value,i)=>fn.sql!.jsonArgs?.includes(i)&&value!==null?JSON.parse(value):value)) as any);
- for(const [name,type]of Object.entries(sharedTypes))if(timeType(type)||['LocalDate','TimeZone'].includes(name))db.registerFunction('dari_parse_'+name,{deterministic:true},(v:any)=>type.codec!.parse(v) as any);
  let chartSerial=0;
  let dataScope='answer';
  const dataSections=new Map<string,string[]>(),includedReports=new Set<string>();
@@ -78,15 +68,9 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
  const runId=randomUUID(),startedAt=new Date().toISOString();
  let scopes:Record<string,any>[]=[];
  let contextSnapshot:any;let contextLoaded=false;
- const acquisitions:{binding:string;kind:'local'|'remote';sql?:string;parameters:unknown[];startedAt:string;elapsedMillis:number;rowCount:number}[]=[];
- function execute(name:string,text:string,args:any[]){
-  const startedAt=new Date().toISOString(),start=performance.now();queries++;
-  const rows=db.query(text,args);
-  acquisitions.push({binding:name,kind:'local',sql:text,parameters:args,startedAt,elapsedMillis:performance.now()-start,rowCount:rows.length});
-  return rows;
- }
+ const acquisitions:{binding:string;kind:'remote';parameters:unknown[];startedAt:string;elapsedMillis:number;rowCount:number}[]=[];
  const tableTotals=new Map<string,number>();
- const remoteRows=new Map<string,SqlRow[]>(),materialized=new Map<string,string>();
+ const remoteRows=new Map<string,SqlRow[]>();
  function remote(name:string):SqlRow[]{
   const cached=remoteRows.get(name);if(cached)return cached;
   const b=p.bindings.get(name)!,bound=b.result?.maxRows;
@@ -146,15 +130,6 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
    }
   }));
  }
- function materializeRemote(name:string):string{
-  const previous=materialized.get(name);if(previous)return previous;
-  const b=p.bindings.get(name)!,rows=remote(name),fields=b.result!.element.fields!;
-  const columns:LocalColumn[]=Object.entries(fields).map(([name,t])=>{const physical=storage(t);return {name,type:['Int','Bool','EpochMillis'].includes(physical.type)?'integer':physical.type==='Float'?'real':'text',nullable:physical.nullable};});
-  columns.push(...b.result!.ordering.map(o=>({name:o.key,type:'integer' as const,nullable:false})));
-  const encoded=rows.map((row,i)=>({...Object.fromEntries(Object.entries(fields).map(([key,t])=>[key,encodeValue(t,row[key])])),...Object.fromEntries(b.result!.ordering.map(o=>[o.key,i]))}));
-  const table='_dari_'+runId.replaceAll('-','')+'_'+materialized.size;
-  db.materialize(table,columns,encoded);materialized.set(name,table);return table;
- }
  function expressionType(n:Node):Type|undefined {
   if(n.resolvedType)return n.resolvedType;
   if(n.k==='call')return p.types.get(n.name);
@@ -190,10 +165,6 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
   if(n.calendarBucketUnit)return calendarBucket(value(n.args[0]),n.calendarBucketUnit,value(n.args[2]));
   if(n.utcBucketUnit)return utcBucket(value(n.args[0]),n.utcBucketUnit);
   if(n.calendarFunction)return calendarFunctions[n.name].run(n.args.map(value));
-  if(n.k==='call'&&n.name==='is_empty'&&n.args[0].k==='ref'){
-   const source=p.bindings.get(n.args[0].path[0])!;if(source.result?.maxRows!==undefined&&source.result.maxRows<=500)return binding(n.args[0].path[0]).length===0;
-   const args:any[]=[],text=sql(n.args[0].path[0],args);return !!execute(n.args[0].path[0],'SELECT NOT EXISTS ('+text+') AS empty',args)[0].empty;
-  }
   if(n.k==='call'&&['in_subnet','not_in_subnet'].includes(n.name)){
    const a=value(n.args[0]),b=value(n.args[1]);if(a===null||b===null)return null;
    const result=inSubnet(a,b);return result===null?null:n.name==='in_subnet'?!!result:!result;
@@ -240,114 +211,6 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
    return a===null||b===null?null:!decisive;
   }
   if(a===null||b===null)return null;switch(n.op){case "+":return a+b;case "-":return a-b;case "*":return a*b;case "/":return b===0?null:a/b;case "%":return b===0?null:a%b;case "==":return a===b;case "!=":return a!==b;case "<":return a<b;case ">":return a>b;case "<=":return a<=b;case ">=":return a>=b;}}if(n.k==="call"&&n.name==="unwrap_or"){const v=value(n.args[0]);return v?.tag==='Some'?v.value:v?.tag==='None'||v===null?value(n.args[1]):v;}if(n.k==='literal')return n.value;if(n.k==='ref'){const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));let v=scope?scope[n.path[0]]:binding(n.path[0]);for(const k of n.path.slice(1))v=v[k];return v;}if(n.k==='object')return Object.fromEntries(n.fields.map((f:Node)=>[f.name,value(f.value)]));if(n.k==='call'&&n.name==='is_empty')return value(n.args[0]).length===0;if(n.k==='call'&&p.types.get(n.name)?.kind==='nominal')return convert(p.types.get(n.name)!,value(n.args[0]),'parse');throw Error('Unsupported runtime expression '+n.k);}
- function sql(name:string,args:any[]):string {
-  const b=p.bindings.get(name)!;
-  if(b.kind==='literal_table'){
-   const fields=b.type.inner!.fields!,rows=b.ast.args[0].items;
-   if(!rows.length)return 'SELECT '+Object.keys(fields).map(k=>'NULL AS '+quote(k)).join(', ')+' WHERE 0';
-   const tuples=rows.map((row:Node)=>'('+Object.entries(fields).map(([key,type])=>{const field=row.fields.find((f:Node)=>f.name===key);args.push(encodeValue(type,value(field.value)));return '?';}).join(', ')+')');
-   return 'SELECT '+Object.keys(fields).map((key,index)=>'column'+(index+1)+' AS '+quote(key)).join(', ')+' FROM (VALUES '+tuples.join(', ')+')';
-  }
-  if(b.kind==='source')return 'SELECT * FROM '+quote(b.ast.args[0].value);
-  if(b.kind==='model')return 'SELECT * FROM temp.'+quote(materializeRemote(name));
-  if(b.kind!=='select')throw Error('Not a query '+name);
-  return planSql(b.plan!,args);
- }
- function planSql(plan:Plan,args:any[]):string {
-  const alias='stage_'+plan.id;
-  function expr(n:Node,input:Plan,qualifier:string|Record<string,string>=alias):string {
-   if(n.k==='object')return 'json_object('+n.fields.flatMap((f:Node)=>{args.push(f.name);return ['?',expr(f.value,input,qualifier)];}).join(', ')+')';
-   if(n.enumVariant){args.push(encodeValue(n.enumVariant.type,value(n)));return '?';}
-   if(n.k==='literal'){args.push(typeof n.value==='boolean'?Number(n.value):n.value);return '?';}
-   if(n.k==='ref'){
-    const path=n.path.join('.');
-    if(typeof qualifier!=='string'&&Object.hasOwn(qualifier,path))return qualifier[path];
-    const column=input.refs[path];if(column!==undefined&&typeof qualifier==='string')return quote(qualifier)+'.'+quote(column);
-    args.push(encodeValue(expressionType(n),value(n)));return '?';
-   }
-   if(n.k==='unary')return '('+(n.op==='!'?'NOT ':'-')+expr(n.value,input,qualifier)+')';
-   if(n.k==='binary'){const op=({'==':'=','!=':'<>','&&':'AND','||':'OR'} as Record<string,string>)[n.op]??n.op;const operand=(v:Node)=>{const sql=expr(v,input,qualifier),t=presentType(v);return t&&timeType(t)?'dari_to_epoch_millis('+sql+')':sql;};const a=operand(n.left),b=operand(n.right);return n.op==='%'?'('+a+' % NULLIF('+b+', 0))':n.op==='/'?'(1.0 * '+a+' / NULLIF('+b+', 0))':'('+a+' '+op+' '+b+')';}
-   if(n.k==='call'){
-    if(n.calendarBucketUnit){const bucketInput=expr(n.args[0],input,qualifier);args.push(n.calendarBucketUnit);const zone=expr(n.args[2],input,qualifier);return 'dari_calendar_bucket('+bucketInput+', ?,'+zone+')';}
-    if(n.utcBucketUnit){const bucketInput=expr(n.args[0],input,qualifier);args.push(n.utcBucketUnit);return 'dari_utc_bucket('+bucketInput+', ?)';}
-    if(['in_subnet','not_in_subnet'].includes(n.name))return '('+(n.name==='not_in_subnet'?'NOT ':'')+'dari_in_subnet('+expr(n.args[0],input,qualifier)+','+expr(n.args[1],input,qualifier)+'))';
-    if(['contains','not_contains','starts_with','ends_with'].includes(n.name)){
-     const first=()=>expr(n.args[0],input,qualifier),second=()=>expr(n.args[1],input,qualifier);
-     if(n.name==='ends_with')return '(substr(lower('+first()+'), length(lower('+first()+')) - length(lower('+second()+')) + 1) = lower('+second()+'))';
-     return '(instr(lower('+first()+'), lower('+second()+')) '+(n.name==='contains'?'> 0':n.name==='not_contains'?'= 0':'= 1')+')';
-    }
-    if(['difference','ratio','growth_rate'].includes(n.name)){
-     const first=()=>expr(n.args[0],input,qualifier),second=()=>expr(n.args[1],input,qualifier);
-     if(n.name==='difference')return '('+first()+' - '+second()+')';
-     if(n.name==='ratio')return '(1.0 * '+first()+' / NULLIF('+second()+', 0))';
-     return '(CASE WHEN '+second()+' > 0 THEN 1.0 * ('+first()+' - '+second()+') / '+second()+' ELSE NULL END)';
-    }
-    if(Object.hasOwn(timeFunctions,n.name))return 'dari_'+n.name+'('+n.args.map((a:Node)=>expr(a,input,qualifier)).join(', ')+')';
-    if(p.types.get(n.name)?.kind==='scalar'&&timeType(p.types.get(n.name)!)){if(n.args[0].k==='literal'){args.push(value(n));return '?';}return 'dari_parse_'+p.types.get(n.name)!.name+'('+expr(n.args[0],input,qualifier)+')';}
-    if(p.host?.functions[n.name]?.sql)return 'dari_host_'+n.name+'('+n.args.map((a:Node)=>expr(a,input,qualifier)).join(', ')+')';
-    if(n.name==='deny_none')return expr(n.args[0],input,qualifier);
-
-    if(n.name==='map_opt'){args.push(encodeValue(expressionType(n),value(n)));return '?';}
-    if(n.name==='case_when')return '(CASE WHEN '+expr(n.args[0],input,qualifier)+' THEN '+expr(n.args[1],input,qualifier)+' ELSE '+expr(n.args[2],input,qualifier)+' END)';
-    if(n.name==='concat')return '('+n.args.map((a:Node)=>expr(a,input,qualifier)).join(' || ')+')';
-    if(['is_some','is_none'].includes(n.name))return '('+expr(n.args[0],input,qualifier)+(n.name==='is_some'?' IS NOT NULL)':' IS NULL)');
-    if(n.name==='lookup')return '(CASE '+expr(n.args[0],input,qualifier)+n.args[1].items.map((entry:Node)=>' WHEN '+expr(entry.fields.find((f:Node)=>f.name==='value').value,input,qualifier)+' THEN '+expr(entry.fields.find((f:Node)=>f.name==='label').value,input,qualifier)).join('')+' ELSE NULL END)';
-    if(p.types.get(n.name)?.kind==='nominal'){const t=p.types.get(n.name)!;if(t.codec){args.push(t.codec.encode(value(n)));return '?';}return expr(n.args[0],input,qualifier);}
-    const fn=({count:'COUNT',sum:'SUM',avg:'AVG',min:'MIN',max:'MAX',unwrap_or:'COALESCE',round:'ROUND'} as Record<string,string>)[n.name];
-    if(!fn)throw Error('Unsupported SQL function '+n.name);return fn+'('+(n.name==='count'&&!n.args.length?'*':n.args.map((a:Node)=>expr(a,input,qualifier)).join(', '))+')';
-   }
-   throw Error('Unsupported SQL expression '+n.k);
-  }
-  function sorted(n:Node,input:Plan):string{
-   const type=presentType(n),text=type&&timeType(type)?'dari_to_epoch_millis('+expr(n,input)+')':expr(n,input),codec=type?.codec;
-   if(!codec?.order?.length)return text;
-   return '(CASE '+text+codec.order.map((name,index)=>{args.push(codec.encode(name),index);return ' WHEN ? THEN ?';}).join('')+' ELSE NULL END)';
-  }
-  function presentType(n:Node){let t=expressionType(n);if(t?.kind==='option')t=t.inner;return t;}
-  const order=()=>plan.result.ordering.length?' ORDER BY '+plan.result.ordering.map(o=>quote(o.key)+' '+o.direction.toUpperCase()).join(', '):'';
-  if(plan.kind==='set'){
-   const columns=Object.keys(plan.result.element.fields!).map(quote).join(', ');
-   return plan.sources!.map(s=>'SELECT '+columns+' FROM ('+sql(s.binding,args)+') AS '+quote(s.alias)).join(' '+plan.setOp+' ');
-  }
-  if(plan.kind==='distinct'||plan.kind==='top'){
-   const input=plan.input!,columns=Object.keys(plan.result.element.fields!).map(name=>quote(alias)+'.'+quote(name)).join(', ');
-   if(plan.kind==='distinct')return 'SELECT DISTINCT '+columns+' FROM ('+planSql(input,args)+') AS '+quote(alias);
-   const keys=plan.keys!.map(k=>expr(k,input)),terms=plan.terms!.map(t=>sorted(t.args[0],input)+' '+t.name.toUpperCase());
-   let rank='_dari_rank_'+plan.id;while(Object.hasOwn(plan.result.element.fields!,rank))rank+='_';
-   const text='SELECT '+columns+', ROW_NUMBER() OVER (PARTITION BY '+keys.join(', ')+' ORDER BY '+terms.join(', ')+') AS '+quote(rank)+' FROM ('+planSql(input,args)+') AS '+quote(alias);
-   return 'SELECT '+Object.keys(plan.result.element.fields!).map(quote).join(', ')+' FROM ('+text+') AS '+quote('ranked_'+plan.id)+' WHERE '+quote(rank)+' <= '+plan.count;
-  }
-  if(plan.kind==='source'){
-   const columns=plan.sources!.filter((s,i)=>!plan.existsMode||i===0).flatMap(s=>Object.entries(s.fields).map(([name,column])=>quote(s.alias)+'.'+quote(name)+' AS '+quote(column)));
-   if(plan.result.ordering.length){const s=plan.sources![0];columns.push(...s.ordering.map((o,i)=>quote(s.alias)+'.'+quote(o.key)+' AS '+quote(plan.result.ordering[i].key)));}
-   const sources=plan.sources!.map(s=>'('+sql(s.binding,args)+') AS '+quote(s.alias));
-   let text='SELECT '+columns.join(', ')+' FROM '+sources[0];
-   if(sources.length===2){const refs=Object.fromEntries(plan.sources!.flatMap(s=>Object.entries(s.references).map(([path,column])=>[s.alias+'.'+path,quote(s.alias)+'.'+quote(column)])));text+=plan.existsMode?' WHERE '+(plan.existsMode==='anti'?'NOT ':'')+'EXISTS (SELECT 1 FROM '+sources[1]+' WHERE '+expr(plan.join!,plan,refs)+')':(plan.sources![1].nullable?' LEFT JOIN ':' INNER JOIN ')+sources[1]+' ON '+expr(plan.join!,plan,refs);}
-   return text+order();
-  }
-  if(plan.kind==='group')throw Error('Grouped rows must be consumed by project');
-  let input=plan.input!,group:Plan|undefined;
-  let fields=plan.fields,terms=plan.terms;
-  // Hidden source sorting is lowered together with its projection, preserving keys.
-  if(plan.kind==='order'&&input.kind==='project'&&terms!.some(t=>!Object.hasOwn(input.refs,t.args[0].path.join('.')))){
-   const project=input;fields=project.fields;
-   terms=terms!.map(t=>({...t,args:[t.args[0].path[0]==='out'?project.fields!.find(f=>f.name===t.args[0].path[1])!.value:t.args[0]]}));
-   input=project.input!;
-  }
-  if(input.kind==='group'){group=input;input=input.input!;}
-  const columns=fields?fields.map(f=>expr(f.value,input)+' AS '+quote(f.name)):Object.keys(plan.result.element.fields!).map(name=>quote(alias)+'.'+quote(name)+' AS '+quote(name));
-  if(plan.kind==='order')columns.push(...terms!.map((term,i)=>sorted(term.args[0],input)+' AS '+quote(plan.result.ordering[i].key)));
-  else columns.push(...plan.result.ordering.map((o,i)=>quote(alias)+'.'+quote(input.result.ordering[i].key)+' AS '+quote(o.key)));
-  // Projection parameters precede parameters in nested source SQL.
-  let text='SELECT '+columns.join(', ')+' FROM ('+planSql(input,args)+') AS '+quote(alias);
-  if(plan.kind==='filter')text+=' WHERE '+expr(plan.predicate!,input);
-  if(group?.keys?.length)text+=' GROUP BY '+group.keys.map(k=>expr(k,input)).join(', ');
-  const required=(fields??[]).filter(f=>f.value.k==='call'&&f.value.name==='deny_none');
-  if(required.length)text='SELECT * FROM ('+text+') AS '+quote('nonnull_'+plan.id)+' WHERE '+required.map(f=>quote(f.name)+' IS NOT NULL').join(' AND ');
-  text+=order();
-  if(plan.kind==='take')text+=' LIMIT '+plan.count;
-  return text;
- }
  function binding(name:string):any {
   const saved=scopes;scopes=[];
   try{return globalBinding(name);}catch(error){
@@ -360,51 +223,17 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
  }
  function tableCounts(name:string):{fetched_count:number;total_count:number}{
   const fetched_count=binding(name).length;
-  for(let source=name;;){
-   const total=tableTotals.get(source);
-   if(total!==undefined)return {fetched_count,total_count:total};
-   let input=p.bindings.get(source)?.plan;
-   while(input?.kind==='order'||input?.kind==='project'&&!input.aggregate&&input.input?.kind!=='group'&&
-         !input.fields?.some(field=>field.value.k==='call'&&field.value.name==='deny_none'))input=input.input;
-   if(input?.kind!=='source'||input.join||input.sources?.length!==1)break;
-   source=input.sources[0].binding;
-   if(p.bindings.get(source)?.plan?.withTotal)binding(source);
-  }
-  return {fetched_count,total_count:fetched_count};
+  return {fetched_count,total_count:tableTotals.get(name)??fetched_count};
  }
  function globalBinding(name:string):any {
   if(cache.has(name))return cache.get(name);const b=p.bindings.get(name)!;let v:any;
   if(b.kind==='model'){v=remote(name);if(b.type.kind==='option')v=v.length?{tag:'Some',value:v[0]}:{tag:'None'};}
-  else if(b.kind==='select'){if(b.internal)throw Error('A node-local relation plan cannot be materialized independently');if(b.result?.maxRows===undefined||b.result.maxRows>500)throw Error('Cannot materialize an unbounded intermediate plan: '+name);const args:any[]=[];
-   if(b.plan?.withTotal){
-    const input=planSql(b.plan.input!,args);
-    const order=b.plan.input!.result.ordering.map(term=>quote(term.key)+' '+term.direction).join(', ');
-    const orderBy=order?' ORDER BY '+order:'';
-    const keys=new Set([...Object.keys(b.plan.result.element.fields!),...b.plan.input!.result.ordering.map(term=>term.key)]);
-    let countKey='_dari_total';while(keys.has(countKey))countKey+='_';
-    let marker='_dari_present';while(keys.has(marker)||marker===countKey)marker+='_';
-    const text='WITH input AS MATERIALIZED ('+input+'), page AS (SELECT *, 1 AS '+quote(marker)+
-     ' FROM input'+orderBy+' LIMIT '+b.plan.count+') SELECT page.*, totals.total AS '+quote(countKey)+
-     ' FROM (SELECT COUNT(*) AS total FROM input) AS totals LEFT JOIN page ON TRUE'+orderBy;
-    const rows=execute(name,text,args);
-    const count=rows[0]?.[countKey];
-    v=rows.filter(row=>row[marker]===1).map(({[countKey]:_count,[marker]:_marker,...row})=>row);
-    if(typeof count!=='number'||!Number.isSafeInteger(count)||v.length!==Math.min(b.plan.count!,count))
-     throw Error('Local result contradicts its exact total row count: '+name);
-    tableTotals.set(name,count);
-   }else v=execute(name,sql(name,args),args);
-   if(b.result?.maxRows!==undefined&&v.length>b.result.maxRows)throw Error('Model result exceeds published row bound: '+name);
-   const element=b.result!.element;
-   v=v.map((row:any)=>convert(element,row,'decode'));
-   if(b.type.kind==='option')v=v.length?{tag:'Some',value:v[0]}:{tag:'None'};
-  }
   else if(b.ast.k==='call'&&b.ast.name==='input'){try{v=convert(b.type,inputs[name],'parse');}catch(e){throw Error('Invalid input '+name+': '+(e as Error).message);}}
   else if(b.kind==='tree'){const previous=dataScope;dataScope=name===p.answer?'answer':'reports/'+name;try{v=render(b.ast.root);}finally{dataScope=previous;}}
   else if(b.kind==='literal_table'){
    if(b.result!.maxRows!>500)throw Error('Materialization requires a proven bound <= 500');
    v=b.ast.args[0].items.map((row:Node)=>convert(b.type.inner!,value(row),'parse'));
   }
-  else if(b.kind==='source')throw Error('Physical source must be consumed through a bounded query');
   else v=value(b.ast);cache.set(name,v);return v;
  }
  type FigureNumbers={charts:number;tables:number};
@@ -611,6 +440,5 @@ export function resolve(p:Program,db:DatabasePort,inputs:Record<string,unknown>=
   }
   const s=children();return /^h[123]$/.test(n.name)?'#'.repeat(Number(n.name[1]))+' '+s:n.name==='strong'?'**'+s+'**':n.name==='em'?'*'+s+'*':s;
  }
- try {const answer=binding(p.answer);const dataDocument=['answer',...includedReports].flatMap(scope=>{const values=valueSections.get(scope);return [...(dataSections.get(scope)??[]),...(values?.length?['## '+scope.replace(/^reports\//,'report/')+'/values\n\n'+values.join('\n')]:[])];}).join('\n\n');return {answer,artifacts,queries,dataDocument,deliveryId:runId,values:Object.fromEntries([...cache].filter(([name])=>!p.bindings.get(name)?.internal))};
- }finally{for(const table of materialized.values())db.drop(table);}
+ const answer=binding(p.answer);const dataDocument=['answer',...includedReports].flatMap(scope=>{const values=valueSections.get(scope);return [...(dataSections.get(scope)??[]),...(values?.length?['## '+scope.replace(/^reports\//,'report/')+'/values\n\n'+values.join('\n')]:[])];}).join('\n\n');return {answer,artifacts,queries,dataDocument,deliveryId:runId,values:Object.fromEntries([...cache].filter(([name])=>!p.bindings.get(name)?.internal))};
 }
