@@ -2,6 +2,37 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {createExamRuntime} from '../src/runtime.ts';
 import {DshPort} from '../src/dsh-port.ts';
+import {runDecisions} from '../src/decisions.ts';
+
+const clarification = {
+  kind: 'AnswerClarificationRequest',
+  items: [{item_id: 'clarify-1', answers: {bucket: '按自然日'}}],
+};
+const decisionOptions = {
+  timeout: 0,
+  request: () => assert.fail('无效决定不应派发'),
+  wait: () => assert.fail('无效决定不应进入等待'),
+};
+await assert.rejects(
+  runDecisions({...decisionOptions, items: [{R1m: clarification}]}),
+  /exam_decide\.items 须为以会话名为键的对象/,
+);
+await assert.rejects(
+  runDecisions({...decisionOptions, items: {R2: {kind: 'Advance'}, R1m: {items: clarification.items}}}),
+  /exam_decide\.items\["R1m"\] 须为包含 kind 的决定对象/,
+);
+const clarificationResult = await runDecisions({
+  items: {R1m: clarification},
+  timeout: 0,
+  request(method, path, session, payload) {
+    assert.deepEqual([method, path, session], ['POST', '/clarify', 'R1m']);
+    assert.deepEqual(payload.items, clarification.items);
+  },
+  wait: () => ({pending: []}),
+});
+assert.deepEqual(clarificationResult.decisions, [
+  {session_name: 'R1m', kind: 'AnswerClarificationRequest', status: 'accepted'},
+]);
 
 // DSH 驱动的契约测试，与 nextagent-port-test.ts 覆盖同一组场景：
 // 发题后提澄清再完成、审批回投、报告时间线。用内存假服务模拟 DSH Web API。

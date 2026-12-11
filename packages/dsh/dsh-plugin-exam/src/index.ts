@@ -281,7 +281,11 @@ export function apply(ctx) {
     parameters: {
       type: 'object',
       properties: {
-        items: {type: 'object', additionalProperties: decision},
+        items: {
+          type: 'object',
+          description: '以会话名为键的对象，例如 {"R1m":{"kind":"AnswerClarificationRequest","items":[{"item_id":"待办 ID","answers":{"bucket":"按自然日"}}]}}。澄清条目数组放在对应会话的决定内。',
+          additionalProperties: decision,
+        },
         timeout: {type: 'number', minimum: 0, maximum: 300},
       },
       additionalProperties: false,

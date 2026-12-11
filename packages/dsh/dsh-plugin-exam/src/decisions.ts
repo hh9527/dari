@@ -6,13 +6,20 @@ const actions = new Map([
 ]);
 
 export async function runDecisions({items, timeout, request, wait}) {
+  if (items === null || typeof items !== 'object' || Array.isArray(items)) {
+    throw Error('exam_decide.items 须为以会话名为键的对象，例如 {"R1m":{"kind":"Advance"}}。澄清条目数组放在对应会话的决定内。');
+  }
   const requests = Object.entries(items).map(([session, value]) => {
     sessionName(session);
+    const path = 'exam_decide.items[' + JSON.stringify(session) + ']';
+    if (value === null || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, 'kind')) {
+      throw Error(path + ' 须为包含 kind 的决定对象。');
+    }
     const {kind, item_id, items: answers, advance, decision} = value as {
       kind: string; item_id?: string | null; items?: unknown; advance?: boolean; decision?: string;
     };
     const action = actions.get(kind);
-    if (!action) throw Error('未知决策：' + kind);
+    if (!action) throw Error(path + '.kind 须为 ' + [...actions.keys()].join('、') + ' 之一。');
     return {session, kind, action, payload: {defer: true, itemId: item_id, items: answers, advance, decision: decision?.toLowerCase()}};
   });
   const results = await Promise.all(requests.map(async ({session, kind, action, payload}) => {
