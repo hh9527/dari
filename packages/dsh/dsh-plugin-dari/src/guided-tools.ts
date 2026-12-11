@@ -3,7 +3,7 @@ import {ENABLE_KNOWLEDGE_SEARCH} from '@local/dari-model';
 import {discoverConcepts,renderConcepts} from '@local/dari-model';
 import {renderInfo} from '@local/dari-model';
 import {renderSearch,renderRoutes} from '@local/dari-model';
-import {searchPoints,routePoints} from '@local/dari-model';
+import {searchPoints,routesByDatasetSymbol} from '@local/dari-model';
 import { readPoints } from '@local/dari-model';
 import { isRecord, type ToolDefinition, type ToolExec } from '@local/dari-model';
 import type { Knowledge } from '@local/dari-model';
@@ -197,39 +197,9 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       return {ok:true,model:entry.modelHash,data,contracts,clocks};
     }
     if(name==='routes'){
-      const {from,to,via}=args;
-      if(typeof from!=='string'||typeof to!=='string'||(via!==undefined&&(!Array.isArray(via)||via.some(id=>typeof id!=='string'))))
-        throw new Error('routes requires public Dataset symbols in from, to and optional via');
-      const ids=[...new Set([from,to,...(via??[])])];
-      for(const id of ids){
-        if(!/^[A-Za-z_][A-Za-z_0-9]*(?:::[A-Za-z_][A-Za-z_0-9]*)+$/.test(id))
-          throw new Error('Use a public Dataset symbol from dari_kg_discover, such as ic::CURRENT_ALARM. Invalid route endpoint '+JSON.stringify(id));
-        if(index.knowledge.abstractDatasetUnions?.has(id))
-          throw new Error('Choose a concrete Dataset from '+id+' using dari_kg_info');
-      }
-      if(!infoContracts)throw new Error('Published Dataset resolution is unavailable');
-      const resolved=await infoContracts(ids.map(id=>({id,kind:'DatasetSymbol',symbol:id})),exec) as Record<string,{knowledgeId?:string}>;
-      const endpoint=(id:string)=>{
-        const root=resolved[id]?.knowledgeId;
-        if(!root||!/^datasets\/[^/]+$/.test(root))throw new Error('Unknown published Dataset: '+id);
-        return root;
-      };
-      const data=routePoints(index.knowledge,{from:endpoint(from),to:endpoint(to),via:via?.map(endpoint)});
-      const points=new Map<string,{id:string;kind:string;dataset?:string;relation?:string}>();
-      for(const id of [data.from,data.to,...data.via,...data.paths.flatMap(path=>path.nodes)]){
-        if(id.startsWith('datasets/'))points.set(id,{id,kind:'Dataset',dataset:decodeURIComponent(id.slice('datasets/'.length))});
-      }
-      for(const path of data.paths)for(const edge of path.edges){
-        points.set(edge.relation,{id:edge.relation,kind:'Relation',relation:decodeURIComponent(edge.relation.slice('relations/'.length))});
-      }
-      const contracts=points.size
-        ?await infoContracts([...points.values()],exec) as Record<string,{dataset?:string;symbol?:string}>
-        :{};
-      const labels=Object.fromEntries(Object.entries(contracts).flatMap(([id,contract])=>{
-        const label=contract.dataset??contract.symbol;
-        return label?[[id,label]]:[];
-      }));
-      return {ok:true,model:entry.modelHash,data,labels};
+      const result = await routesByDatasetSymbol(index.knowledge,args,
+        infoContracts ? points => infoContracts(points,exec) : undefined);
+      return {ok:true,model:entry.modelHash,...result};
     }
     return {ok:true,model:entry.modelHash,data:searchPoints(index.knowledge,args)};
   };
