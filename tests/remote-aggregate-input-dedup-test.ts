@@ -37,3 +37,8 @@ const groupedModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
 const source='data result=query_remote! {let a=from(demo::DeviceKpi);let g=a |> group_by({owner:a.tenant_id});let rows=g |> project({rate_avg:avg(a.cpu_usage),rate_peak:max(a.cpu_usage),samples:count()});rows |> order_by(desc(rows.rate_peak)) |> top(20)};answer tree! {Answer []};';
 const result=analyze(source,groupedModel);
 assert(checked,`check_type was not reached; diagnostics: ${JSON.stringify(result.diagnostics)}`);
+const cpuReferences=result.program?.references.filter(ref=>ref.symbol===dataset.symbol+'.cpu_usage');
+assert.deepEqual(cpuReferences?.map(ref=>ref.at).sort((a,b)=>a-b),[
+    source.indexOf('a.cpu_usage'),
+    source.lastIndexOf('a.cpu_usage'),
+],'each aggregate argument retains its source reference');

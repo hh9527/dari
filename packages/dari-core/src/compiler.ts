@@ -1050,6 +1050,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   n=expandIdentityAggregates(n);
   const groupIndex: number=n.branches?-1:n.steps.findIndex((step:Node)=>step.name==='group_by');
   let groupKeys:readonly Node[]=[];
+  const sharedInputReferences=new Map<number,Set<number>>();
   if(groupIndex>=0){
    const group:Node=n.steps[groupIndex],project:Node|undefined=n.steps[groupIndex+1];
    if(group.args.length!==1||group.args[0].k!=='object')err(group,'group_by requires one key record');
@@ -1059,14 +1060,26 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const resultFields:Node[]=project!.args[0].fields;
    const inputFields:Node[]=[];
    const output=(name:string,at:number):Node=>({k:'ref',path:['out',name],at});
-   const inputCache=new Map<string,string>();
+   const inputCache=new Map<string,{name:string;value:Node}>();
    const inputKey=(value:Node):string=>JSON.stringify(value,(key,val)=>key==='at'||key==='end'||key==='sourceStart'?undefined:val);
    const input=(value:Node):Node=>{
     const key=inputKey(value);
     const cached=inputCache.get(key);
-    if(cached!==undefined)return {...output(cached,value.at),end:value.end};
+    if(cached!==undefined){
+     const originals:Node[]=[];
+     visitEditorRefs([cached.value],ref=>originals.push(ref));
+     let index=0;
+     visitEditorRefs([value],ref=>{
+      const original=originals[index++];
+      if(original.at===ref.at)return;
+      const locations=sharedInputReferences.get(original.at)??new Set<number>();
+      locations.add(ref.at);
+      sharedInputReferences.set(original.at,locations);
+     });
+     return {...output(cached.name,value.at),end:value.end};
+    }
     const name='group_input_'+inputFields.length;
-    inputCache.set(key,name);
+    inputCache.set(key,{name,value});
     inputFields.push({k:'field',name,value,at:value.at,end:value.end});
     return {...output(name,value.at),end:value.end};
    };
@@ -1114,7 +1127,16 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(lowered.abstractUnion&&!lowered.regroup&&lowered.steps.length===0)
     n={...n,branches:lowered.branches,regroup:false};
   }
+  const firstBranchReference=p.references.length;
   const branches:IntentType[]|undefined=n.branches?.map((branch:Node)=>modelQuery(branch,parameters,groupKeys));
+  // The branch checks a shared input once. Keep editor metadata for every use.
+  if(sharedInputReferences.size){
+   for(const reference of p.references.slice(firstBranchReference)){
+    for(const at of sharedInputReferences.get(reference.at)??[]){
+     p.references.push({...reference,at});
+    }
+   }
+  }
   const nodes:IntentType['nodes']=[];
   const aliases=new Map<string,number>();
   for(const binding of n.bindings){
