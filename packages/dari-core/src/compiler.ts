@@ -1059,8 +1059,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const resultFields:Node[]=project!.args[0].fields;
    const inputFields:Node[]=[];
    const output=(name:string,at:number):Node=>({k:'ref',path:['out',name],at});
+   const inputCache=new Map<string,string>();
+   const inputKey=(value:Node):string=>JSON.stringify(value,(key,val)=>key==='at'||key==='end'||key==='sourceStart'?undefined:val);
    const input=(value:Node):Node=>{
+    const key=inputKey(value);
+    const cached=inputCache.get(key);
+    if(cached!==undefined)return {...output(cached,value.at),end:value.end};
     const name='group_input_'+inputFields.length;
+    inputCache.set(key,name);
     inputFields.push({k:'field',name,value,at:value.at,end:value.end});
     return {...output(name,value.at),end:value.end};
    };
