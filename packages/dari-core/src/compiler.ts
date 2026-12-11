@@ -19,7 +19,7 @@ export const editorFunctions=[
  'from','from_union!','union_all!','project','filter','group_by','group_by_identity','order_by','asc','desc',
  'top','truncate','into_opt','connect',...existenceOperators,'pair','left_join','semi_join','anti_join',
  'distinct','top_per','truncate_per','pivot','include_empty',
- 'input','table','count','count_distinct','count_if','sum','avg','min','max','lookup!','unwrap_or',
+ 'input','table','count','count_distinct','count_if','sum','avg','min','max','lookup!','unwrap_or','or',
  'deny_none','allow_none','is_some','is_none','is_empty','map_opt','ratio','growth_rate','difference',
  'round','concat','case_when','contains','not_contains','starts_with','ends_with','in_subnet','not_in_subnet',
  'to_datetime_utc','to_epoch_millis','to_datetime_tz','utc_bucket','calendar_bucket',
@@ -61,7 +61,7 @@ function expressionHint(n:Node):string|undefined {
  if(n.k==='ref')return (n.displayPath??n.path).map((key:string|number,i:number)=>typeof key==='number'?'['+key+']':(i?'.':'')+key).join('');
  if(n.k==='literal')return n.value===null?'None':typeof n.value==='boolean'?n.value?'True':'False':JSON.stringify(n.value);
  if(n.k==='binary'){const a=expressionHint(n.left),b=expressionHint(n.right);return a&&b?'('+a+' '+n.op+' '+b+')':undefined;}
- if(n.k==='call'){const args=n.args.map(expressionHint);return args.every((a:unknown)=>a!==undefined)?n.name==='unwrap_or'&&args.length===2?args[0]+' |> unwrap_or('+args[1]+')':n.name+'('+args.join(', ')+')':undefined;}
+ if(n.k==='call'){const args=n.args.map(expressionHint);return args.every((a:unknown)=>a!==undefined)?['unwrap_or','or'].includes(n.name)&&args.length===2?args[0]+' |> '+n.name+'('+args[1]+')':n.name+'('+args.join(', ')+')':undefined;}
  return undefined;
 }
 const bool=(n:Node,t:Type)=>{
@@ -572,6 +572,15 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(n.name==='concat'){if(!n.args.length)err(n,'concat requires at least one String');const types=n.args.map((a:Node)=>infer(a,env));if(types.some((t:Type)=>present(t).name!=='String'))err(n,'concat requires String arguments');return types.some((t:Type)=>t.kind==='option')?optional(scalar('String')):scalar('String');}
    if(n.name==='case_when'){if(n.args.length!==3)err(n,'case_when requires condition, then value and else value');bool(n.args[0],infer(n.args[0],env));const a=infer(n.args[1],env),b=infer(n.args[2],env);if(!same(present(a),present(b)))err(n,'case_when branches require the same type');return a.kind==='option'||b.kind==='option'?optional(present(a)):a;}
    if(n.name==='input')err(n,'input() requires an explicitly typed declaration: data request: Params = input();');
+   if(n.name==='or'){
+    const [left,right]=n.args;
+    const first=infer(left,env),fallback=infer(right,env);
+    if(first.kind!=='option')err(left,'or requires Option(T); got '+show(first));
+    if(fallback.kind!=='option'||!same(first,fallback))err(right,'or fallback requires '+show(first)+'; got '+show(fallback),{
+     suggestion:same(present(first),fallback)?'使用 unwrap_or 传入非空默认值。':undefined
+    });
+    return first;
+   }
    if(n.name==='unwrap_or'){
     if(n.args.length!==2)err(n,'unwrap_or requires a value and a fallback');
     const a=infer(n.args[0],env),b=infer(n.args[1],env);
@@ -767,6 +776,55 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    n={...n,branches:n.branches.map((branch:Node)=>({...branch,steps:[...branch.steps,project]})),steps};
   }
   n=expandIdentityAggregates(n);
+  if(!n.branches){
+   const index=n.steps.findIndex((step:Node)=>step.name==='project');
+   const project:Node|undefined=n.steps[index];
+   const record=project?.args?.[0];
+   const isOptionFallback=(value:Node):boolean=>value.k==='call'&&
+    (value.name==='or'||value.name==='unwrap_or'&&isOptionFallback(value.args[0]));
+   if(record?.k==='object'&&record.fields.some((field:Node)=>isOptionFallback(field.value))){
+    if(n.start.name==='pair'||n.steps.slice(0,index).some((step:Node)=>['group_by','group_by_identity','cast_as'].includes(step.name)))
+     err(project!,'or in a remote source projection requires detail rows');
+    const sourceFields:Node[]=[];
+    const names=new Set<string>();
+    for(const field of record.fields){
+     if(names.has(field.name))err(field,'Duplicate field '+field.name);
+     names.add(field.name);
+    }
+    let next=0;
+    const column=(value:Node,name:string):Node=>({...value,k:'ref',path:['out',name]});
+    const lowerOperand=(value:Node):Node=>{
+     if(isOptionFallback(value))return {...value,args:value.name==='unwrap_or'
+      ?[lowerOperand(value.args[0]),value.args[1]]:value.args.map(lowerOperand)};
+     if(value.k!=='ref'||value.path.length!==2||!n.bindings.some((binding:Node)=>binding.name===value.path[0]))
+      err(value,'Remote or requires a direct model column or another or expression');
+     let name:string;
+     do{name='option_source_'+next++;}while(names.has(name));
+     sourceFields.push({k:'field',name,value,at:value.at});
+     return column(value,name);
+    };
+    const resultFields=record.fields.map((field:Node)=>{
+     if(isOptionFallback(field.value))return {...field,value:lowerOperand(field.value)};
+     sourceFields.push(field);
+     return {...field,value:column(field.value,field.name)};
+    });
+    const sourceProject={...project,args:[{...record,fields:sourceFields}]};
+    const steps=n.steps.slice(index+1).map((step:Node)=>{
+     if(step.name!=='order_by')return step;
+     const args=step.args.map((term:Node)=>{
+      const value=term.args?.[0];
+      if(value?.k!=='ref'||value.path[0]==='out')return term;
+      const field=record.fields.find((candidate:Node)=>candidate.value.k==='ref'&&
+       candidate.value.path.join('.')===value.path.join('.'));
+      if(!field)err(value,'Project the sort column before ordering a result that uses or');
+      return {...term,args:[column(value,field.name)]};
+     });
+     return {...step,args};
+    });
+    const leaf={...n,steps:[...n.steps.slice(0,index),sourceProject]};
+    n={...n,bindings:[],branches:[leaf],regroup:true,steps:[{...project,args:[{...record,fields:resultFields}]},...steps]};
+   }
+  }
   const groupIndex: number=n.branches?-1:n.steps.findIndex((step:Node)=>step.name==='group_by');
   let groupKeys:readonly Node[]=[];
   const sharedInputReferences=new Map<number,Set<number>>();
@@ -992,7 +1050,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     return {kind:'binary',op:value.op,left,right};
    }
    if(value.k==='unary')return {kind:'unary',op:value.op,value:expression(value.value)};
-   if(value.k==='call'&&['difference','ratio','growth_rate','contains','not_contains','starts_with','ends_with','is_some','is_none','unwrap_or'].includes(value.name))return {kind:'call',name:value.name,args:value.args.map(expression)};
+   if(value.k==='call'&&['difference','ratio','growth_rate','contains','not_contains','starts_with','ends_with','is_some','is_none','unwrap_or','or'].includes(value.name))return {kind:'call',name:value.name,args:value.args.map(expression)};
    function usesNode(v:Node):boolean{return v.k==='ref'&&(aliases.has(v.path[0])||v.path[0]==='out')||v.k==='call'&&v.args.some(usesNode)||v.k==='binary'&&(usesNode(v.left)||usesNode(v.right))||v.k==='unary'&&usesNode(v.value);}
    if(value.k==='call'&&value.name==='case_when'&&usesNode(value))
     err(value,'Remote case_when on a query column is only supported as an enum grouping key',{

@@ -107,6 +107,8 @@ $.field 是组件中的受限字段投影语法。检查器记录输入 Schema �
 
 `value |> unwrap_or(default_expr)` 接收 Option(T) 和同一业务类型的 T，结果为 T。只有值为空时才求值默认表达式。query_remote! 的行级维度条件支持显式默认值：`filter((a.tenant_id == selected_tenant) |> unwrap_or(False))`。可空参数为 None 时比较结果为空，由 False 默认值排除该行；True 默认值则接受未知条件。None 不会取消筛选。参数保留业务类型与内部 codec，模型负责检查；聚合度量阈值仍要求非空参数。
 
+`left |> or(right)` 接受同一业务类型的两个 `Option(T)`，返回 `Option(T)`。左侧为 None 时才取右侧。两个来源都为空时结果仍为空。远端明细投影可以用它合并关联产生的可空列。SQL 后端将该表达式下推为 `COALESCE`。
+
 ```text
 data prepared = { cpu: map_opt(highest, $.cpu) |> unwrap_or(default_cpu) };
 answer tree! { Answer [UseValue(ref = prepared.cpu)] };

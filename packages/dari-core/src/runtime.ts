@@ -188,6 +188,11 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
    return n.name==='difference'?a-b:n.name==='ratio'?b===0?null:a/b:b>0?(a-b)/b:null;
   }
   if(n.k==='call'&&['is_some','is_none'].includes(n.name)){const v=value(n.args[0]),some=v!==null&&v!==undefined&&v?.tag!=='None';return n.name==='is_some'?some:!some;}
+  if(n.k==='call'&&['unwrap_or','or'].includes(n.name)){
+   const left=value(n.args[0]);
+   if(left===null||left?.tag==='None')return value(n.args[1]);
+   return n.name==='unwrap_or'&&left?.tag==='Some'?left.value:left;
+  }
   if(n.k==='call'&&n.name==='case_when')return value(n.args[value(n.args[0])?1:2]);
   if(n.k==='call'&&n.name==='round'){const v=value(n.args[0]);return v===null?null:Number(v.toFixed(n.args[1]?.value??0));}
   if(n.k==='call'&&n.name==='concat'){const args=n.args.map(value);return args.includes(null)?null:args.join('');}
@@ -210,7 +215,7 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
    if(a===decisive||b===decisive)return decisive;
    return a===null||b===null?null:!decisive;
   }
-  if(a===null||b===null)return null;switch(n.op){case "+":return a+b;case "-":return a-b;case "*":return a*b;case "/":return b===0?null:a/b;case "%":return b===0?null:a%b;case "==":return a===b;case "!=":return a!==b;case "<":return a<b;case ">":return a>b;case "<=":return a<=b;case ">=":return a>=b;}}if(n.k==="call"&&n.name==="unwrap_or"){const v=value(n.args[0]);return v?.tag==='Some'?v.value:v?.tag==='None'||v===null?value(n.args[1]):v;}if(n.k==='literal')return n.value;if(n.k==='ref'){const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));let v=scope?scope[n.path[0]]:binding(n.path[0]);for(const k of n.path.slice(1))v=v[k];return v;}if(n.k==='object')return Object.fromEntries(n.fields.map((f:Node)=>[f.name,value(f.value)]));if(n.k==='call'&&n.name==='is_empty')return value(n.args[0]).length===0;if(n.k==='call'&&p.types.get(n.name)?.kind==='nominal')return convert(p.types.get(n.name)!,value(n.args[0]),'parse');throw Error('Unsupported runtime expression '+n.k);}
+  if(a===null||b===null)return null;switch(n.op){case "+":return a+b;case "-":return a-b;case "*":return a*b;case "/":return b===0?null:a/b;case "%":return b===0?null:a%b;case "==":return a===b;case "!=":return a!==b;case "<":return a<b;case ">":return a>b;case "<=":return a<=b;case ">=":return a>=b;}}if(n.k==='literal')return n.value;if(n.k==='ref'){const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));let v=scope?scope[n.path[0]]:binding(n.path[0]);for(const k of n.path.slice(1))v=v[k];return v;}if(n.k==='object')return Object.fromEntries(n.fields.map((f:Node)=>[f.name,value(f.value)]));if(n.k==='call'&&n.name==='is_empty')return value(n.args[0]).length===0;if(n.k==='call'&&p.types.get(n.name)?.kind==='nominal')return convert(p.types.get(n.name)!,value(n.args[0]),'parse');throw Error('Unsupported runtime expression '+n.k);}
  function binding(name:string):any {
   const saved=scopes;scopes=[];
   try{return globalBinding(name);}catch(error){

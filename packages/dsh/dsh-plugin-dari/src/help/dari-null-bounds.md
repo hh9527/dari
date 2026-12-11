@@ -14,4 +14,6 @@
 
 `$.x.y` 按输入行类型逐级选择记录字段；`$.x?.y` 在 x 为 None 时整个选择器返回 None，否则继续取字段。`?` 要求 Option，返回类型为 Option(最终字段类型)，不叠加 Option。普通 `.` 不隐式穿透 Option。`$` 只在组件字段配置或 map_opt 的行上下文中使用。UseValue(ref = prepared.value) 使用具名数据引用。
 
-`value |> unwrap_or(default)` 在值为空时求默认值并返回非空值。在本地 `project` 中，`avg(rows.value) |> unwrap_or(0.0)` 给均值结果兜底，`avg(rows.value |> unwrap_or(0))` 先把缺失采样计为零再求均值。
+`value |> unwrap_or(default)` 在值为空时求非空默认值，结果类型为 `T`。
+
+`left |> or(right)` 在左侧为空时取另一个同类型的可空值，结果类型为 `Option(T)`。远端明细投影可以用 `project({name: a.name |> or(b.name)})` 合并两个可空名称。两列都为空时保留该行，名称留空。

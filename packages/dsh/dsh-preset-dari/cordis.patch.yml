@@ -37,7 +37,7 @@
             name: "@deepseek-ai/dsh-tool-skill"
           - id: dari
             name: "@local/dsh-plugin-dari"
-            config:
+            config: {}
           # 长会话必须压缩上下文：整卷跑下来会到 300k 量级。
           - id: compaction
             name: cordis:group

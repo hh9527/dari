@@ -63,6 +63,7 @@ export const operatorGroups: ReadonlyArray<{
       ["is_some","`is_some(value)` 判断可选值是否存在，保留原字段类型。"],
       ["is_none","`is_none(value)` 判断可选值是否为空。"],
       ["is_empty","`is_empty(table)` 判断有界结果表是否为空，也可判断已构造的时间区间。"],
+      ["or","`a |> or(b)` 取两个同类型可空值中的首个非空值，返回 `Option(T)`。远端明细投影可合并两个可空列。","NULL_BOUNDS"],
       ["unwrap_or","`可选值 |> unwrap_or(默认值)` 给空值指定同类型默认值，只在左侧为空时求默认值。","NULL_BOUNDS"],
       ["lookup!","`value.lookup!(labels)` 按静态映射查找，返回可选值。也可在图表字段选择器中使用。","FIGURES_COMPONENTS"],
       ["table","`table([{name: \"目标\", value: 1}])` 创建有限行表。空表须声明行 Schema。"],

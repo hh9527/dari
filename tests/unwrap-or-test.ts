@@ -49,3 +49,15 @@ try {
  }
 } finally {logicDb.close();}
 assert.throws(()=>check(logicSource.replace('UseValue(ref = negated)','if both ["matched"] else []')),/Predicate requires Bool; got Option\(Bool\)/);
+
+const fallbackSource = `
+data request: Schema({a: Option(String), b: Option(String)}) = input();
+data selected: Option(String) = request.a |> or(request.b);
+answer tree! { Answer [UseValue(ref = selected)] };
+`;
+const fallback = check(fallbackSource);
+for (const [a,b,selected] of [['left','right','left'],['','right',''],[null,'right','right'],[null,null,null]]) {
+ assert.equal(resolve(fallback,{request:{a,b}}).values.selected,selected);
+}
+assert.throws(()=>check(fallbackSource.replace('or(request.b)','or("default")')),/fallback requires Option\(String\)/);
+assert.throws(()=>check(fallbackSource.replace('b: Option(String)','b: Option(Int)')),/fallback requires Option\(String\); got Option\(Int\)/);
