@@ -71,10 +71,12 @@ const bool=(n:Node,t:Type)=>{
  err(n,'Predicate requires Bool; got '+show(t),nullable?{code:'nullable-predicate',reason:'可空比较或计算可能返回空值，条件需要明确的 True 或 False',suggestion:'仅当空值应表示不满足时，使用 '+(hint?'('+hint+') |> unwrap_or(False)':'unwrap_or 为该条件指定 False 默认值')+'；若空值应让条件成立，可选择 True 或单独表达空值条件'}:{code:'predicate-type',reason:'条件必须是 Bool；数值、文本和可选行没有隐式真假转换',suggestion:'数值或文本请显式比较；可空值使用 is_some/is_none；可选行在 tree! 中使用 if let Some 解构'});
 };
 const compatible=(a:Type,b:Type):boolean=>same(a,b)||a.kind==='option'&&(b.name==='None'||compatible(a.inner!,b))||a.name==='Float'&&b.name==='Int';
-function numericNewtypeConstructor(target:Type,input:Type):string|undefined {
- if(target.kind==='nominal'&&!target.codec?.variants&&target.inner?.kind==='scalar'&&
-  input.kind==='scalar'&&['Int','Float'].includes(input.name??'')&&
-  ['Int','Float'].includes(target.inner.name??'')&&compatible(target.inner,input))return target.name;
+function newtypeConstructor(target:Type,input:Type):string|undefined {
+ if(target.kind==='nominal'&&!target.codec?.variants&&target.inner&&
+  !target.displayName?.startsWith('Reference(')&&compatible(target.inner,input))return show(target);
+}
+function comparableTypes(left:Type,right:Type):boolean {
+ return same(left,right)||[left,right].every(type=>type.kind==='scalar'&&['Int','Float'].includes(type.name??''));
 }
 function comparesReferenceAndIdentity(left:Type,right:Type):boolean {
  const reference=present(left).displayName??'';
@@ -82,8 +84,10 @@ function comparesReferenceAndIdentity(left:Type,right:Type):boolean {
 }
 function comparisonSuggestion(left:Type,right:Type):string {
  if(comparesReferenceAndIdentity(left,right)||comparesReferenceAndIdentity(right,left))return '用 dari_kg_routes 查找实体关系，再用 connect(Relation) 关联';
- const constructor=numericNewtypeConstructor(present(left),present(right))??
-  numericNewtypeConstructor(present(right),present(left));
+ const enumeration=[present(left),present(right)].find(type=>type.codec?.variants);
+ if(enumeration)return '使用 '+show(enumeration)+'::Variant 形式的已发布成员，或引用同类型的值';
+ const constructor=newtypeConstructor(present(left),present(right))??
+  newtypeConstructor(present(right),present(left));
  return constructor?'用 '+constructor+'(...) 显式构造同一业务类型的比较值':'比较同一业务类型的值；时间表示不同则先显式转换到同一时间类型';
 }
 
@@ -547,7 +551,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     });
     return nullable?optional(scalar('Bool')):scalar('Bool');
    }
-   if(['==','!=','<','>','<=','>='].includes(n.op)){calculation(n,a,'Compare');calculation(n,b,'Compare');if(!same(x,y)&&!(['Int','Float'].includes(x.name??'')&&['Int','Float'].includes(y.name??'')))err(n,'Cannot compare '+show(a)+' and '+show(b),{code:'incompatible-comparison',reason:'两侧没有兼容的业务类型，不能只根据存储都是数字或字符串来比较',suggestion:comparisonSuggestion(a,b)});const t=scalar('Bool');return nullable?optional(t):t;}
+   if(['==','!=','<','>','<=','>='].includes(n.op)){calculation(n,a,'Compare');calculation(n,b,'Compare');if(!comparableTypes(x,y))err(n,'Cannot compare '+show(a)+' and '+show(b),{code:'incompatible-comparison',reason:'比较要求兼容的业务类型',suggestion:comparisonSuggestion(a,b)});const t=scalar('Bool');return nullable?optional(t):t;}
    if(semantic(a)==='EpochMillis'||semantic(b)==='EpochMillis'){
     const left=semantic(a)==='EpochMillis',right=semantic(b)==='EpochMillis';
     const result=left&&right&&n.op==='-'?scalar('Int'):left&&y.name==='Int'&&['+','-'].includes(n.op)||right&&x.name==='Int'&&n.op==='+'?scalar('EpochMillis'):undefined;
@@ -1212,7 +1216,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const terms=items.map(item=>{
      if(usesNode(item))err(item,'in list entries must be independent of model rows');
      const actual=infer(item);
-     if(left.kind==='member'&&(actual.kind==='option'||!same(present(left.member.type),actual)))err(item,'in expects '+show(present(left.member.type))+' values; got '+show(actual));
+     if(left.kind==='member'&&(actual.kind==='option'||!same(present(left.member.type),actual)))err(item,'in expects '+show(present(left.member.type))+' values; got '+show(actual),{suggestion:comparisonSuggestion(left.member.type,actual)});
      return expression({...value,op:'==',right:item});
     });
     const membership=terms.slice(1).reduce<QueryExprType>((left,right)=>({kind:'binary',op:'||',left,right}),terms[0]);
@@ -1232,13 +1236,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const left=expression(value.left),right=expression(value.right);
     const exprType=(e:QueryExprType):Type|undefined=>e.kind==='member'?present(e.member.type):e.kind==='parameter'||e.kind==='literal'?present(e.type):e.kind==='unary'&&e.op==='-'?exprType(e.value):undefined;
     const a=exprType(left),b=exprType(right);
-    if(a&&b&&['==','!=','<','>','<=','>='].includes(value.op)&&
-     (numericNewtypeConstructor(a,b)||numericNewtypeConstructor(b,a))){
+    if(a&&b&&['==','!=','<','>','<=','>='].includes(value.op)&&!comparableTypes(a,b)){
      err(value,'Cannot compare '+show(a)+' and '+show(b),{
       code:'incompatible-comparison',suggestion:comparisonSuggestion(a,b)
      });
     }
-    if(a&&b&&(a.codec?.variants||b.codec?.variants)&&!same(a,b))err(value,'Semantic comparison requires the same business type; got '+show(a)+' and '+show(b));
     return {kind:'binary',op:value.op,left,right};
    }
    if(value.k==='unary')return {kind:'unary',op:value.op,value:expression(value.value)};
@@ -2069,7 +2071,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(role==='data'&&['answer','figure','report','content'].includes(t!.kind))err(d,'data requires a data value; put charts inline in report or answer');
    if(['report','answer'].includes(role)&&(d.value.k!=='tree'||t!.kind!==role))err(d,role+' requires tree! with a '+(role==='answer'?'Answer':role==='report'?'Report':'chart or Table')+' root');
   }
-  if(d.annotation){const wanted=type(d.annotation);if(!compatible(wanted,t!))err(d,'Declaration annotation expects '+show(wanted)+'; got '+show(t!),mismatchDetails(wanted,t!));}if(d.editorBinding){const b=d.editorBinding;p.references.push({at:b.nameAt??b.at,path:[b.displayName??b.name],type:t!,rootType:t!});}p.bindings.set(d.name,{internal:!!d.internal,type:t!,ast:d.value,kind,plan,modelPlan:modelShape?.plan,pivot:modelShape?.pivot,includeTotal:kind==='model'&&d.value.steps.at(-1)?.name==='truncate',parameters,result:plan?.result??(modelShape?{element:modelShape.element,container:t!.kind==='option'?'option':'table',maxRows:modelShape.maxRows,keyColumns:modelShape.keyColumns,ordering:modelOrdering}:kind==='literal_table'?{element:t!.inner!,container:'table',maxRows:d.value.args[0].items.length,ordering:[]}:kind==='source'?{element:t!.inner!,container:'table',ordering:[]}:undefined)});
+  if(d.annotation){
+   const wanted=type(d.annotation);
+   if(!compatible(wanted,t!))err(d,'Declaration annotation expects '+show(wanted)+'; got '+show(t!),mismatchDetails(wanted,t!));
+   if(wanted.kind==='option'&&t!.name==='None')t=wanted;
+  }if(d.editorBinding){const b=d.editorBinding;p.references.push({at:b.nameAt??b.at,path:[b.displayName??b.name],type:t!,rootType:t!});}p.bindings.set(d.name,{internal:!!d.internal,type:t!,ast:d.value,kind,plan,modelPlan:modelShape?.plan,pivot:modelShape?.pivot,includeTotal:kind==='model'&&d.value.steps.at(-1)?.name==='truncate',parameters,result:plan?.result??(modelShape?{element:modelShape.element,container:t!.kind==='option'?'option':'table',maxRows:modelShape.maxRows,keyColumns:modelShape.keyColumns,ordering:modelOrdering}:kind==='literal_table'?{element:t!.inner!,container:'table',maxRows:d.value.args[0].items.length,ordering:[]}:kind==='source'?{element:t!.inner!,container:'table',ordering:[]}:undefined)});
   }catch(error){finding(error);if(!p.bindings.has(d.name)&&!p.types.has(d.name))failed.add(d.name);}
  }
  if(diagnostics.hasErrors()&&!partial)throw new DiagnosticFailure(source,diagnostics.list(),p.warnings);

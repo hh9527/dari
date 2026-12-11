@@ -60,7 +60,7 @@ data topname = query_remote! {
 
 在模型发布了带域的解析身份时，可对分组结果写 `rows |> lookup_identity(rows.id, rows.domain, "name")`。模型检查两列是否来自该身份及其域，并检查身份目标的台账键。查询保留原排名和行数，未找到台账名称时返回 `None`。可在补名后按结果列排序并用 `top` 或 `truncate` 限制最终返回行数。
 
-远端筛选可写 `filter(row.status in [ModelStatus::Fault, ModelStatus::Offline])`。候选列表不能为空，值必须与维度的业务类型相同，维度须支持等值筛选。可空维度沿用等值比较的空值规则，例如用 `(row.status in [...]) |> unwrap_or(False)` 表达空值不匹配。
+远端比较参数应使用成员的业务类型。具名包装类型用 `Type(value)` 构造，枚举用 `Type::Variant`，也可引用已具有相应类型的绑定。远端筛选可写 `filter(row.status in [ModelStatus::Fault, ModelStatus::Offline])`。候选列表不能为空，每个值必须与维度的业务类型相同，维度须支持等值筛选。可空维度沿用等值比较的空值规则，例如用 `(row.status in [...]) |> unwrap_or(False)` 表达空值不匹配。
 
 
 有限算术、lookup、unwrap_or、round、concat、case_when、is_some/is_none 和记录映射放在前序表达式或 query_local!。语言不开放手写函数、递归、循环和任意代码执行。tree! 组织组件、文本、引用和展示条件，UseValue 只接受 a.b.c 形式的直接标量引用。
