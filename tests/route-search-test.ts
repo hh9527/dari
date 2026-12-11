@@ -52,3 +52,35 @@ assert.deepEqual(toOlt.paths.map(path=>({nodes:path.nodes,filters:path.filters})
 assert.deepEqual(routePoints(pon,{from:'datasets/olt',to:'datasets/alarm'}).paths[0].filters,[
   {endpoint:'from',predicate}
 ]);
+
+const routeGraph = graph(['start','waypoint','end','isolated'],[['start','waypoint'],['waypoint','end']]);
+routeGraph.abstractDatasetUnions = new Map([['lab::ALL',{id:'lab::ALL',names:[],datasets:['start','end']}]]);
+const requests: string[][] = [];
+const inspectRoutes = async (points: import('../packages/dari-model/src/dari-info-contract.ts').InfoPoint[]) => {
+  requests.push(points.map(point => point.id));
+  return Object.fromEntries(points.map(point => [point.id,
+    point.kind === 'DatasetSymbol'
+      ? ['lab::start','lab::waypoint','lab::end','lab::isolated'].includes(point.id)
+        ? {knowledgeId:'datasets/'+point.id.slice(5)} : {available:false}
+      : {symbol:point.relation ? 'lab::'+point.relation : 'lab::'+point.dataset}
+  ]));
+};
+const {routesByDatasetSymbol,isRouteInputError} = await import('../packages/dari-model/src/dataset-routes.ts');
+const request = {from:'lab::start',to:'lab::end',via:['lab::waypoint','lab::waypoint']};
+const published = await routesByDatasetSymbol(routeGraph,request,inspectRoutes);
+assert.equal(published.data.status,'connected');
+assert.deepEqual(requests[0],['lab::start','lab::end','lab::waypoint']);
+assert.equal(published.labels['relations/edge000'],'lab::edge000');
+assert.equal((await routesByDatasetSymbol(routeGraph,{from:request.from,to:'lab::isolated'},inspectRoutes)).data.status,'not_connected');
+for (const [args, parameter, code] of [
+  [{...request,from:'datasets/start'},'from','route-invalid-symbol'],
+  [{...request,to:'lab::missing'},'to','route-unknown-dataset'],
+  [{...request,via:['lab::waypoint','datasets/end']},'via[1]','route-invalid-symbol'],
+  [{...request,via:['lab::ALL']},'via[0]','route-abstract-dataset'],
+] as const) {
+  await assert.rejects(routesByDatasetSymbol(routeGraph,args,inspectRoutes),error =>
+    isRouteInputError(error) && error.parameter === parameter && error.code === code);
+}
+const inspectionError = new Error('inspection failure');
+await assert.rejects(routesByDatasetSymbol(routeGraph,request,async () => { throw inspectionError; }),
+  error => error === inspectionError);
