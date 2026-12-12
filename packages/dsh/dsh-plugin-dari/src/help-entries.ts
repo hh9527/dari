@@ -9,7 +9,7 @@ export const operatorGroups: ReadonlyArray<{
     entries: [
       ["from","`from(Dataset)` 引入远端模型数据集。"],
       ["project","`rows |> project({name: rows.name})` 选择并命名输出列。"],
-      ["filter","`rows |> filter(条件)` 保留条件为 `True` 的行。模型字段的筛选算子由其契约发布。"],
+      ["filter","`filter(条件)` 保留 True。条件为 Option(Bool) 时，`filter(deny_none(条件))` 排除未知行，`filter(allow_none(条件))` 保留未知行。策略作用于整个条件的结果。"],
       ["order_by","`rows |> order_by(desc(rows.score), asc(rows.id))` 按指定优先级排序。"],
       ["asc","`asc(字段)` 在排序中指定升序。"],
       ["desc","`desc(字段)` 在排序中指定降序。"],
@@ -23,8 +23,7 @@ export const operatorGroups: ReadonlyArray<{
   {
     title: "分组与聚合", chapter: "REMOTE_GROUPING",
     entries: [
-      ["group_by","`rows |> group_by({key: rows.key}) |> project({...})` 按具名键分组。空键 `{}` 用于整表聚合。"],
-      ["group_by_identity","`rows |> group_by_identity(node)` 按模型发布的节点身份分组，随后投影。","REMOTE_IDENTITY"],
+      ["group_by","`group_by(node)` 按身份分组。`group_by({owner:node, kind:rows.kind})` 组合身份和普通维度。`group_by({})` 整表聚合。见 `help::REMOTE_IDENTITY`。"],
       ["count","`count()` 统计输入行，`count(列)` 统计非空值。"],
       ["count_distinct","聚合投影中的 `count_distinct(列)` 按组统计不同非空值。远端末尾的 `rows |> count_distinct(rows.key)` 统计投影结果的不同非空键。"],
       ["count_if","`count_if(条件)` 统计条件成立的输入行。"],
@@ -58,8 +57,8 @@ export const operatorGroups: ReadonlyArray<{
     entries: [
       ["into_opt","将已证明至多一行的表转为 `Option(Schema)`。按业务排序取首行用 `order_by(...) |> top(1) |> into_opt()`，整表聚合可直接接 `into_opt()`。远端用法无需启用本地查询。"],
       ["map_opt","`map_opt(optional_row, $.field)` 从可选单行取可选字段。"],
-      ["deny_none","`project({key: deny_none(row.key)})` 排除空值行并输出非空列。可选关系或复合维度也可显式选择 `deny_none`。"],
-      ["allow_none","对可选关系或复合分组维度，保留未匹配的输入。"],
+      ["deny_none","`filter(deny_none(expr))` 排除结果未知的行。用于 connect 时排除未匹配行，用于分组键时在聚合前排空，用于投影时排除空值行并输出非空列。"],
+      ["allow_none","`filter(allow_none(expr))` 保留结果为 True 或未知的行。用于 connect 时保留未匹配行，用于分组键时保留空组，用于投影时保留空值。"],
       ["is_some","`is_some(value)` 判断可选值是否存在，保留原字段类型。"],
       ["is_none","`is_none(value)` 判断可选值是否为空。"],
       ["is_empty","`is_empty(table)` 判断有界结果表是否为空，也可判断已构造的时间区间。"],

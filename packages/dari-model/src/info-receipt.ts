@@ -49,6 +49,10 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
       const label=variant.names?.find((value:unknown)=>typeof value==='string'&&value!==variant.name);
       if(typeof variant.name==='string'&&label)labels.set(variant.name,singleLine(label));
     }
+    for(const [variant,label] of Object.entries(c.variantLabels??{})){
+      if(typeof label==='string'&&label)labels.set(variant,singleLine(label));
+    }
+    if(Object.keys(c.variantLabels??{}).length)lines.push('# 枚举注释为默认展示名');
     lines.push('type '+name+' = enum {');
     for(const symbol of c.variants){
       const variant=symbol.split('::').at(-1)!;
@@ -105,11 +109,18 @@ ${manual.body}`);
           ...relations].join('\n'));
         continue;
       }
+      const constantsByMember:[string,string][][]=item.facts.datasets.map((id:string)=>item.facts.constants?.[id]??[]);
+      const coverage=['成员数据集 '+constantsByMember.length+' 个'];
+      for(const [name] of constantsByMember[0]??[]){
+        const values=constantsByMember.map(fields=>fields.find(([field])=>field===name)?.[1]);
+        if(values.every(value=>value!==undefined))coverage.push('`'+name+'` 有 '+new Set(values).size+' 个不同的成员常量值');
+      }
       sections.push([`## ${heading} · AbstractDatasetUnion`,'',
         ...(item.facts.rowType?['`'+heading+' : AbstractDatasetUnion('+item.facts.rowType+')`','']:[]),
         item.facts.all
           ?'全量查询使用 `from_union!('+item.facts.rowType+', '+item.facts.all+')`。选成员时，第二个参数使用静态列表，例如 `['+(item.facts.datasetSymbols??item.facts.datasets).slice(0,2).join(', ')+']`。'
           :item.facts.attributes?`使用 \`from(${heading})\` 查询成员。`:'使用成员数据集构造查询。',
+        coverage.join('，'),
         ...item.facts.datasets.map((id:string,index:number)=>{
           const symbol=item.facts.datasetSymbols?.[index]??id;
           const constants=(item.facts.constants?.[id]??[]) as [string,string][];
@@ -152,7 +163,11 @@ ${manual.body}`);
 
         if(facts.kind==='Event')details.push('每行是一条事件记录。');
         const grainKeys:readonly string[] = c.grainKeys??[];
-        if(grainKeys.length)details.push('源记录唯一键为 '+grainKeys.map(key=>'`'+key+'`').join(' + ')+'。');
+        const identityKeys:readonly string[] = c.identityKeys??[];
+        const keyList=(keys:readonly string[])=>keys.map(key=>'`'+key+'`').join(' + ');
+        if(grainKeys.length)details.push('源记录唯一键为 '+keyList(grainKeys)+'。');
+        if(identityKeys.length)details.push('按节点身份分组 `group_by(node)` 使用'+
+          (isDeepStrictEqual(grainKeys,identityKeys)?'源记录唯一键':keyList(identityKeys))+'。');
         if(facts.clock&&facts.kind==='Event')details.push('时间口径为事件发生时间。');
         const dimensions:readonly GroupingDimension[] = c.dimensions??[];
         if(dimensions.length){

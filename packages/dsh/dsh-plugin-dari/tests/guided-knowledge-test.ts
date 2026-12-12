@@ -33,6 +33,16 @@ const ordinaryDataset=await boundInfo.execute({ids:['demo::D']} as never,{});
 assert.deepEqual(ordinaryDataset,JSON.parse(JSON.stringify(ordinaryDataset)));
 const route=(from:string,to:string,via?:string[])=>routes.execute({from,to,...(via?{via}:{})} as never,{});
 const routeValue=await route('demo::D','demo::D',['demo::D']);
+Object.assign(graph,{abstractDatasetUnions:new Map([['demo::Base::ALL',{
+ id:'demo::Base::ALL',all:'demo::Base::ALL',rowType:'demo::Base',datasets:['d'],names:[],
+ relations:[{symbol:'demo::OWNER',peer:'d',members:[]}]
+}]])});
+for(const [from,to] of [['demo::D','demo::Base::ALL'],['demo::Base','demo::D']]){
+ const result=await route(from,to);
+ assert.deepEqual(result,JSON.parse(JSON.stringify(result)));
+ assert.match(routes.output.render({} as never,result as never)[0].text!,/demo::OWNER/);
+}
+Reflect.deleteProperty(graph,'abstractDatasetUnions');
 assert.match(routes.output.render({} as never,routeValue as never)[0].text!,/demo::D → demo::D/);
 await assert.rejects(route('datasets/d','demo::D'),/Use a public Dataset symbol/);
 await assert.rejects(route('datasets/demo::D','demo::D'),/Use a public Dataset symbol/);

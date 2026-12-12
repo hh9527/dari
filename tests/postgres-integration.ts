@@ -54,7 +54,7 @@ const grouped = `data rows = query_remote! {
 const paired = `data rows = query_remote! {
     let a = from(ic::device_kpi);
     let b = from(ic::device_kpi);
-    let combined = a |> pair(b) |> group_by_identity(a) |> group_by_identity(b);
+    let combined = a |> pair(b) |> group_by({before:a,after:b});
     let results = combined |> project({before: a.cpu_usage, after: b.cpu_usage});
     results |> order_by(desc(difference(results.after, results.before))) |> truncate(1)
 }; answer tree! {Answer [Table(data=rows)]};`;

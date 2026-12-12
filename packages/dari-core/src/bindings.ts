@@ -124,12 +124,8 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  }
  function groupStart(n:Node):never{
   const input=n.args[0],name=input?.k==='ref'?(input.displayPath??input.path).join('.'):'rows';
-  if(n.name==='group_by_identity')throw new Fault('group_by_identity requires a pipeline input',n.at,{
-   code:'group-by-identity-input',reason:'group_by_identity 是计划算子；完整输入计划放在 |> 左侧，括号内指定该计划中的身份节点',
-   suggestion:'写为 let grouped = rows |> group_by_identity('+name+');，随后从 grouped |> project({...}) 继续；rows 是输入计划，'+name+' 是 from/connect 绑定的节点'
-  });
   throw new Fault('group_by requires a pipeline input',n.at,{
-   code:'group-by-input',reason:'group_by 是关系计划算子；输入关系放在 |> 左侧，括号内只放分组键对象',
+   code:'group-by-input',reason:'group_by 是关系计划算子；输入关系放在 |> 左侧，括号内填写身份节点或分组键对象',
    suggestion:'按键分组写为 '+name+' |> group_by({key: '+name+'.field})，随后 |> project({...})；全表计数使用 '+name+' |> group_by({}) |> project({n: count()})'
   });
  }
@@ -322,7 +318,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  function expression(value:Node):Relation{
   const part=parts(value),binding=part.start.k==='alias'?part.start:undefined;
   const start=binding?.value??part.start,steps=part.steps;let relation:Relation;
-  if(start.k==='call'&&['group_by','group_by_identity'].includes(start.name))groupStart(start);
+  if(start.k==='call'&&start.name==='group_by')groupStart(start);
   if(start.k==='alias')relation=expression(start);
   else if(start.k==='ref'&&start.path.length===1)relation=useRelation(start.path[0],start);
   else if(start.k==='call'&&start.name==='union_all!'){
@@ -366,7 +362,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  for(const binding of block.bindings){
   const {start}=parts(binding.value);
   const plan= binding.value.k==='pipeline'||start.k==='alias'||start.k==='call'&&['from','project','pair','union_all!',...joins,...sets].includes(start.name)||start.k==='ref'&&locals.get(start.path[0])?.kind==='relation';
-  if(!plan){if(start.k==='call'&&['group_by','group_by_identity'].includes(start.name))groupStart(start);const name=emit(rewrite(binding.value,new Map()),binding.name);definitions.at(-1)!.editorBinding=binding;locals.set(binding.name,{kind:'value',name});continue;}
+  if(!plan){if(start.k==='call'&&start.name==='group_by')groupStart(start);const name=emit(rewrite(binding.value,new Map()),binding.name);definitions.at(-1)!.editorBinding=binding;locals.set(binding.name,{kind:'value',name});continue;}
   const relation=expression(binding.value);
   relation.scope.set(binding.name,relation.row);
   observe(relation,binding);locals.set(binding.name,relation);

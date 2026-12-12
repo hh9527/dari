@@ -30,7 +30,7 @@ data counts = query_remote! {
 
 在同一个 `query_remote!` 中，已投影的分组结果也可以接 `group_by` 和 `project`，再排序限行。例如先投影每台设备的自然日和日均值，再按设备分组，用 `avg(daily.daily_rate)` 对日均值取等权平均，最后 `order_by(...)` 接 `top(5)`。若要统计有效日数，在第一次分组前筛掉空采样。 分组投影也支持 `count_distinct(input.column)`，按组对已投影的列去重计数，忽略空值。
 
-只按模型身份分组时可用 `group_by_identity(node)`，见 `help::REMOTE_IDENTITY`。
+只按模型身份分组时可用 `group_by(node)`，见 `help::REMOTE_IDENTITY`。
 
 ## 按整体均值筛选投影结果
 

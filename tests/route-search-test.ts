@@ -14,6 +14,14 @@ function graph(nodes:string[],edges:[string,string][]):SemanticGraph {
 }
 
 const intermediates=Array.from({length:25},(_,index)=>'m'+index);
+const unionGraph=graph(['a','b','owner'],[]);
+unionGraph.abstractDatasetUnions=new Map([['demo::Base',{id:'demo::Base',names:[],datasets:['a','b'],
+  relations:[{symbol:'demo::OWNER',peer:'owner',members:[]}]}]]);
+for(const [from,to] of [['demo::Base','datasets/owner'],['datasets/owner','demo::Base']]){
+  const path=routePoints(unionGraph,{from,to}).paths[0];
+  assert.deepEqual(path.nodes,[from,to]);
+  assert.equal(path.edges[0].relation,'demo::OWNER');
+}
 const parallel=graph(['start','end','isolated',...intermediates],
   intermediates.flatMap(node=>[['start',node],[node,'end']] as [string,string][]));
 const routes=routePoints(parallel,{from:'datasets/start',to:'datasets/end'});

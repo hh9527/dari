@@ -92,8 +92,7 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>){
   const index=knowledgePoints(graph),maxPaths=20;
   function endpoint(id:string){
     const union=graph.abstractDatasetUnions?.get(id);
-    if(union)throw new Error(id+' is an AbstractDatasetUnion. Choose a concrete Dataset: '+
-      union.datasets.map(dataset=>'datasets/'+encodePart(dataset)).join(', '));
+    if(union)return [id];
 
     knowledgeNode(graph,id);const p=index.get(id);
     if(!p||p.id!==p.root||!['Dataset','Entity'].includes(p.kind))throw new Error('routes endpoints must be Dataset/Entity root IDs: '+id);
@@ -112,6 +111,18 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>){
     const from=semanticId(f.from_dataset),to=semanticId(f.to_dataset);if(!index.has(from)||!index.has(to))continue;
     const edge:Edge={from,to,relation:p.id,cardinality:f.cardinality??null,key:f.key??null,guard:f.guard??null,...(f.from_role?{from_role:semanticId(f.from_role)}:{}),...(f.to_role?{to_role:semanticId(f.to_role)}:{})};
     for(const [a,b] of [[from,to],[to,from]]){const list=adjacency.get(a)??[];list.push({to:b,edge});adjacency.set(a,list);}
+  }
+  // Only introduce requested unions: do not create shortcuts between unrelated concrete endpoints.
+  for(const from of new Set<string>([args.from,args.to,...via])){
+    const union=graph.abstractDatasetUnions?.get(from);
+    for(const relation of union?.relations??[]){
+      const to='datasets/'+encodePart(relation.peer);
+      const edge:Edge={from,to,relation:relation.symbol,cardinality:null,key:null,guard:null};
+      for(const [a,b] of [[from,to],[to,from]]){
+        const list=adjacency.get(a)??[];
+        list.push({to:b,edge});adjacency.set(a,list);
+      }
+    }
   }
   for(const list of adjacency.values())list.sort((a,b)=>compare(a.edge.relation,b.edge.relation)||compare(a.to,b.to));
   const paths:Path[]=[];

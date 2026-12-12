@@ -16,7 +16,7 @@ import {MAX_RESULT_ROWS,MAX_PRESENTATION_ROWS,MAX_PIVOT_TABLE_COLUMNS,type Resul
 import {primaryCodecs} from './primary-codecs.ts';
 import type {HostPort} from './host.ts';
 export const editorFunctions=[
- 'from','from_union!','union_all!','project','filter','group_by','group_by_identity','order_by','asc','desc',
+ 'from','from_union!','union_all!','project','filter','group_by','order_by','asc','desc',
  'top','truncate','into_opt','connect',...existenceOperators,'pair','left_join','semi_join','anti_join',
  'distinct','top_per','truncate_per','pivot','include_empty',
  'input','table','count','count_distinct','count_if','sum','avg','min','max','lookup!','unwrap_or','or',
@@ -225,14 +225,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const pairEndpoint=intent.steps.some(step=>step.kind==='connect'&&(
      step.from===target.node&&active.includes(step.to)||step.to===target.node&&active.includes(step.from)));
     const suggestion=pairEndpoint&&!grouped
-     ?'若每行应代表一对关联身份，保留已有分组，并在 project 前补上 group_by_identity('+alias+')。'
+     ?'若每行应代表一对关联身份，在同一个 group_by 键对象中加入 '+alias+' 的身份。'
      :verified
-     ?'将 group_by_identity('+activeNames[0]+') 改为 group_by_identity('+alias+')，度量将按 '+alias+' 的身份计算。模型已验证当前投影可以保留。'
+     ?'将 group_by('+activeNames[0]+') 改为 group_by('+alias+')，度量将按 '+alias+' 的身份计算。模型已验证当前投影可以保留。'
      :grouped
      ?'使用该身份决定的已发布属性；若需要记录级字段，保留记录粒度或选择该字段允许的聚合。'
      :intent.nodes.length===1
-      ?'若每行应代表 '+alias+'，在 project 前使用 group_by_identity('+alias+')，度量将按该节点身份计算。源节点的引用字段不自动成为目标身份。'
-      :'按期望的结果实体选择 group_by_identity(...)。按不同节点分组会改变度量统计的粒度；通过模型检查确认同一结果中可以保留哪些字段。';
+      ?'若每行应代表 '+alias+'，在 project 前使用 group_by('+alias+')，度量将按该节点身份计算。源节点的引用字段不自动成为目标身份。'
+      :'按期望的结果实体选择 group_by(...)。按不同节点分组会改变度量统计的粒度；通过模型检查确认同一结果中可以保留哪些字段。';
     return new Fault('维度 '+hint(target)+' 无法用于当前分组',modelLocations.get(target)?.at??query.at,{
      stage:'model',code:'model-grouping',expression:hint(target),reason,suggestion
     });
@@ -291,7 +291,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    return new Fault(message,node?.sourceStart??node?.at??query.at,{
     end:node?.end,stage:'model',code:'model-optional-predicate',expression:target?hint(target):undefined,reason,
     suggestion:predicate
-     ?'若空值应排除该行，将完整条件写为 ('+condition+') |> unwrap_or(False)。若空值应保留该行，按业务口径选择 True'
+     ?intent.steps.some(step=>step.kind==='filter'&&step.predicate===predicate)
+      ?'完整条件为未知时，排除该行用 deny_none('+condition+')，保留该行用 allow_none('+condition+')。也可用 unwrap_or(False) 或 unwrap_or(True)。'
+      :'若空值应排除该行，将完整条件写为 ('+condition+') |> unwrap_or(False)。若空值应保留该行，按业务口径选择 True'
      :'核对 filter 和 exists 的可空谓词，按业务口径为返回 Option(Bool) 的条件指定默认值。'
    });
   }
@@ -350,7 +352,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   if(/no declared business ordering/.test(message))for(const step of intent.steps)if(step.kind==='order_by')for(const term of step.terms){
    const value=term.value,expr=value.kind==='output'?intent.steps.flatMap(s=>s.kind==='project'&&s.value.kind==='record'?[s.value.fields[value.name]]:[])[0]:value;
-   if(expr?.kind==='member'&&present(expr.member.type).codec?.variants&&!present(expr.member.type).codec?.order?.length)return new Fault(message,modelLocations.get(term.value)?.at??query.at,{stage:'model',code:'business-ordering',reason:'该分类成员没有声明业务排序，不能按其内部编码隐式排名',suggestion:'若封闭枚举能证明结果符合展示上界，可省略 take 并展示完整分组。若需排名，按业务指标排序，并为并列追加已发布的稳定排序键。若只需显示中文标签，使用 spec.value_labels。若需按枚举业务顺序排序，使用模型发布的有序整数标签'});
+   if(expr?.kind==='member'&&present(expr.member.type).codec?.variants&&!present(expr.member.type).codec?.order?.length)return new Fault(message,modelLocations.get(term.value)?.at??query.at,{stage:'model',code:'business-ordering',reason:'该分类成员没有声明业务排序，不能按其内部编码隐式排名',suggestion:'若封闭枚举能证明结果符合展示上界，可省略限行 并展示完整分组。若需排名，按业务指标排序，并为并列追加已发布的稳定排序键。分类展示默认使用模型标签。若需按枚举业务顺序排序，使用模型发布的有序整数标签'});
   }
   if(/graph raw (?:projection|joins)/.test(message)){
    const edge=intent.steps.find(step=>step.kind==='connect'&&step.relation.id===rawFanout?.[1]);
@@ -393,7 +395,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    return new Fault(label?'关联 '+label+' 可能重复展开度量来源行':'关联可能重复展开度量来源行',focus?.start??query.at,{
     stage:'model',code:'relation-grain',
     reason:'当前分组中，同一条度量来源记录可能通过关联匹配多次，聚合结果可能偏离预期。',
-    suggestion:'若需保留关联双方并按一侧统计另一侧的记录数，先对两个节点分别使用 group_by_identity，投影双方的身份键，再按统计主体分组，对被计数一侧的身份键使用 count_distinct。若关联只用于筛选，使用 exists 保留度量来源的行粒度。'
+    suggestion:'若需保留关联双方并按一侧统计另一侧的记录数，先对两个节点使用 group_by({left:a, right:b})，投影双方的身份键，再按统计主体分组，对被计数一侧的身份键使用 count_distinct。若关联只用于筛选，使用 exists 保留度量来源的行粒度。'
    });
   }
   if(/^union_all branch .* is aggregated before (?:device|type) alignment/.test(message))return new Fault(message,focus?.start??query.at,{
@@ -623,7 +625,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     reason:'pivot 消费远端计划中已投影的行。',
     suggestion:'在 query_remote! 内写 rows |> pivot({...})。用 dari_kg_info 点读 ops::pivot 查看完整参数。'
    });
-   if(['into_opt','take_opt','truncate','top','filter','project','order_by','group_by','group_by_identity','distinct','from','join','left_join','semi_join','anti_join','union','union_all','intersect','except'].includes(n.name)){
+   if(['into_opt','take_opt','truncate','top','filter','project','order_by','group_by','distinct','from','join','left_join','semi_join','anti_join','union','union_all','intersect','except'].includes(n.name)){
     const input=n.args[0],name=input?(input.end!==undefined?source.slice(input.sourceStart??input.at,input.end):expressionHint(input)??'prepared'):'prepared';
     const optionalRowOperator=['into_opt','take_opt'].includes(n.name);
     if(optionalRowOperator&&input){
@@ -656,62 +658,104 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    else if(node.k==='unary')visitEditorRefs([node.value],observe);
   }
  }
- function expandIdentityAggregates(query:Node):Node {
-  if(query.branches||query.start.k==='call'&&query.start.name==='pair')return query;
-  const projectIndex=query.steps.findIndex((step:Node)=>step.name==='project');
-  const project:Node|undefined=query.steps[projectIndex];
-  const record=project?.args[0];
-  if(record?.k!=='object')return query;
-  const isAggregate=(value:Node):boolean=>value.k==='call'
-   ?['count','count_if','count_distinct','sum','avg','min','max'].includes(value.name)
-   :value.k==='binary'&&(isAggregate(value.left)||isAggregate(value.right));
-  if(!record.fields.some((field:Node)=>isAggregate(field.value)))return query;
-  let first=projectIndex;
-  while(first>0&&query.steps[first-1].name==='group_by_identity')first--;
-  if(first===projectIndex)return query;
-
-  const grouping:Node[]=query.steps.slice(first,projectIndex);
-  const identities=new Map<string,{argument:Node;dataset:DatasetSymbol}>();
-  for(const step of grouping){
-   const [argument]=step.args;
-   const alias=argument?.k==='ref'&&argument.path.length===1?argument.path[0]:undefined;
-   const binding=query.bindings.find((binding:Node)=>binding.name===alias);
-   const dataset=binding?.value.args?.[0]?.path?.[0]&&findDataset(model!,binding.value.args[0].path[0]);
-   if(step.args.length!==1||typeof alias!=='string'||!dataset||identities.has(alias))return err(step,'group_by_identity requires a unique bound model node');
-   if(!dataset.identityKeys?.length)return err(argument,'Model identity keys are unavailable for explicit aggregation',{
-    code:'identity-aggregate-key',end:argument.end,
-    reason:'模型未发布可完整投影的身份键。',
-    suggestion:'若模型发布了符合题意的分组字段，可在 group_by 中显式声明这些字段。'
-   });
-   identities.set(alias,{argument,dataset});
+ function nullPolicy(value:Node):Node|undefined {
+  if(value.k!=='call'||!['allow_none','deny_none'].includes(value.name))return;
+  if(value.args.length!==1)err(value,value.name+' requires one argument');
+  return value.args[0];
+ }
+ function expandIdentityGroups(query:Node):Node {
+  if(query.branches)return query;
+  const index=query.steps.findIndex((step:Node)=>step.name==='group_by');
+  if(index<0||query.steps.slice(0,index).some((s:Node)=>s.name==='project'))return query;
+  const group=query.steps[index],spec=group.args[0];
+  if(group.args.length!==1)return err(group,'group_by requires a node or a key record');
+  const shorthand=spec.k!=='object';
+  const entries:Node[]=shorthand?[{name:'',value:spec,at:spec.at}]:spec.fields;
+  const dimensions:Node[]=[];
+  const identities=new Map<string,{ref:Node;dataset:DatasetSymbol;deny:boolean}>();
+  const pair=query.start.name==='pair';
+  const before:Node[]=query.steps.slice(0,index);
+  const presence=new Map<string,boolean>();
+  if(pair)for(const arg of query.start.args)presence.set(arg.path[0],false);
+  else if(query.start.k==='ref')presence.set(query.start.path[0],false);
+  for(const edge of before){
+   if(edge.name!=='connect')continue;
+   const [relation,a,b]=edge.args;
+   const [from,to]=presence.has(a.path[0])?[a,b]:[b,a];
+   presence.set(to.path[0],relation.name==='allow_none'||(relation.name!=='deny_none'&&!!presence.get(from.path[0])));
   }
-
+  const names=new Set<string>();
+  for(const field of entries){
+   if(names.has(field.name))err(field,'Duplicate group key '+field.name);
+   names.add(field.name);
+   const ref=nullPolicy(field.value)??field.value;
+   const binding=ref.k==='ref'&&ref.path.length===1&&query.bindings.find((b:Node)=>b.name===ref.path[0]);
+   if(!binding){
+    if(shorthand)err(spec,'group_by requires a bound node or a named key record');
+    dimensions.push(field);continue;
+   }
+   const dataset=findDataset(model!,binding.value.args[0].path[0]);
+   if(!dataset)return err(ref,'This source has no published entity identity. Group by named dimensions.');
+   if(!presence.has(binding.name))return err(ref,'Identity must belong to a node in the input plan');
+   const optional=presence.get(binding.name);
+   if(optional&&ref===field.value)return err(ref,'Optional identity requires allow_none or deny_none',{
+    code:'identity-null-policy',end:ref.end,
+    reason:'可选关联可能没有匹配身份。',suggestion:'保留空身份组用 allow_none('+expressionHint(ref)+')，排除未匹配行用 deny_none('+expressionHint(ref)+')。'
+   });
+   identities.set(field.name,{ref,dataset,deny:!!optional&&field.value.name==='deny_none'});
+  }
+  if(!identities.size)return query;
+  const project=query.steps[index+1],record=project?.args[0];
+  if(project?.name!=='project'||record?.k!=='object')return err(group,'group_by requires a following project with named columns');
+  const values=[...identities.values()];
+  const isAggregate=(value:Node):boolean=>value.k==='call'
+   ?['count','count_if','count_distinct','sum','avg','min','max'].includes(value.name)||value.args.some(isAggregate)
+   :value.k==='binary'&&(isAggregate(value.left)||isAggregate(value.right));
+  // Graph measures and paired populations use the model's native identity operation.
+  const native=pair||(!dimensions.length&&!values.some(i=>presence.get(i.ref.path[0]))&&
+   !query.bindings.some((b:Node)=>b.value.unionSource)&&!record.fields.some((f:Node)=>isAggregate(f.value))&&
+   (values.some(i=>!i.dataset.identityKeys?.length)||record.fields.some((f:Node)=>{
+    const v=f.value;
+    return v.k==='ref'&&values.some(i=>i.ref.path[0]===v.path[0]&&i.dataset.members[v.path[1]]?.kind==='measure');
+   })));
+  if(pair&&(dimensions.length||values.some(i=>presence.get(i.ref.path[0]))))
+   return err(group,'pair requires only the two population identities');
   const keys=new Map<string,Node>();
-  const addKey=(value:Node):string=>{
-   const path=value.path.join('.');
-   let field=keys.get(path);
-   if(!field){
-    field={k:'field',name:'identity_key_'+keys.size,value,at:value.at,end:value.end};
-    keys.set(path,field);
-   }
-   return field.name;
+  const addKey=(identity:typeof values[number],member:string,location:Node):string=>{
+   const path=[identity.ref.path[0],member],id=path.join('.');
+   const existing=keys.get(id);
+   if(existing)return existing.name;
+   let name='identity_key_'+keys.size;
+   while(names.has(name))name+='_';
+   const ref={...location,k:'ref',path};
+   const required=identity.deny&&identity.dataset.identityKeys!.includes(member);
+   const value=required?{k:'call',name:'deny_none',args:[ref],at:location.at,end:location.end}:ref;
+   keys.set(id,{k:'field',name,value,at:location.at,end:location.end});
+   return name;
   };
-  for(const [alias,{argument,dataset}] of identities){
-   for(const member of dataset.identityKeys!){
-    addKey({...argument,path:[alias,member]});
-   }
+  if(!native)for(const identity of values){
+   if(!identity.dataset.identityKeys?.length)return err(identity.ref,'Model identity keys are unavailable for explicit aggregation',{
+    code:'identity-aggregate-key',end:identity.ref.end,reason:'模型未发布可完整投影的身份键。'
+   });
+   for(const member of identity.dataset.identityKeys)addKey(identity,member,identity.ref);
   }
   const fields=record.fields.map((field:Node)=>{
-   const value=field.value;
-   if(value.k!=='ref'||value.path.length!==2)return field;
-   const identity=identities.get(value.path[0]);
+   const value=nullPolicy(field.value)??field.value;
+   if(value.k!=='ref')return field;
+   const grouped=value.path[0]==='out';
+   const identity=grouped?identities.get(shorthand?'':value.path[1]):values.find(i=>i.ref.path[0]===value.path[0]);
    if(!identity)return field;
-   if(!keys.has(value.path.join('.'))&&!identity.dataset.identityAttributes?.includes(value.path[1]))return field;
-   return {...field,value:{...value,path:['out',addKey(value)]}};
+   const member=value.path.at(-1);
+   if(value.path.length!==(grouped&&!shorthand?3:2))return err(value,'Select a member of the grouped identity');
+   const {dataset}=identity;
+   if(!native&&!dataset.identityKeys!.includes(member)&&!dataset.identityAttributes?.includes(member))
+    return err(value,'Identity of '+dataset.symbol+' does not determine '+member,{code:'identity-attribute',end:value.end});
+   const ref={...value,path:native?[identity.ref.path[0],member]:['out',addKey(identity,member,value)]};
+   return {...field,value:value===field.value?ref:{...field.value,args:[ref]}};
   });
-  const group={...grouping[0],name:'group_by',args:[{...record,fields:[...keys.values()]}]};
-  return {...query,steps:[...query.steps.slice(0,first),group,
-   {...project,args:[{...record,fields}]},...query.steps.slice(projectIndex+1)]};
+  const groups=native?values.map(({ref})=>({...group,name:'identity_group',args:[ref],internal:true}))
+   :[{...group,args:[{...record,fields:[...keys.values(),...dimensions]}]}];
+  return {...query,steps:[...before,...groups,{...project,args:[{...record,fields}]},...query.steps.slice(index+2)]};
  }
  function dimensionGroupKeys(query:Node, keys:Node[]):Node[] {
   const datasets=new Map<string,DatasetSymbol>();
@@ -779,6 +823,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
  }
  function modelQuery(n:Node,parameters:Node[],sourceGroupKeys:readonly Node[]=[]):IntentType {
   if(!model)err(n,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'当前只完成本地检查，远端结果类型尚未由模型证明',suggestion:'配置实现 ModelCheckPort 的集成模块，再进行完整检查'});
+  n=expandIdentityGroups(n);
   n=lowerAbstractUnion(n,model!,(alias,rootType)=>{
    for(const binding of n.editorBindings??[]){
     if(binding.path[0]===alias)p.references.push({at:binding.at,path:binding.displayPath,type:rootType,rootType});
@@ -795,7 +840,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     err(project,'After union_all!, project requires a named record of common fields');
    n={...n,branches:n.branches.map((branch:Node)=>({...branch,steps:[...branch.steps,project]})),steps};
   }
-  n=expandIdentityAggregates(n);
   if(!n.branches){
    const index=n.steps.findIndex((step:Node)=>step.name==='project');
    const project:Node|undefined=n.steps[index];
@@ -803,7 +847,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const isOptionFallback=(value:Node):boolean=>value.k==='call'&&
     (value.name==='or'||value.name==='unwrap_or'&&isOptionFallback(value.args[0]));
    if(record?.k==='object'&&record.fields.some((field:Node)=>isOptionFallback(field.value))){
-    if(n.start.name==='pair'||n.steps.slice(0,index).some((step:Node)=>['group_by','group_by_identity','cast_as'].includes(step.name)))
+    if(n.start.name==='pair'||n.steps.slice(0,index).some((step:Node)=>['group_by','cast_as'].includes(step.name)))
      err(project!,'or in a remote source projection requires detail rows');
     const sourceFields:Node[]=[];
     const names=new Set<string>();
@@ -882,6 +926,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    };
    const groupedKeys=keys.map(field=>{
     const value=field.value;
+    if(value.name==='allow_none'&&nullPolicy(value))return {...field,value:input(value.args[0])};
     return {...field,value:value.dimensionNullKey
      ?{...value,args:value.args.map(input)}:input(value)};
    });
@@ -895,6 +940,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     return value;
    };
    const lowerAggregate=(value:Node):Node=>{
+    const operand=nullPolicy(value);
+    if(operand)return {...value,args:[lowerAggregate(operand)]};
     if(value.k==='binary'&&['+','-','*'].includes(value.op))
      return {...value,left:lowerAggregate(value.left),right:lowerAggregate(value.right)};
     if(value.k==='call'&&value.name==='count_if'){
@@ -1019,10 +1066,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(zoned){const zone=expression(value.args[2]);if(zone.kind!=='parameter'||zone.type.kind==='option'||zone.type.name!=='TimeZone')return err(value.args[2],'Model calendar_bucket requires a nonnullable TimeZone parameter');return {kind:'calendar_bucket',...base,timeZone:zone};}
     return {kind:'utc_bucket',...base};
    }
-   if(value.k==='call'&&value.name==='deny_none'){
-    if(!allowNotNone)err(value,'deny_none is only allowed at the outermost level of a project field');
-    if(value.args.length!==1)err(value,'deny_none requires one Option(T) expression');
+   if(nullPolicy(value)){
+    if(!allowNotNone)err(value,value.name+' must wrap a complete filter predicate, group key or projection field');
     const inner=expression(value.args[0]);
+    if(value.name==='allow_none')return inner;
     const presence=modelPresence(pair?.left??aliases.get(n.start.path[0])!,pair,steps,nodes.length);
     if(inner.kind!=='member')return err(value.args[0],'Remote deny_none requires a direct model member',{code:'deny-none-member'});
     if(inner.member.type.kind!=='option'&&!(inner.member.kind==='dimension'&&presence.get(inner.node)))
@@ -1088,7 +1135,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    return {kind:'parameter',index:parameters.push(value)-1,type:t,...(literalFalse?{literalFalse:true}:{})};
   }
   const steps:QueryOperation[]=[];
-  for(const step of n.steps){
+  for(const original of n.steps){
+   const policy=original.name==='filter'&&original.args.length===1?original.args[0]:undefined;
+   const predicate=policy&&nullPolicy(policy);
+   const step=predicate?{...original,args:[{...policy,name:'unwrap_or',args:[predicate,
+    {k:'literal',literal:'Bool',value:policy.name==='allow_none',at:policy.at,end:policy.end}]}]}:original;
    const before=steps.length;
    if(step.name==='include_empty'){
     if(step.args.length)err(step,'include_empty takes no arguments');
@@ -1127,7 +1178,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(existenceOperators.has(step.name)){
      if(minCount&&(minCount.k!=='literal'||!Number.isSafeInteger(minCount.value)||minCount.value<1))
       err(minCount,'exists minimum match count requires a positive integer literal');
-     steps.push({kind:'exists',relation:r??declared!,from:a!,to:b!,predicate:expression(predicate),...(step.name==='not_exists'?{negated:true}:{}),...(minCount?{minCount:minCount.value}:{})});
+     steps.push({kind:'exists',...(step.anyGroup?{anyGroup:step.anyGroup}:{}),relation:r??declared!,from:a!,to:b!,predicate:expression(predicate),...(step.name==='not_exists'?{negated:true}:{}),...(minCount?{minCount:minCount.value}:{})});
     }
     else {
      const presence=modelPresence(pair?.left??aliases.get(n.start.path[0])!,pair,steps,nodes.length);
@@ -1198,7 +1249,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     };
     for(const {name,value} of record.fields){
      if(Object.hasOwn(fields,name))err(value,'Duplicate field '+name);
-     fields[name]=step.name==='project'?aggregate(value):groupKey(value);
+     const operand=nullPolicy(value);
+     if(operand?.k==='object')err(operand,'Expected a single projected column, not a key record');
+     const inner=step.name==='project'?aggregate(operand??value):groupKey(operand??value);
+     if(operand&&value.name==='deny_none'){
+      const required:QueryExprType={kind:'call',name:'deny_none',args:[inner]};
+      modelLocations.set(required,value);
+      fields[name]=required;
+     }else fields[name]=inner;
     }
     steps.push({kind:step.name==='group_by'?'group_by':'project',value:{kind:'record',fields}});
    }else if((branches||steps.at(-1)?.kind==='top_per')&&step.name==='filter'){
@@ -1244,9 +1302,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      checkNullFilter(value);
      steps.push({kind:'filter',predicate:value});
     }else steps.push({kind:'project',value});
-   }else if(step.name==='group_by_identity'){
+   }else if(step.internal&&step.name==='identity_group'){
     const value=step.args[0];
-    if(step.args.length!==1||value.k!=='ref'||value.path.length!==1||!aliases.has(value.path[0]))err(step,'group_by_identity requires a bound model node');
+    if(step.args.length!==1||value.k!=='ref'||value.path.length!==1||!aliases.has(value.path[0]))err(step,'group_by requires a bound model node');
     steps.push({kind:'group_by_identity',node:aliases.get(value.path[0])!});
    }else if((step.name==='top_per'||step.name==='truncate_per')){
     if(pair||(!branches&&steps.at(-1)?.kind!=='project'))err(step,'Remote partition ranking requires a projected model result',{
@@ -1359,7 +1417,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     err(step,'Remote group_by is supported after union_all',{
      code:'remote-group-by-composition',end:step.end,
      reason:'单个模型查询通过同时投影可分组维度和模型度量来分组。',
-     suggestion:'直接 project({键: 节点.可分组维度, 值: 节点.度量})。若要按实体身份分组，在投影前用 group_by_identity(节点)。所需聚合须由模型发布为度量。'
+     suggestion:'直接 project({键: 节点.可分组维度, 值: 节点.度量})。若要按实体身份分组，在投影前用 group_by(节点)。所需聚合须由模型发布为度量。'
     });
    }else err(step,'Unsupported model query operation '+step.name);
    for(const added of steps.slice(before))modelLocations.set(added,step);

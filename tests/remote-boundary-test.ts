@@ -87,9 +87,9 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
   const peer={...dataset,id:'second',symbol:'demo::Second',members:{n:{...dataset.members.n,owner:'second'}}};
   f.model.datasets={...f.model.datasets,[peer.symbol]:peer};
   f.model.castTargets=new Map([[target,{sources:[dataset.symbol,peer.symbol],
-   dimensions:[{name:'id',type_name:'String'}],measures:[]}]]);
+   dimensions:[{name:'id',type_name:'String'},{name:'kind',type_name:'demo::Phase'}],measures:[]}]]);
   f.model.abstractDatasetUnions=new Map([['demo::ALL',{id:'demo::ALL',all,rowType:target,names:[],
-   datasets:[dataset.id,peer.id],members:[dataset,peer].map(node=>({dataset:node.id,fields:[['id','id']]}))}]]);
+   datasets:[dataset.id,peer.id],members:[dataset,peer].map((node,i)=>({dataset:node.id,fields:[['id','id'],['kind','']],constants:[['kind',i?'demo::Phase::Down':'demo::Phase::Up']]}))}]]);
   const element:Type={kind:'schema',fields:{id:scalar('String')}};
   f.model.check_type=(intent,encoded)=>{
    assert.equal(intent.branches?.length,2);
@@ -115,6 +115,16 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
   assert.throws(()=>check(source('[]'),f.model),/nonempty static Dataset list/);
   assert.throws(()=>check(source('[demo::Device,demo::Device]'),f.model),/at most once/);
   const checkUnion=f.model.check_type;
+  f.model.check_type=(intent,encoded)=>{
+   assert.equal(intent.steps[0].kind,'filter');
+   const output=intent.steps[1];
+   assert(output.kind==='project'&&output.value.kind==='record');
+   assert.deepEqual(Object.keys(output.value.fields),['id']);
+   return checkUnion(intent,encoded);
+  };
+  const dynamic='data excluded=demo::Phase::Up;'+source(all).replace('a |> project','a |> filter(a.kind != excluded) |> project');
+  assert.deepEqual(f.run(dynamic).values.rows,[{id:'A'},{id:'B'}]);
+  f.model.check_type=checkUnion;
   f.model.check_type=(intent,encoded)=>{
    assert.equal(intent.branches?.length,2);
    for(const [index,branch] of intent.branches!.entries()){

@@ -18,17 +18,17 @@ function rejected(source:string,message:string,expression?:string){
 const ungrouped='data result=query_remote! {let a=from(demo::DeviceKpi);let output=a |> project({name:a.name,owner:a.tenant_id,cpu:a.cpu_usage});output |> order_by(desc(output.cpu)) |> top(5)};answer tree! {Answer []};';
 const missing=rejected(ungrouped,refusal,'a.tenant_id');
 assert.equal(missing.code,'model-grouping');assert.equal(missing.expression,'a.tenant_id');
-assert.match(missing.suggestion!,/group_by_identity\(a\)/);
+assert.match(missing.suggestion!,/group_by\(a\)/);
 assert.match(missing.suggestion!,/源节点的引用字段不自动成为目标身份/);
 assert.equal(missing.at,ungrouped.indexOf('a.tenant_id'));
-const grouped=ungrouped.replace('let output=a |>','let grouped=a |> group_by_identity(a);let output=grouped |>');
+const grouped=ungrouped.replace('let output=a |>','let grouped=a |> group_by(a);let output=grouped |>');
 const invalid=rejected(grouped,refusal,'a.name');
 assert.equal(invalid.code,'model-grouping');assert.match(invalid.reason!,/已经按身份分组/);
 assert.match(invalid.suggestion!,/保留记录粒度/);
-assert(!invalid.suggestion!.includes('group_by_identity(a)'),'Do not advise repeating an existing grouping');
+assert(!invalid.suggestion!.includes('group_by(a)'),'Do not advise repeating an existing grouping');
 
 const dataset=model.datasets['demo::DeviceKpi'];
-const identityAggregate='data result=query_remote! {let a=from(demo::DeviceKpi);let g=a |> group_by_identity(a);let rows=g |> project({n:count(),peak:max(a.device_id)});rows |> order_by(desc(rows.n)) |> top(5)};answer tree! {Answer []};';
+const identityAggregate='data result=query_remote! {let a=from(demo::DeviceKpi);let g=a |> group_by(a);let rows=g |> project({n:count(),peak:max(a.device_id)});rows |> order_by(desc(rows.n)) |> top(5)};answer tree! {Answer []};';
 assert.equal(analyze(identityAggregate,model).diagnostics[0].code,'identity-aggregate-key');
 let checkedIdentity=false;
 const identityModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
@@ -116,7 +116,8 @@ assert.match(aggregateFinding.suggestion!,/group_by\(\{\}\)/);
 const optional='data picked:Option(demo::TenantId)=None;data result=query_remote! {let a=from(demo::DeviceKpi);let filtered=a |> filter(a.name == "A") |> filter(a.tenant_id == picked);let output=filtered |> project({name:a.name});output |> order_by(asc(output.name)) |> top(5)};answer tree! {Answer []};';
 const parameter=rejected(optional,'Nullable filter parameter requires explicit (comparison) |> unwrap_or(False) or True','a.tenant_id == picked');
 assert.equal(parameter.code,'model-optional-predicate');
-assert.match(parameter.suggestion!,/\(a.tenant_id == picked\) \|> unwrap_or\(False\)/);
+assert.match(parameter.suggestion!,/deny_none\(a.tenant_id == picked\)/);
+assert.match(parameter.suggestion!,/allow_none\(a.tenant_id == picked\)/);
 assert(!parameter.suggestion!.includes('a.name'));
 assert.equal(parameter.at,optional.indexOf('a.tenant_id'));
 const bool=rejected(optional,'Predicate requires Bool; got Option(Bool)','a.tenant_id == picked');
@@ -137,7 +138,8 @@ const compound=optional.replace('data picked:Option(demo::TenantId)=None;', 'dat
 const compoundDiagnostic=rejected(compound,'Predicate requires Bool; got Option(Bool)','a.tenant_id == request.picked');
 assert.equal(compoundDiagnostic.expression,'a.tenant_id == request.picked || a.tenant_id != request.picked');
 assert.equal(compoundDiagnostic.reason!.match(/是可空参数/g)?.length,2);
-assert.match(compoundDiagnostic.suggestion!,/\(a.tenant_id == request\.picked \|\| a.tenant_id != request\.picked\) \|> unwrap_or\(False\)/);
+for(const policy of ['allow_none','deny_none'])
+ assert.ok(compoundDiagnostic.suggestion!.includes(policy+'('+compoundDiagnostic.expression+')'));
 // Context diagnoses discriminate Table from an already optional row.
 const table=analyze('data rows=table([{n:1}]);data picked=take_opt(rows);answer tree! {Answer []};').diagnostics[0];
 assert.equal(table.code,'plan-operator-context');assert.match(table.suggestion!,/原查询的末尾/);
@@ -150,7 +152,7 @@ const aggregate=rejected(ungrouped,'graph measure source may be multiplied by a 
 assert.equal(aggregate.code,'relation-grain');
 assert.equal(aggregate.expression,'a.cpu_usage');
 assert.match(aggregate.message,/demo::Peer/);
-assert.match(aggregate.suggestion!,/group_by_identity.*count_distinct.*exists/);
+assert.match(aggregate.suggestion!,/group_by.*count_distinct.*exists/);
 
 const scopeQuery=(steps:string)=>`data result=query_remote! {
  let a=from(demo::DeviceKpi);

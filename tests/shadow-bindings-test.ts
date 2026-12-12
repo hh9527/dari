@@ -9,7 +9,7 @@ try{
  const {model}=createFixtureModel(sqlite(db));
  db.exec("CREATE TABLE devices(id TEXT,name TEXT,tenant TEXT,cpu REAL);INSERT INTO devices VALUES('a','Alpha','t',10),('b','Beta','t',20)");
  const remote=(body:string)=>check(`data result=query_remote! {${body}};answer tree! {Answer [Table(data =result)]};`,model);
- assert.throws(()=>remote('let rows=from(demo::DeviceKpi).as!(a);let g=group_by_identity(a);g'),/group_by_identity requires a pipeline input/);
+ assert.throws(()=>remote('let rows=from(demo::DeviceKpi).as!(a);let g=group_by(a);g'),/group_by requires a pipeline input/);
  const plain=remote(`let r=from(demo::DeviceKpi);let r=r |> filter(r.name!="Alpha");let r=r |> project({name:r.name,cpu:r.cpu_usage}).as!(out);r |> order_by(desc(r.cpu)) |> top(2)`);
  const sugar=remote(`from(demo::DeviceKpi).as!(r) |> filter(r.name!="Alpha").as!(r) |> project({name:r.name,cpu:r.cpu_usage}).as!(r) |> order_by(desc(r.cpu)) |> top(2)`);
  assert.equal(show(plain.bindings.get('result')!.type),show(sugar.bindings.get('result')!.type));

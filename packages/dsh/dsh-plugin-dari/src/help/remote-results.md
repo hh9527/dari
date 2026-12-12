@@ -2,7 +2,7 @@
 
 使用 `from(Dataset)` 引入模型发布的数据集，用 `project` 选择结果列。
 
-远端 project 接受已发布成员及模型支持的分桶、时间转换、deny_none。展示标签使用图表或表格的 `spec.value_labels`。
+远端 project 接受已发布成员及模型支持的分桶、时间转换、deny_none。已投影的非空同类型数值列可在结果投影中按类型能力做 `+`、`-`、`*`。可空列先按业务含义处理，例如 `(r.n |> unwrap_or(0)) + r.m`。枚举默认使用模型展示名，`spec.value_labels` 可覆盖。
 
 远端筛选可写 `filter(row.status in [ModelStatus::Fault, ModelStatus::Offline])`。候选列表不能为空，值必须与维度的业务类型相同，维度须支持等值筛选。可空维度沿用等值比较的空值规则，例如用 `(row.status in [...]) |> unwrap_or(False)` 表达空值不匹配。
 
@@ -18,4 +18,4 @@ query_remote! 的行级 filter 可用 `is_some(a.optional_dimension)` 筛选非�
 
 远端查询中的参数表达式若不引用模型节点，会在本地计算并携带类型传入模型，例如 `a.ts >= to_datetime_utc(days[0].start.epoch_millis)`。引用模型列的时间转换由模型检查与执行。
 
-远端投影前，字段引用属于由 `from` 或 `connect` 绑定的具体节点，group_by_identity 不合并节点成员；投影后，通过结果绑定引用新的列。project 改变行 Schema，distinct 保留该 Schema；写 `let output = rows |> project({...}) |> distinct(); output |> order_by(asc(output.field))`，不要继续用投影前名称引用新列。
+远端投影前，字段引用属于由 `from` 或 `connect` 绑定的具体节点，分组后通过结果绑定读取身份属性；投影后，通过结果绑定引用新的列。project 改变行 Schema，distinct 保留该 Schema；写 `let output = rows |> project({...}) |> distinct(); output |> order_by(asc(output.field))`，不要继续用投影前名称引用新列。

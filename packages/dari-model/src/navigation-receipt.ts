@@ -39,7 +39,7 @@ export function renderRoutes(_args:unknown,value:{data:ReturnType<typeof routePo
     p.edges.forEach((edge,j)=>{
       const forward=edge.from===p.nodes[j],card=edge.cardinality;
       const cardinality=card?`${card[forward?'from':'to']}→${card[forward?'to':'from']}`:'未声明';
-      const published=label(edge.relation)!==edge.relation;
+      const published=label(edge.relation)!==edge.relation||edge.relation.includes('::');
       lines.push(`- ${label(p.nodes[j])} ${forward?'--[':'<--['}${label(edge.relation)}${forward?']-->':']--'} ${label(p.nodes[j+1])} · ${cardinality}${published?'':' · key: '+keyText(edge.key)}`);
       if(edge.guard!==null)lines.push(published?'  关系带有模型限定条件。':`  guard: ${JSON.stringify(edge.guard)}`);
       if(!published&&(edge.from_role||edge.to_role))lines.push(`  roles: ${edge.from_role??'未声明'} → ${edge.to_role??'未声明'}`);

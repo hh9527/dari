@@ -4,7 +4,7 @@ query_remote! 通过 from 引入模型源，用 `from(公开Dataset符号).as!(a
 
 远端筛选支持 `列 in [值, ...]`、`列 not_in [值, ...]` 和 `!(条件)`。列表值使用与列相同的业务类型。可空比较取反后仍可能为空，按业务口径用 `unwrap_or(False)` 或 `unwrap_or(True)` 指定空值行为。
 
-`connect(deny_none(Relation)).as!(peer)` 只保留成功关联到对端的行。对端身份键在后续查询中为非空类型，可以用 `group_by_identity(peer)` 分组。对端字段自身声明的可空性保留。 `connect(allow_none(Relation)).as!(peer)` 保留未匹配的输入行，对端身份键为 `Option(Id)`。只有当前方向和上游节点能保证匹配时，才可直接使用 `connect(Relation)`。
+`connect(deny_none(Relation)).as!(peer)` 只保留成功关联到对端的行。对端身份键在后续查询中为非空类型，可以用 `group_by(peer)` 分组。对端字段自身声明的可空性保留。 `connect(allow_none(Relation)).as!(peer)` 保留未匹配的输入行，对端身份键为 `Option(Id)`。只有当前方向和上游节点能保证匹配时，才可直接使用 `connect(Relation)`。
 
 关联只用于筛选时，用 `exists(Relation, from_node, to_node, peer_predicate)`。 端点按已发布关系的 `from` 和 `to` 顺序传入，谓词使用对端维度。可以从根节点或已通过 `connect` 引入的节点筛选，结果保留当前计划的行粒度。对端有多条匹配时，根节点的每行仍只计一次。遇到联接可能放大度量的诊断时，可以用此写法先筛选再聚合。
 

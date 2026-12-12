@@ -24,7 +24,7 @@ try{
  assert.equal(info.data.items.find((i:any)=>i.id==='datasets/device_kpi/measures/cpu_usage').dari.dataset,'ic::NETWORK_DEVICE_KPI');
  assert.equal(info.data.items.find((i:any)=>i.id==='entities/device').dari.datasets[0].symbol,'ic::NETWORK_DEVICE_KPI');
  writeFileSync(join(root,'test.dari'),`data ctx = context! { epoch_millis: Context::Now, time_zone: Context::ClientTz };
- data rows = query_remote! {let a = from(ic::NETWORK_DEVICE_KPI);let output = a |> group_by_identity(a)
+ data rows = query_remote! {let a = from(ic::NETWORK_DEVICE_KPI);let output = a |> group_by(a)
  |> project({device:a.device_kpi_res_id,cpu:a.cpu_usage}); output |> order_by(desc(output.cpu)) |> top(5)};
 
  report report = tree! {Report [h1 ["CPU"],Table(data = rows),BarChart(data = rows, spec = {category:$.device,value:$.cpu})]};

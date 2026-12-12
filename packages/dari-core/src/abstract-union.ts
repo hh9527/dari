@@ -3,6 +3,31 @@ import {findDataset,type ModelCheckPort} from './model.ts';
 import type {Type} from './compiler.ts';
 import {Fault,type Node} from './syntax.ts';
 
+function projectInputs(visible:Set<string>,reserved=new Set<string>()){
+  const inputs=new Map<string,Node>();
+  const aliases=new Map<string,string>();
+  const rewrite=(node:Node):Node=>{
+   if(node.k==='ref'&&node.path.length===2&&visible.has(node.path[0])){
+    const key=node.path.join('.');
+    let alias=aliases.get(key);
+    if(!alias){
+     let index=inputs.size;
+     do alias='input_'+index++; while(reserved.has(alias)||inputs.has(alias));
+    }
+    aliases.set(key,alias);
+    inputs.set(alias,node);
+    return {...node,path:['out',alias]};
+   }
+   if(node.k==='array')return {...node,items:node.items.map(rewrite)};
+   if(node.k==='call')return {...node,args:node.args.map(rewrite)};
+   if(node.k==='object')return {...node,fields:node.fields.map((field:Node)=>({...field,value:rewrite(field.value)}))};
+   if(node.k==='binary')return {...node,left:rewrite(node.left),right:rewrite(node.right)};
+   if(node.k==='unary')return {...node,value:rewrite(node.value)};
+   return node;
+  };
+  return {inputs,rewrite};
+}
+
 export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alias:string,type:Type)=>void):Node {
  const binding=query.bindings.find((entry:Node)=>model.abstractDatasetUnions?.get(entry.value.args?.[0]?.path?.[0])?.members);
  if(!binding)return query;
@@ -10,8 +35,8 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
  const union=model.abstractDatasetUnions!.get(source.path[0])!;
  const fail=(node:Node,message:string):never=>{throw new Fault(message,node.at,{code:'abstract-union'});};
  if(!binding.value.unionSource)fail(source,'Use from_union!('+union.rowType+', '+(union.all??'[Dataset, ...]')+')');
- if(query.start.k!=='ref'||query.start.path[0]!==binding.name)
-  fail(source,'An abstract dataset union must be the root of its own remote plan');
+ const reverse=query.start.k==='ref'&&query.start.path[0]!==binding.name;
+ if(query.start.k!=='ref')fail(source,'Expected a union source or an independent exists endpoint');
  const members=union.members!;
  const selected=selection.length?selection.map(node=>{
   const dataset=node.k==='ref'&&node.path.length===1?findDataset(model,node.path[0]):undefined;
@@ -36,22 +61,13 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
  observe(binding.name,{kind:'schema',fields:fieldsByName});
  const directGroup=query.steps.findIndex((step:Node)=>step.name==='group_by');
  const firstProject=query.steps.findIndex((step:Node)=>step.name==='project');
- if(directGroup>=0&&directGroup<firstProject){
+ if(!reverse&&directGroup>=0&&directGroup<firstProject){
   const group=query.steps[directGroup],output=query.steps[directGroup+1];
   if(group.args.length!==1||group.args[0].k!=='object'||output?.name!=='project')
    fail(group,'group_by requires named keys and a following project');
-  const inputs=new Map<string,Node>();
-  const rewrite=(node:Node):Node=>{
-   if(node.k==='ref'&&node.path.length===2&&node.path[0]===binding.name){
-    inputs.set(node.path[1],node);
-    return {...node,path:['out',node.path[1]]};
-   }
-   if(node.k==='call')return {...node,args:node.args.map(rewrite)};
-   if(node.k==='object')return {...node,fields:node.fields.map((field:Node)=>({...field,value:rewrite(field.value)}))};
-   if(node.k==='binary')return {...node,left:rewrite(node.left),right:rewrite(node.right)};
-   if(node.k==='unary')return {...node,value:rewrite(node.value)};
-   return node;
-  };
+  const visible=new Set([binding.name,...query.steps.slice(0,directGroup)
+   .filter((s:Node)=>s.name==='connect').map((s:Node)=>s.args[2]?.path?.[0])]);
+  const {inputs,rewrite}=projectInputs(visible);
   const grouped=rewrite(group),projected=rewrite(output);
   const firstField=Object.keys(fieldsByName)[0];
   if(!inputs.size){
@@ -68,15 +84,17 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   fail(projection??source,'Project a named record of '+union.id+' attributes');
  const filters:Node[]=query.steps.slice(0,projectionIndex);
  const tail:Node[]=query.steps.slice(projectionIndex+1);
- for(const step of filters){
+ if(!reverse)for(const step of filters){
   if(step.name!=='filter'&&step.name!=='connect'&&!existenceOperators.has(step.name))
    fail(step,'Use filter, exists or connect before projecting '+union.id);
  }
- const composed=tail[0]?.name==='group_by'||tail[0]?.name==='filter';
- for(const step of tail){
+ if(!reverse)for(const step of tail){
   if(!['filter','group_by','project','order_by','top','truncate'].includes(step.name))
    fail(step,'Use projected columns for filtering, grouping or ranking '+union.id);
  }
+ // A member constant exists only after alignment. Keep literal pruning on the
+ // source, but evaluate a dynamic predicate on the aligned columns.
+ const deferred:Node[]=[];
  const candidates=selected.map((member,index)=>{
   const dataset=sources.get(member.dataset)!;
   const mapping=mappings[index];
@@ -103,14 +121,44 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    const choices=op==='in'&&right.k==='array'?right.items:['==','!='].includes(op)?[right]:undefined;
    if(!type||!choices?.length||choices.some((choice:Node)=>constantType(choice)!==type))return node;
    const matched=choices.some((choice:Node)=>choice.path[0]===value);
-   return {k:'literal',at:node.at,end:node.end,value:op==='!='?!matched:matched};
+   return {k:'literal',literal:'Bool',at:node.at,end:node.end,value:op==='!='?!matched:matched};
   }
-  const predicates=filters.filter(step=>step.name==='filter').map(step=>({...step,args:step.args.map(fold)}));
-  const empty=predicates.find(step=>step.args.length===1&&step.args[0].k==='literal'&&step.args[0].value===false);
-  return {member,dataset,mapping,predicates,empty};
+  function lowerPredicate(node:Node,alias=binding.name):Node{
+   if(node.k==='ref'&&node.path[0]===binding.name){
+    const name=node.path[1],member=node.path.length===2&&mapping.get(name);
+    if(!member)return fail(node,'Attribute '+name+' has no filter mapping for '+dataset.symbol);
+    return {...node,path:[alias,member]};
+   }
+   if(node.k==='binary')return {...node,left:lowerPredicate(node.left,alias),right:lowerPredicate(node.right,alias)};
+   if(node.k==='unary')return {...node,value:lowerPredicate(node.value,alias)};
+   if(node.k==='call')return {...node,args:node.args.map((arg:Node)=>lowerPredicate(arg,alias))};
+   if(node.k==='array')return {...node,items:node.items.map((arg:Node)=>lowerPredicate(arg,alias))};
+   return node;
+  }
+  return {member,dataset,mapping,lowerPredicate,fold};
  });
- const survivors=candidates.filter(candidate=>!candidate.empty);
- const relations=filters.filter(step=>step.name==='connect'||existenceOperators.has(step.name)).map(step=>{
+ if(!reverse){
+  const constants=new Set(selected.flatMap(member=>member.constants?.map(([key])=>key)??[]));
+  const needsAlignment=(node:Node):boolean=>{
+   if(node.k==='ref')return node.path[0]===binding.name&&constants.has(node.path[1]);
+   if(node.k==='binary')return needsAlignment(node.left)||needsAlignment(node.right);
+   if(node.k==='unary')return needsAlignment(node.value);
+   return (node.args??node.items??[]).some(needsAlignment);
+  };
+  for(const step of filters){
+   if(step.name==='filter'&&candidates.some(c=>step.args.some((arg:Node)=>needsAlignment(c.fold(arg)))))
+    deferred.push(step);
+  }
+ }
+ const prepared=candidates.map(candidate=>{
+  const predicates=reverse?[]:filters.filter(step=>step.name==='filter'&&!deferred.includes(step))
+   .map(step=>({...step,args:step.args.map(candidate.fold)}));
+  const empty=predicates.find(step=>step.args.length===1&&step.args[0].k==='literal'&&step.args[0].value===false);
+  return {...candidate,predicates,empty};
+ });
+ const survivors=prepared.filter(candidate=>!candidate.empty);
+ const relations=filters.filter(step=>(step.name==='connect'||existenceOperators.has(step.name))&&
+  (!reverse||step.args.slice(1,3).some((arg:Node)=>arg.path?.[0]===binding.name))).map(step=>{
   const [argument,root,peer]=step.args;
   const policy=step.name==='connect'&&argument?.k==='call'&&['allow_none','deny_none'].includes(argument.name)?argument:undefined;
   if(policy&&policy.args.length!==1)fail(policy,'Relation policy requires one published relation');
@@ -131,9 +179,48 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    fail(symbol,'Connection may have no match; choose allow_none or deny_none for '+relation.symbol);
   return {step,relation,peerBinding,mappings,symbol,policy};
  });
+ if(reverse){
+  if(!relations.length)fail(source,'An abstract peer must be bound by exists or not_exists');
+  const bindings=query.bindings.filter((item:Node)=>item!==binding);
+  const steps=query.steps.flatMap((step:Node,index:number)=>{
+   const match=relations.find(item=>item.step===step);
+   if(!match)return [step];
+   if(!existenceOperators.has(step.name))return fail(step,'An abstract peer supports exists or not_exists, not connect');
+   const [,root,peer,predicate,minimum]=step.args;
+   const alternatives=survivors.flatMap(({member,dataset,lowerPredicate,fold})=>{
+    const entry=match.mappings.get(member.dataset)!;
+    if(entry.absent)return [];
+    const condition=fold(predicate);
+    if(condition.k==='literal'&&condition.value===false)return [];
+    const name=binding.name+'_peer_'+bindings.length;
+    bindings.push({...binding,name,value:{...binding.value,unionSource:false,args:[{...source,path:[dataset.symbol]}]}});
+    const target={...root,path:[name]};
+    const symbol={...match.symbol,path:[entry.relation]};
+    const args=[symbol,...(entry.reversed?[peer,target]:[target,peer]),lowerPredicate(condition,name)];
+    return [{...step,args,...(step.name==='exists'?{anyGroup:'union_'+index}:{})}];
+   });
+   if(minimum&&(minimum.k!=='literal'||minimum.value!==1))
+    return fail(minimum,'A union peer supports existence only, not a cross-member minimum count');
+   if(alternatives.length||step.name==='not_exists')return alternatives;
+   return [{...step,name:'filter',args:[{k:'literal',literal:'Bool',value:false,at:step.at}]}];
+  });
+  return lowerAbstractUnion({...query,bindings,steps},model,observe);
+ }
  const connectedPeers=new Set(relations.filter(({step})=>step.name==='connect').map(({peerBinding})=>peerBinding.name));
- const fields=projection.args[0].fields.map((field:Node)=>{
-  const value=field.value;
+ // Apply projection policies once, after member alignment has established nullability.
+ const policies=new Set<string>();
+ const original=projection.args[0].fields;
+ const {inputs,rewrite}=projectInputs(new Set([binding.name]),new Set<string>(original.map((f:Node)=>f.name)));
+ const alignedFilters=deferred.map(rewrite);
+ const extra=[...inputs].map(([name,value])=>({k:'field',name,value,at:value.at}));
+ const fields=[...original,...extra].map((field:Node)=>{
+  let value=field.value;
+  if(value.k==='call'&&['deny_none','allow_none'].includes(value.name)){
+   if(value.args.length!==1)fail(value,value.name+' requires one argument');
+   if(value.name==='deny_none')policies.add(field.name);
+   value=value.args[0];
+   field={...field,value};
+  }
   if(value.k!=='ref'||value.path.length!==2)fail(value,'Project a direct '+union.id+' attribute or connected member');
   if(connectedPeers.has(value.path[0]))return field;
   if(value.path[0]!==binding.name)fail(value,'Project a direct '+union.id+' attribute or connected member');
@@ -143,21 +230,18 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   return {...field,value:{...value,path:['out',name]}};
  });
  const projected={...projection,args:[{...projection.args[0],fields}]};
+ if(policies.size||extra.length){
+  const outputs=projection.args[0].fields.map((field:Node)=>{
+   const ref={k:'ref',path:['out',field.name],at:field.value.at,end:field.value.end};
+   return {...field,value:policies.has(field.name)?{...field.value,args:[ref]}:ref};
+  });
+  tail.unshift({...projection,args:[{...projection.args[0],fields:outputs}]});
+ }
+ tail.unshift(...alignedFilters);
+ const composed=policies.size>0||tail[0]?.name==='group_by'||tail[0]?.name==='filter';
  const matched=survivors.filter(({member})=>relations.every(({step,mappings,policy})=>
   step.name==='not_exists'||policy?.name==='allow_none'||!mappings.get(member.dataset)?.absent));
- const branches=(matched.length?matched:[candidates[0]]).map(({member,dataset,mapping,predicates,empty})=>{
-  function lowerPredicate(node:Node):Node{
-   if(node.k==='ref'&&node.path[0]===binding.name){
-    const name=node.path[1],member=node.path.length===2&&mapping.get(name);
-    if(!member)return fail(node,'Attribute '+name+' has no filter mapping for '+dataset.symbol);
-    return {...node,path:[binding.name,member]};
-   }
-   if(node.k==='binary')return {...node,left:lowerPredicate(node.left),right:lowerPredicate(node.right)};
-   if(node.k==='unary')return {...node,value:lowerPredicate(node.value)};
-   if(node.k==='call')return {...node,args:node.args.map(lowerPredicate)};
-   if(node.k==='array')return {...node,items:node.items.map(lowerPredicate)};
-   return node;
-  }
+ const branches=(matched.length?matched:[prepared[0]]).map(({member,dataset,lowerPredicate,predicates,empty})=>{
   const cast:Node={k:'call',name:'cast_as',args:[{...source,path:[union.rowType]}],at:source.at};
   const branchSource={...binding.value,args:[{...source,path:[dataset.symbol]}]};
   const peers=new Set<Node>();
