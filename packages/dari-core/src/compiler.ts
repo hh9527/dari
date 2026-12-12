@@ -90,6 +90,26 @@ function comparisonSuggestion(left:Type,right:Type):string {
  return constructor?'用 '+constructor+'(...) 显式构造同一业务类型的比较值':'比较同一业务类型的值；时间表示不同则先显式转换到同一时间类型';
 }
 
+function joinedPartitionBound(intent: IntentType, partition: Extract<QueryOperation, {kind: 'top_per'}>): number | undefined {
+ const join = intent.steps[0];
+ const right = intent.branches?.[1];
+ if (join?.kind !== 'identity_join' || !right || join.mode === 'anti_join') return;
+ const limit = right.steps.at(-1);
+ if (limit?.kind !== 'take') return;
+ const preceding = intent.steps.slice(1, intent.steps.findIndex(step => step === partition));
+ if (preceding.some(step => step.kind !== 'filter' && step.kind !== 'order_by')) return;
+ function requiresMatch(expr: QueryExprType): boolean {
+  if (expr.kind === 'binary' && expr.op === '&&') return requiresMatch(expr.left) || requiresMatch(expr.right);
+  if (expr.kind !== 'call' || expr.name !== 'is_some') return false;
+  const column = expr.args[0];
+  return column?.kind === 'output' && join.kind === 'identity_join' &&
+   join.keys.some(key => key.right === column.name);
+ }
+ if (join.mode === 'left_join' && !preceding.some(step => step.kind === 'filter' && requiresMatch(step.predicate))) return;
+ if (partition.keys.every(column => join.keys.some(key => key.left === column ||
+  (join.mode === 'left_join' && key.right === column)))) return limit.count;
+}
+
 function modelPresence(root:number,pair:IntentType['pair'],steps:QueryOperation[],nodeCount:number,causes?:Map<number,RelationSymbol>):Map<number,boolean>{
  const presence=new Map<number,boolean>([[root,false]]);
  if(pair)presence.set(pair.right,false);
@@ -1718,16 +1738,23 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const partition=intent.steps.find(step=>step.kind==='top_per'&&step.countRows);
    if(partition?.kind==='top_per'){
     const limit=intent.steps.at(-1);
-    let bound=partition.count;
+    const operation=modelLocations.get(partition)??d;
+    let domainBound=1;
     for(const key of partition.keys){
      const field=shape.element.fields?.[key];
      const base=field&&present(field);
      const variants=base?.codec?.variants;
      const size=variants?.length??(base?.name==='Bool'?2:undefined);
-     if(!size)err(d,'truncate_per requires a proven finite partition key domain');
-     bound*=size!+(field?.kind==='option'?1:0);
+     domainBound*=size ? size+(field?.kind==='option'?1:0) : Infinity;
     }
-    if(limit?.kind!=='take'||bound>limit.count)err(d,'truncate_per requires a final limit that can return all selected partition rows ('+bound+')');
+    const partitionBound=Math.min(domainBound,joinedPartitionBound(intent,partition)??Infinity);
+    if(!Number.isFinite(partitionBound))err(operation,'truncate_per requires a proven partition count bound',{
+     code:'partition-bound',
+     reason:'无法从分区键的值域或排名前的等值关联证明分区数量上界',
+     suggestion:'如果只需每组取前 N 行，可用 top_per，并按业务口径限制最终结果。'
+    });
+    const bound=partitionBound*partition.count;
+    if(limit?.kind!=='take'||bound>limit.count)err(operation,'truncate_per requires a final limit that can return all selected partition rows ('+bound+')');
     for(const name of ['partition_total_count','partition_fetched_count']){
      if(expectedFields.some(([field])=>field===name)||!same(shape.element.fields?.[name]??scalar('Unknown'),scalar('Int')))err(d,'Invalid truncate_per count column '+name);
     }

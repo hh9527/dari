@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {analyze,check} from '../packages/dari-core/src/compiler.ts';
-import {ModelCheckFailure} from '../packages/dari-core/src/model.ts';
+import {ModelCheckFailure,proofTarget} from '../packages/dari-core/src/model.ts';
 import {SourceOffsets} from '../packages/dari-core/src/source.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
 const {model}=createFixtureModel();
@@ -50,6 +50,43 @@ const identityModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
 analyze(identityAggregate,identityModel);
 assert(checkedIdentity);
 const tenant=dataset.members.tenant_id;
+const partitionModel={...model,check_type(intent,encoded){
+ const join=intent.steps[0];
+ const limit=intent.steps.at(-1);
+ assert(join.kind==='identity_join'&&limit?.kind==='take');
+ const key=dataset.members.device_id.type;
+ const integer={kind:'scalar',name:'Int'} as const;
+ const fields={
+  device:key,
+  ...(join.mode==='left_join'?{ranked_device:{kind:'option' as const,inner:key}}:{}),
+  partition_total_count:integer,
+  partition_fetched_count:integer
+ };
+ return {element:{kind:'schema' as const,fields},container:'table' as const,maxRows:limit.count,
+  receipt:proofTarget(intent,model.contractId,encoded),plan:{}};
+}};
+const joinedPartition=`data rows=query_remote! {
+ let a=from(demo::DeviceKpi);
+ let b=from(demo::DeviceKpi);
+ let details=a |> project({device:a.device_id});
+ let scores=b |> project({ranked_device:b.device_id});
+ let ranked=scores |> order_by(asc(scores.ranked_device)) |> top(5);
+ let joined=details |> left_join(ranked,details.device == ranked.ranked_device);
+ let matched=joined |> filter(is_some(joined.ranked_device));
+ matched |> truncate_per({device:matched.device},asc(matched.device),4)
+   |> order_by(asc(matched.device)) |> top(20)
+};answer tree! {Answer []};`;
+check(joinedPartition,partitionModel);
+check(joinedPartition.replace('left_join','semi_join').replace('joined |> filter(is_some(joined.ranked_device))','joined'),partitionModel);
+for(const [source,message] of [
+ [joinedPartition.replace('joined |> filter(is_some(joined.ranked_device))','joined'), /partition count bound/],
+ [joinedPartition.replace('is_some(joined.ranked_device)','is_some(joined.ranked_device) || is_none(joined.ranked_device)'), /partition count bound/],
+ [joinedPartition.replace('top(20)','top(19)'), /all selected partition rows/]
+] as const){
+ const [diagnostic]=analyze(source,partitionModel).diagnostics;
+ assert.match(diagnostic.message,message);
+ assert.equal(diagnostic.at,source.indexOf('truncate_per'));
+}
 const nullableKeyModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
  ...dataset,members:{...dataset.members,tenant_id:{
   ...tenant,type:{kind:'option' as const,inner:tenant.type},
