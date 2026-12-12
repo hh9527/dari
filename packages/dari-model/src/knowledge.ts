@@ -23,6 +23,7 @@ export interface WorkspaceEntry {
   polymorphicReferences?: unknown;
   abstractDatasetUnions?: unknown;
   virtualSubDatasets?: unknown;
+  relationPaths?: unknown;
   presentationItems?: unknown;
   presentationHash?: string;
   root: string;
@@ -97,6 +98,7 @@ export function createKnowledge({ ctx, log, config, skillContent }: {
       polymorphicReferences: metadata?.["ontology.polymorphic_references"],
       abstractDatasetUnions: metadata?.["ontology.abstract_dataset_unions"],
       virtualSubDatasets: metadata?.["ontology.virtual_subdatasets"],
+      relationPaths: metadata?.["ontology.relation_paths"],
       ...(metadata !== null && Object.hasOwn(metadata, 'ontology.knowledge') ? { publishedKnowledge: metadata['ontology.knowledge'] } : {}),
       ...(presentationBytes === undefined ? {} : { presentationItems: JSON.parse(presentationBytes.toString('utf8')), presentationHash: createHash('sha256').update(presentationBytes).digest('hex') }),
       root,

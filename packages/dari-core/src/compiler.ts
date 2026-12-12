@@ -1,3 +1,4 @@
+import {expandRelationPaths} from './relation-paths.ts';
 import {lowerAbstractUnion} from './abstract-union.ts';
 import type {DatasetSymbol,RelationSymbol} from './model.ts';
 import {SourceOffsets,type SourceEvidence} from './source.ts';
@@ -1003,6 +1004,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(lowered.abstractUnion&&!lowered.regroup&&lowered.steps.length===0)
     n={...n,branches:lowered.branches,regroup:false};
   }
+  n=expandRelationPaths(n,model!);
   const firstBranchReference=p.references.length;
   const branches:IntentType[]|undefined=n.branches?.map((branch:Node)=>modelQuery(branch,parameters,groupKeys));
   // The branch checks a shared input once. Keep editor metadata for every use.
@@ -1184,6 +1186,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(step.args.length!==(existenceOperators.has(step.name)?(step.name==='exists'&&minCount?5:4):3)||relation.k!=='ref'||relation.path.length!==1||from.k!=='ref'||from.path.length!==1||to.k!=='ref'||to.path.length!==1)err(step,step.name+' requires a published Relation symbol and two bound nodes'+(existenceOperators.has(step.name)?' followed by a peer predicate':''));
     const declared=model!.relations?.[relation.path[0]],a=aliases.get(from.path[0]),b=aliases.get(to.path[0]);
     if(!declared)err(relation,'Unknown published Relation symbol '+relation.path[0]);
+    if(declared?.paths)err(step,'A multi-path connection requires deny_none and grouping with a distinct count of the complete source key');
     if(a===undefined||b===undefined)err(step,'connect endpoints must be declared model nodes');
     const actualFrom=nodes[a!].dataset;
     const actualTo=nodes[b!].dataset;

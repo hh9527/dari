@@ -34,6 +34,9 @@ export function renderRoutes(_args:unknown,value:{data:ReturnType<typeof routePo
   const r=value.data,lines=[`## ${label(r.from)} → ${label(r.to)}`,''];
   for(const ref of r.references??[])lines.push(...referenceLines(ref),'');
   if(r.via.length)lines.push(`必经节点（依次）：${r.via.map(label).join(' → ')}`,'');
+  for(const path of r.compositions??[]){
+    lines.push('- 组合关系 `'+path.symbol+'`。'+path.description+' 仅用于按目标分组后去重统计来源，详见 info。','');
+  }
   for(let i=0;i<r.paths.length;i++){
     const p=r.paths[i];if(r.paths.length>1)lines.push(`### 路径 ${i+1}`,'');
     if(r.from!==p.nodes[0]&&!p.filters?.some(filter=>filter.endpoint==='from'))lines.push(`起点承载：${label(r.from)} in ${label(p.nodes[0])}`,'');

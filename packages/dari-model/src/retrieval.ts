@@ -1,5 +1,6 @@
 import {readReferences} from './reference-contracts.ts';
 import {readAbstractDatasetUnions} from './abstract-dataset-unions.ts';
+import {readRelationPaths} from './relation-paths.ts';
 import { readVirtualSubDatasets } from './virtual-subdatasets.ts';
 import { collectProgrammedKnowledge, programmedKnowledgeContract } from './programmed-knowledge.ts';
 import { derivePublishedKnowledge } from './published-knowledge.ts';
@@ -45,6 +46,7 @@ export interface IndexWorkspace {
   polymorphicReferences?: unknown;
   abstractDatasetUnions?: unknown;
   virtualSubDatasets?: unknown;
+  relationPaths?: unknown;
   presentationItems?: unknown;
   settings: Settings;
   runner: Runner | null;
@@ -68,6 +70,9 @@ export async function buildRetrievalIndex(entry: IndexWorkspace, sha: string, lo
   if (entry.virtualSubDatasets !== undefined) {
     index.knowledge.virtualSubDatasets = readVirtualSubDatasets(entry.virtualSubDatasets,
       dataset=>Object.hasOwn(index.knowledge.datasets,dataset));
+  }
+  if (entry.relationPaths !== undefined) {
+    index.knowledge.relationPaths=readRelationPaths(entry.relationPaths);
   }
   log(`[dari] build-time knowledge ${sha} · ${index.keys.size} facts`);
   return index;

@@ -68,7 +68,9 @@ function datasetRelationships(graph:SemanticGraph,dataset:string):Fact {
   const unions=[...graph.abstractDatasetUnions?.values()??[]]
     .filter(union=>union.datasets.includes(dataset)).map(union=>union.id);
   const address=(id:string)=>'datasets/'+encodePart(id);
+  const paths=graph.relationPaths?.filter(path=>path.from===dataset);
   return {
+    ...(paths?.length?{relationPaths:paths}:{}),
     ...(unions.length?{abstractDatasetUnions:unions}:{}),
     ...(subset?{virtualSubDataset:{parent:address(subset.parent),predicate:subset.predicate}}:{}),
     ...(children.length?{virtualSubDatasets:children.map(child=>({
@@ -112,6 +114,11 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
           ])
         )}:{})
       }});
+      continue;
+    }
+    const composed=graph.relationPaths?.find(p=>p.symbol===id);
+    if(composed){
+      items.push({id,kind:'Relation',relation:id,doc:composed.description,facts:{paths:composed.paths}});
       continue;
     }
     const relationOwner=[...graph.abstractDatasetUnions?.values()??[]]

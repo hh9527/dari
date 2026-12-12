@@ -1,3 +1,4 @@
+import {readRelationPaths} from './relation-paths.ts';
 import type {GroupingDimension} from "../../dari-core/src/model.ts";
 import {readAbstractDatasetUnions} from './abstract-dataset-unions.ts';
 import {readBuildInformation} from './service-metadata.ts';
@@ -38,14 +39,14 @@ export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
     return buildModelBridge(request, createHash('sha256').update(artifactBytes).update(dialect).digest('hex'), dialect, stats, async ()=>{
         if(!closed){closed=true;worker.postMessage({close:true});}
         await exited;
-    }, virtualSubDatasets, abstractDatasetUnions);
+    }, virtualSubDatasets, abstractDatasetUnions,metadata?.["ontology.relation_paths"]);
 }
 
 type RequestModel = (method:string,input:unknown,origins?:InputOrigin[],digest?:string)=>any;
 export type ModelProofs = ReturnType<Awaited<ReturnType<typeof buildModelBridge>>['proofs']>;
 
 async function buildModelBridge(request:RequestModel,implementationId:string,dialect:ModelDialect,
-    stats={requests:0,checkMs:[] as number[],contractMs:0},close=async()=>{},virtualSubDatasets?:unknown,abstractDatasetUnions?:unknown){
+    stats={requests:0,checkMs:[] as number[],contractMs:0},close=async()=>{},virtualSubDatasets?:unknown,abstractDatasetUnions?:unknown,relationPaths?:unknown){
     let templates:Map<string,WireTemplate>|undefined;
     function scalar(name:string):Type{return sharedTypes[name]??{kind:'scalar',name};}
     const types:Record<string,Type>=Object.create(null),businessTypes=new Map<string,Type>(),resolvingMeans=new Set<string>();
@@ -142,6 +143,20 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             return {element:{kind:'schema',fields},container:checked.container,receipt:checked.receipt,hasTotal:typeof checked.total_sql==='string'&&checked.container==='table',maxRows:checked.pivot?.max_rows??checked.max_rows??undefined,keyColumns,pivot:checked.pivot??undefined,pivotColumnBound:checked.pivot_column_bound??undefined,plan:{checked,constants:encoded.constants,parameterTypes:encoded.parameterTypes}};
         }
     };
+    if(relationPaths!==undefined){
+        try {
+            for(const path of readRelationPaths(relationPaths)){
+                const {from,to,symbol,paths}=path;
+                if(model.relations![symbol])throw Error('Duplicate relation '+symbol);
+                for(const [left,right] of paths){
+                    const first=model.relations![left],second=model.relations![right];
+                    if(!first||!second||first.paths||second.paths||first.from!==from||second.to!==to||first.to!==second.from)
+                        throw Error('Invalid path endpoints for '+symbol);
+                }
+                model.relations![symbol]={id:symbol,symbol,kind:'relation',from,to,fromCardinality:'Many0',toCardinality:'Many0',paths};
+            }
+        }catch(error){await close();throw error;}
+    }
     function bind(plan:unknown,parameters:unknown[],total=false){
             const {checked,constants,parameterTypes}=plan as {checked:WireTemplate;constants:Map<number,unknown>;parameterTypes:Map<number,Type>};
             const bindings:any[]=[];
@@ -212,7 +227,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             return {sql,rankSql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined};
     }
     return {model,bind,stats,contract,codecs,codecModuleSource:contract.codec_module,
-        proofs(){return {contract,implementationId,dialect,virtualSubDatasets,abstractDatasetUnions,templates:[...(templates??[])]};},
+        proofs(){return {contract,implementationId,dialect,virtualSubDatasets,abstractDatasetUnions,relationPaths,templates:[...(templates??[])]};},
         startProofs(){templates=new Map();},
         resetProofs(){templates=undefined;},
         checkWire(intentJson:string):WireTemplate{return request('ontology/model',{method:'transform',input:{intent:JSON.parse(intentJson),dialect}});},
@@ -227,5 +242,5 @@ export function replayModel(proofs:ModelProofs){
         const template=digest===undefined?undefined:templates.get(digest);
         if(!template)throw Error('Missing checked model template for this intent');
         return template;
-    },proofs.implementationId,proofs.dialect,undefined,undefined,proofs.virtualSubDatasets,proofs.abstractDatasetUnions);
+    },proofs.implementationId,proofs.dialect,undefined,undefined,proofs.virtualSubDatasets,proofs.abstractDatasetUnions,proofs.relationPaths);
 }

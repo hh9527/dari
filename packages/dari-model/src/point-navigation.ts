@@ -64,6 +64,9 @@ export function routePoints(graph:SemanticGraph,args:Record<string,any>){
     ?graph.virtualSubDatasets?.get(decodeURIComponent(id.slice('datasets/'.length)))
     :undefined;
   const from=subset(direct.from),to=subset(direct.to);
+  const compositions=direct.via.length?[]:graph.relationPaths?.filter(p=>
+    'datasets/'+encodePart(p.from)===direct.from&&'datasets/'+encodePart(p.to)===direct.to);
+  const annotations=compositions?.length?{compositions}:{};
   const alternatives:Path[]=[];
   let incomplete=false,truncated=direct.truncated;
   for(const [start,end] of [[undefined,to],[from,undefined],...(from&&to?[[from,to] as const]:[])] as const){
@@ -85,7 +88,7 @@ export function routePoints(graph:SemanticGraph,args:Record<string,any>){
     .sort((a,b)=>a.edges.length-b.edges.length).slice(0,20);
   const roots=new Set([direct.from,direct.to,...paths.flatMap(path=>path.nodes)]);
   const references=graph.polymorphicReferences?.filter(ref=>roots.has('datasets/'+encodePart(ref.datasetId)));
-  return {...direct,...(references?.length?{references}:{}),paths,truncated:truncated||direct.paths.length+alternatives.length>20,
+  return {...direct,...annotations,...(references?.length?{references}:{}),paths,truncated:truncated||direct.paths.length+alternatives.length>20,
     status:paths.length?'connected' as const:incomplete?'search_incomplete' as const:direct.status};
 }
 function findRoutes(graph:SemanticGraph,args:Record<string,any>){
