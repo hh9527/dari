@@ -238,7 +238,9 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   tail.unshift({...projection,args:[{...projection.args[0],fields:outputs}]});
  }
  tail.unshift(...alignedFilters);
- const composed=policies.size>0||tail[0]?.name==='group_by'||tail[0]?.name==='filter';
+ const derived=selected.some(member=>member.fields.some(([key,source])=>
+  !source&&!member.constants?.some(([name])=>name===key)));
+ const composed=derived||policies.size>0||tail[0]?.name==='group_by'||tail[0]?.name==='filter';
  const matched=survivors.filter(({member})=>relations.every(({step,mappings,policy})=>
   step.name==='not_exists'||policy?.name==='allow_none'||!mappings.get(member.dataset)?.absent));
  const branches=(matched.length?matched:[prepared[0]]).map(({member,dataset,lowerPredicate,predicates,empty})=>{
