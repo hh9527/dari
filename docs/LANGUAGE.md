@@ -265,6 +265,8 @@ query_remote! { ... } 与 context! { ... } 是具有专门语义的宏入口。c
 
 query_remote!、tree! 和 context! 的 ! 标记专用语法。filter、project 和 order_by 使用管道算子的调用形式。
 
+用 `rows |> order_by(desc(rows.score), asc(rows.id)) |> nth(2) |> into_opt()` 取得第二行。位置从 1 开始，按排序后的行逐行计数。并列时用稳定次键。行数不足时，`nth` 返回空表，`into_opt()` 将它转换为 `None`。
+
 有序结果用 `top(N)` 回答排名问题，返回完整的入榜结果。清单需要同时说明完整规模时，使用末尾的 `truncate(N)`，总数按同一口径在截取前计算。远端模型须证明能提供精确总数。表格自动显示总数和实际展示条数。正文需要引用计数时可用 `page.total_count` 或 `page.fetched_count`，两者均为 `Int`。空结果的两个计数均为 0。逐行投影和重排保留清单总数。
 
 ## 诊断反馈契约
