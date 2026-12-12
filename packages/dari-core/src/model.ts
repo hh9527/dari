@@ -46,7 +46,7 @@ export type QueryOperation =
     {kind:'cast_as';target:string} |
     {kind:'pivot';options:PivotOptions} |
     {kind:'identity_join';keys:{left:string;right:string}[];mode:'semi_join'|'anti_join'|'left_join'} |
-    {kind:'exists';relation:RelationSymbol;from:number;to:number;predicate:QueryExprType;minCount?:number;negated?:true} |
+    {kind:'exists';anyGroup?:string;relation:RelationSymbol;from:number;to:number;predicate:QueryExprType;minCount?:number;negated?:true} |
     {kind:'connect';relation:RelationSymbol;from:number;to:number;required?:boolean;allowMissing?:boolean} |
     {kind:'group_by';value:QueryExprType} |
     {kind:'group_by_identity';node:number} |
@@ -174,7 +174,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
             let body:unknown;
             switch(step.kind){
                 case 'identity_join':body={keys:step.keys,mode:step.mode};break;
-                case 'exists':body={relation:step.relation.wireSymbol??step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,predicate:expression(step.predicate),...(step.negated?{negated:true}:{}),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;
+                case 'exists':body={...(step.anyGroup?{any_group:step.anyGroup}:{}),relation:step.relation.wireSymbol??step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,predicate:expression(step.predicate),...(step.negated?{negated:true}:{}),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;
                 case 'connect':body={relation:step.relation.wireSymbol??step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,...(step.required?{required:true}:step.allowMissing?{allow_missing:true}:{})};break;
                 case 'filter':body=expression(step.predicate);break;
                 case 'group_by':

@@ -1127,7 +1127,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(existenceOperators.has(step.name)){
      if(minCount&&(minCount.k!=='literal'||!Number.isSafeInteger(minCount.value)||minCount.value<1))
       err(minCount,'exists minimum match count requires a positive integer literal');
-     steps.push({kind:'exists',relation:r??declared!,from:a!,to:b!,predicate:expression(predicate),...(step.name==='not_exists'?{negated:true}:{}),...(minCount?{minCount:minCount.value}:{})});
+     steps.push({kind:'exists',...(step.anyGroup?{anyGroup:step.anyGroup}:{}),relation:r??declared!,from:a!,to:b!,predicate:expression(predicate),...(step.name==='not_exists'?{negated:true}:{}),...(minCount?{minCount:minCount.value}:{})});
     }
     else {
      const presence=modelPresence(pair?.left??aliases.get(n.start.path[0])!,pair,steps,nodes.length);
