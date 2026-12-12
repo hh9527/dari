@@ -7,13 +7,14 @@ export type InfoPoint={id:string;kind:string;symbol?:string;member?:string;datas
 export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
  const typeId=(name:string|undefined)=>name?.startsWith('types/')?semanticId(name):undefined;
  const datasets=Object.values(model.datasets),relations=Object.values(model.relations??{});
- const typeContract=(type:Type):any=>{
+ const typeContract=(type:Type,includeLabels=false):any=>{
   const nullable=type.kind==='option',base=nullable?type.inner!:type;
   if(base.displayName?.startsWith('Reference('))return {type:show(type)};
   const builtin=base.name!==undefined&&Object.hasOwn(sharedTypes,base.name);
   const names=Object.entries(builtin?{}:model.types??{}).filter(([,t])=>t===base).map(([name])=>name).sort((a,b)=>a.length-b.length||a.localeCompare(b));
   const symbol=base.displayName && names.includes(base.displayName)?base.displayName:names[0];
-  return {type:nullable?'Option('+(symbol??show(base))+')':symbol??show(base),...(symbol?{typeSymbol:symbol}:{}),...(base.semantic?{semantic:base.semantic}:{}),...(base.presentation?{presentation:base.presentation}:{}),...(base.codec?.operations?{calculations:base.codec.operations}:{}),...(symbol&&base.codec?.variants?{variants:base.codec.variants.map(name=>symbol+'::'+name)}:{})};
+  return {type:nullable?'Option('+(symbol??show(base))+')':symbol??show(base),...(symbol?{typeSymbol:symbol}:{}),...(base.semantic?{semantic:base.semantic}:{}),...(base.presentation?{presentation:base.presentation}:{}),...(base.codec?.operations?{calculations:base.codec.operations}:{}),...(symbol&&base.codec?.variants?{variants:base.codec.variants.map(name=>symbol+'::'+name)}:{}),
+   ...(includeLabels&&base.codec?.variantLabels?{variantLabels:base.codec.variantLabels}:{})};
  };
  const memberContract=(m:MemberSymbol)=>({symbol:m.symbol,kind:m.kind,
   ...(m.capabilities?{capabilities:m.capabilities}:{}),...typeContract(m.type)});
@@ -44,7 +45,7 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
       enumId&&enumType?.codec?.variants?.includes(variant)?enumId+'/values/'+encode(variant):
       memberOwner&&qualifiedMember?'datasets/'+encode(memberOwner.id)+'/'+(qualifiedMember.kind==='measure'?'measures':'dimensions')+'/'+encode(qualifiedMember.id):undefined);
    const memberList=union?{symbol:union.all,source:union.id,members:union.datasets.map(id=>datasets.find(d=>d.id===id)?.symbol??id)}:undefined;
-   return [point.id,{...(knowledgeId?{knowledgeId}:{}),...(!point.member&&cast?{typeContract:{type:point.symbol,cast,...(memberList?{memberList}:{})}}:!point.member&&type?{typeContract:typeContract(type)}:{})}];
+   return [point.id,{...(knowledgeId?{knowledgeId}:{}),...(!point.member&&cast?{typeContract:{type:point.symbol,cast,...(memberList?{memberList}:{})}}:!point.member&&type?{typeContract:typeContract(type,true)}:{})}];
   }
   const dataset=datasets.find(d=>d.id===point.dataset);
   let value:unknown;
@@ -73,7 +74,7 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
      ...(inheritedRelations?.length?{inheritedRelations}:{})};
    }
   }else if(point.datasets)value={datasets:point.datasets.flatMap(id=>datasets.filter(d=>d.id===id).map(d=>({id:d.id,symbol:d.symbol})))};
-  else if(point.type){const type=Object.values(model.types??{}).find(t=>typeId(t.name)===point.type);if(type){const c=typeContract(type);if(point.variant){if(type.codec?.variants?.includes(point.variant)&&c.typeSymbol)value={symbol:c.typeSymbol+'::'+point.variant,type:c.type};}else value=c;}}
+  else if(point.type){const type=Object.values(model.types??{}).find(t=>typeId(t.name)===point.type);if(type){const c=typeContract(type,true);if(point.variant){if(type.codec?.variants?.includes(point.variant)&&c.typeSymbol)value={symbol:c.typeSymbol+'::'+point.variant,type:c.type};}else value=c;}}
   return [point.id,value??{available:false}];
  }));
 }

@@ -10,6 +10,8 @@
 
 公共关系的对端至多匹配一行时，可用 `connect(allow_none(Relation), 集合节点, 对端节点)` 保留集合行，再在 `project` 中选择对端字段。模型明确声明无此关系的成员与未匹配的行都返回空的对端值。用 `deny_none(Relation)` 只保留匹配行。
 
+对端发布了完整身份键时，`group_by_identity(peer)` 按对端身份跨成员归并。后接 `project({name: peer.name})` 可保留同名不同身份的行，加入 `n: count()` 可统计每个身份关联的集合行数。
+
 合并后的明细需要整行去重时，用 `merged |> distinct() |> order_by(...) |> top(N)`。只统计某列的不同值时，可用下面的末尾算子。
 
 远端查询可以在投影后用 `count_distinct(output.member)` 对完整结果中的非空成员去重计数。它是末尾算子，返回一行 `{count: Int}`，没有匹配时返回 0。例如按端口身份分组、用最新温度度量筛选后，投影宿主设备身份，再写 `output |> count_distinct(output.device_id)`。

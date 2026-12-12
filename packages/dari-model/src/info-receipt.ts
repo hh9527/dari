@@ -49,6 +49,10 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
       const label=variant.names?.find((value:unknown)=>typeof value==='string'&&value!==variant.name);
       if(typeof variant.name==='string'&&label)labels.set(variant.name,singleLine(label));
     }
+    for(const [variant,label] of Object.entries(c.variantLabels??{})){
+      if(typeof label==='string'&&label)labels.set(variant,singleLine(label));
+    }
+    if(Object.keys(c.variantLabels??{}).length)lines.push('# 枚举注释为默认展示名');
     lines.push('type '+name+' = enum {');
     for(const symbol of c.variants){
       const variant=symbol.split('::').at(-1)!;

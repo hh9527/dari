@@ -656,7 +656,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    else if(node.k==='unary')visitEditorRefs([node.value],observe);
   }
  }
- function expandIdentityAggregates(query:Node):Node {
+ function expandIdentityGroups(query:Node):Node {
   if(query.branches||query.start.k==='call'&&query.start.name==='pair')return query;
   const projectIndex=query.steps.findIndex((step:Node)=>step.name==='project');
   const project:Node|undefined=query.steps[projectIndex];
@@ -665,7 +665,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const isAggregate=(value:Node):boolean=>value.k==='call'
    ?['count','count_if','count_distinct','sum','avg','min','max'].includes(value.name)
    :value.k==='binary'&&(isAggregate(value.left)||isAggregate(value.right));
-  if(!record.fields.some((field:Node)=>isAggregate(field.value)))return query;
+  // A union must deduplicate by the full peer identity across all branches,
+  // including projections that only return a non-unique display attribute.
+  const unionRoot=query.bindings.some((binding:Node)=>binding.name===query.start.path?.[0]&&binding.value.unionSource);
+  if(!unionRoot&&!record.fields.some((field:Node)=>isAggregate(field.value)))return query;
   let first=projectIndex;
   while(first>0&&query.steps[first-1].name==='group_by_identity')first--;
   if(first===projectIndex)return query;
@@ -779,6 +782,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
  }
  function modelQuery(n:Node,parameters:Node[],sourceGroupKeys:readonly Node[]=[]):IntentType {
   if(!model)err(n,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'当前只完成本地检查，远端结果类型尚未由模型证明',suggestion:'配置实现 ModelCheckPort 的集成模块，再进行完整检查'});
+  n=expandIdentityGroups(n);
   n=lowerAbstractUnion(n,model!,(alias,rootType)=>{
    for(const binding of n.editorBindings??[]){
     if(binding.path[0]===alias)p.references.push({at:binding.at,path:binding.displayPath,type:rootType,rootType});
@@ -795,7 +799,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     err(project,'After union_all!, project requires a named record of common fields');
    n={...n,branches:n.branches.map((branch:Node)=>({...branch,steps:[...branch.steps,project]})),steps};
   }
-  n=expandIdentityAggregates(n);
   if(!n.branches){
    const index=n.steps.findIndex((step:Node)=>step.name==='project');
    const project:Node|undefined=n.steps[index];

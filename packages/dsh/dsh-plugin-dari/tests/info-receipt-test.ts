@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
 import {readPoints,renderInfo} from '@local/dari-model';
+const enumItem={id:'types/Level',kind:'Type',facts:{variants:[{name:'High',names:['High','旧名称']}]},
+ dari:{typeSymbol:'demo::Level',variants:['demo::Level::High']}};
+assert.match(renderInfo({}, {data:{items:[enumItem]}})[0].text!,/High, # 旧名称/);
+const published={...enumItem,dari:{...enumItem.dari,variantLabels:{High:'高'}}};
+const declaration=renderInfo({}, {data:{items:[published]}})[0].text!;
+assert.match(declaration,/High, # 高/);
+assert.doesNotMatch(declaration,/旧名称/);
 const facts={nullable:false,offset:0,ops:['Eq'],filters:['Eq'],canonical_order:['A'],order:['A'],doc:'',predicate:null,requires:[],formula:{op:'Eq',value:null,parts:[]},expression:{text:'``` literal'},description:'x'.repeat(20000)};
 const value={data:{items:[{id:'datasets/a/dimensions/x',kind:'Dimension',node:'datasets/a',path:['dimensions','x'],dataset:'a',dimension:'x',facts}],errors:[{id:'missing',error:'Unknown point'}]}};
 const before=JSON.stringify(value),text=renderInfo({},value)[0].text!;
