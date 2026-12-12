@@ -298,13 +298,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    });
   }
   const filterFailure=/filter parameter (?:business )?type does not match|dimension does not support (?:this filter operation|filtering)|authorized mapped equality/.test(message);
-  if(filterFailure){
+  if(filterFailure&&!/does not match member .+: expected /.test(message)){
    function comparisons(expr:QueryExprType):QueryExprType[]{
     if(expr.kind==='binary'&&['&&','||'].includes(expr.op))return [...comparisons(expr.left),...comparisons(expr.right)];
+    if(expr.kind==='unary')return comparisons(expr.value);
     if(expr.kind==='call'&&['unwrap_or','not'].includes(expr.name))return comparisons(expr.args[0]);
     return [expr];
    }
-   const comparisonsInQuery=intent.steps.flatMap(step=>step.kind==='filter'?comparisons(step.predicate):[]);
+   const comparisonsInQuery=intent.steps.flatMap(step=>step.kind==='filter'||step.kind==='exists'?comparisons(step.predicate):[]);
    const targets=comparisonsInQuery.filter(expr=>{
     if(located(expr))return true;
     const node=modelLocations.get(expr);
@@ -869,11 +870,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const index=n.steps.findIndex((step:Node)=>step.name==='project');
    const project:Node|undefined=n.steps[index];
    const record=project?.args?.[0];
-   const isOptionFallback=(value:Node):boolean=>value.k==='call'&&
-    (value.name==='or'||value.name==='unwrap_or'&&isOptionFallback(value.args[0]));
-   if(record?.k==='object'&&record.fields.some((field:Node)=>isOptionFallback(field.value))){
-    if(n.start.name==='pair'||n.steps.slice(0,index).some((step:Node)=>['group_by','cast_as'].includes(step.name)))
-     err(project!,'or in a remote source projection requires detail rows');
+   const sourceMember=(v:Node)=>v.k==='ref'&&v.path.length===2&&n.bindings.some((b:Node)=>b.name===v.path[0]);
+   const referencesRow=(v:Node):boolean=>sourceMember(v)||v.k==='call'&&v.args.some(referencesRow)||
+    v.k==='binary'&&(referencesRow(v.left)||referencesRow(v.right))||v.k==='unary'&&referencesRow(v.value);
+   const scalarRow=(v:Node):boolean=>v.k==='binary'||v.k==='unary'||v.k==='call'&&
+    ['or','unwrap_or','case_when','is_some','is_none'].includes(v.name);
+   const needsProjection=(v:Node)=>scalarRow(nullPolicy(v)??v)&&referencesRow(v);
+   if(record?.k==='object'&&!n.steps.slice(0,index).some((s:Node)=>['group_by','cast_as'].includes(s.name))&&
+      n.start.name!=='pair'&&record.fields.some((f:Node)=>needsProjection(f.value))){
     const sourceFields:Node[]=[];
     const names=new Set<string>();
     for(const field of record.fields){
@@ -883,17 +887,17 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     let next=0;
     const column=(value:Node,name:string):Node=>({...value,k:'ref',path:['out',name]});
     const lowerOperand=(value:Node):Node=>{
-     if(isOptionFallback(value))return {...value,args:value.name==='unwrap_or'
-      ?[lowerOperand(value.args[0]),value.args[1]]:value.args.map(lowerOperand)};
-     if(value.k!=='ref'||value.path.length!==2||!n.bindings.some((binding:Node)=>binding.name===value.path[0]))
-      err(value,'Remote or requires a direct model column or another or expression');
+     if(!referencesRow(value))return value;
+     if(value.k==='call'&&(scalarRow(value)||nullPolicy(value)))return {...value,args:value.args.map(lowerOperand)};
+     if(value.k==='binary')return {...value,left:lowerOperand(value.left),right:lowerOperand(value.right)};
+     if(value.k==='unary')return {...value,value:lowerOperand(value.value)};
      let name:string;
-     do{name='option_source_'+next++;}while(names.has(name));
+     do{name='scalar_source_'+next++;}while(names.has(name));
      sourceFields.push({k:'field',name,value,at:value.at});
      return column(value,name);
     };
     const resultFields=record.fields.map((field:Node)=>{
-     if(isOptionFallback(field.value))return {...field,value:lowerOperand(field.value)};
+     if(needsProjection(field.value))return {...field,value:lowerOperand(field.value)};
      sourceFields.push(field);
      return {...field,value:column(field.value,field.name)};
     });
@@ -905,7 +909,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       if(value?.k!=='ref'||value.path[0]==='out')return term;
       const field=record.fields.find((candidate:Node)=>candidate.value.k==='ref'&&
        candidate.value.path.join('.')===value.path.join('.'));
-      if(!field)err(value,'Project the sort column before ordering a result that uses or');
+      if(!field)err(value,'Project the sort column before ordering computed rows');
       return {...term,args:[column(value,field.name)]};
      });
      return {...step,args};
@@ -967,7 +971,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const lowerAggregate=(value:Node):Node=>{
     const operand=nullPolicy(value);
     if(operand)return {...value,args:[lowerAggregate(operand)]};
-    if(value.k==='binary'&&['+','-','*'].includes(value.op))
+    if(value.k==='call'&&['case_when','or','unwrap_or','is_some','is_none'].includes(value.name))
+     return {...value,args:value.args.map(lowerAggregate)};
+    if(value.k==='unary')return {...value,value:lowerAggregate(value.value)};
+    if(value.k==='binary')
      return {...value,left:lowerAggregate(value.left),right:lowerAggregate(value.right)};
     if(value.k==='call'&&value.name==='count_if'){
      return {...value,args:value.args.map(condition)};
@@ -979,7 +986,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     return value;
    };
    const fields=resultFields.map(field=>({...field,value:lowerAggregate(field.value)}));
-   if(!inputFields.length&&fields.some(field=>field.value.k==='call'&&field.value.name==='count'&&field.value.args.length===0)){
+   if(!inputFields.length&&fields.some(field=>hasAggregate(field.value))){
     input({k:'literal',literal:'Int',value:1,at:group.at,end:group.end});
    }
    const projectInput={...project!,args:[{...project!.args[0],fields:inputFields}]};
@@ -1145,9 +1152,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(value.k==='call'&&['difference','ratio','growth_rate','contains','not_contains','starts_with','ends_with','is_some','is_none','unwrap_or','or'].includes(value.name))return {kind:'call',name:value.name,args:value.args.map(expression)};
    function usesNode(v:Node):boolean{return v.k==='ref'&&(aliases.has(v.path[0])||v.path[0]==='out')||v.k==='call'&&v.args.some(usesNode)||v.k==='binary'&&(usesNode(v.left)||usesNode(v.right))||v.k==='unary'&&usesNode(v.value);}
    if(value.k==='call'&&value.name==='case_when'&&usesNode(value))
-    err(value,'Remote case_when on a query column is only supported as an enum grouping key',{
-     end:value.end,suggestion:'若要合并分类计数，在分组键中使用 case_when(分类列 == 枚举值, 目标枚举值, 分类列)。'
-    });
+    return {kind:'call',name:value.name,args:value.args.map(expression)};
    if(usesNode(value))err(value,'Computed model expression '+(value.name??value.k)+' cannot be a query parameter; use a published member or a supported remote expression. For display labels, project the source fields and use figure field mappings');
    return scalarParameter(value);
   }
@@ -1236,15 +1241,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(step.args.length!==1||record.k!=='object')err(step,step.name+' requires a record');
     const fields:Record<string,QueryExprType>=Object.create(null);
     const groupKey=(value:Node):QueryExprType=>{
-     if(value.k==='call'&&value.name==='case_when'){
-      const [condition,replacement,input]=value.args;
-      if(value.args.length!==3||condition.k!=='binary'||condition.op!=='==')
-       return err(value,'A remote case_when group key requires case_when(column == variant, replacement, column)');
-      const compared=expression(condition.left),original=expression(input);
-      if(compared.kind!=='output'||original.kind!=='output'||compared.name!==original.name)
-       return err(value,'A remote case_when group key must compare and preserve the same projected column');
-      return {kind:'call',name:'case_when',args:[expression(condition),expression(replacement),original]};
-     }
      if(n.regroup&&value.dimensionNullKey){
       const call:QueryExprType={kind:'call',name:value.name,args:value.args.map(expression)};
       modelLocations.set(call,value);
@@ -1253,7 +1249,17 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      return expression(value);
     };
     const aggregate=(value:Node):QueryExprType=>{
-     if(value.k==='binary'&&['+','-','*'].includes(value.op)){
+     if(value.k==='call'&&['case_when','or','unwrap_or','is_some','is_none'].includes(value.name)){
+      const call:QueryExprType={kind:'call',name:value.name,args:value.args.map(aggregate)};
+      modelLocations.set(call,value);
+      return call;
+     }
+     if(value.k==='unary'&&hasAggregate(value)){
+      const unary:QueryExprType={kind:'unary',op:value.op,value:aggregate(value.value)};
+      modelLocations.set(unary,value);
+      return unary;
+     }
+     if(value.k==='binary'&&hasAggregate(value)){
       const arithmetic:QueryExprType={kind:'binary',op:value.op,left:aggregate(value.left),right:aggregate(value.right)};
       modelLocations.set(arithmetic,value);
       return arithmetic;

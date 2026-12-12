@@ -1,6 +1,8 @@
 # 远端分组和显式聚合
 
-对合并结果中非空的枚举列，可在分组键上用 `case_when(rows.kind == demo::Kind::B, demo::Kind::A, rows.kind)` 将 B 归入 A。比较值和替换值须属于该列的同一枚举。先归类再计数，同一类只输出一行。
+远端行投影、分组键及聚合结果可用 `case_when(条件, 真值, 假值)`。条件须为 `Bool`，可空比较用 `|> unwrap_or(False)` 表示空值不匹配。两支须为同一业务类型，任一分支可空时保留可空性。按枚举归类时可写 `case_when((rows.kind == demo::Kind::B) |> unwrap_or(False), demo::Kind::A, rows.kind)`。
+
+`min`、`max` 也可用于时间列，保留时间类型。无有效值时结果为空。
 
 用 `group_by({...})` 声明分组键，再在 `project` 中用 `count()`、`count(列)`、`count_if(条件)`、`avg(列)`、`min(列)` 或 `max(列)` 计算。空键 `group_by({})` 聚合全部匹配行。`count()` 统计输入行，`count(列)` 统计非空值。`count_if` 比较输入列和同类型参数，可空比较用 `(比较式) |> unwrap_or(False)`。排序和限行作用于聚合结果。
 
