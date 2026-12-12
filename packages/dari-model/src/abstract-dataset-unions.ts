@@ -61,7 +61,7 @@ export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>
     }
     if(declaration.all&&[...unions.values()].some(union=>union.all===declaration.all))
       throw Error('Duplicate abstract dataset union member list '+declaration.all);
-    unions.set(declaration.id,{id:declaration.id,all:typeof declaration.all==='string'?declaration.all:undefined,
+    unions.set(declaration.id,{id:declaration.id,...(typeof declaration.description==='string'?{description:declaration.description}:{}),all:typeof declaration.all==='string'?declaration.all:undefined,
       rowType:typeof declaration.rowType==='string'?declaration.rowType:undefined,names:declaration.names,datasets,members,relations});
   }
   return unions;

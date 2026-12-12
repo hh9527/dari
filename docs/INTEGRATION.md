@@ -92,6 +92,12 @@ Dari 将 `from_union!` 和 `union_all!` 的模型类型对齐编入远端意图�
 
 实际使用需要模型实现该步骤。IC 模型的首批转换支持在设备源上筛选后转换到 `ic::DeviceBase`。结果包含公共列、设备身份和域判别列。
 
+### 知识发现和引用契约
+
+`dari_kg_discover` 同时匹配实体名、数据集名和来源名，成员匹配包含模型发布的业务别名与说明。集合别名和实体名相同的情况下保留两类候选。使用完整的抽象类型或集合符号时，候选范围限定为该集合的成员。模糊检索只返回命中项，精确类型与运算能力以 `dari_kg_info` 发布的契约为准。
+
+模型可在 `ontology.polymorphic_references` 发布引用数组。每个引用声明内部数据集 ID `datasetId`、公开符号 `dataset`、成员 `member`、判别字段 `discriminator`、解析后身份字段 `resolved`、说明 `description` 和候选数组 `targets`。每个候选声明 `relation`、`dataset`、`identity` 与 `kind`。引用候选范围由模型独立声明。路径搜索仅沿已发布的关系遍历，按遍历方向显示基数。指标覆盖范围与引用范围分别核对。
+
 ### AbstractDatasetUnion
 
 模型可在构建信息 `ontology.abstract_dataset_unions` 中发布知识 ID `id`、发现词汇 `names` 和成员数据集的内部 ID `datasets`。可以同时发布公共行类型 `rowType` 和逐成员属性映射 `members`，其中每个映射包含 `dataset` 与 `fields`（公共属性和发布成员符号的二元组）。公共属性的结果类型来自模型的 `cast_as` 契约。集合要用于远端合并，模型须发布公共行类型及其成员映射。

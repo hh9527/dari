@@ -1,3 +1,4 @@
+import {readReferences} from './reference-contracts.ts';
 import {readAbstractDatasetUnions} from './abstract-dataset-unions.ts';
 import { readVirtualSubDatasets } from './virtual-subdatasets.ts';
 import { collectProgrammedKnowledge, programmedKnowledgeContract } from './programmed-knowledge.ts';
@@ -41,6 +42,7 @@ export interface RetrievalIndex {
 /** 派生检索层需要的两处：设置（domain）与 wasm 宿主。 */
 export interface IndexWorkspace {
   publishedKnowledge?: unknown;
+  polymorphicReferences?: unknown;
   abstractDatasetUnions?: unknown;
   virtualSubDatasets?: unknown;
   presentationItems?: unknown;
@@ -55,6 +57,10 @@ export async function buildRetrievalIndex(entry: IndexWorkspace, sha: string, lo
   }
   const result = await collectProgrammedKnowledge(entry.publishedKnowledge);
   const index = derivePublishedKnowledge(result.graph, entry.presentationItems, result.vocabulary);
+  if (entry.polymorphicReferences !== undefined) {
+    index.knowledge.polymorphicReferences=readReferences(entry.polymorphicReferences,
+      dataset=>Object.hasOwn(index.knowledge.datasets,dataset));
+  }
   if (entry.abstractDatasetUnions !== undefined) {
     index.knowledge.abstractDatasetUnions = readAbstractDatasetUnions(entry.abstractDatasetUnions,
       dataset=>Object.hasOwn(index.knowledge.datasets,dataset));
