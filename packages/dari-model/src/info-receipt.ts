@@ -1,3 +1,4 @@
+import {matchCount,referenceLines} from './reference-contracts.ts';
 import type {GroupingDimension} from "../../dari-core/src/model.ts";
 import {memberDirectory,type DirectoryMember} from './member-directory.ts';
 import {isDeepStrictEqual} from 'node:util';
@@ -69,6 +70,7 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
   }else if(item.kind==='Value'){
     lines.push('# '+name+': '+c.type);
   }else return;
+  if(c.calculations?.length)lines.push('# 类型计算能力 '+c.calculations.map(singleLine).join(', '));
   if(item.kind==='Dimension'&&Array.isArray(facts.canonical_order)&&facts.canonical_order.length){
     lines.push('# 支持按模型定义的顺序排序');
   }
@@ -120,6 +122,7 @@ ${manual.body}`);
         item.facts.all
           ?'全量查询使用 `from_union!('+item.facts.rowType+', '+item.facts.all+')`。选成员时，第二个参数使用静态列表，例如 `['+(item.facts.datasetSymbols??item.facts.datasets).slice(0,2).join(', ')+']`。'
           :item.facts.attributes?`使用 \`from(${heading})\` 查询成员。`:'使用成员数据集构造查询。',
+        ...(item.facts.description?[item.facts.description]:[]),
         coverage.join('，'),
         ...item.facts.datasets.map((id:string,index:number)=>{
           const symbol=item.facts.datasetSymbols?.[index]??id;
@@ -132,10 +135,9 @@ ${manual.body}`);
       continue;
     }
     if(item.kind==='Relation'&&c?.symbol&&c.from&&c.to){
-      const cardinality:Record<string,string>={One:'恰好一个',Optional:'至多一个',Many0:'零个或多个',Many1:'至少一个'};
       sections.push([`## ${c.symbol}`,'',...(item.doc?.trim()?[item.doc.trim(),'']:[]),
-        `- \`${c.from}\` → \`${c.to}\`，每条来源记录可匹配${cardinality[c.toCardinality]??'数量未声明的'}目标记录`,
-        `- 反向遍历时，每条目标记录可匹配${cardinality[c.fromCardinality]??"数量未声明的"}来源记录`].join("\n"));
+        `- \`${c.from}\` → \`${c.to}\`，每条来源记录可匹配${matchCount(c.toCardinality)}目标记录`,
+        `- 反向遍历时，每条目标记录可匹配${matchCount(c.fromCardinality)}来源记录`].join("\n"));
       continue;
     }
     const declaration=publicDeclaration(item,heading);
@@ -145,6 +147,10 @@ ${manual.body}`);
       const label=description||item.names?.[0]||(item.kind==='Dataset'?'可查询数据集。':undefined);
       const details:string[]=[];
       let directory:string[]=[];
+      for(const ref of item.references??[]){
+        if(item.kind==='Dataset'||[ref.member,ref.discriminator,ref.resolved].includes(c.symbol))
+          details.push(...referenceLines(ref));
+      }
       if(facts.inheritedFrom)details.push('继承自 `'+facts.inheritedFrom+'`。');
       if(item.kind==='Dataset'){
         const parent=facts.virtualSubDataset;

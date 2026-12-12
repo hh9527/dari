@@ -13,21 +13,23 @@ type Points=ReturnType<typeof knowledgePoints>;
 type Point=Points extends Map<string,infer P>?P:never;
 type Property={name:string;field:string;dimensions:string[];measures:string[];counters:string[];types:string[]};
 type Candidate={entity:string;dataset:string;subject:string;property:Property;words:string[]};
-type DiscoveryIndex={points:Points;entities:Map<string,string[]>;datasetsByEntity:Map<string,Set<string>>;properties:Candidate[];values:Point[]};
+type DiscoveryIndex={points:Points;entities:Map<string,string[]>;datasets:Map<string,string[]>;datasetsByEntity:Map<string,Set<string>>;properties:Candidate[];values:Point[]};
 const cache=new WeakMap<SemanticGraph,DiscoveryIndex>();
 function discoveryIndex(graph:SemanticGraph):DiscoveryIndex {
   const cached=cache.get(graph);if(cached)return cached;
   const points=knowledgePoints(graph),entities=new Map<string,string[]>(),properties:Candidate[]=[];
+  const datasets=new Map<string,string[]>();
   const datasetsByEntity=new Map<string,Set<string>>();
   for(const p of points.values())if(p.kind==='Entity')entities.set(p.id,p.words);
   for(const [name,dataset] of Object.entries(graph.datasets)){
     if(!Array.isArray(dataset.subjects))continue;
     const datasetId=semanticId('datasets/'+encodePart(name));
+    const point=points.get(datasetId);
+    datasets.set(datasetId,unique([...(point?.words??[]),...(typeof dataset.source==='string'?[dataset.source]:[])]));
     for(const subject of dataset.subjects){
       if(!record(subject)||typeof subject.entity!=='string'||typeof subject.field!=='string')throw new Error('Invalid conceptual subject in '+datasetId);
       const entity=semanticId(subject.entity),subjectField=semanticId(subject.field);
       if(!entities.has(entity)||!points.has(subjectField))throw new Error('Unresolved conceptual subject in '+datasetId);
-      entities.set(entity,unique([...entities.get(entity)!,...(points.get(datasetId)?.names??[])]));
       let datasets=datasetsByEntity.get(entity);
       if(!datasets)datasetsByEntity.set(entity,datasets=new Set());
       datasets.add(datasetId);
@@ -40,7 +42,7 @@ function discoveryIndex(graph:SemanticGraph):DiscoveryIndex {
       }
     }
   }
-  const result={points,entities,datasetsByEntity,properties,values:[...points.values()].filter(p=>p.kind==='Value')};cache.set(graph,result);return result;
+  const result={points,entities,datasets,datasetsByEntity,properties,values:[...points.values()].filter(p=>p.kind==='Value')};cache.set(graph,result);return result;
 }
 function terms(raw:unknown,key:string,optional=false):string[]{
   if(raw===undefined&&optional)return [];
@@ -52,16 +54,41 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   if(!record(args)||Object.keys(args).some(k=>!['entity','member','value'].includes(k)))throw new Error('each query accepts {entity:string,member?:[...],value?:[...]}');
   if(typeof args.entity!=='string'||!args.entity.trim()||args.entity.length>200)throw new Error('query entity requires one nonempty term (at most 200 characters)');
   const entity=[args.entity],props=terms(args.member,'member',true),values=terms(args.value,'value',true);
-  const abstractDatasetUnions=[...graph.abstractDatasetUnions?.values()??[]].filter(union=>
-    [union.id,...(union.all?[union.all]:[]),...union.names].some(name=>normalizeLexical(name)===normalizeLexical(args.entity as string))
-  ).map(union=>({...union,datasets:union.datasets.map(id=>'datasets/'+encodePart(id))}));
+  const phrase=normalizeLexical(args.entity.trim());
+  const exactUnion=(union:{id:string;all?:string;rowType?:string})=>
+    [union.id,union.all,union.rowType].some(name=>name&&normalizeLexical(name)===phrase);
+  const unions=[...graph.abstractDatasetUnions?.values()??[]];
+  const exact=unions.filter(exactUnion);
+  const abstractDatasetUnions=(exact.length?exact:unions.filter(union=>
+    union.names.some(name=>normalizeLexical(name)===phrase)
+  )).map(union=>({...union,datasets:union.datasets.map(id=>'datasets/'+encodePart(id))}));
   const summaryOnly=!props.length&&!values.length;
   const index=discoveryIndex(graph),matchedEntities=new Map<string,{q:string;score:number}[]>();
   const unmatched:{entity:string[];member:string[];value:string[]}={entity:[],member:[],value:[]};
   let classificationMatches: {candidate:Candidate; dimension:string; value:Point}[]=[];
-  for(const q of entity){
-    const query=lexicalQuery(q),hits=[...index.entities].map(([id,words])=>({id,score:matchLexical(query,fields(words)).score})).filter(h=>h.score>0).sort((a,b)=>b.score-a.score||compare(a.id,b.id));
-    if(!hits.length){
+  // A union alias can coincide with a subject name. Only an exact union
+  // address constrains the query to its published member list.
+  const scores=new Map<string,number>();
+  const scopes=new Set<string>();
+  const scopeKey=(entity:string,dataset:string)=>entity+'\n'+dataset;
+  for(const q of exact.length?[]:entity){
+    if(!/[\p{L}\p{N}]/u.test(q)){unmatched.entity.push(q);continue;}
+    const query=lexicalQuery(q);
+    const datasetScore=new Map([...index.datasets].map(([id,words])=>[id,matchLexical(query,fields(words)).score]));
+    for(const [id,words] of index.entities){
+      const entityScore=matchLexical(query,fields(words)).score;
+      let score=entityScore;
+      for(const dataset of index.datasetsByEntity.get(id)??[]){
+        const hit=Math.max(entityScore,datasetScore.get(dataset)??0);
+        if(hit){
+          scores.set(dataset,Math.max(hit,scores.get(dataset)??0));
+          scopes.add(scopeKey(id,dataset));
+        }
+        score=Math.max(hit,score);
+      }
+      if(score)matchedEntities.set(id,[{q,score}]);
+    }
+    if(!matchedEntities.size){
       const exactValues=index.values.filter(value=>
         [decodeURIComponent(value.id.split('/').at(-1)!),...value.names]
           .some(name=>normalizeLexical(name.trim())===query.phrase));
@@ -73,27 +100,31 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
             return fact.filterable===true&&fact.type===value.root&&fact.ops?.includes('Eq');
           })
           .map(dimension=>({candidate,dimension,value}))));
-      for(const {candidate} of classificationMatches)matchedEntities.set(candidate.entity,[{q,score:1}]);
+      for(const {candidate} of classificationMatches){
+        scores.set(candidate.dataset,1);
+        scopes.add(scopeKey(candidate.entity,candidate.dataset));
+        matchedEntities.set(candidate.entity,[{q,score:1}]);
+      }
       if(!classificationMatches.length&&!abstractDatasetUnions.length)unmatched.entity.push(q);
     }
-    for(const hit of hits)matchedEntities.set(hit.id,[...(matchedEntities.get(hit.id)??[]),{q,score:hit.score}]);
   }
-  const matchedDatasets=new Set(classificationMatches.map(({candidate})=>candidate.entity+'\n'+candidate.dataset));
   const unionDatasets=new Set(abstractDatasetUnions.flatMap(union=>union.datasets));
-  const candidates=index.properties.filter(p=>unionDatasets.size
-    ?unionDatasets.has(p.dataset)
-    :matchedDatasets.size
-    ?matchedDatasets.has(p.entity+'\n'+p.dataset)
-    :matchedEntities.has(p.entity));
+  const candidates=index.properties.filter(p=>unionDatasets.has(p.dataset)||
+    scopes.has(scopeKey(p.entity,p.dataset)));
   const selected=new Map<Candidate,{props:string[];values:{q:string;id:string;type:string;facts:Record<string,any>}[]}>();
   const select=(p:Candidate)=>{let match=selected.get(p);if(!match)selected.set(p,match={props:[],values:[]});return match;};
   if(!summaryOnly)for(const {candidate} of classificationMatches)select(candidate);
   for(const q of props){
-    const query=lexicalQuery(q),hits=candidates.map(p=>({p,score:matchLexical(query,fields(p.words)).score})).filter(h=>h.score>0).sort((a,b)=>b.score-a.score||compare(a.p.entity+'/'+a.p.dataset+'/'+a.p.property.name,b.p.entity+'/'+b.p.dataset+'/'+b.p.property.name));
+    if(!/[\p{L}\p{N}]/u.test(q)){unmatched.member.push(q);continue;}
+    const query=lexicalQuery(q);
+    const hits=candidates.map(p=>({p,matched:matchLexical(query,fields(p.words)).hits.length})).filter(hit=>hit.matched);
     if(!hits.length)unmatched.member.push(q);
-    for(const hit of hits)select(hit.p).props.push(q);
+    // Preserve fuzzy hits when a compound term has no complete match.
+    const complete=hits.some(hit=>hit.matched===query.terms.length);
+    for(const hit of hits)if(!complete||hit.matched===query.terms.length)select(hit.p).props.push(q);
   }
   for(const q of values){
+    if(!/[\p{L}\p{N}]/u.test(q)){unmatched.value.push(q);continue;}
     const query=lexicalQuery(q),hits=index.values.map(p=>({p,score:matchLexical(query,fields(p.words)).score})).filter(h=>h.score>0&&candidates.some(c=>c.property.types.includes(h.p.root))).sort((a,b)=>b.score-a.score||compare(a.p.id,b.p.id));
     if(!hits.length)unmatched.value.push(q);
     for(const hit of hits)for(const p of candidates)if(p.property.types.includes(hit.p.root))select(p).values.push({q,id:hit.p.id,type:hit.p.root,facts:hit.p.fact});
@@ -107,11 +138,12 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
         :['Count','CountDistinct'].includes(fact.aggregate)?'Int'
         :typeof fact.output_type==='string'?({Integer:'Int',Number:'Float',Text:'String',Boolean:'Bool'} as Record<string,string>)[fact.output_type]??fact.output_type
         :p.property.types.length===1?p.property.types[0]:'未声明类型';
-      return {id,type,kind:id.includes('/dimensions/')?'dimension':'measure'};
+      const label=index.points.get(id)!.names.find(name=>name!==p.property.name);
+      return {id,type,...(label?{label}:{}),kind:id.includes('/dimensions/')?'dimension':'measure'};
     })
-  })).sort((a,b)=>compare(a.entity+'/'+a.dataset+'/'+a.name,b.entity+'/'+b.dataset+'/'+b.name));
-  const datasets=summaryOnly&&!abstractDatasetUnions.length
-    ? unique([...matchedEntities.keys()].flatMap(id=>[...index.datasetsByEntity.get(id)??[]])).sort(compare)
+  })).sort((a,b)=>(scores.get(b.dataset)??0)-(scores.get(a.dataset)??0)||compare(a.entity+'/'+a.dataset+'/'+a.name,b.entity+'/'+b.dataset+'/'+b.name));
+  const datasets=summaryOnly
+    ? [...scores.keys()].filter(id=>!unionDatasets.has(id)).sort((a,b)=>scores.get(b)!-scores.get(a)!||compare(a,b))
     : [];
   return {abstractDatasetUnions,entities:[...matchedEntities].map(([id,matched])=>({id,matched})),datasets,results,unmatched};
 }
@@ -167,7 +199,7 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
           ...(capabilities.groupable?['可分组']:[]),
           ...(capabilities.orderable?['可排序']:[]),
         ]:undefined;
-        members.set(name,{kind:entry.kind as DirectoryMember['kind'],symbol:name,type:contract.type,badges});
+        members.set(name,{label:entry.label,kind:entry.kind as DirectoryMember['kind'],symbol:name,type:contract.type,badges});
       }else entries.set(entry.kind+' '+name,contract?.type??entry.type);
     }
   }
@@ -175,6 +207,7 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
   const unions=new Map(value.data.queries.flatMap(query=>query.abstractDatasetUnions.map(union=>[union.id,union] as const)));
   for(const union of unions.values()){
     lines.push('## '+(union.all??union.id)+' · AbstractDatasetUnion'+(union.rowType?'('+union.rowType+')':''),'',
+      ...(union.description?[union.description]:[]),
       ...(union.relations?.length?['关联筛选 '+union.relations.map(relation=>'`'+relation.symbol+'`').join('、')+'，可用 info 查覆盖范围。']:[]),
       ...union.datasets.map(id=>'- `'+(value.contracts?.[id]?.dataset??id)+'`'),'');
   }
@@ -194,9 +227,9 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
     .filter(query=>!query.datasets.length&&!query.results.length&&!query.abstractDatasetUnions.length)
     .flatMap(query=>query.entities.map(entity=>entity.id))).filter(id=>!groups.has(id));
   if(summaryEntities.length)lines.push('## 匹配的实体','',...summaryEntities.map(id=>'- `'+id+'`'),'');
-  for(const [entity,datasets] of [...groups].sort(([a],[b])=>compare(a,b))){
+  for(const [entity,datasets] of groups){
     lines.push('# '+entity,'');
-    for(const [dataset,entries] of [...datasets].sort(([a],[b])=>compare(a,b))){
+    for(const [dataset,entries] of datasets){
       const members=publicMembers.get(dataset);
       const clockLine=clockLines.get(dataset);
       const notes=[...(clockLine?[clockLine]:[]),...(classificationLines.get(dataset)??[]),

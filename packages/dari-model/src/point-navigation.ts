@@ -83,7 +83,9 @@ export function routePoints(graph:SemanticGraph,args:Record<string,any>){
   // Keep a declared parent route visible even when ordinary paths fill the limit.
   const paths=[...direct.paths.slice(0,alternatives.length?19:20),...alternatives]
     .sort((a,b)=>a.edges.length-b.edges.length).slice(0,20);
-  return {...direct,paths,truncated:truncated||direct.paths.length+alternatives.length>20,
+  const roots=new Set([direct.from,direct.to,...paths.flatMap(path=>path.nodes)]);
+  const references=graph.polymorphicReferences?.filter(ref=>roots.has('datasets/'+encodePart(ref.datasetId)));
+  return {...direct,...(references?.length?{references}:{}),paths,truncated:truncated||direct.paths.length+alternatives.length>20,
     status:paths.length?'connected' as const:incomplete?'search_incomplete' as const:direct.status};
 }
 function findRoutes(graph:SemanticGraph,args:Record<string,any>){

@@ -15,10 +15,13 @@ export function knowledgePoints(graph:SemanticGraph):Map<string,Point> {
   index=new Map();
   const docs=new Map((graph.items??[]).map(item=>[item.key,item]));
   const add=(ref:string,fact:Fact)=>{
-    const path=refPath(ref),item=docs.get(ref),names=item?.names??[];
+    const path=refPath(ref),item=docs.get(ref);
+    const names=[...new Set([...(item?.names??[]),...(Array.isArray(fact.names)?fact.names:[])])]
+      .filter((s):s is string=>typeof s==='string'&&!!s.trim());
+    const doc=item?.doc?.trim()||[fact.description,fact.doc].find(s=>typeof s==='string'&&s.trim())||'';
     const canonical=(Array.isArray(fact.canonical_values)?fact.canonical_values:[]).flatMap((v:any)=>typeof v==='string'?[v]:[v.id,v.label].filter((s:any)=>typeof s==='string'));
     const id=semanticId(ref),root=id.split('/').slice(0,2).join('/');
-    index!.set(id,{id,root,kind:kinds[path.at(-2)!],fact,names,doc:item?.doc??'',words:[path.at(-1)!,...names,item?.doc??'',...canonical].map(normalize).filter(Boolean)});
+    index!.set(id,{id,root,kind:kinds[path.at(-2)!],fact,names,doc,words:[path.at(-1)!,...names,doc,...canonical].map(normalize).filter(Boolean)});
   };
   for(const category of graphRoots){
     if(category==='tools')continue;
@@ -93,6 +96,7 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
     const union=graph.abstractDatasetUnions?.get(id)??[...graph.abstractDatasetUnions?.values()??[]].find(item=>item.all===id);
     if(union){
       items.push({id,kind:'AbstractDatasetUnion',names:union.names,facts:{
+        ...(union.description?{description:union.description}:{}),
         ...(union.rowType?{rowType:union.rowType}:{}),
         ...(union.all?{all:union.all}:{}),
         datasets:union.datasets.map(dataset=>'datasets/'+encodePart(dataset)),
@@ -130,7 +134,8 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
       const query:Fact={};
       if(path[0]==='datasets'){query.dataset=path[1];if(path.length===4){const member:Record<string,string>={fields:'field',dimensions:'dimension',measures:'measure',roles:'role'};if(member[path[2]])query[member[path[2]]]=path[3];if(path[2]==='relations')query.relation=p.fact.relation??path[3];}}
       else if(path[0]==='entities')query.entity=path[1];else if(path[0]==='relations')query.relation=path[1];
-      items.push({id,kind:p.kind,...(hasOwnedNodes(graph)?{node:inherited?parts.slice(0,2).join('/'):p.root,path:path.slice(2)}:{}),...query,...(p.names.length?{names:p.names}:{}),...(p.doc.trim()?{doc:p.doc}:{}),facts:{...definition(p),...(inherited?{inheritedFrom:inherited}:{}),...(p.kind==='Dataset'?datasetRelationships(graph,path[1]):{})}});
+      const references=graph.polymorphicReferences?.filter(ref=>ref.datasetId===query.dataset);
+      items.push({id,kind:p.kind,...(references?.length?{references}:{}),...(hasOwnedNodes(graph)?{node:inherited?parts.slice(0,2).join('/'):p.root,path:path.slice(2)}:{}),...query,...(p.names.length?{names:p.names}:{}),...(p.doc.trim()?{doc:p.doc}:{}),facts:{...definition(p),...(inherited?{inheritedFrom:inherited}:{}),...(p.kind==='Dataset'?datasetRelationships(graph,path[1]):{})}});
     }catch(error){errors.push({id,error:(error as Error).message});}
   }
   return {items,...(errors.length?{errors}:{})};

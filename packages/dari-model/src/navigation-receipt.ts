@@ -1,3 +1,4 @@
+import {matchCount,referenceLines} from './reference-contracts.ts';
 import type {RenderBlock} from './host.ts';
 import type {searchPoints,routePoints} from './point-navigation.ts';
 import {semanticId} from './semantic-id.ts';
@@ -31,6 +32,7 @@ function keyText(value:any):string{
 export function renderRoutes(_args:unknown,value:{data:ReturnType<typeof routePoints>;labels?:Record<string,string>}):RenderBlock[]{
   const label=(id:string)=>value.labels?.[id]??id;
   const r=value.data,lines=[`## ${label(r.from)} → ${label(r.to)}`,''];
+  for(const ref of r.references??[])lines.push(...referenceLines(ref),'');
   if(r.via.length)lines.push(`必经节点（依次）：${r.via.map(label).join(' → ')}`,'');
   for(let i=0;i<r.paths.length;i++){
     const p=r.paths[i];if(r.paths.length>1)lines.push(`### 路径 ${i+1}`,'');
@@ -38,7 +40,7 @@ export function renderRoutes(_args:unknown,value:{data:ReturnType<typeof routePo
     if(!p.edges.length)lines.push(`- 同一数据集：${label(p.nodes[0])}（无需跨表连接）`);
     p.edges.forEach((edge,j)=>{
       const forward=edge.from===p.nodes[j],card=edge.cardinality;
-      const cardinality=card?`${card[forward?'from':'to']}→${card[forward?'to':'from']}`:'未声明';
+      const cardinality=card?`${card[forward?'from':'to']}→${card[forward?'to':'from']}，沿路径每行匹配${matchCount(card[forward?'to':'from'])}对端记录`:'未声明';
       const published=label(edge.relation)!==edge.relation||edge.relation.includes('::');
       lines.push(`- ${label(p.nodes[j])} ${forward?'--[':'<--['}${label(edge.relation)}${forward?']-->':']--'} ${label(p.nodes[j+1])} · ${cardinality}${published?'':' · key: '+keyText(edge.key)}`);
       if(edge.guard!==null)lines.push(published?'  关系带有模型限定条件。':`  guard: ${JSON.stringify(edge.guard)}`);
