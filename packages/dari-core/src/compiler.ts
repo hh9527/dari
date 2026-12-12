@@ -845,7 +845,16 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const [project,...steps]=n.steps;
    if(project.args.length!==1||project.args[0].k!=='object')
     err(project,'After union_all!, project requires a named record of common fields');
-   n={...n,branches:n.branches.map((branch:Node)=>({...branch,steps:[...branch.steps,project]})),steps};
+   // Nullability depends on the selected members. Apply policies on the aligned row.
+   const record=project.args[0];
+   const policies=record.fields.some((field:Node)=>nullPolicy(field.value));
+   const aligned=policies?{...project,args:[{...record,fields:record.fields.map((field:Node)=>
+    ({...field,value:nullPolicy(field.value)??field.value}))}]}:project;
+   if(policies)steps.unshift({...project,args:[{...record,fields:record.fields.map((field:Node)=>{
+    const ref={k:'ref',path:['out',field.name],at:field.value.at,end:field.value.end};
+    return {...field,value:nullPolicy(field.value)?{...field.value,args:[ref]}:ref};
+   })}]});
+   n={...n,branches:n.branches.map((branch:Node)=>({...branch,steps:[...branch.steps,aligned]})),steps};
   }
   if(!n.branches){
    const index=n.steps.findIndex((step:Node)=>step.name==='project');

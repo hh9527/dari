@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel,replayModel} from '../packages/dari-model/src/telora-model.ts';
 import {check, ModelCheckFailure, type EncodedIntent} from '@local/dari-core';
 const draft = `data rows = query_remote! {
     let a = from(ic::NETWORK_DEVICE);
@@ -62,6 +62,21 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         assert.deepEqual(count.bindings, [...head, 44]);
 
         if (dialect === 'Sqlite') {
+            const union = `data rows=query_remote! {
+                let d=from_union!(ic::DeviceBase,ic::DeviceBase::ALL);
+                let a=d |> filter(d.resource_kind == ic::ResourceKind::Server || d.resource_kind == ic::ResourceKind::Storage)
+                    |> project({id:d.device_id});
+                a |> order_by(asc(a.id)) |> truncate(5)
+            };answer tree! {Answer [Table(data=rows)]};`;
+            bridge.startProofs();
+            check(union,bridge.model);
+            const proofs=JSON.parse(JSON.stringify(bridge.proofs()));
+            bridge.resetProofs();
+            assert.equal(proofs.expansions.length,1);
+            assert.equal(proofs.expansions[0][1].filter(branch=>branch.retain).length,2);
+            const replay=await replayModel(proofs);
+            try { check(union,replay.model); } finally { await replay.close(); }
+
             const reject = (bad: unknown) => assert.throws(() => bridge.checkWire(JSON.stringify(bad)), ModelCheckFailure);
             const inputs = wire.source.inputs;
             for (const source of [
