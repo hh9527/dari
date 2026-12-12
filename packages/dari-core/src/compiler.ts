@@ -17,7 +17,7 @@ import {primaryCodecs} from './primary-codecs.ts';
 import type {HostPort} from './host.ts';
 export const editorFunctions=[
  'from','from_union!','union_all!','project','filter','group_by','order_by','asc','desc',
- 'top','truncate','into_opt','connect',...existenceOperators,'pair','left_join','semi_join','anti_join',
+ 'nth','top','truncate','into_opt','connect',...existenceOperators,'pair','left_join','semi_join','anti_join',
  'distinct','top_per','truncate_per','pivot','include_empty',
  'input','table','count','count_distinct','count_if','sum','avg','min','max','lookup!','unwrap_or','or',
  'deny_none','allow_none','is_some','is_none','is_empty','map_opt','ratio','growth_rate','difference',
@@ -625,7 +625,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     reason:'pivot 消费远端计划中已投影的行。',
     suggestion:'在 query_remote! 内写 rows |> pivot({...})。用 dari_kg_info 点读 ops::pivot 查看完整参数。'
    });
-   if(['into_opt','take_opt','truncate','top','filter','project','order_by','group_by','distinct','from','join','left_join','semi_join','anti_join','union','union_all','intersect','except'].includes(n.name)){
+   if(['into_opt','take_opt','truncate','nth','top','filter','project','order_by','group_by','distinct','from','join','left_join','semi_join','anti_join','union','union_all','intersect','except'].includes(n.name)){
     const input=n.args[0],name=input?(input.end!==undefined?source.slice(input.sourceStart??input.at,input.end):expressionHint(input)??'prepared'):'prepared';
     const optionalRowOperator=['into_opt','take_opt'].includes(n.name);
     if(optionalRowOperator&&input){
@@ -1410,6 +1410,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     });
     if(step.args.length!==1||value.k!=='ref'||value.path.length!==2||value.path[0]!=='out'||!(steps.at(-1)?.kind==='project'||branches&&steps.at(-1)?.kind!=='group_by')||step!==n.steps.at(-1))err(step,'Remote count_distinct requires a projected column and must end the query');
     steps.push({kind:'count_distinct',column:value.path[1]});
+   }else if(step.name==='nth'){
+    const [position]=step.args;
+    if(step.args.length!==1||position.k!=='literal'||!Number.isSafeInteger(position.value)||position.value<1)
+     err(step,'nth requires a positive integer position, starting at 1');
+    if(steps.at(-1)?.kind!=='order_by')err(step,'nth requires order_by immediately before selection');
+    steps.push({kind:'nth',count:position.value});
    }else if(step.name==='truncate'||step.name==='top'){
     if(step.args.length!==1||step.args[0].k!=='literal'||!Number.isInteger(step.args[0].value)||step.args[0].value<1||step.args[0].value>MAX_RESULT_ROWS)err(step,step.name+' requires a static integer 1..500');
     steps.push({kind:'take',count:step.args[0].value});

@@ -89,7 +89,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    fail(step,'Use filter, exists or connect before projecting '+union.id);
  }
  if(!reverse)for(const step of tail){
-  if(!['filter','group_by','project','order_by','top','truncate'].includes(step.name))
+  if(!['filter','group_by','project','order_by','top','nth','truncate'].includes(step.name))
    fail(step,'Use projected columns for filtering, grouping or ranking '+union.id);
  }
  // A member constant exists only after alignment. Keep literal pruning on the
@@ -138,9 +138,9 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   return {member,dataset,mapping,lowerPredicate,fold};
  });
  if(!reverse){
-  const constants=new Set(selected.flatMap(member=>member.constants?.map(([key])=>key)??[]));
+  const aligned=new Set(selected.flatMap(member=>member.fields.filter(([,source])=>!source).map(([key])=>key)));
   const needsAlignment=(node:Node):boolean=>{
-   if(node.k==='ref')return node.path[0]===binding.name&&constants.has(node.path[1]);
+   if(node.k==='ref')return node.path[0]===binding.name&&aligned.has(node.path[1]);
    if(node.k==='binary')return needsAlignment(node.left)||needsAlignment(node.right);
    if(node.k==='unary')return needsAlignment(node.value);
    return (node.args??node.items??[]).some(needsAlignment);

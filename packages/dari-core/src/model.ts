@@ -56,6 +56,7 @@ export type QueryOperation =
     {kind:'lookup_identity';identity:string;domain:string;label:string} |
     {kind:'order_by';terms:{direction:'Asc'|'Desc';value:QueryExprType}[]} |
     {kind:'take';count:number} |
+    {kind:'nth';count:number} |
     {kind:'count_distinct';column:string} |
     {kind:'distinct'} |
     {kind:'take_opt'};
@@ -183,7 +184,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'order_by':body={terms:step.terms.map(t=>({direction:t.direction,value:expression(t.value)}))};break;
                 case 'cast_as':body={target:step.target};break;
                 case 'group_by_identity':body={node:intent.nodes[step.node].id};break;
-                case 'take':body={count:step.count};break;
+                case 'nth':case 'take':body={count:step.count};break;
                 case 'count_distinct':body={column:step.column};break;
                 case 'lookup_identity':body={identity:step.identity,domain:step.domain,label:step.label};break;
                 case 'distinct':case 'include_empty':case 'take_opt':body={};break;

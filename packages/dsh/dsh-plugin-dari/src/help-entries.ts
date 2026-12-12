@@ -13,6 +13,7 @@ export const operatorGroups: ReadonlyArray<{
       ["order_by","`rows |> order_by(desc(rows.score), asc(rows.id))` 按指定优先级排序。"],
       ["asc","`asc(字段)` 在排序中指定升序。"],
       ["desc","`desc(字段)` 在排序中指定降序。"],
+      ["nth","`rows |> order_by(...) |> nth(2)` 返回排序后的第 2 行。位置从 1 开始，并列时用稳定次键。结果至多一行，接 `into_opt()` 可处理不足两行的情况。"],
       ["top","`有序结果 |> top(N)` 返回前 N 行。"],
       ["truncate","`有序结果 |> truncate(N)` 返回前 N 行，并报告截取前的总数。"],
       ["top_per","`rows |> top_per({key: rows.id}, desc(rows.ts), N)` 对每组排名，再为最终结果声明上界。"],

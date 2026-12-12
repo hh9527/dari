@@ -196,7 +196,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(joins.has(operation.name)||sets.has(operation.name)||operation.name==='pair')return combine(input,operation);
   if(input.steps.some(s=>s.name==='pivot'))fail(operation,'pivot is terminal');
   if(operation.name==='pivot'){
-   const limit=input.steps.find(step=>step.name==='top'||step.name==='truncate');
+   const limit=input.steps.find(step=>step.name==='nth'||step.name==='top'||step.name==='truncate');
    if(limit){
     const options=operation.args[0];
     const fields:Node[]=options?.k==='object'?options.fields:[];
@@ -230,7 +230,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    return {...r,bindings:[],branches:[ast(r)],regroup:true,steps:[step],key:{}};
   }
   if(operation.name==='distinct'&&r.projected&&
-     !r.steps.some(step=>['top','truncate','take_opt'].includes(step.name))){
+     !r.steps.some(step=>['top','nth','truncate','take_opt'].includes(step.name))){
    if(operation.args.length)fail(operation,'distinct accepts no arguments');
    if(r.branches)return {...r,steps:[...r.steps,operation],key:{}};
    return {...r,bindings:[],branches:[ast(r)],regroup:true,steps:[operation],key:{}};
@@ -259,10 +259,10 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(r.projected){
    const last=r.steps.at(-1)?.name;
    const clause=operation.name;
-   const followsSelection=r.steps.some(step=>['truncate','top','take_opt'].includes(step.name));
+   const followsSelection=r.steps.some(step=>['truncate','top','nth','take_opt'].includes(step.name));
    const projectedLeaf=!r.branches&&last==='project'&&['group_by','filter','top_per','truncate_per'].includes(clause);
    if(projectedLeaf)r={...r,bindings:[],branches:[ast(r)],regroup:true,steps:[]};
-   const projectedOperators=['order_by','top_per','truncate_per','cast_as','truncate','top','take_opt','pivot','count_distinct'];
+   const projectedOperators=['order_by','top_per','truncate_per','cast_as','truncate','top','nth','take_opt','pivot','count_distinct'];
    const consumesBranches=r.branches&&['group_by','project','filter'].includes(clause);
    const selectsCastFields=clause==='project'&&last==='cast_as';
    if(clause!=='into_opt'&&(followsSelection||(!projectedOperators.includes(clause)&&!consumesBranches&&!selectsCastFields))){
