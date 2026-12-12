@@ -739,11 +739,36 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    });
    for(const member of identity.dataset.identityKeys)addKey(identity,member,identity.ref);
   }
+  // Only a full row identity determines every at-most-one neighbour.
+  // Model group identities can be coarser than the source grain.
+  const determined=new Map(values.map(identity=>[identity.ref.path[0],identity]));
+  const edges=before.filter(step=>step.name==='connect');
+  if(!native)for(let pass=0;pass<edges.length;pass++){
+   const size=determined.size;
+   for(const edge of edges){
+    const [rel,a,b]=edge.args;
+    const symbol=(nullPolicy(rel)??rel).path?.[0];
+    const relation=model!.relations?.[symbol];
+    if(!relation)continue;
+    const forward=determined.has(a.path[0]);
+    const [from,to]=forward?[a,b]:[b,a];
+    const source=determined.get(from.path[0]);
+    if(!source||determined.has(to.path[0]))continue;
+    const keys=source.dataset.grainKeys;
+    if(!keys?.length||!keys.every(k=>source.dataset.identityKeys?.includes(k)))continue;
+    const cardinality=forward?relation.toCardinality:relation.fromCardinality;
+    if(cardinality!=='One'&&cardinality!=='Optional')continue;
+    const peer=query.bindings.find((binding:Node)=>binding.name===to.path[0]);
+    const dataset=peer&&findDataset(model!,peer.value.args[0].path[0]);
+    if(dataset?.identityKeys?.length)determined.set(to.path[0],{ref:to,dataset,deny:false});
+   }
+   if(size===determined.size)break;
+  }
   const fields=record.fields.map((field:Node)=>{
    const value=nullPolicy(field.value)??field.value;
    if(value.k!=='ref')return field;
    const grouped=value.path[0]==='out';
-   const identity=grouped?identities.get(shorthand?'':value.path[1]):values.find(i=>i.ref.path[0]===value.path[0]);
+   const identity=grouped?identities.get(shorthand?'':value.path[1]):determined.get(value.path[0]);
    if(!identity)return field;
    const member=value.path.at(-1);
    if(value.path.length!==(grouped&&!shorthand?3:2))return err(value,'Select a member of the grouped identity');
