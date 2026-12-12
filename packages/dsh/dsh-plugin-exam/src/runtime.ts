@@ -33,8 +33,8 @@ function sessionHandler(state, cwd, port: CandidatePort) {
   let context: Omit<PlannedQuestion, 'text'> | null = null;
   let unconfirmedPrompt: string | undefined;
   function questionContext(entry: PlannedQuestion) {
-    const {task_index, task_id, question_number, question_count} = entry;
-    return {task_index, task_id, question_number, question_count};
+    const {task_index, task_id, task_path, question_number, question_count} = entry;
+    return {task_index, task_id, question_number, question_count, ...(task_path ? {task_path} : {})};
   }
   const answering = new Set();
   let lastReconcile = -Infinity;
@@ -496,10 +496,20 @@ export function createExamRuntime({port, defaultCwd}: {port: CandidatePort; defa
 export async function waitForItems(timeout: number, snapshot, signal?: AbortSignal) {
   const response = items => ({
     status: 'item',
-    pending: items.map(({session, id, kind, ...item}) => ({
-      ...item, kind: {completed: 'Completed', question: 'Clarification', approval: 'Approval'}[kind],
-      session_name: session, item_id: id,
-    })),
+    pending: items.map(({session, id, kind, ...item}) => {
+      const pending = {
+        ...item, kind: {completed: 'Completed', question: 'Clarification', approval: 'Approval'}[kind],
+        session_name: session, item_id: id,
+      };
+      if (kind !== 'question') return pending;
+      const {task_id, task_path} = item.context ?? {};
+      const task = task_id ? `题号 ${task_id}。` : '';
+      const file = task_path ? `题目文件 ${task_path}。` : '';
+      return {
+        ...pending,
+        message: `${task}${file}请按本题的「可澄清点」逐项答复。遇到未预设的问题，请让考生自行决定并说明口径。`,
+      };
+    }),
   });
   const initial = snapshot();
   if (signal?.aborted) return {status: 'idle', pending: []};

@@ -30,7 +30,7 @@ export function taskPlan(workspace: string, tasks: TaskFile[]): PlannedQuestion[
     const content = readFileSync(file, 'utf8').trim();
     if (name === '_OPENING') {
       if (!content) throw Error('开场白文件为空：' + path);
-      return [{task_index, task_id, question_number: 0, question_count: 1, text: content}];
+      return [{task_index, task_id, task_path: offset, question_number: 0, question_count: 1, text: content}];
     }
     const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
     const type = frontmatter?.match(/^type:\s*([^\r\n#]+)(?:#.*)?$/m)?.[1]?.trim().replace(/^["']|["']$/g, '');
@@ -42,7 +42,7 @@ export function taskPlan(workspace: string, tasks: TaskFile[]): PlannedQuestion[
       const intro = sec['进入'] ? '\n\n' + sec['进入'] : '';
       const text = question_number === 0 ? '任务 ' + name + '：' + sec['任务'] + intro : sec['追问 ' + question_number];
       if (!text) throw Error('追问编号须连续且正文非空：' + name);
-      return {task_index, task_id, question_number, question_count,
+      return {task_index, task_id, task_path: offset, question_number, question_count,
         question_type: type || undefined, text};
     });
   });

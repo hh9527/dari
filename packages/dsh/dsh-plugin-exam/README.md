@@ -57,6 +57,7 @@ exam_decide({ items: { s1: { kind: "Advance" } } })
 
 - `exam_decide.items` 以具名会话为键，每个会话传一个决定。省略 `items` 表示等待。`timeout` 的单位是秒，范围 0–300，默认 300，填 0 时检查当前待办并立即返回。
 - `Advance` 只传 `kind`。首轮直接派发，后续由插件消费当前完成待办。作答中或有澄清、审批待办时拒绝推进。同一完成待办只能被消费一次。下一轮也完成后再调用会消费新的完成待办。若上一次派发的确认丢失，插件复用原请求 ID 确认该次派发。
+- 澄清待办的 `message` 提示考官按「可澄清点」逐项应答。对已派发任务，消息附题号和题目文件在考官工作区内的相对路径
 - `AnswerClarificationRequest.items` 每项使用 `item_id` 与按问题 ID 填写的 `answers`。普通澄清省略 `advance` 或传 `false`，可以只回复部分待办，剩余待办会立即返回。当前文件还有追问时，可回答全部澄清并附 `advance: true`。C1–C5 都是单问文件，收到完成待办后调用 `Advance`。
 - `Approve` 使用审批待办的 `item_id`，`decision` 填 `Allow` 或 `Reject`，大小写须与示例一致。
 - `Follow` 与 `Unfollow` 分别开始和取消关注。

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {createExamRuntime} from '../src/runtime.ts';
+import {createExamRuntime, waitForItems} from '../src/runtime.ts';
 import {DshPort} from '../src/dsh-port.ts';
 import {runDecisions} from '../src/decisions.ts';
 
@@ -143,7 +143,10 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
     const created = await runtime.dispatch('POST', '/new-session', 's1', {});
     assert.equal(created.code, 200, JSON.stringify(created.body));
     const sessionId = created.body.sessionId;
-    await runtime.dispatch('POST', '/enqueue-tasks', 's1', {plan: [{task_index: 0, task_id: 'T1-001', question_number: 0, question_count: 1, text: '任务 T1-001：统计'}]});
+    await runtime.dispatch('POST', '/enqueue-tasks', 's1', {plan: [{
+      task_index: 0, task_id: 'T1-001', task_path: 'questions/T1/T1-001.md',
+      question_number: 0, question_count: 1, text: '任务 T1-001：统计',
+    }]});
     for (let i = 0; i < 20 && !fake.state.sockets.length; i++) await tick();
     const advanced = await runtime.dispatch('POST', '/advance', 's1', {});
     assert.equal(advanced.code, 200, JSON.stringify(advanced.body));
@@ -155,6 +158,10 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
     const items = runtime.pending().items;
     assert.equal(items[0].kind, 'question', JSON.stringify(items));
     assert.deepEqual(items[0].questions, [{id: 'window', text: '窗口？', options: ['近 3 天', '近 7 天'], multiSelect: false}]);
+    const receipt = await waitForItems(0, () => runtime.pending());
+    assert.equal(receipt.pending[0].kind, 'Clarification');
+    assert.equal(receipt.pending[0].context.task_path, 'questions/T1/T1-001.md');
+    assert.match(receipt.pending[0].message, /题号 T1-001。题目文件 questions\/T1\/T1-001\.md。请按本题的「可澄清点」逐项答复/);
 
     // 回答以 DSH 的 answers 形状回投。
     const clarified = await runtime.dispatch('POST', '/clarify', 's1', {items: [{item_id: items[0].id, answers: {window: '近 3 天'}}]});

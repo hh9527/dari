@@ -3,6 +3,7 @@ import {defaultProfile, type Boundary, type Profile} from './profile.ts';
 export type PlannedQuestion = {
   task_index: number;
   task_id: string;
+  task_path?: string;
   question_number: number;
   question_count: number;
   question_type?: string;
