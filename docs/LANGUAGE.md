@@ -91,7 +91,7 @@ answer tree! {
 
 映射结果参与本地计算时，使用 `value.lookup!(labels)`。它返回 `Option(T)`，其中 `T` 是映射表的统一值类型。映射表须为非空静态数组，输入为空或未命中时返回 `None`。
 
-`case_when(condition, then_value, else_value)` 恰好接收三个参数，条件必须为非空 Bool，两支结果类型须兼容。多个条件嵌套于 else_value，例如 `case_when(a, "甲", case_when(b, "乙", "其他"))`。可空比较产生 Option(Bool)，空值表示不命中时用 `(原条件) |> unwrap_or(False)`；空值语义由业务决定。
+`case_when(condition, then_value, else_value)` 恰好接收三个参数，条件必须为非空 Bool，两支结果类型须兼容。远端行投影、分组键和聚合结果均支持条件选择。任一分支可空时结果保留可空性。多个条件嵌套于 else_value，例如 `case_when(a, "甲", case_when(b, "乙", "其他"))`。可空比较产生 Option(Bool)，空值表示不命中时用 `(原条件) |> unwrap_or(False)`；空值语义由业务决定。
 
 本地 `ratio(a,b)` 与 `growth_rate(a,b)` 返回 Option(Ratio)，保留比例类型、受限算子及百分比展示语义；输入为空时返回 None，ratio 分母为零、growth_rate 基线非正时也返回 None。非空 Float 可显式构造 `Ratio(value)`，例如 Ratio(0.12) 展示为 12%；构造器不直接接受 Option(Float)，需要先按业务处理空值，不擅自补零。投影、round、avg/min/max 保留 Ratio；difference 在兼容的名义类型之间计算并保留该类型，包括 Percent 与 Ratio。计算结果的空值不因展示而补零。普通记录字段先在 data/do 中绑定，再用 UseValue(ref = prepared_value) 展示，无需构造占位表。
 
