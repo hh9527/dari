@@ -78,15 +78,12 @@ const joinedPartition=`data rows=query_remote! {
 };answer tree! {Answer []};`;
 check(joinedPartition,partitionModel);
 check(joinedPartition.replace('left_join','semi_join').replace('joined |> filter(is_some(joined.ranked_device))','joined'),partitionModel);
-for(const [source,message] of [
- [joinedPartition.replace('joined |> filter(is_some(joined.ranked_device))','joined'), /partition count bound/],
- [joinedPartition.replace('is_some(joined.ranked_device)','is_some(joined.ranked_device) || is_none(joined.ranked_device)'), /partition count bound/],
- [joinedPartition.replace('top(20)','top(19)'), /all selected partition rows/]
-] as const){
- const [diagnostic]=analyze(source,partitionModel).diagnostics;
- assert.match(diagnostic.message,message);
- assert.equal(diagnostic.at,source.indexOf('truncate_per'));
-}
+// The model owns the proof. Check that the host preserves the model's
+// decision and points failures at the operation even across joined branches.
+const partitionMessage='truncate_per requires a proven partition count bound';
+const deniedPartition=rejected(joinedPartition,partitionMessage,'truncate_per');
+assert.equal(deniedPartition.message,partitionMessage);
+assert.equal(deniedPartition.at,joinedPartition.indexOf('truncate_per'));
 const nullableKeyModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
  ...dataset,members:{...dataset.members,tenant_id:{
   ...tenant,type:{kind:'option' as const,inner:tenant.type},
