@@ -267,14 +267,21 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
  }
  function presented(t:Type|undefined,v:any,digits?:number,format?:TimeFormat):any {
   if(t?.kind==='option')return presented(t.inner,v?.tag==='Some'?v.value:v?.tag==='None'?null:v,digits,format);
+  const labels=t?.codec?.variantLabels;
+  if(labels&&v!=null&&Object.hasOwn(labels,display(v)))return labels[display(v)];
   return p.host?.formatValue?p.host.formatValue(t,v,digits,format):formatValue(t,v,digits,format);
  }
  function resolvedTimeFormat(format:any):TimeFormat|undefined {return format?{...(format.date_style?{date_style:format.date_style}:{}),...(format.time_zone?{time_zone:value(format.time_zone)}:{})}:undefined;}
  function presentationSpec(n:Node):any {
   const spec={...n.checkedSpec,...(n.checkedTimeFormats?{formats:Object.fromEntries(Object.entries(n.checkedTimeFormats).map(([key,format])=>[key,resolvedTimeFormat(format)]))}:{})};
   const sort=n.checkedSortHeader;
+  const defaults=Object.entries((n.checkedFields??{}) as Record<string,Type>).flatMap(([key,type])=>{
+   const labels=(type.kind==='option'?type.inner:type)?.codec?.variantLabels;
+   return labels&&Object.keys(labels).length?[[key,{entries:Object.entries(labels)}]]:[];
+  });
+  if(defaults.length)spec.value_labels=Object.fromEntries(defaults);
   if(n.checkedValueLabels){
-   spec.value_labels=Object.fromEntries(Object.entries(n.checkedValueLabels).map(([key,config])=>{
+   spec.value_labels={...spec.value_labels,...Object.fromEntries(Object.entries(n.checkedValueLabels).map(([key,config])=>{
     const {entries,fallback,labelColumns}=config as {entries:Node;fallback?:Node;labelColumns?:string[]};
     const rows=labelColumns?binding(entries.path[0]):entries.items.map((entry:Node)=>Object.fromEntries(
      entry.fields.map((field:Node)=>[field.name,value(field.value)])));
@@ -286,7 +293,7 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
      labels.set(labelKey,labelColumns?labelColumns.map(column=>row[column]).join(' / '):row.label);
     }
     return [key,{fallback:fallback?value(fallback):undefined,entries:[...labels]}];
-   }));
+   }))};
   }
   if(sort)spec.labels={...spec.labels,[sort.column]:(spec.labels?.[sort.column]??sort.column)+(sort.direction==='asc'?' ↑':' ↓')};
   return spec;

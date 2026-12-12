@@ -34,7 +34,7 @@
 
 ## 分类标签示例
 
-远端按封闭枚举分类统计，并按数量降序展示完整分组。枚举能证明结果符合展示上界时，可省略限行。需要取前 N 且数量可能并列时，追加模型发布的稳定排序键。饼图直接使用查询结果。分类标签在图表的 `spec.value_labels` 中映射。
+远端按封闭枚举分类统计，并按数量降序展示完整分组。枚举能证明结果符合展示上界时，可省略限行。需要取前 N 且数量可能并列时，追加模型发布的稳定排序键。饼图直接使用查询结果。枚举默认显示模型发布的名称；需要覆盖时才设置 `spec.value_labels`。
 
 ```dari
 data class_rows = query_remote! {
@@ -44,17 +44,11 @@ data class_rows = query_remote! {
     output |> order_by(desc(output.total))
 };
 
-data class_labels = [
-    {value: demo::Category::A, label: "甲类"},
-    {value: demo::Category::B, label: "乙类"}
-];
-
 answer tree! {
     Answer [
         PieChart(data = class_rows, spec = {
             x: $.cls,
-            value: $.total,
-            value_labels: {cls: $.cls.lookup!(class_labels) |> unwrap_or("未标注分类")}
+            value: $.total
         })
     ]
 };

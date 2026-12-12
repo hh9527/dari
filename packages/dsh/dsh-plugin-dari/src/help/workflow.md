@@ -11,7 +11,7 @@
 
 - `dari_vocab` 获取候选词。`dari_kg_discover` 的 `entity`、`member`、`value` 使用词表原词，保留拼写和大小写。缺词时重新查询词表
 - `dari_kg_info` 查公开符号的定义和能力。成员用 `Dataset::member`，业务类型用其公开路径
-- `dari_kg_routes` 用公开 Dataset 符号查关系，例如 `ic::CURRENT_ALARM`。核对关系基数、目标实体身份和度量的聚合粒度
+- `dari_kg_routes` 用公开 Dataset 或抽象联合符号（含 `::ALL`）双向查关系，例如 `ic::CURRENT_ALARM`。核对关系基数、目标实体身份和度量的聚合粒度
 
 ## 将朴素诉求转成有业务意义的上界
 

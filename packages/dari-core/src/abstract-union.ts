@@ -41,10 +41,16 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   if(group.args.length!==1||group.args[0].k!=='object'||output?.name!=='project')
    fail(group,'group_by requires named keys and a following project');
   const inputs=new Map<string,Node>();
+  const aliases=new Map<string,string>();
+  const visible=new Set([binding.name,...query.steps.slice(0,directGroup)
+   .filter((s:Node)=>s.name==='connect').map((s:Node)=>s.args[2]?.path?.[0])]);
   const rewrite=(node:Node):Node=>{
-   if(node.k==='ref'&&node.path.length===2&&node.path[0]===binding.name){
-    inputs.set(node.path[1],node);
-    return {...node,path:['out',node.path[1]]};
+   if(node.k==='ref'&&node.path.length===2&&visible.has(node.path[0])){
+    const key=node.path.join('.');
+    const alias=aliases.get(key)??'input_'+inputs.size;
+    aliases.set(key,alias);
+    inputs.set(alias,node);
+    return {...node,path:['out',alias]};
    }
    if(node.k==='call')return {...node,args:node.args.map(rewrite)};
    if(node.k==='object')return {...node,fields:node.fields.map((field:Node)=>({...field,value:rewrite(field.value)}))};

@@ -5,7 +5,7 @@ import type {ModelLocation} from './syntax.ts';
 import {createHash} from 'node:crypto';
 export const MODEL_ABI_VERSION='dari-model/v3';
 
-export type ValueCodec={variants?:readonly string[];order?:readonly string[];operations?:readonly string[];parse(value:unknown):unknown;encode(value:unknown):unknown;decode(value:unknown):unknown};
+export type ValueCodec={variantLabels?:Readonly<Record<string,string>>;variants?:readonly string[];order?:readonly string[];operations?:readonly string[];parse(value:unknown):unknown;encode(value:unknown):unknown;decode(value:unknown):unknown};
 
 // Exported identities are static model symbols, never runtime String parameters.
 export type GroupingDimension = {

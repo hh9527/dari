@@ -201,15 +201,19 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       if(typeof from!=='string'||typeof to!=='string'||(via!==undefined&&(!Array.isArray(via)||via.some(id=>typeof id!=='string'))))
         throw new Error('routes requires public Dataset symbols in from, to and optional via');
       const ids=[...new Set([from,to,...(via??[])])];
+      const unions=new Map<string,string>();
+      for(const union of index.knowledge.abstractDatasetUnions?.values()??[]){
+        for(const symbol of [union.id,union.all,union.rowType])if(symbol)unions.set(symbol,union.id);
+      }
       for(const id of ids){
         if(!/^[A-Za-z_][A-Za-z_0-9]*(?:::[A-Za-z_][A-Za-z_0-9]*)+$/.test(id))
           throw new Error('Use a public Dataset symbol from dari_kg_discover, such as ic::CURRENT_ALARM. Invalid route endpoint '+JSON.stringify(id));
-        if(index.knowledge.abstractDatasetUnions?.has(id))
-          throw new Error('Choose a concrete Dataset from '+id+' using dari_kg_info');
       }
       if(!infoContracts)throw new Error('Published Dataset resolution is unavailable');
-      const resolved=await infoContracts(ids.map(id=>({id,kind:'DatasetSymbol',symbol:id})),exec) as Record<string,{knowledgeId?:string}>;
+      const concrete=ids.filter(id=>!unions.has(id));
+      const resolved=concrete.length?await infoContracts(concrete.map(id=>({id,kind:'DatasetSymbol',symbol:id})),exec) as Record<string,{knowledgeId?:string}>:{};
       const endpoint=(id:string)=>{
+        if(unions.has(id))return unions.get(id)!;
         const root=resolved[id]?.knowledgeId;
         if(!root||!/^datasets\/[^/]+$/.test(root))throw new Error('Unknown published Dataset: '+id);
         return root;
@@ -220,6 +224,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         if(id.startsWith('datasets/'))points.set(id,{id,kind:'Dataset',dataset:decodeURIComponent(id.slice('datasets/'.length))});
       }
       for(const path of data.paths)for(const edge of path.edges){
+        if(!edge.relation.startsWith('relations/'))continue;
         points.set(edge.relation,{id:edge.relation,kind:'Relation',relation:decodeURIComponent(edge.relation.slice('relations/'.length))});
       }
       const contracts=points.size
@@ -229,6 +234,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         const label=contract.dataset??contract.symbol;
         return label?[[id,label]]:[];
       }));
+      for(const union of index.knowledge.abstractDatasetUnions?.values()??[])if(union.all)labels[union.id]=union.all;
       return {ok:true,model:entry.modelHash,data,labels};
     }
     return {ok:true,model:entry.modelHash,data:searchPoints(index.knowledge,args)};
