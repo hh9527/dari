@@ -8,9 +8,9 @@
 
 `&&` 和 `||` 接受 `Bool` 和 `Option(Bool)`。两个操作数均为 `Bool` 时结果为 `Bool`，任一操作数可空时结果为 `Option(Bool)`。按 SQL 三值逻辑，`False && unknown` 为 `False`，`True || unknown` 为 `True`。`filter` 和 `if` 要求 `Bool`，可用 `unwrap_or` 显式处理未知结果。
 
-条件必须为 Bool。可空比较得到 Option(Bool) 时，按业务明确空值分支：空值表示不满足可用 (原条件) |> unwrap_or(False)，需要保留空值行则选择 True 或显式判断，不能机械补零或套默认值。空字符串仍是非 NULL。
+`filter` 的条件为 `Option(Bool)` 时，`filter(deny_none(expr))` 排除未知结果，`filter(allow_none(expr))` 保留未知结果。两者分别等价于在条件上使用 `|> unwrap_or(False)` 和 `|> unwrap_or(True)`。策略只处理整个条件的结果，不收窄参与计算的字段。
 
-非空投影写为 project({field:deny_none(expr)})：expr 必须是 Option(T)，该列输出为 T；任一标记列为空则排除整行，其他列保持原类型。deny_none 仅允许在投影字段最外层。query_remote! 支持自身可空或由可选 Relation 变为可空的直接成员；筛除在投影结果计算后、后续排序和限行前执行，空字符串不会被排除。远端显式分组键也支持 `group_by({id: deny_none(a.id)})`，空键在分组计数前排除。
+`group_by({id: deny_none(a.id)})` 在分组前排除空键。`project({id: deny_none(g.id)})` 在投影后、排序和限行前排除空值行。两者将对应的 `Option(T)` 收窄为 `T`。改用 `allow_none` 保留空组或空值，类型不变。空字符串不等于空值。
 
 `$.x.y` 按输入行类型逐级选择记录字段；`$.x?.y` 在 x 为 None 时整个选择器返回 None，否则继续取字段。`?` 要求 Option，返回类型为 Option(最终字段类型)，不叠加 Option。普通 `.` 不隐式穿透 Option。`$` 只在组件字段配置或 map_opt 的行上下文中使用。UseValue(ref = prepared.value) 使用具名数据引用。
 

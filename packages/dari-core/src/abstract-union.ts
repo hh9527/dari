@@ -78,7 +78,6 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   if(step.name!=='filter'&&step.name!=='connect'&&!existenceOperators.has(step.name))
    fail(step,'Use filter, exists or connect before projecting '+union.id);
  }
- const composed=tail[0]?.name==='group_by'||tail[0]?.name==='filter';
  if(!reverse)for(const step of tail){
   if(!['filter','group_by','project','order_by','top','truncate'].includes(step.name))
    fail(step,'Use projected columns for filtering, grouping or ranking '+union.id);
@@ -178,8 +177,16 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   return lowerAbstractUnion({...query,bindings,steps},model,observe);
  }
  const connectedPeers=new Set(relations.filter(({step})=>step.name==='connect').map(({peerBinding})=>peerBinding.name));
+ // Apply projection policies once, after member alignment has established nullability.
+ const policies=new Set<string>();
  const fields=projection.args[0].fields.map((field:Node)=>{
-  const value=field.value;
+  let value=field.value;
+  if(value.k==='call'&&['deny_none','allow_none'].includes(value.name)){
+   if(value.args.length!==1)fail(value,value.name+' requires one argument');
+   if(value.name==='deny_none')policies.add(field.name);
+   value=value.args[0];
+   field={...field,value};
+  }
   if(value.k!=='ref'||value.path.length!==2)fail(value,'Project a direct '+union.id+' attribute or connected member');
   if(connectedPeers.has(value.path[0]))return field;
   if(value.path[0]!==binding.name)fail(value,'Project a direct '+union.id+' attribute or connected member');
@@ -189,6 +196,14 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   return {...field,value:{...value,path:['out',name]}};
  });
  const projected={...projection,args:[{...projection.args[0],fields}]};
+ if(policies.size){
+  const outputs=projection.args[0].fields.map((field:Node)=>{
+   const ref={k:'ref',path:['out',field.name],at:field.value.at,end:field.value.end};
+   return {...field,value:policies.has(field.name)?{...field.value,args:[ref]}:ref};
+  });
+  tail.unshift({...projection,args:[{...projection.args[0],fields:outputs}]});
+ }
+ const composed=policies.size>0||tail[0]?.name==='group_by'||tail[0]?.name==='filter';
  const matched=survivors.filter(({member})=>relations.every(({step,mappings,policy})=>
   step.name==='not_exists'||policy?.name==='allow_none'||!mappings.get(member.dataset)?.absent));
  const branches=(matched.length?matched:[candidates[0]]).map(({member,dataset,lowerPredicate,predicates,empty})=>{

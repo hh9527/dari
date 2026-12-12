@@ -116,7 +116,8 @@ assert.match(aggregateFinding.suggestion!,/group_by\(\{\}\)/);
 const optional='data picked:Option(demo::TenantId)=None;data result=query_remote! {let a=from(demo::DeviceKpi);let filtered=a |> filter(a.name == "A") |> filter(a.tenant_id == picked);let output=filtered |> project({name:a.name});output |> order_by(asc(output.name)) |> top(5)};answer tree! {Answer []};';
 const parameter=rejected(optional,'Nullable filter parameter requires explicit (comparison) |> unwrap_or(False) or True','a.tenant_id == picked');
 assert.equal(parameter.code,'model-optional-predicate');
-assert.match(parameter.suggestion!,/\(a.tenant_id == picked\) \|> unwrap_or\(False\)/);
+assert.match(parameter.suggestion!,/deny_none\(a.tenant_id == picked\)/);
+assert.match(parameter.suggestion!,/allow_none\(a.tenant_id == picked\)/);
 assert(!parameter.suggestion!.includes('a.name'));
 assert.equal(parameter.at,optional.indexOf('a.tenant_id'));
 const bool=rejected(optional,'Predicate requires Bool; got Option(Bool)','a.tenant_id == picked');
@@ -137,7 +138,8 @@ const compound=optional.replace('data picked:Option(demo::TenantId)=None;', 'dat
 const compoundDiagnostic=rejected(compound,'Predicate requires Bool; got Option(Bool)','a.tenant_id == request.picked');
 assert.equal(compoundDiagnostic.expression,'a.tenant_id == request.picked || a.tenant_id != request.picked');
 assert.equal(compoundDiagnostic.reason!.match(/是可空参数/g)?.length,2);
-assert.match(compoundDiagnostic.suggestion!,/\(a.tenant_id == request\.picked \|\| a.tenant_id != request\.picked\) \|> unwrap_or\(False\)/);
+for(const policy of ['allow_none','deny_none'])
+ assert.ok(compoundDiagnostic.suggestion!.includes(policy+'('+compoundDiagnostic.expression+')'));
 // Context diagnoses discriminate Table from an already optional row.
 const table=analyze('data rows=table([{n:1}]);data picked=take_opt(rows);answer tree! {Answer []};').diagnostics[0];
 assert.equal(table.code,'plan-operator-context');assert.match(table.suggestion!,/原查询的末尾/);

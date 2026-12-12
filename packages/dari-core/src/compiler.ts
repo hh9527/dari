@@ -291,7 +291,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    return new Fault(message,node?.sourceStart??node?.at??query.at,{
     end:node?.end,stage:'model',code:'model-optional-predicate',expression:target?hint(target):undefined,reason,
     suggestion:predicate
-     ?'若空值应排除该行，将完整条件写为 ('+condition+') |> unwrap_or(False)。若空值应保留该行，按业务口径选择 True'
+     ?intent.steps.some(step=>step.kind==='filter'&&step.predicate===predicate)
+      ?'完整条件为未知时，排除该行用 deny_none('+condition+')，保留该行用 allow_none('+condition+')。也可用 unwrap_or(False) 或 unwrap_or(True)。'
+      :'若空值应排除该行，将完整条件写为 ('+condition+') |> unwrap_or(False)。若空值应保留该行，按业务口径选择 True'
      :'核对 filter 和 exists 的可空谓词，按业务口径为返回 Option(Bool) 的条件指定默认值。'
    });
   }
@@ -656,13 +658,18 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    else if(node.k==='unary')visitEditorRefs([node.value],observe);
   }
  }
+ function nullPolicy(value:Node):Node|undefined {
+  if(value.k!=='call'||!['allow_none','deny_none'].includes(value.name))return;
+  if(value.args.length!==1)err(value,value.name+' requires one argument');
+  return value.args[0];
+ }
  function expandIdentityGroups(query:Node):Node {
   if(query.branches||query.start.k==='call'&&query.start.name==='pair')return query;
   const projectIndex=query.steps.findIndex((step:Node)=>step.name==='project');
   const project:Node|undefined=query.steps[projectIndex];
   const record=project?.args[0];
   if(record?.k!=='object')return query;
-  const isAggregate=(value:Node):boolean=>value.k==='call'
+  const isAggregate=(value:Node):boolean=>nullPolicy(value)?isAggregate(value.args[0]):value.k==='call'
    ?['count','count_if','count_distinct','sum','avg','min','max'].includes(value.name)
    :value.k==='binary'&&(isAggregate(value.left)||isAggregate(value.right));
   // A union must deduplicate by the full peer identity across all branches,
@@ -705,12 +712,13 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }
   }
   const fields=record.fields.map((field:Node)=>{
-   const value=field.value;
+   const value=nullPolicy(field.value)??field.value;
    if(value.k!=='ref'||value.path.length!==2)return field;
    const identity=identities.get(value.path[0]);
    if(!identity)return field;
    if(!keys.has(value.path.join('.'))&&!identity.dataset.identityAttributes?.includes(value.path[1]))return field;
-   return {...field,value:{...value,path:['out',addKey(value)]}};
+   const ref={...value,path:['out',addKey(value)]};
+   return {...field,value:value===field.value?ref:{...field.value,args:[ref]}};
   });
   const group={...grouping[0],name:'group_by',args:[{...record,fields:[...keys.values()]}]};
   return {...query,steps:[...query.steps.slice(0,first),group,
@@ -885,6 +893,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    };
    const groupedKeys=keys.map(field=>{
     const value=field.value;
+    if(value.name==='allow_none'&&nullPolicy(value))return {...field,value:input(value.args[0])};
     return {...field,value:value.dimensionNullKey
      ?{...value,args:value.args.map(input)}:input(value)};
    });
@@ -898,6 +907,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     return value;
    };
    const lowerAggregate=(value:Node):Node=>{
+    const operand=nullPolicy(value);
+    if(operand)return {...value,args:[lowerAggregate(operand)]};
     if(value.k==='binary'&&['+','-','*'].includes(value.op))
      return {...value,left:lowerAggregate(value.left),right:lowerAggregate(value.right)};
     if(value.k==='call'&&value.name==='count_if'){
@@ -1022,10 +1033,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(zoned){const zone=expression(value.args[2]);if(zone.kind!=='parameter'||zone.type.kind==='option'||zone.type.name!=='TimeZone')return err(value.args[2],'Model calendar_bucket requires a nonnullable TimeZone parameter');return {kind:'calendar_bucket',...base,timeZone:zone};}
     return {kind:'utc_bucket',...base};
    }
-   if(value.k==='call'&&value.name==='deny_none'){
-    if(!allowNotNone)err(value,'deny_none is only allowed at the outermost level of a project field');
-    if(value.args.length!==1)err(value,'deny_none requires one Option(T) expression');
+   if(nullPolicy(value)){
+    if(!allowNotNone)err(value,value.name+' must wrap a complete filter predicate, group key or projection field');
     const inner=expression(value.args[0]);
+    if(value.name==='allow_none')return inner;
     const presence=modelPresence(pair?.left??aliases.get(n.start.path[0])!,pair,steps,nodes.length);
     if(inner.kind!=='member')return err(value.args[0],'Remote deny_none requires a direct model member',{code:'deny-none-member'});
     if(inner.member.type.kind!=='option'&&!(inner.member.kind==='dimension'&&presence.get(inner.node)))
@@ -1091,7 +1102,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    return {kind:'parameter',index:parameters.push(value)-1,type:t,...(literalFalse?{literalFalse:true}:{})};
   }
   const steps:QueryOperation[]=[];
-  for(const step of n.steps){
+  for(const original of n.steps){
+   const policy=original.name==='filter'&&original.args.length===1?original.args[0]:undefined;
+   const predicate=policy&&nullPolicy(policy);
+   const step=predicate?{...original,args:[{...policy,name:'unwrap_or',args:[predicate,
+    {k:'literal',literal:'Bool',value:policy.name==='allow_none',at:policy.at,end:policy.end}]}]}:original;
    const before=steps.length;
    if(step.name==='include_empty'){
     if(step.args.length)err(step,'include_empty takes no arguments');
@@ -1201,7 +1216,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     };
     for(const {name,value} of record.fields){
      if(Object.hasOwn(fields,name))err(value,'Duplicate field '+name);
-     fields[name]=step.name==='project'?aggregate(value):groupKey(value);
+     const operand=nullPolicy(value);
+     if(operand?.k==='object')err(operand,'Expected a single projected column, not a key record');
+     const inner=step.name==='project'?aggregate(operand??value):groupKey(operand??value);
+     if(operand&&value.name==='deny_none'){
+      const required:QueryExprType={kind:'call',name:'deny_none',args:[inner]};
+      modelLocations.set(required,value);
+      fields[name]=required;
+     }else fields[name]=inner;
     }
     steps.push({kind:step.name==='group_by'?'group_by':'project',value:{kind:'record',fields}});
    }else if((branches||steps.at(-1)?.kind==='top_per')&&step.name==='filter'){
