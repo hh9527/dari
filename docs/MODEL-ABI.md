@@ -1,6 +1,6 @@
 # 模型证明契约
 
-公共类型定义在 dari-core 的 model.ts，协议身份为 dari-model/v3。适配器负责把具体后端协议映射为这些类型；引擎不要求某种模型语言、序列化框架或执行制品。
+公共类型定义在 dari-core 的 model.ts，协议身份为 dari-model/v4。适配器负责把具体后端协议映射为这些类型；引擎不要求某种模型语言、序列化框架或执行制品。
 
 ## 输入
 
@@ -39,3 +39,9 @@ ports-test 验证独立检查/执行端、步骤回执、实现身份与共享�
 适配器通过 `ModelCheckFailure` 携带诊断数组，每项为 message 与可选 locs。locs 保留模型规则和输入 subject；临时输入 source 为 `<input>`，start/end.offset 为原始 DARI 的 UTF-8 字节偏移，line 为 0。
 
 引擎选择第一项有效输入 subject 为主范围，将独立诊断分别报告，保留所有来源及修复建议。无有效输入范围时使用已有语义诊断或查询位置，不把模型源码坐标误当 DARI 坐标。LSP 使用完整 UTF-16 范围，并在诊断 data.modelLocations 中保留后端来源。
+
+## 递归关系输入与绑定顺序
+
+每个节点由 `source` 和有序的 `steps` 组成。`scan` 保存根节点、绑定及可选的双源声明。组合来源的 `inputs` 递归包含完整子计划。`regroup` 与 `lookup_identity` 各接一个输入，`identity_join` 接两个输入，`union_all` 至少接两个。首个算子和来源种类必须一致。摘要针对原始输入计算，子表达式位置沿递归路径传递。
+
+模型按输入次序生成具名公共表表达式。`prefix` 是有序的 SQL 片段，每段的常量槽位独立。宿主依序绑定片段和最终语句，保留 PostgreSQL 同片段参数复用及 UQL 逐次绑定。清单总数与主查询共用相同输入，透视排名使用独立输入序列。模型与宿主需同时升级。

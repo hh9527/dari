@@ -56,7 +56,7 @@ DARI 位于 `vendors/dari` Git submodule，父仓提交固定其精确版本。�
 
 ### 模型检查与来源诊断
 
-DARI 集成要求 `dari-model/v3` 契约和 Telora publication v4 / Guest ABI 43。worker 内的 Node WebAssembly 引擎直接实例化零导入制品，支持内嵌服务快照及自包含服务初始化。请求使用 TLI1 结构化输入，通过 `run-service-located` 进入模型，不解析嵌套业务 JSON。每次请求重置服务与可变全局，trap 后从初始化快照恢复；超过宿主期限则终止 worker。
+DARI 集成要求 `dari-model/v4` 契约和 Telora publication v4 / Guest ABI 43。worker 内的 Node WebAssembly 引擎直接实例化零导入制品，支持内嵌服务快照及自包含服务初始化。请求使用 TLI1 结构化输入，通过 `run-service-located` 进入模型，不解析嵌套业务 JSON。每次请求重置服务与可变全局，trap 后从初始化快照恢复；超过宿主期限则终止 worker。
 
 query_remote! 的来源范围经请求一起导入。模型 codec 或领域检查返回的输入 subject 会直接定位到 DARI 表达式，模型规则位置作为相关来源保留。模型对实际收到的 intent 计算规范摘要，宿主继续校验步骤消费凭据和输出类型。
 

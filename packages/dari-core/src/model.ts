@@ -3,7 +3,7 @@ import type {Type} from './compiler.ts';
 import {canonicalIntent,type InputOrigin,type SourceEvidence} from './source.ts';
 import type {ModelLocation} from './syntax.ts';
 import {createHash} from 'node:crypto';
-export const MODEL_ABI_VERSION='dari-model/v3';
+export const MODEL_ABI_VERSION='dari-model/v4';
 
 export type ValueCodec={variantLabels?:Readonly<Record<string,string>>;variants?:readonly string[];order?:readonly string[];operations?:readonly string[];parse(value:unknown):unknown;encode(value:unknown):unknown;decode(value:unknown):unknown};
 
@@ -171,7 +171,14 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 default:throw Error('Unsupported intent expression '+(e as {kind:string}).kind);
             }
         }
-        return mark({root:intent.nodes[intent.root]?.id??'',...(intent.branches?{branches:intent.branches.map(encode)}:{}),...(intent.regroup?{regroup:true}:{}),...(intent.pair?{pair:{left:intent.nodes[intent.pair.left].id,right:intent.nodes[intent.pair.right].id}}:{}),nodes:intent.nodes.map(n=>mark({id:n.id,dataset:n.dataset.symbol},n)),steps:intent.steps.map(step=>{
+        const operation=intent.steps[0]?.kind;
+        const source=intent.branches
+            ? {kind:operation==='identity_join'||operation==='lookup_identity'?operation:intent.regroup?'regroup':'union_all',
+               inputs:intent.branches.map(encode)}
+            : {kind:'scan',root:intent.nodes[intent.root]?.id??'',
+               ...(intent.pair?{pair:{left:intent.nodes[intent.pair.left].id,right:intent.nodes[intent.pair.right].id}}:{}),
+               nodes:intent.nodes.map(n=>mark({id:n.id,dataset:n.dataset.symbol},n))};
+        return mark({source:mark(source,intent),steps:intent.steps.map(step=>{
             let body:unknown;
             switch(step.kind){
                 case 'identity_join':body={keys:step.keys,mode:step.mode};break;
