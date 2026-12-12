@@ -16,7 +16,7 @@ import type {ModelDialect} from './dialect.ts';
 
 type WireMember={id:string;symbol:string;kind:'dimension'|'measure';logical:string;storage:string;nullable:boolean;sum_source?:string|null}&Partial<import("../../dari-core/src/model.ts").MemberCapabilities>;
 type WireDataset={id:string;symbol:string;row_type?:string|null;identity_keys?:string[]|null;grain_keys?:string[]|null;identity_attributes?:string[]|null;dimensions?:GroupingDimension[];members:WireMember[]};
-type WireTemplate={pivot_rank?:Pick<WireTemplate,'sql'|'bindings'|'union_branches'>|null;union_branches?:Pick<WireTemplate,'sql'|'bindings'|'union_branches'>[]|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;container:'table'|'option';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(ResultColumn&{logical:string})[];max_rows:number|null;key_columns?:string[]|null};
+type WireTemplate={pivot_column_bound?:number|null;pivot_rank?:Pick<WireTemplate,'sql'|'bindings'|'union_branches'>|null;union_branches?:Pick<WireTemplate,'sql'|'bindings'|'union_branches'>[]|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;container:'table'|'option';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(ResultColumn&{logical:string})[];max_rows:number|null;key_columns?:string[]|null};
 export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
     accessSync(artifact);
     const artifactBytes=readFileSync(artifact);
@@ -139,7 +139,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             for(const c of checked.columns){const t=business(c.logical,c.type);fields[c.name]=c.nullable?{kind:'option',inner:t}:t;}
             const keyColumns=checked.key_columns??undefined;
             if(keyColumns&&(new Set(keyColumns).size!==keyColumns.length||keyColumns.some(name=>!Object.hasOwn(fields,name))))throw Error('Invalid model result key');
-            return {element:{kind:'schema',fields},container:checked.container,receipt:checked.receipt,hasTotal:typeof checked.total_sql==='string'&&checked.container==='table',maxRows:checked.pivot?.max_rows??checked.max_rows??undefined,keyColumns,pivot:checked.pivot??undefined,plan:{checked,constants:encoded.constants,parameterTypes:encoded.parameterTypes}};
+            return {element:{kind:'schema',fields},container:checked.container,receipt:checked.receipt,hasTotal:typeof checked.total_sql==='string'&&checked.container==='table',maxRows:checked.pivot?.max_rows??checked.max_rows??undefined,keyColumns,pivot:checked.pivot??undefined,pivotColumnBound:checked.pivot_column_bound??undefined,plan:{checked,constants:encoded.constants,parameterTypes:encoded.parameterTypes}};
         }
     };
     function bind(plan:unknown,parameters:unknown[],total=false){

@@ -62,7 +62,7 @@ export type QueryOperation =
 // This is the dependent query type passed to the model's semantic checker.
 export type IntentType = {kind:'query';nodes:NodeType[];root:number;branches?:IntentType[];regroup?:boolean;pair?:{left:number;right:number};steps:(QueryOperation&{id:string})[]};
 export type ProofReceipt={contractId:string;inputDigest:string;consumedStepIds:string[]};
-export type ModelShape = {element:Type;container:'table'|'option';maxRows?:number;keyColumns?:readonly string[];pivot?:PivotOptions};
+export type ModelShape = {element:Type;container:'table'|'option';maxRows?:number;keyColumns?:readonly string[];pivot?:PivotOptions;pivotColumnBound?:number};
 export type CheckedIntent = ModelShape & {plan:unknown;receipt:ProofReceipt;hasTotal?:boolean};
 export type ResultColumn = {name:string;type:string;nullable:boolean};
 export type VirtualSubDataset = {

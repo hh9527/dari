@@ -1870,7 +1870,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       err(d.value.steps.at(-1)!,'Pivot rank_columns requires an additive numeric metric');
      }
     }
-    const proven=Math.min(wanted.rank_columns?wanted.max_columns:Infinity,domain??Infinity,...intent.steps.flatMap(step=>step.kind==='filter'?[filterBound(step.predicate)??Infinity]:[]));
+    const proven=Math.min(shape.pivotColumnBound??Infinity,wanted.rank_columns?wanted.max_columns:Infinity,domain??Infinity,...intent.steps.flatMap(step=>step.kind==='filter'?[filterBound(step.predicate)??Infinity]:[]));
     if(proven>wanted.max_columns){
      const options=d.value.steps.at(-1)?.args[0];
      const budget=options?.fields?.find((field:Node)=>field.name==='max_columns')?.value;
