@@ -23,7 +23,7 @@ export type MemberCapabilities = {projectable:boolean;groupable:boolean;filters:
 export type MemberSymbol = {
     kind:'dimension'|'measure'; id:string; symbol:string; owner:string; type:Type; capabilities?:MemberCapabilities; sumSource?:string;
 };
-export type RelationSymbol={kind:'relation';id:string;symbol:string;wireSymbol?:string;inherited_from?:string|null;from:string;to:string;fromCardinality:'One'|'Optional'|'Many0'|'Many1';toCardinality:'One'|'Optional'|'Many0'|'Many1'};
+export type RelationSymbol={paths?:readonly (readonly [string,string])[];kind:'relation';id:string;symbol:string;wireSymbol?:string;inherited_from?:string|null;from:string;to:string;fromCardinality:'One'|'Optional'|'Many0'|'Many1';toCardinality:'One'|'Optional'|'Many0'|'Many1'};
 export type NodeType = {kind:'node';index:number;id:string;dataset:DatasetSymbol};
 export type QueryExprType =
     {kind:'literal';value:null|boolean|number|string;type:Type} |

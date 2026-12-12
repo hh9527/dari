@@ -8,6 +8,7 @@ export const graphRoots = ['entities','datasets','dimension_groups','measure_gro
 export interface SemanticGraph {
   virtualSubDatasets?: ReadonlyMap<string, VirtualSubDataset>;
   abstractDatasetUnions?: ReadonlyMap<string, AbstractDatasetUnion>;
+  relationPaths?: readonly import('./relation-paths.ts').RelationPaths[];
   entities?: Record<string, Record<string, unknown>>;
   dimension_groups?: Record<string, Record<string, unknown>>;
   measure_groups?: Record<string, Record<string, unknown>>;

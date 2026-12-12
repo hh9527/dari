@@ -133,9 +133,12 @@ ${manual.body}`);
     }
     if(item.kind==='Relation'&&c?.symbol&&c.from&&c.to){
       const cardinality:Record<string,string>={One:'恰好一个',Optional:'至多一个',Many0:'零个或多个',Many1:'至少一个'};
+      const paths: [string,string][]=item.facts.paths??[];
       sections.push([`## ${c.symbol}`,'',...(item.doc?.trim()?[item.doc.trim(),'']:[]),
         `- \`${c.from}\` → \`${c.to}\`，每条来源记录可匹配${cardinality[c.toCardinality]??'数量未声明的'}目标记录`,
-        `- 反向遍历时，每条目标记录可匹配${cardinality[c.fromCardinality]??"数量未声明的"}来源记录`].join("\n"));
+        `- 反向遍历时，每条目标记录可匹配${cardinality[c.fromCardinality]??"数量未声明的"}来源记录`,
+        ...(paths.length?['从来源节点使用 `connect(deny_none('+c.symbol+'), source, target)`，按目标分组后对来源完整单列键使用 `count_distinct`。',
+          ...paths.map(([a,b])=>'- `'+a+'` → `'+b+'`')]:[])].join("\n"));
       continue;
     }
     const declaration=publicDeclaration(item,heading);
@@ -161,6 +164,9 @@ ${manual.body}`);
         if(facts.abstractDatasetUnions?.length)
           details.push('- 所属 AbstractDatasetUnion '+facts.abstractDatasetUnions.map((id:string)=>'`'+id+'`').join('、'));
 
+        for(const path of facts.relationPaths??[]){
+          details.push('- 组合关系 `'+path.symbol+'`。'+path.description+' 可用 info 查看来源去重条件。');
+        }
         if(facts.kind==='Event')details.push('每行是一条事件记录。');
         const grainKeys:readonly string[] = c.grainKeys??[];
         const identityKeys:readonly string[] = c.identityKeys??[];
