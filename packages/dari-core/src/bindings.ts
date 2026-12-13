@@ -256,7 +256,12 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    if(!r.projected)
     fail(operation,'lookup_identity requires a projected remote result');
    const step=rewrite(operation,r.scope);
-   return {...r,bindings:[],branches:[ast(r)],regroup:true,steps:[step],key:{}};
+   // A keyed label lookup preserves rows. Keep counted selection on the final
+   // relation so the count and its parameters use the same input as the page.
+   const counted=r.steps.at(-1)?.name==='truncate'&&r.steps.at(-2)?.name==='order_by';
+   const source=counted?{...r,steps:r.steps.slice(0,-2)}:r;
+   return {...r,bindings:[],branches:[ast(source)],regroup:true,
+    steps:counted?[step,...r.steps.slice(-2)]:[step],key:{}};
   }
   if(operation.name==='distinct'&&r.projected&&
      !r.steps.some(step=>['top','nth','truncate','take_opt'].includes(step.name))){

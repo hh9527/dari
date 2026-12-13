@@ -207,6 +207,11 @@ ${manual.body}`);
           details.push('- '+sharedCount+' 个同名同契约成员见父数据集 `'+parentCard.dari.dataset+'`，引用时使用当前数据集的行类型。');
           if(absent.length)details.push('- 父数据集独有成员 '+absent.join('、'));
         }
+        if(c.directRelations?.length){
+          details.push('', '### 子集直接关系', '');
+          for(const r of c.directRelations)
+            details.push('- `'+r.symbol+'` · `'+r.from+'` ('+r.fromCardinality+') → `'+r.to+'` ('+r.toCardinality+')');
+        }
         if(c.inheritedRelations?.length){
           details.push('', '### 继承的关系', '');
           for(const relation of c.inheritedRelations)

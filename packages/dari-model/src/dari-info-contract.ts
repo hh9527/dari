@@ -64,6 +64,9 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
    else if(point.kind==='Field'&&point.members)value={...source,members:Object.values(dataset.members).filter(m=>point.members!.some(p=>p.kind===m.kind&&p.id===m.id)).map(memberContract)};
    else if(point.kind==='Dataset'){
     const datasetSymbol=(id:string)=>datasets.find(d=>d.id===id)?.symbol??id;
+    const directRelations=model.virtualSubDatasets?.has(dataset.id)
+     ?relations.filter(r=>!r.inherited_from&&(r.from===dataset.id||r.to===dataset.id))
+        .map(r=>({symbol:r.symbol,from:datasetSymbol(r.from),to:datasetSymbol(r.to),fromCardinality:r.fromCardinality,toCardinality:r.toCardinality})):undefined;
     const inheritedRelations=model.virtualSubDatasets?.has(dataset.id)
      ?model.inheritedRelations?.flatMap(r=>r.inherited_from&&(r.from===dataset.id||r.to===dataset.id)
        ?[{symbol:r.inherited_from,from:datasetSymbol(r.from),to:datasetSymbol(r.to)}]:[]) : undefined;
@@ -73,6 +76,7 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
      ...(dataset.dimensions?{dimensions:dataset.dimensions}:{}),
      castTargets,members:Object.values(dataset.members).map(memberContract),
      relations:relations.filter(r=>r.from===dataset.id||r.to===dataset.id),
+     ...(directRelations?.length?{directRelations}:{}),
      ...(inheritedRelations?.length?{inheritedRelations}:{})};
    }
   }else if(point.datasets)value={datasets:point.datasets.flatMap(id=>datasets.filter(d=>d.id===id).map(d=>({id:d.id,symbol:d.symbol})))};
