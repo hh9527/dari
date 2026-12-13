@@ -28,7 +28,7 @@ export const editorFunctions=[
  ...Object.keys(calendarFunctions)
 ];
 export type Type={kind:string;name?:string;modelLogical?:string;displayName?:string;semantic?:string;presentation?:{multiplier:number;suffix:string;precision?:number};meanResult?:Type;inner?:Type;fields?:Record<string,Type>;input?:Type;output?:Type;codec?:import('./model.ts').ValueCodec};
-export type Binding={internal?:boolean;type:Type;ast:Node;kind:string;modelPlan?:unknown;selection?:{wire:Type;columns:Record<string,string>};pivot?:import('./model.ts').PivotOptions;includeTotal?:boolean;parameters?:Node[];result?:ResultContract};
+export type Binding={internal?:boolean;type:Type;ast:Node;kind:string;modelPlan?:unknown;pivot?:import('./model.ts').PivotOptions;includeTotal?:boolean;parameters?:Node[];result?:ResultContract};
 export type CheckedReference={at:number;path:string[];type:Type;rootType:Type;symbol?:string};
 export type CheckedTreeNode={at:number;name:string;contract?:ComponentContract;attributes:{at:number;name:string;type?:Type}[]};
 export type Program={treeNodes:CheckedTreeNode[];references:CheckedReference[];types:Map<string,Type>;bindings:Map<string,Binding>;answer:string;source:string;warnings:import('./diagnostics.ts').Diagnostic[];model?:ModelPort;modelContractId?:string;modelImplementationId?:string;contextType?:Type;contextContractId?:string;host?:HostPort};
@@ -83,10 +83,12 @@ function comparesReferenceAndIdentity(left:Type,right:Type):boolean {
  const reference=present(left).displayName??'';
  return reference==='Reference('+show(present(right))+')';
 }
-function comparisonSuggestion(left:Type,right:Type):string {
+function comparisonSuggestion(left:Type,right:Type,column?:Type):string {
  const times=[semantic(present(left)),semantic(present(right))];
  if(times.includes('DateTimeUtc')&&times.includes('EpochMillis'))
-  return '用 to_datetime_utc(t) 把 EpochMillis 端点转换成 DateTimeUtc 后再比较。';
+  return column&&semantic(present(column))==='EpochMillis'
+   ?'该列为 EpochMillis。使用同类型端点，或用 to_epoch_millis(t) 转换 DateTimeUtc 端点。'
+   :'用 to_datetime_utc(t) 把 EpochMillis 端点转换成 DateTimeUtc 后再比较。';
  if(comparesReferenceAndIdentity(left,right)||comparesReferenceAndIdentity(right,left))return '用 dari_kg_routes 查找实体关系，再用 connect(Relation) 关联';
  const enumeration=[present(left),present(right)].find(type=>type.codec?.variants);
  if(enumeration)return '使用 '+show(enumeration)+'::Variant 形式的已发布成员，或引用同类型的值';
@@ -769,6 +771,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const member=value.path.at(-1);
    if(value.path.length!==(grouped&&!shorthand?3:2))return err(value,'Select a member of the grouped identity');
    const {dataset}=identity;
+   if(!Object.hasOwn(dataset.members,member))return err(value,'Unknown model member '+expressionHint(value)+' on '+dataset.symbol,{
+    code:'unknown-model-member',end:value.end,suggestion:'用 info 查看 '+dataset.symbol+' 的成员名。'
+   });
    if(!native&&!dataset.identityKeys!.includes(member)&&!dataset.identityAttributes?.includes(member))
     return err(value,'Identity of '+dataset.symbol+' does not determine '+member,{
      code:'identity-attribute',end:value.end,
@@ -873,6 +878,39 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     return {...field,value:nullPolicy(field.value)?{...field.value,args:[ref]}:ref};
    })}]});
    n={...n,branches:n.branches.map((branch:Node)=>({...branch,steps:[...branch.steps,aligned]})),steps};
+  }
+  // Keep row expansion in the graph and apply global limits to the resulting rows.
+  // A post-limit projection must run in the projected stage, including in join inputs.
+  const last=n.steps.at(-1),prior=n.steps.at(-2);
+  const ranked=last?.name==='project'&&['top','truncate'].includes(prior?.name);
+  if(ranked){
+   const record=last.args[0];
+   if(last.args.length!==1||record?.k!=='object'||!record.fields.length)err(last,'Expected a nonempty projection after ranking');
+   const fields=record.fields.map((field:Node)=>{
+    const value=field.value;
+    if(value.k==='projection'&&value.path.length===1)
+     return {...field,value:{...value,k:'ref',path:['out',...value.path]}};
+    if(value.k!=='ref'||value.path.length!==2||value.path[0]!=='out')
+     err(value,'After top or truncate, project can only select or rename result columns');
+    return field;
+   });
+   n={...n,steps:[...n.steps.slice(0,-1),{...last,args:[{...record,fields}]}]};
+  }
+  if(!n.branches){
+   const project=n.steps.findIndex((s:Node)=>s.name==='project');
+   const bound=new Set([n.start.path?.[0]]);
+   const expands=n.steps.some((s:Node)=>{
+    if(s.name!=='connect')return false;
+    const [rel,a,b]=s.args,forward=bound.has(a.path[0]);
+    bound.add((forward?b:a).path[0]);
+    const r=model!.relations?.[(nullPolicy(rel)??rel).path?.[0]];
+    return (forward?r?.toCardinality:r?.fromCardinality)?.startsWith('Many');
+   });
+   if(project>=0&&(ranked||expands&&n.steps[project+1]?.name==='order_by')&&
+      !n.steps.slice(0,project).some((s:Node)=>['group_by','identity_group'].includes(s.name))){
+    const input={...n,steps:n.steps.slice(0,project+1)};
+    n={...n,bindings:[],branches:[input],regroup:true,steps:n.steps.slice(project+1)};
+   }
   }
   if(!n.branches){
    const index=n.steps.findIndex((step:Node)=>step.name==='project');
@@ -1173,7 +1211,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const a=exprType(left),b=exprType(right);
     if(a&&b&&['==','!=','<','>','<=','>='].includes(value.op)&&!comparableTypes(a,b)){
      err(value,'Cannot compare '+show(a)+' and '+show(b),{
-      code:'incompatible-comparison',suggestion:comparisonSuggestion(a,b)
+      code:'incompatible-comparison',suggestion:comparisonSuggestion(a,b,left.kind==='member'?a:right.kind==='member'?b:undefined)
      });
     }
     return {kind:'binary',op:value.op,left,right};
@@ -1821,7 +1859,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   try{
   if(p.types.has(d.name)||p.bindings.has(d.name))err(d,'Duplicate declaration '+d.name);
   if(d.k==='type'){const t=type(d.value);if(t.kind==='nominal'&&d.value.name==='struct')t.name=d.name;p.types.set(d.name,t);continue;}
-  let selection:Binding['selection'];
   let t:Type,kind='value',modelShape:CheckedIntent|undefined,modelOrdering:Ordering[]=[];const parameters:Node[]=[];
   if(d.value.k==='context'){
    if(d.declarationKind!=='data')err(d,'context! must directly initialize a top-level data declaration');
@@ -1858,7 +1895,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(conversion?.args.length)err(conversion,'into_opt accepts no arguments');
    const steps=conversion?d.value.steps.slice(0,-1):d.value.steps;
    const tail=steps.at(-1)?.name==='project'&&['top','truncate'].includes(steps.at(-2)?.name)?steps.at(-1):undefined;
-   const query={...d.value,steps:tail?steps.slice(0,-1):steps};
+   const query={...d.value,steps};
    const intent=modelQuery(query,parameters);
    const encoded=encodeIntent(intent,sourceEvidence,model?.supportsLiteralFalse);
    const expectedProof=proofTarget(intent,model!.contractId,encoded);
@@ -1942,7 +1979,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     }
    }else if(shape.pivot)err(d,'Model returned an unexpected pivot contract');
    const countedStep=d.value.steps.find((step:Node)=>step.name==='truncate');
-   if(countedStep&&(conversion||countedStep!==query.steps.at(-1)))err(countedStep,'truncate must be the final query operation; use top for an intermediate ranking');
+   if(countedStep&&(conversion||countedStep!==steps.at(tail?-2:-1)))err(countedStep,'truncate must be the final query operation; use top for an intermediate ranking');
    const counted=!!countedStep;
    if(counted&&!shape.hasTotal)err(countedStep,'truncate requires model support for an exact total; use top for a ranked result');
    const take=intent.steps.find(s=>s.kind==='take'||s.kind==='take_opt');
@@ -1964,27 +2001,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      suggestion:'在远端阶段结束前按业务口径建立上界，例如 order_by(...) |> top(n)，n <= '+MAX_RESULT_ROWS
     });
    }
-   // Keep the checked remote plan intact, including tie breakers omitted
-   // from the display. The decoder only selects and renames returned columns.
-   if(tail){
-    const record=tail.args[0];
-    if(tail.args.length!==1||record?.k!=='object'||!record.fields.length)err(tail,'Expected a nonempty projection after ranking');
-    const columns=new Map<string,string>();
-    const wire=shape.element;
-    for(const {name,value} of record.fields){
-     if(columns.has(name))err(value,'Duplicate projection column '+name);
-     const key=value.path?.at(-1);
-     if(!(value.k==='ref'&&value.path.length===2&&value.path[0]==='out'||value.k==='projection'&&value.path.length===1))
-      err(value,'After top or truncate, project can only select or rename result columns');
-     if(!Object.hasOwn(wire.fields!,key))err(value,'Unknown ranked column '+key);
-     columns.set(name,key);
-     p.references.push({at:value.at,path:value.path,type:wire.fields![key],rootType:wire});
-    }
-    selection={wire,columns:Object.fromEntries(columns)};
-    const fields=Object.fromEntries([...columns].map(([name,key])=>[name,wire.fields![key]]));
-    const keys=shape.keyColumns?.flatMap(k=>[...columns].filter(([,source])=>source===k).slice(0,1).map(([name])=>name));
-    shape={...shape,element:{kind:'schema',fields},keyColumns:keys?.length===shape.keyColumns?.length?keys:undefined};
-   }
    if(intent.steps.some(s=>s.kind==='order_by')){let key='_dari_remote_order';while(Object.hasOwn(shape.element.fields!,key))key+='_';modelOrdering=[{key,direction:'asc'}];}
    const axes=shape.pivot;
    const fields=shape.element.fields!;
@@ -2002,7 +2018,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const wanted=type(d.annotation);
    if(!compatible(wanted,t!))err(d,'Declaration annotation expects '+show(wanted)+'; got '+show(t!),mismatchDetails(wanted,t!));
    if(wanted.kind==='option'&&t!.name==='None')t=wanted;
-  }if(d.editorBinding){const b=d.editorBinding;p.references.push({at:b.nameAt??b.at,path:[b.displayName??b.name],type:t!,rootType:t!});}p.bindings.set(d.name,{internal:!!d.internal,type:t!,ast:d.value,kind,modelPlan:modelShape?.plan,pivot:modelShape?.pivot,selection,includeTotal:kind==='model'&&d.value.steps.some((step:Node)=>step.name==='truncate'),parameters,result:(modelShape?{element:modelShape.element,container:t!.kind==='option'?'option':'table',maxRows:modelShape.maxRows,keyColumns:modelShape.keyColumns,ordering:modelOrdering}:kind==='literal_table'?{element:t!.inner!,container:'table',maxRows:d.value.args[0].items.length,ordering:[]}:undefined)});
+  }if(d.editorBinding){const b=d.editorBinding;p.references.push({at:b.nameAt??b.at,path:[b.displayName??b.name],type:t!,rootType:t!});}p.bindings.set(d.name,{internal:!!d.internal,type:t!,ast:d.value,kind,modelPlan:modelShape?.plan,pivot:modelShape?.pivot,includeTotal:kind==='model'&&d.value.steps.some((step:Node)=>step.name==='truncate'),parameters,result:(modelShape?{element:modelShape.element,container:t!.kind==='option'?'option':'table',maxRows:modelShape.maxRows,keyColumns:modelShape.keyColumns,ordering:modelOrdering}:kind==='literal_table'?{element:t!.inner!,container:'table',maxRows:d.value.args[0].items.length,ordering:[]}:undefined)});
   }catch(error){finding(error);if(!p.bindings.has(d.name)&&!p.types.has(d.name))failed.add(d.name);}
  }
  if(diagnostics.hasErrors()&&!partial)throw new DiagnosticFailure(source,diagnostics.list(),p.warnings);

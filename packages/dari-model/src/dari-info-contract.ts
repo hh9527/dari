@@ -17,7 +17,7 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
    ...(includeLabels&&symbol&&base.kind==="nominal"&&!base.codec?.variants&&base.inner?.kind==="scalar"?{representation:show(base.inner)}:{}),
    ...(includeLabels&&base.codec?.variantLabels?{variantLabels:base.codec.variantLabels}:{})};
  };
- const memberContract=(m:MemberSymbol)=>({symbol:m.symbol,kind:m.kind,
+ const memberContract=(m:MemberSymbol)=>({symbol:m.symbol,kind:m.kind,...(m.observation?{observation:true}:{}),
   ...(m.capabilities?{capabilities:m.capabilities}:{}),...typeContract(m.type)});
  return Object.fromEntries(points.map(point=>{
   if(point.kind==='DatasetSymbol'&&point.symbol){

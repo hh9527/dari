@@ -110,6 +110,14 @@ try {
             let rows=fans |> project({dev_name:d.name,fan_name:fan.server_fan_name,mem:k.server_memory_sample});
             rows |> order_by(asc(rows.dev_name),asc(rows.fan_name)) |> truncate(100)
         };answer tree! {Answer [Table(data=rows)]};`, /共 2 条[\s\S]*F1[\s\S]*F2/],
+        [`data rows=query_remote! {
+            let d=from(ic::SERVER_DEVICE);
+            let f=from(ic::SERVER_FAN);
+            let details=d |> connect(deny_none(ic::FAN_PARENT_SERVER),f,d)
+                |> project({id:d.id,fan:f.server_fan_name});
+            let page=details |> order_by(desc(details.fan)) |> truncate(2);
+            page |> project({fan:page.id,label:page.fan})
+        };answer tree! {Answer [Table(data=rows)]};`, /共 3 条，展示 2 条[\s\S]*F3[\s\S]*F2/],
         [source(), /共 6 条，展示 4 条/],
         [source('|> filter(a.device_name == "Beta" || a.device_name == "Beta")'), /共 5 条，展示 4 条/],
         [source('', 'top(4)'), /\| b \| Beta \|/],

@@ -77,7 +77,7 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
   if(bound===undefined||bound>MAX_RESULT_ROWS)throw Error('Remote execution requires a proven bound <= '+MAX_RESULT_ROWS+': '+name);
   const parameters=b.parameters!.map(value),startedAt=new Date().toISOString(),start=performance.now();queries++;
   const result=model!.execute(b.modelPlan,parameters,b.includeTotal);
-  const wire=b.selection?.wire??b.result!.element;
+  const wire=b.result!.element;
   const expected=Object.entries(wire.fields!).map(([name,t])=>({name,...storage(t)}));
   if(!result||!Array.isArray(result.rows)||!Array.isArray(result.columns)||result.max_rows===undefined||!Number.isInteger(result.max_rows)||result.max_rows<0||result.max_rows>bound||result.columns.length!==expected.length||result.columns.some((c,i)=>c.name!==expected[i].name||c.type!==expected[i].type||c.nullable!==expected[i].nullable))throw Error('Model transform contradicts published type/bound: '+name);
   if(result.rows.length>bound||result.rows.length>result.max_rows)throw Error('Model result exceeds published row bound: '+name);
@@ -108,11 +108,7 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
   }
   const fields=wire.fields!;
   for(const row of result.rows)if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==expected.length||Object.keys(row).some(key=>!Object.hasOwn(fields,key)))throw Error('Model result Schema does not match the published fields: '+name);
-  const columns=b.selection&&Object.entries(b.selection.columns);
-  const rows=result.rows.map((row,index)=>{
-   const decoded=decodeRemoteRow(name,wire,row,index+1);
-   return columns?Object.fromEntries(columns.map(([key,source])=>[key,decoded[source]])):decoded;
-  });
+  const rows=result.rows.map((row,index)=>decodeRemoteRow(name,wire,row,index+1));
   acquisitions.push({binding:name,kind:'remote',parameters,startedAt,elapsedMillis:performance.now()-start,rowCount:rows.length});
   remoteRows.set(name,rows);return rows;
  }
