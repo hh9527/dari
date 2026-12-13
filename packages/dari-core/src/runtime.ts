@@ -176,6 +176,11 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
    const lower=(s:string)=>s.replace(/[A-Z]/g,c=>c.toLowerCase()),x=lower(a),y=lower(b);
    return n.name==='contains'?x.includes(y):n.name==='not_contains'?!x.includes(y):n.name==='starts_with'?x.startsWith(y):x.endsWith(y);
   }
+  if(n.k==='call'&&n.name==='into_opt'){
+   const rows=value(n.args[0]);
+   if(!Array.isArray(rows)||rows.length>1)throw Error('into_opt requires at most one row');
+   return rows.length?{tag:'Some',value:rows[0]}:{tag:'None'};
+  }
   if(n.k==='call'&&n.name==='map_opt'){
    const row=value(n.args[0]),projection=n.args[1],contract=projection.checkedType;
    if(contract?.kind!=='projection'||!same(contract.output,projectionType(contract.input,projection.path)))throw Error('Optional projection does not match its checked contract');

@@ -572,6 +572,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const result=n.name==='difference'?x.kind==='nominal'?x:scalar(x.name==='Float'||y.name==='Float'?'Float':'Int'):sharedTypes.Ratio;
     return n.resolvedType=n.name!=='difference'||a.kind==='option'||b.kind==='option'?optional(result):result;
    }
+   if(n.name==='into_opt'&&n.args.length===1){
+    const [source]=n.args;
+    const input=infer(source,env);
+    const table=source.k==='ref'&&source.path.length===1&&!Object.hasOwn(env,source.path[0])?p.bindings.get(source.path[0]):undefined;
+    if(!table||table.pivot||input.kind!=='table'||input.inner?.kind!=='schema')err(n,'into_opt requires a bound Table(Schema)');
+    requireOptionalRowBound(n,table!.result?.maxRows);
+    return n.resolvedType=optional(input.inner!);
+   }
    if(n.name==='map_opt'){
     if(n.args.length!==2||n.args[1].k!=='projection')err(n,'map_opt requires an optional row and $.field');
     const input=infer(n.args[0],env),projection=n.args[1];
@@ -635,7 +643,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
  }
  const fieldsOf=(n:Node)=>{if(n.k!=='object')err(n,'Expected named projection');return n.fields as Node[];};
  function requireOptionalRowBound(step:Node,maxRows:number|undefined):void{
-  if(step.args.length)err(step,'into_opt accepts no arguments');
+
   if(maxRows===undefined||maxRows>1)err(step,'into_opt requires a proven result bound <= 1',{
    code:'optional-row-bound',end:step.end,
    reason:maxRows===undefined?'输入表尚未证明行数上界':'输入表的行数上界为 '+maxRows,
@@ -850,7 +858,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   return fields;
  }
- function modelQuery(n:Node,parameters:Node[],sourceGroupKeys:readonly Node[]=[]):IntentType {
+ function modelQuery(n:Node,parameters:Node[]):IntentType {
   if(!model)err(n,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'当前只完成本地检查，远端结果类型尚未由模型证明',suggestion:'配置实现 ModelCheckPort 的集成模块，再进行完整检查'});
   n=lowerNodeRanking(n,model!);
   n=expandIdentityGroups(n);
@@ -965,14 +973,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }
   }
   const groupIndex: number=n.branches?-1:n.steps.findIndex((step:Node)=>step.name==='group_by');
-  let groupKeys:readonly Node[]=[];
   const sharedInputReferences=new Map<number,Set<number>>();
   if(groupIndex>=0){
    const group:Node=n.steps[groupIndex],project:Node|undefined=n.steps[groupIndex+1];
    if(group.args.length!==1||group.args[0].k!=='object')err(group,'group_by requires one key record');
    if(project?.name!=='project'||project.args.length!==1||project.args[0].k!=='object')err(group,'Remote group_by requires a following project with named columns');
    const keys=dimensionGroupKeys(n,group.args[0].fields);
-   groupKeys=keys;
    const resultFields:Node[]=project!.args[0].fields;
    const inputFields:Node[]=[];
    const output=(name:string,at:number):Node=>({k:'ref',path:['out',name],at});
@@ -1067,7 +1073,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   n=expandRelationPaths(n,model!);
   const firstBranchReference=p.references.length;
-  const branches:IntentType[]|undefined=n.branches?.map((branch:Node)=>modelQuery(branch,parameters,groupKeys));
+  const branches:IntentType[]|undefined=n.branches?.map((branch:Node)=>modelQuery(branch,parameters));
   // The branch checks a shared input once. Keep editor metadata for every use.
   if(sharedInputReferences.size){
    for(const reference of p.references.slice(firstBranchReference)){
@@ -1397,19 +1403,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       if(predicate.kind==='call'&&predicate.name==='unwrap_or'){checkNullFilter(predicate.args[0]);return;}
       if(predicate.kind!=='call'||!['is_some','is_none'].includes(predicate.name))return;
       const [operand]=predicate.args;
-      if(operand?.kind==='member'&&operand.member.kind==='dimension'&&operand.member.capabilities?.filters.length===0){
+      if(operand?.kind==='member'&&operand.member.kind==='dimension'&&operand.member.capabilities?.filters.length===0&&!operand.member.capabilities.projectable){
        const node=modelLocations.get(predicate)??step.args[0];
        const label=nodes[operand.node].dataset.symbol+'::'+operand.member.symbol;
-       const key=predicate===value&&predicate.name==='is_some'&&predicate.args.length===1&&
-        operand.member.type.kind==='option'&&operand.member.capabilities.projectable&&sourceGroupKeys.find(field=>
-         field.value.k==='ref'&&field.value.path.length===2&&
-         aliases.get(field.value.path[0])===operand.node&&field.value.path[1]===operand.member.symbol
-        );
        err(node,'Dimension '+label+' does not support filtering',{
         code:'model-filter-operation',end:node.end,
         reason:label+' 未发布筛选操作。',
-        ...(key?{suggestion:'移除这个 filter，在后续 group_by 中把该键写为 '+key.name+': deny_none('+
-         expressionHint(key.value)+')，在分组计数前排除空值'}:{})
        });
       }
      };

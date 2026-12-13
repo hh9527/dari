@@ -30,6 +30,11 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
    const checked=check(ranked+choose,f.model);
    assert.deepEqual(resolve(checked,{},{model:f.model}).values.raw,expected);
    assert.equal(f.trace.calls,1);
+   for(const conversion of ['src |> into_opt()', 'into_opt(src)']){
+    const table=(count:number)=>remote(count,'id:a.id').replace('data raw','data src')+'data raw='+conversion+';'+choose;
+    assert.deepEqual(f.run(table(1)).values.raw,expected);
+    assert.throws(()=>check(table(2),f.model),/proven result bound/);
+   }
 
 
    for(const invalid of [ranked.replace('top(1)','top(2)'),ranked.replace('top(1) |> ','')]){

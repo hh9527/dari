@@ -65,7 +65,11 @@ export function parse(source:string,findings?:Fault[]):Node[]{
  const declarations:Node[]=[];
  while(!is('<eof>')){
   const start=pos;let name:string|undefined;
-  try{const t=take();if(!['type','data','report','answer'].includes(t.text))throw new Fault('Use type, data, report or answer declarations',t.at);name=t.text==='answer'?'answer':ident();const annotation=t.text==='data'&&eat(':')?type():undefined;if(t.text==='answer'&&is('='))throw new Fault('Use answer tree! { Answer [...] }; without =',ts[pos].at);if(t.text!=='answer')need('=');if(t.text==='type'&&is('enum')&&ts[pos+1]?.text==='{')throw new Fault('Enum declarations belong to the model. Use a published Type::Variant or a type alias.',ts[pos].at);const value=t.text==='type'?type():expr();
+  try{const t=take();if(!['type','data','report','answer'].includes(t.text))throw new Fault('Use type, data, report or answer declarations',t.at);name=t.text==='answer'?'answer':ident();const annotation=t.text==='data'&&eat(':')?type():undefined;if(t.text==='answer'&&is('='))throw new Fault('Use answer tree! { Answer [...] }; without =',ts[pos].at);if(t.text!=='answer')need('=');if(t.text==='type'&&is('enum')&&ts[pos+1]?.text==='{')throw new Fault('Enum declarations belong to the model. Use a published Type::Variant or a type alias.',ts[pos].at);let value=t.text==='type'?type():expr();
+   if(t.text==='data'&&is('|>')&&ts[pos+1]?.text==='into_opt'){
+    take();const op=take();need('(');need(')');
+    value={k:'call',name:op.text,args:[value],at:op.at,end:ts[pos-1].at+1};
+   }
    if(t.text==='data'&&is('|>')&&['inner_join','left_join','semi_join','anti_join','join'].includes(ts[pos+1]?.text)){
     const op=ts[pos+1];
     throw new Fault(op.text+' requires two plans in the same query_remote! block',op.at,{

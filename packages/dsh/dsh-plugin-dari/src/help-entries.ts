@@ -56,7 +56,7 @@ export const operatorGroups: ReadonlyArray<{
   {
     title: "空值与标量", chapter: "NULL_BOUNDS",
     entries: [
-      ["into_opt","将已证明至多一行的表转为 `Option(Schema)`。按业务排序取首行用 `order_by(...) |> top(1) |> into_opt()`，整表聚合可直接接 `into_opt()`。远端用法无需启用本地查询。"],
+      ["into_opt","将已证明至多一行的表转为 `Option(Schema)`。按业务排序取首行用 `order_by(...) |> top(1) |> into_opt()`，整表聚合可直接接 `into_opt()`。查询块内外均可写 `rows |> into_opt()`，不会截断多行结果。"],
       ["map_opt","`map_opt(optional_row, $.field)` 从可选单行取可选字段。"],
       ["deny_none","`filter(deny_none(expr))` 排除结果未知的行。用于 connect 时排除未匹配行，用于分组键时在聚合前排空，用于投影时排除空值行并输出非空列。"],
       ["allow_none","`filter(allow_none(expr))` 保留结果为 True 或未知的行。用于 connect 时保留未匹配行，用于分组键时保留空组，用于投影时保留空值。"],
