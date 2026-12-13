@@ -933,7 +933,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const referencesRow=(v:Node):boolean=>sourceMember(v)||v.k==='call'&&v.args.some(referencesRow)||
     v.k==='binary'&&(referencesRow(v.left)||referencesRow(v.right))||v.k==='unary'&&referencesRow(v.value);
    const scalarRow=(v:Node):boolean=>v.k==='binary'||v.k==='unary'||v.k==='call'&&
-    ['or','unwrap_or','case_when','is_some','is_none'].includes(v.name);
+    ['or','unwrap_or','case_when','is_some','is_none','ratio','difference','growth_rate'].includes(v.name);
    const needsProjection=(v:Node)=>scalarRow(nullPolicy(v)??v)&&referencesRow(v);
    if(record?.k==='object'&&!n.steps.slice(0,index).some((s:Node)=>['group_by','cast_as'].includes(s.name))&&
       n.start.name!=='pair'&&record.fields.some((f:Node)=>needsProjection(f.value))){
@@ -1044,7 +1044,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const lowerAggregate=(value:Node):Node=>{
     const operand=nullPolicy(value);
     if(operand)return {...value,args:[lowerAggregate(operand)]};
-    if(value.k==='call'&&['case_when','or','unwrap_or','is_some','is_none'].includes(value.name))
+    if(value.k==='call'&&['case_when','or','unwrap_or','is_some','is_none','ratio','difference','growth_rate'].includes(value.name))
      return {...value,args:value.args.map(lowerAggregate)};
     if(value.k==='unary')return {...value,value:lowerAggregate(value.value)};
     if(value.k==='binary')
@@ -1340,7 +1340,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      return expression(value);
     };
     const aggregate=(value:Node):QueryExprType=>{
-     if(value.k==='call'&&['case_when','or','unwrap_or','is_some','is_none'].includes(value.name)){
+     if(value.k==='call'&&['case_when','or','unwrap_or','is_some','is_none','ratio','difference','growth_rate'].includes(value.name)){
       const call:QueryExprType={kind:'call',name:value.name,args:value.args.map(aggregate)};
       modelLocations.set(call,value);
       return call;
@@ -1361,12 +1361,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       const call:QueryExprType={kind:'call',name:value.name,args:value.args.map(expression)};
       modelLocations.set(call,value);
       return call;
-     }
-     if(value.k==='call'&&['difference','ratio','growth_rate'].includes(value.name)&&value.args.some(hasAggregate)){
-      return err(value,value.name+' does not accept aggregate expressions in a remote grouped projection',{
-       code:'remote-grouped-expression',end:value.end,
-       suggestion:'若只需换算表格展示单位，直接投影聚合值，在普通 Table 的 spec.scales 中指定倍率和单位。见 figures::Table。'
-      });
      }
      return expression(value);
     };

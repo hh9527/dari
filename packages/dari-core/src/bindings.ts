@@ -289,7 +289,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    const last=r.steps.at(-1)?.name;
    const clause=operation.name;
    const followsSelection=r.steps.some(step=>['truncate','top','nth','take_opt'].includes(step.name));
-   const projectedLeaf=!followsSelection&&!r.branches&&last==='project'&&['group_by','filter','top_per','truncate_per'].includes(clause);
+   const projectedLeaf=!followsSelection&&!r.branches&&last==='project'&&['group_by','project','filter','top_per','truncate_per'].includes(clause);
    if(projectedLeaf)r={...r,bindings:[],branches:[ast(r)],regroup:true,steps:[]};
    const projectedOperators=['order_by','top_per','truncate_per','cast_as','truncate','top','nth','take_opt','pivot','count_distinct'];
    const consumesBranches=r.branches&&['group_by','project','filter'].includes(clause);

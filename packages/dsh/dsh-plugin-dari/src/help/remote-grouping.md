@@ -41,3 +41,5 @@ data counts = query_remote! {
 远端投影后的相对筛选可用 `rows |> filter(rows.value > avg(rows.value, rows.device_id))`。第二个参数是分区键，比较后仍保留原行。先投影到业务比较所需的粒度，再计算分区均值。
 
 按主体统计关联子项且需要保留无匹配主体时，保留可选关联产生的空行，对子项身份使用 `count(列)`。按业务要求去重时使用 `count_distinct(列)`。
+
+同组聚合可直接组合，例如 `ratio(count_if(条件), count())` 表示组内占比。跨组占比先单独求总数，用 `into_opt()` 和 `map_opt(total, $.n)` 取得标量作分母。同组的两个 `count()` 都只统计当前组。

@@ -23,3 +23,5 @@ query_remote! 的行级 filter 可用 `is_some(a.optional_dimension)` 筛选非�
 远端查询中的参数表达式若不引用模型节点，会在本地计算并携带类型传入模型，例如 `a.ts >= to_datetime_utc(days[0].start.epoch_millis)`。引用模型列的时间转换由模型检查与执行。
 
 远端投影前，字段引用属于由 `from` 或 `connect` 绑定的具体节点，分组后通过结果绑定读取身份属性；投影后，通过结果绑定引用新的列。project 改变行 Schema，distinct 保留该 Schema；写 `let output = rows |> project({...}) |> distinct(); output |> order_by(asc(output.field))`，不要继续用投影前名称引用新列。
+
+同行、关联后和分组投影可用 `difference(a,b)`、`ratio(a,b)`、`growth_rate(a,b)`。输入须为兼容数值，业务类型须允许相应运算。空值传播。差值保留业务类型，比率和增长率返回 `Option(Ratio)`，按百分比展示。比率分母为零、增长率基线非正时结果为空。
