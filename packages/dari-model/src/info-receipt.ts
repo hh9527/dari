@@ -61,7 +61,7 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
     }
     lines.push('};');
   }else if(item.kind==='Type'){
-    const representation=typeof facts.representation==='string'?facts.representation.replace(/^types\//,'').replace(/^Newtype\(([^()]+)\)$/,'$1'):undefined;
+    const representation=c.representation??(typeof facts.representation==='string'?facts.representation.replace(/^types\//,'').replace(/^Newtype\(([^()]+)\)$/,'$1'):undefined);
     if(representation&&/^[A-Za-z_][A-Za-z0-9_]*$/.test(representation)){
       lines.push('type '+name+' = struct('+representation+');');
     }else lines.push('# Value type '+name);
@@ -95,10 +95,10 @@ ${manual.body}`);
     const heading=(item.kind==='Dataset'?c?.dataset:undefined)??item.requestedSymbol??(c?.dataset&&c?.symbol?(c.rowType??c.dataset)+'::'+c.symbol:c?.symbol??c?.typeSymbol??c?.dataset??item.id);
     if(item.kind==='AbstractDatasetUnion'||item.kind==='AbstractDatasetUnionRelation'){
       const relations=(item.facts.relations??[]).flatMap((relation:{
-        symbol:string;peer:string;peerSymbol?:string;coverage:{dataset:string;symbol?:string;status:string}[]
+        symbol:string;peer:string;peerSymbol?:string;description?:string;coverage:{dataset:string;symbol?:string;status:string}[]
       })=>{
         const labels:Record<string,string>={mapped:'已建模',absent:'明确无此关系',unmodeled:'尚未建模'};
-        return ['- `'+relation.symbol+'` → `'+(relation.peerSymbol??relation.peer)+'`',
+        return ['- `'+relation.symbol+'` → `'+(relation.peerSymbol??relation.peer)+'`'+(relation.description?' '+relation.description:''),
           ...Object.entries(labels).flatMap(([status,label])=>{
             const members=relation.coverage.filter(member=>member.status===status);
             return members.length?['  - '+label+' '+members.map(member=>'`'+(member.symbol??member.dataset)+'`').join('、')]:[];
@@ -106,8 +106,8 @@ ${manual.body}`);
       });
       if(item.kind==='AbstractDatasetUnionRelation'){
         sections.push([`## ${heading}`,'',
-          '从 `'+item.facts.source+'` 使用 `exists('+heading+', 集合节点, 对端节点, 对端谓词)` 筛选。',
-          '对端至多匹配一行时，可用 `connect(allow_none('+heading+'), 集合节点, 对端节点)` 保留集合行，并投影对端字段。',
+          '从 `'+item.facts.source+'` 使用 `filter(exists('+heading+', 集合节点, 对端节点, 对端谓词))` 筛选。',
+          ...(item.facts.relations[0]?.cardinality?.to?.startsWith('Many')?['每行可匹配多个对端。用存在性筛选保留当前粒度。']:['对端至多匹配一行时，可用 `connect(allow_none('+heading+'), 集合节点, 对端节点)` 保留集合行，并投影对端字段。']),
           ...relations].join('\n'));
         continue;
       }
@@ -221,6 +221,9 @@ ${manual.body}`);
         const predicate=facts.predicate;
         if(!predicate)details.push('统计查询范围内的记录数。');
         else details.push('统计符合模型预设条件的记录数。');
+      }
+      if(item.kind==='Type'&&c.representation&&c.typeSymbol){
+        details.push('底层类型 `'+c.representation+'`。用 `'+c.typeSymbol+'(value)` 构造常量，value 须为该类型的值。');
       }
       const body=item.kind==='Type'&&declaration.some(line=>line.startsWith('type '))
         ?['```telora',...declaration,'```']

@@ -23,9 +23,10 @@ export type MemberCapabilities = {projectable:boolean;groupable:boolean;filters:
 export type MemberSymbol = {
     kind:'dimension'|'measure'; id:string; symbol:string; owner:string; type:Type; capabilities?:MemberCapabilities; sumSource?:string;
 };
-export type RelationSymbol={paths?:readonly (readonly [string,string])[];kind:'relation';id:string;symbol:string;wireSymbol?:string;inherited_from?:string|null;from:string;to:string;fromCardinality:'One'|'Optional'|'Many0'|'Many1';toCardinality:'One'|'Optional'|'Many0'|'Many1'};
+export type RelationSymbol={fromIdentityDeterminesJoin?:boolean;toIdentityDeterminesJoin?:boolean;paths?:readonly (readonly [string,string])[];kind:'relation';id:string;symbol:string;wireSymbol?:string;inherited_from?:string|null;from:string;to:string;fromCardinality:'One'|'Optional'|'Many0'|'Many1';toCardinality:'One'|'Optional'|'Many0'|'Many1'};
 export type NodeType = {kind:'node';index:number;id:string;dataset:DatasetSymbol};
 export type QueryExprType =
+    {kind:'exists_ref';index:number} |
     {kind:'literal';value:null|boolean|number|string;type:Type} |
     {kind:'parameter';index:number;type:Type;literalFalse?:true} |
     {kind:'member';node:number;member:MemberSymbol} |
@@ -45,8 +46,8 @@ export type QueryOperation =
     {kind:'include_empty'} |
     {kind:'cast_as';target:string} |
     {kind:'pivot';options:PivotOptions} |
-    {kind:'identity_join';keys:{left:string;right:string}[];mode:'semi_join'|'anti_join'|'left_join'} |
-    {kind:'exists';anyGroup?:string;relation:RelationSymbol;from:number;to:number;predicate:QueryExprType;minCount?:number;negated?:true} |
+    {kind:'identity_join';keys:{left:string;right:string}[];mode:'semi_join'|'anti_join'|'inner_join'|'left_join'|'expand'|'expand_optional'} |
+    {kind:'exists';embedded?:true;relation:RelationSymbol;from:number;to:number;predicate:QueryExprType;minCount?:number} |
     {kind:'connect';relation:RelationSymbol;from:number;to:number;required?:boolean;allowMissing?:boolean} |
     {kind:'group_by';value:QueryExprType} |
     {kind:'group_by_identity';node:number} |
@@ -78,7 +79,7 @@ export type AbstractDatasetUnion = {
     names:string[];
     datasets:string[];
     members?:{dataset:string;fields:[string,string][];constants?:[string,string][]}[];
-    relations?:{symbol:string;peer:string;members:{dataset:string;relation?:string;reversed?:boolean;absent?:boolean}[]}[];
+    relations?:{symbol:string;peer:string;description?:string;cardinality?:{from:string;to:string};members:{dataset:string;relation?:string;reversed?:boolean;absent?:boolean}[]}[];
 };
 export type UnionTest={op:string;field:string;choices:string[];lhs:number;rhs:number};
 export type UnionRequest={id:string;datasets:string[];tests:UnionTest[];roots:number[];edges:{symbol:string;retain_absent:boolean}[]};
@@ -151,6 +152,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
         function expression(e:QueryExprType):unknown{return mark(expressionValue(e) as object,e);}
         function expressionValue(e:QueryExprType):unknown{
             switch(e.kind){
+                case 'exists_ref':return {kind:e.kind,index:e.index};
                 case 'member':return {kind:e.kind,node:intent.nodes[e.node].id,member:e.member.symbol};
                 case 'cast_null':return {kind:e.kind,dataset:e.dataset,member:e.member};
                 case 'subnet':return {kind:e.kind,value:expression(e.value),cidr:e.cidr,negate:e.negate};
@@ -187,7 +189,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
             let body:unknown;
             switch(step.kind){
                 case 'identity_join':body={keys:step.keys,mode:step.mode};break;
-                case 'exists':body={...(step.anyGroup?{any_group:step.anyGroup}:{}),relation:step.relation.wireSymbol??step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,predicate:expression(step.predicate),...(step.negated?{negated:true}:{}),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;
+                case 'exists':body={...(step.embedded?{embedded:true}:{}),relation:step.relation.wireSymbol??step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,predicate:expression(step.predicate),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;
                 case 'connect':body={relation:step.relation.wireSymbol??step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,...(step.required?{required:true}:step.allowMissing?{allow_missing:true}:{})};break;
                 case 'filter':body=expression(step.predicate);break;
                 case 'group_by':

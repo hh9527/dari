@@ -36,7 +36,7 @@ data counts = query_remote! {
 
 ## 按整体均值筛选投影结果
 
-在同一个远端查询里，先投影每个设备的窗口均值为 `rows.cpu`，再写 `rows |> filter(rows.cpu > avg(rows.cpu)) |> order_by(desc(rows.cpu), asc(rows.id)) |> top(100)`。阈值使用同一份投影结果，空值不参与均值计算，阈值为空时没有匹配行。需要总数时可用 `truncate(n)`。
+在同一个远端查询里，先投影每个设备的窗口均值为 `rows.cpu`，再写 `rows |> filter(rows.cpu > avg(rows.cpu)) |> order_by(desc(rows.cpu), asc(rows.id)) |> top(100)`。阈值使用同一份投影结果，空值不参与均值计算，默认排除比较结果为空的行。也可用 `deny_none(比较式)` 显式排除，或用 `allow_none(比较式)` 保留。需要总数时可用 `truncate(n)`。
 
 远端投影后的相对筛选可用 `rows |> filter(rows.value > avg(rows.value, rows.device_id))`。第二个参数是分区键，比较后仍保留原行。先投影到业务比较所需的粒度，再计算分区均值。
 

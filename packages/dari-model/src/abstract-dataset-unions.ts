@@ -48,7 +48,7 @@ export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>
         const seen=new Set<string>();
         const mappings=relation.members.map(mapping=>{
           if(!isRecord(mapping)||typeof mapping.dataset!=='string'||!datasets.includes(mapping.dataset)||seen.has(mapping.dataset)||
-             (mapping.absent===true?(mapping.relation!=null||mapping.reversed!==undefined):
+             (mapping.absent===true?(mapping.relation!=null||(mapping.reversed!==undefined&&mapping.reversed!==false)):
                (mapping.absent!=null||typeof mapping.relation!=='string'||!mapping.relation||
                 (mapping.reversed!==undefined&&typeof mapping.reversed!=='boolean'))))
             throw Error('Invalid abstract dataset union relation member');
@@ -56,7 +56,12 @@ export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>
           if(mapping.absent===true)return {dataset:mapping.dataset,absent:true};
           return {dataset:mapping.dataset,relation:mapping.relation as string,reversed:mapping.reversed===true};
         });
-        return {symbol:relation.symbol,peer:relation.peer,members:mappings};
+        const {description,cardinality}=relation;
+        if(description!=null&&typeof description!=='string')throw Error('Invalid abstract relation description');
+        if(cardinality!=null&&(!isRecord(cardinality)||![cardinality.from,cardinality.to].every(c=>
+          typeof c==='string'&&['One','Optional','Many0','Many1'].includes(c))))throw Error('Invalid abstract relation cardinality');
+        return {symbol:relation.symbol,peer:relation.peer,members:mappings,
+          ...(typeof description==='string'?{description}:{}),...(isRecord(cardinality)?{cardinality:{from:String(cardinality.from),to:String(cardinality.to)}}:{})};
       });
     }
     if(declaration.all&&[...unions.values()].some(union=>union.all===declaration.all))

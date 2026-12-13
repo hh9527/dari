@@ -10,11 +10,13 @@
 
 用 `rows |> order_by(desc(rows.score), asc(rows.id)) |> nth(2) |> into_opt()` 取得第二行。位置从 1 开始，按排序后的行逐行计数。并列时用稳定次键。行数不足时，`nth` 返回空表，`into_opt()` 将它转换为 `None`。
 
-有序结果用 `top(N)` 回答排名问题，返回完整的入榜结果。清单需要同时说明完整规模时，使用末尾的 `truncate(N)`，总数按同一口径在截取前计算。远端模型须证明能提供精确总数。表格自动显示总数和实际展示条数。正文需要引用计数时可用 `page.total_count` 或 `page.fetched_count`，两者均为 `Int`。空结果的两个计数均为 0。逐行投影和重排保留清单总数。
+有序结果用 `top(N)` 回答排名问题，返回完整的入榜结果。清单需要同时说明完整规模时，使用末尾的 `truncate(N)`，总数按同一口径在截取前计算。远端模型须证明能提供精确总数。表格自动显示总数和实际展示条数。正文需要引用计数时可用 `page.total_count` 或 `page.fetched_count`，两者均为 `Int`。空结果的两个计数均为 0。`top(N)` 和 `truncate(N)` 后可接一次 `project` 选列或改名。省略排序列仍保留原顺序和清单总数。
+
+模型节点可直接接 `let latest = rows |> top_per({key: a.id}, desc(a.ts), 1);`，原节点仍可用于 `filter` 和 `project`。有完整行键时可继续 `connect`，先选行再关联。先排名再筛非空得到最新记录中的非空值，先筛非空再排名得到最新有效记录。`truncate_per` 可直接接在节点后再投影，保留两列计数，不可再筛选或展开关联。
 
 远端明细、分组投影和已对齐的合并结果都可以接 `top_per`。例如取每台设备的最新有效采样时，先筛选有效采样，再投影设备标识、时间、并列时使用的排序键和观测值。接着用 `out |> top_per({device: out.device_id}, desc(out.ts), asc(out.slot_id), 1) |> order_by(desc(out.temperature), asc(out.device_id)) |> top(50)`。分区排名作用于全部满足条件的采样，末尾的 `top(50)` 限定返回的设备数。 如果在 `top_per` 后筛选，各条 `filter` 均作用于入选行，最后按结果排序并限行。
 
-远端 `truncate_per` 使用与 `top_per` 相同的参数。每行带有该组的 `partition_total_count` 和 `partition_fetched_count`。需要证明分区数量有界，末尾的全局排序和限行须覆盖各组返回行数的上界。有限类型域可以提供此证明。分区键对应有界榜单的连接键时，`semi_join` 或已筛除未匹配行的 `left_join` 也可以提供此证明。
+远端 `truncate_per` 使用与 `top_per` 相同的参数。每行带有该组的 `partition_total_count` 和 `partition_fetched_count`。需要证明分区数量有界，末尾的全局排序和限行须覆盖各组返回行数的上界。有限类型域可以提供此证明。分区键对应有界榜单的连接键时，`inner_join`、`semi_join` 或已筛除未匹配行的 `left_join` 也可以提供此证明。
 
 query_remote! 的行级 filter 可用 `is_some(a.optional_dimension)` 筛选非空值，`is_none(a.optional_dimension)` 筛选空值。可用 `&&` 或 `||` 与其他维度条件组合。使用模型发布的可空、可筛选维度成员；空字符串仍属于非 NULL，不等同于无数据。可空性包括字段声明和可选 Relation 引入的缺失；`is_some` 和 `is_none` 仅筛行，不自动改变输出字段类型，需要非空列时投影使用 deny_none。这些条件在数据库内执行。可空标量参数可以保留身份下钻，例如 `filter((a.item_id == selected_id) |> unwrap_or(False))`：Some(id) 精确匹配，None 配 False 返回空集，配 True 接受未知条件；None 不会取消筛选。参数保留业务类型及内部 codec。聚合度量阈值仍要求非空参数。
 

@@ -155,7 +155,7 @@ if let Some(name) = value 在 tree! 分支中收窄 Option(T) 为 T。name 只�
 
 ### 关系绑定与管道组合
 
-let 和后置 .as! 声明关系绑定。模型关联使用 connect，已投影的关系可用 left_join、semi_join、anti_join 按身份列比较。合并分支使用 union_all!(Type, [a, b])。
+let 和后置 .as! 声明关系绑定。模型关联使用 connect，已投影的关系可用 inner_join、left_join、semi_join、anti_join 按身份列比较。合并分支使用 union_all!(Type, [a, b])。
 
 分组后的行数上界由模型证明。有限键域可为分组数提供上界。
 
@@ -238,6 +238,7 @@ LineChart / AreaChart 从字段类型推导横轴：三种时刻类型为连续�
 | filter | Table(S)，谓词为 Bool | 保留 S、排序和上界，行数可减少 |
 | project | Table(S)，字段表达式可推导 | Table(Snew)，非聚合投影保留排序及上界 |
 | project 中的 deny_none | 字段表达式为 Option(T) | 字段为 T，排除该字段为空的整行 |
+| inner_join | 左右投影列名互异，右键唯一 | 仅保留匹配行，两侧字段保留原类型 |
 | left_join | 两张表，连接谓词为 Bool | 右侧字段为 Option(T)，须显式 project 命名输出 |
 | group_by | Table(S)，分组键有效 | 分组计划，由 project 定义聚合结果 |
 | order_by | 字段具有比较能力 | 保留 Schema 和上界，建立排序契约 |

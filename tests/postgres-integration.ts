@@ -22,10 +22,18 @@ scoped.searchParams.set('options', '-c search_path=' + schema);
 const directory = mkdtempSync(join(tmpdir(), 'dari-postgres-'));
 const database = join(directory, 'fixture.sqlite');
 const local = new DatabaseSync(':memory:');
-const seed = `CREATE TABLE "EntNetworkElementView" (id text, name text, "ipAddress" text,
+const seed = `CREATE TABLE "ServerDeviceKPI" ("resId" text, "tenantId" text, ts text, "memUsage" double precision);
+INSERT INTO "ServerDeviceKPI" VALUES ('a','t','1',10),('a','t','2',85),('b','t','1',99),('b','t','2',NULL);
+CREATE TABLE "PhysicalServerView" (id text, name text, "oriResId" text);
+INSERT INTO "PhysicalServerView" VALUES ('a','A','oa'),('b','B','ob');
+CREATE TABLE "PhysicalServerFan" (id text, "parentResId" text, name text);
+INSERT INTO "PhysicalServerFan" VALUES ('1','oa','F1'),('2','oa','F2'),('3','ob','F3');
+CREATE TABLE "EntNetworkElementView" (id text, name text, "ipAddress" text,
     classification text, "unifiedStatus" text, sn text, "productName" text, manufacturer text);
 INSERT INTO "EntNetworkElementView" (id, name, "ipAddress") VALUES
     ('a', 'Alpha', '10.4.2.3'), ('b', 'Beta', '10.40.2.3'), ('c', 'Beta', '10.4.2.4');
+CREATE TABLE "EnterprisePhysicalLink" (id text, "aNeResId" text, "zNeResId" text, "linkStatus" integer);
+INSERT INTO "EnterprisePhysicalLink" VALUES ('l1', 'b', 'b', 2), ('l2', 'b', 'c', 4);
 CREATE TABLE "NetworkDeviceKPI" ("resId" bigint, "tenantId" bigint, ts TIME_TYPE,
     "cpuUsage" double precision);
 INSERT INTO "NetworkDeviceKPI" VALUES
@@ -85,10 +93,30 @@ try {
     integrations.push(await createIntegration({model, database}));
     integrations.push(await createIntegration({model, postgres: scoped.href}));
     for (const [draft, expected] of [
+        [`data rows=query_remote! {
+            let a=from(ic::NETWORK_DEVICE);
+            let l=from(ic::PHYSICAL_LINK);
+            let hit=a |> filter(a.device_name == "Alpha" ||
+                exists(ic::PHYSICAL_LINK_ATTACHED_DEVICE,l,a,deny_none(l.physical_link_status == ic::PhysicalLinkStatus::Fault)));
+            let r=hit |> project({id:a.device_id});
+            r |> order_by(asc(r.id)) |> truncate(5)
+        };answer tree! {Answer [Table(data=rows)]};`, /共 2 条/],
+        [`data rows=query_remote! {
+            let kpi=from(ic::SERVER_KPI).as!(k);
+            let srv=kpi |> connect(deny_none(ic::SERVER_KPI_OF_SERVER)).as!(d);
+            let latest=srv |> top_per({device:d.id},desc(k.server_kpi_ts_raw),1);
+            let hit=latest |> filter(deny_none(k.server_memory_sample > ic::MemoryUtilization(80.0)));
+            let fans=hit |> connect(deny_none(ic::FAN_PARENT_SERVER)).as!(fan);
+            let rows=fans |> project({dev_name:d.name,fan_name:fan.server_fan_name,mem:k.server_memory_sample});
+            rows |> order_by(asc(rows.dev_name),asc(rows.fan_name)) |> truncate(100)
+        };answer tree! {Answer [Table(data=rows)]};`, /共 2 条[\s\S]*F1[\s\S]*F2/],
         [source(), /共 6 条，展示 4 条/],
         [source('|> filter(a.device_name == "Beta" || a.device_name == "Beta")'), /共 5 条，展示 4 条/],
         [source('', 'top(4)'), /\| b \| Beta \|/],
         [source('|> filter(in_subnet(a.device_ip_address_ipv4, "10.4.0.0/16") |> unwrap_or(False))'), /共 5 条，展示 4 条/],
+        [membership('semi_join').replace('semi_join','inner_join')
+            .replace('project({peer:b.device_id})','group_by(b) |> project({peer:b.device_id,n:count()})'),
+            /共 2 条，展示 1 条[\s\S]*\| b \| Beta \| b \| 1 \|/],
         [membership('semi_join'), /共 2 条，展示 1 条[\s\S]*\| b \| Beta \|/],
         [membership('anti_join'), /共 1 条[\s\S]*\| a \| Alpha \|/],
         [grouped, /2026-02-02 00:00:00 .*50%/],

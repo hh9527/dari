@@ -4,6 +4,9 @@ import {ModelCheckFailure,proofTarget} from '../packages/dari-core/src/model.ts'
 import {SourceOffsets} from '../packages/dari-core/src/source.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
 const {model}=createFixtureModel();
+const fixedText='answer tree! {Answer [h1 ["最近 7 天"],p ["超过 80%"]]};';
+assert.deepEqual(check(fixedText,model).warnings,[]);
+assert.throws(()=>check('answer tree! {Answer [p [Lit(value="7")]]};',model), /Unknown component Lit/);
 const refusal='dimension is not authorized for grouping';
 function rejected(source:string,message:string,expression?:string){
  const span=expression?new SourceOffsets(source).toBytes(source.indexOf(expression),source.indexOf(expression)+expression.length):undefined;
@@ -122,7 +125,7 @@ assert.equal(bool.code,'model-optional-predicate');assert.match(bool.reason!,/�
 const peerPredicate='b.tenant_id == request.picked';
 const exists=optional.replace('data picked:Option(demo::TenantId)=None;', 'data request:Schema({picked:Option(demo::TenantId)})=input();').replace(
  'let filtered=a |> filter(a.name == "A") |> filter(a.tenant_id == picked)',
- 'let b=from(demo::DeviceKpi);let filtered=a |> exists(demo::Peer, a, b, b.tenant_id == request.picked) |> filter((a.tenant_id == request.picked) |> unwrap_or(False))'
+ 'let b=from(demo::DeviceKpi);let filtered=a |> filter(exists(demo::Peer, a, b, b.tenant_id == request.picked)) |> filter((a.tenant_id == request.picked) |> unwrap_or(False))'
 );
 for(const location of [peerPredicate,undefined]){
  const diagnostic=rejected(exists,'Predicate requires Bool; got Option(Bool)',location);
@@ -157,7 +160,7 @@ const scopeQuery=(steps:string)=>`data result=query_remote! {
  let c=from(demo::DeviceKpi);
  ${steps}
 };answer tree! {Answer []};`;
-const probe='a |> exists(demo::Peer, a, b, b.name == "B")';
+const probe='a |> filter(exists(demo::Peer, a, b, b.name == "B"))';
 function scopeFinding(steps:string,code:string,target:string){
  const source=scopeQuery(steps);
  const finding=rejected(source,'unexpected model call');
@@ -170,22 +173,22 @@ const expired=scopeFinding(
  'exists-peer-scope','b.name');
 assert.match(expired.suggestion!,/connect/);
 const wrongAlias=scopeFinding(
- 'a |> exists(demo::Peer, a, b, peer.name == "B") |> project({name:a.name})',
+ 'a |> filter(exists(demo::Peer, a, b, peer.name == "B")) |> project({name:a.name})',
  'relation-endpoint-alias','peer.name');
 assert.match(wrongAlias.suggestion!,/用 b 引用/);
 const unrelated=scopeFinding(
- 'a |> exists(demo::Peer, a, b, c.name == "B") |> project({name:a.name})',
+ 'a |> filter(exists(demo::Peer, a, b, c.name == "B")) |> project({name:a.name})',
  'relation-scope','c.name');
 assert.equal(unrelated.suggestion,undefined);
 const nested='exists(demo::Peer, b, c, c.name == "C")';
 scopeFinding(
- `a |> exists(demo::Peer, a, b, b.name == "B" && ${nested}) |> project({name:a.name})`,
+ `a |> filter(exists(demo::Peer, a, b, b.name == "B" && ${nested})) |> project({name:a.name})`,
  'nested-exists',nested);
 const projectedScope=scopeFinding(
  'let output=a |> project({name:a.name}); output |> filter(a.name == "A")',
  'relation-scope','a.name');
 assert.match(projectedScope.suggestion!,/绑定 project 的结果/);
 const sequential=rejected(scopeQuery(
- `${probe} |> exists(demo::Peer, a, c, c.name == "C") |> project({name:a.name})`
+ `${probe} |> filter(exists(demo::Peer, a, c, c.name == "C")) |> project({name:a.name})`
 ),'passed binding checks');
 assert.match(sequential.message,/passed binding checks/);

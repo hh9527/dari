@@ -12,14 +12,16 @@
 
 ## 完整分析稿
 
-下例用演示模型统计最近七天各分类的事件数。结果中的 `$.category` 形式是行投影函数。表格列、图表轴和 `map_opt(row, $.field)` 都可以用它按输入行的 Schema 选字段。
+下例用演示模型统计最近七天各分类的事件数。`occurred_at` 为 `DateTimeUtc`，先转换窗口端点。结果中的 `$.category` 形式是行投影函数。表格列、图表轴和 `map_opt(row, $.field)` 都可以用它按输入行的 Schema 选字段。
 
 ```dari
 data ctx = context! { now: Context::Now };
+data start_at = to_datetime_utc(ctx.now - 604800000);
+data end_at = to_datetime_utc(ctx.now);
 data events = query_remote! {
     let e = from(demo::Events);
-    let matching = e |> filter(e.occurred_at >= ctx.now - 604800000)
-                     |> filter(e.occurred_at < ctx.now);
+    let matching = e |> filter(e.occurred_at >= start_at)
+                     |> filter(e.occurred_at < end_at);
     let grouped = matching |> group_by({category: e.category});
     let ranked = grouped |> project({category: grouped.category, n: count()});
     ranked |> order_by(desc(ranked.n)) |> top(5)

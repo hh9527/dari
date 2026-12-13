@@ -122,7 +122,7 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>){
     const union=graph.abstractDatasetUnions?.get(from);
     for(const relation of union?.relations??[]){
       const to='datasets/'+encodePart(relation.peer);
-      const edge:Edge={from,to,relation:relation.symbol,cardinality:null,key:null,guard:null};
+      const edge:Edge={from,to,relation:relation.symbol,cardinality:relation.cardinality??null,key:null,guard:null};
       for(const [a,b] of [[from,to],[to,from]]){
         const list=adjacency.get(a)??[];
         list.push({to:b,edge});adjacency.set(a,list);

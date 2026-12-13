@@ -13,7 +13,7 @@ assert.match(skill, /一个业务问题一份分析稿/);
 assert.match(skill, /## 算子清单/);
 assert.match(skill, /## 图表清单/);
 assert.match(manuals.get('ops::pivot')?.body ?? '', /rows \|> pivot/);
-for (const name of ['semi_join', 'anti_join', 'left_join']) {
+for (const name of ['semi_join', 'anti_join', 'inner_join', 'left_join']) {
   assert.match(manuals.get('ops::' + name)?.body ?? '', /help::REMOTE_RELATIONS/);
 }
 assert(!manuals.has('ops::join'));

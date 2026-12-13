@@ -83,6 +83,8 @@ function datasetRelationships(graph:SemanticGraph,dataset:string):Fact {
 function unionRelationFacts(union:AbstractDatasetUnion){
   return (union.relations??[]).map(relation=>({
     symbol:relation.symbol,
+    ...(relation.description?{description:relation.description}:{}),
+    ...(relation.cardinality?{cardinality:relation.cardinality}:{}),
     peer:'datasets/'+encodePart(relation.peer),
     coverage:union.datasets.map(dataset=>{
       const mapping=relation.members.find(member=>member.dataset===dataset);

@@ -1,0 +1,100 @@
+import {Fault,type Node} from './syntax.ts';
+import {findDataset,type ModelCheckPort} from './model.ts';
+
+// Materialize the needed members inside the remote plan. The ranking must
+// run before later joins, even when a join filters or multiplies the rows.
+export function lowerNodeRanking(query:Node,model:ModelCheckPort):Node {
+ if(query.branches||query.start.k!=='ref')return query;
+ const steps:Node[]=query.steps;
+ const index=steps.findIndex(s=>['top_per','truncate_per','project','group_by'].includes(s.name));
+ const rank=steps[index];
+ if(!rank||!['top_per','truncate_per'].includes(rank.name))return query;
+ const counted=rank.name==='truncate_per';
+ const prefix=steps.slice(0,index);
+ const bindings=new Map<string,Node>(query.bindings.map((b:Node)=>[b.name,b]));
+ const active=new Set<string>([query.start.path[0]]);
+ for(const step of prefix)if(step.name==='connect'||step.name==='exists')
+  for(const ref of step.args.slice(1,3))active.add(ref.path[0]);
+ const project=(fields:Node[]):Node=>({...rank,name:'project',args:[{k:'object',at:rank.at,fields}]});
+ const output=(v:Node,key:string):Node=>({...v,k:'ref',path:['out',key]});
+ const columnSet=(tag:string)=>{
+  const fields=new Map<string,Node>();
+  function add(v:Node):Node{
+   const id=v.path.join('.');
+   let field=fields.get(id);
+   if(!field){
+    field={k:'field',name:tag+fields.size,value:v,at:v.at,end:v.end};
+    fields.set(id,field);
+    projection.args[0].fields.push(field);
+   }
+   return output(v,field.name);
+  }
+  const projection=project([]);
+  return {add,projection};
+ };
+ const inputs=columnSet('rank_input_');
+ const sources=new Map([...active].map(name=>[name,inputs]));
+ function rewrite(v:Node):Node{
+  if(v.k==='ref'&&v.path.length===2){
+   const set=sources.get(v.path[0]);
+   if(set)return set.add(v);
+  }
+  if(v.k==='object')return {...v,fields:v.fields.map((f:Node)=>({...f,value:rewrite(f.value)}))};
+  if(v.k==='call')return {...v,args:v.args.map(rewrite)};
+  if(v.k==='binary')return {...v,left:rewrite(v.left),right:rewrite(v.right)};
+  if(v.k==='unary')return {...v,value:rewrite(v.value)};
+  if(v.k==='array')return {...v,items:v.items.map(rewrite)};
+  return v;
+ }
+ const ranked=rewrite(rank);
+ const leaf=():Node=>({...query,bindings:[...active].map(name=>bindings.get(name)),steps:[...prefix,inputs.projection]});
+ let plan:Node={...query,bindings:[],regroup:true,branches:[leaf()],steps:[ranked]};
+ let projected=false;
+ for(const step of steps.slice(index+1)){
+  if(projected){plan.steps.push(step);continue;}
+  if(step.name==='connect'){
+   if(counted)throw new Fault('connect may change the rows counted by truncate_per. Use top_per before connect',step.at);
+   const [,a,b]=step.args;
+   const [anchor,peer]=sources.has(a.path[0])?[a,b]:[b,a];
+   const name=anchor.path[0],other=peer.path[0];
+   const binding=bindings.get(name);
+   const dataset=binding&&findDataset(model,binding.value.args[0].path[0]);
+   if(!dataset?.grainKeys?.length||!sources.has(name)||sources.has(other))
+    throw new Fault('After top_per, connect requires one ranked endpoint with a published row key and one new node',step.at);
+   const right=columnSet('rank_peer_'+sources.size+'_');
+   const keys=dataset.grainKeys.map((key:string)=>{
+    const ref={...anchor,path:[name,key]};
+    return {left:sources.get(name)!.add(ref).path[1],right:right.add(ref).path[1]};
+   });
+   sources.set(other,right);
+   const rel=step.args[0],symbol=rel.args?.[0]??rel;
+   const relation=model.relations?.[symbol.path?.[0]];
+   const cardinality=anchor===a?relation?.toCardinality:relation?.fromCardinality;
+   const many=cardinality==='Many0'||cardinality==='Many1';
+   if((cardinality==='Many0'||cardinality==='Optional')&&rel===symbol)
+    throw new Fault('Connection may have no match; choose allow_none or deny_none',rel.at);
+   // Build a detail branch at the finer grain. Preserve unmatched ranked
+   // rows at the outer join, never by inserting a nullable join key.
+   const required={...symbol,k:'call',name:'deny_none',args:[symbol]};
+   const edge={...step,args:[required,a,b]};
+   const branch={...query,start:many?peer:anchor,bindings:[binding,bindings.get(other)],steps:[edge,right.projection]};
+   const join={...step,name:'identity_join',mode:rel.name==='allow_none'?'expand_optional':'expand',keys};
+   plan={...query,bindings:[],regroup:true,branches:[plan,branch],steps:[join]};
+   continue;
+  }
+  if(step.name!=='filter'&&step.name!=='project')
+   throw new Fault('Expected a row projection before '+step.name+' after '+rank.name,step.at);
+  const next=rewrite(step);
+  if(step.name==='project'){
+   projected=true;
+   if(counted&&next.args[0]?.k==='object'){
+    for(const name of ['partition_total_count','partition_fetched_count']){
+     next.args[0].fields.push({k:'field',name,at:step.at,value:output({k:'ref',at:step.at},name)});
+    }
+   }
+  }
+  plan.steps.push(next);
+ }
+ if(!projected)throw new Fault(rank.name+' on model nodes requires a following project',rank.at);
+ return plan;
+}

@@ -77,7 +77,8 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
   if(bound===undefined||bound>MAX_RESULT_ROWS)throw Error('Remote execution requires a proven bound <= '+MAX_RESULT_ROWS+': '+name);
   const parameters=b.parameters!.map(value),startedAt=new Date().toISOString(),start=performance.now();queries++;
   const result=model!.execute(b.modelPlan,parameters,b.includeTotal);
-  const expected=Object.entries(b.result!.element.fields!).map(([name,t])=>({name,...storage(t)}));
+  const wire=b.selection?.wire??b.result!.element;
+  const expected=Object.entries(wire.fields!).map(([name,t])=>({name,...storage(t)}));
   if(!result||!Array.isArray(result.rows)||!Array.isArray(result.columns)||result.max_rows===undefined||!Number.isInteger(result.max_rows)||result.max_rows<0||result.max_rows>bound||result.columns.length!==expected.length||result.columns.some((c,i)=>c.name!==expected[i].name||c.type!==expected[i].type||c.nullable!==expected[i].nullable))throw Error('Model transform contradicts published type/bound: '+name);
   if(result.rows.length>bound||result.rows.length>result.max_rows)throw Error('Model result exceeds published row bound: '+name);
   if(b.pivot){
@@ -102,12 +103,16 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
   if(result.pivot!==undefined)throw Error('Unexpected pivot payload: '+name);
   if(b.includeTotal){
    const total=result.total;
-   if(total===undefined||!Number.isSafeInteger(total)||total<0||result.rows.length!==Math.min(b.ast.steps.at(-1).args[0].value,total))throw Error('Model transform contradicts published total row count: '+name);
+   if(total===undefined||!Number.isSafeInteger(total)||total<0||result.rows.length!==Math.min(b.ast.steps.find((step:Node)=>step.name==='truncate').args[0].value,total))throw Error('Model transform contradicts published total row count: '+name);
    tableTotals.set(name,total);
   }
-  const fields=b.result!.element.fields!;
+  const fields=wire.fields!;
   for(const row of result.rows)if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==expected.length||Object.keys(row).some(key=>!Object.hasOwn(fields,key)))throw Error('Model result Schema does not match the published fields: '+name);
-  const rows=result.rows.map((row,index)=>decodeRemoteRow(name,b.result!.element,row,index+1));
+  const columns=b.selection&&Object.entries(b.selection.columns);
+  const rows=result.rows.map((row,index)=>{
+   const decoded=decodeRemoteRow(name,wire,row,index+1);
+   return columns?Object.fromEntries(columns.map(([key,source])=>[key,decoded[source]])):decoded;
+  });
   acquisitions.push({binding:name,kind:'remote',parameters,startedAt,elapsedMillis:performance.now()-start,rowCount:rows.length});
   remoteRows.set(name,rows);return rows;
  }
@@ -249,7 +254,6 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
   if(n.k==='if')return (value(n.test)?n.yes:n.no).map((c:Node)=>reportNode(c,numbers)).join('');
   if(n.k==='iflet'){const v=value(n.test),yes=v!==null&&v!==undefined&&v?.tag!=='None';if(!yes)return n.no.map((c:Node)=>reportNode(c,numbers)).join('');scopes.push({[n.name]:v?.tag==='Some'?v.value:v});try{return n.yes.map((c:Node)=>reportNode(c,numbers)).join('');}finally{scopes.pop();}}
   const attrs=Object.fromEntries(n.attrs.map((a:Node)=>[a.name,a.value]));
-  if(n.name==='Lit')return html(attrs.value.value);
   if(n.name==='UseValue'){
    const reference=attrs.ref.path.join('.');
    const shown=componentValue(n);recordValue(n,shown);
@@ -427,7 +431,6 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
   }
 
   const children=()=>n.children.map((c:Node)=>render(c,numbers)).join(['p','span','a','code','pre','li','h1','h2','h3','strong','em'].includes(n.name)?'':'\n\n');
-  if(n.name==='Lit')return md(a.value.value);
   if(n.name==='br')return '  \n';
   if(n.name==='hr')return '\n\n---\n\n';
   if(n.name==='ul'||n.name==='ol')return n.children.map((child:Node,index:number)=>(n.name==='ol'?String(index+1)+'. ':'- ')+render(child,numbers).replaceAll('\n','\n  ')).join('\n');
