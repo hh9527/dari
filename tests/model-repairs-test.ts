@@ -180,7 +180,7 @@ const unrelated=scopeFinding(
  'a |> filter(exists(demo::Peer, a, b, c.name == "B")) |> project({name:a.name})',
  'relation-scope','c.name');
 assert.equal(unrelated.suggestion,undefined);
-const nested='exists(demo::Peer, b, c, c.name == "C")';
+const nested='exists(demo::Peer, a, c, c.name == "C")';
 scopeFinding(
  `a |> filter(exists(demo::Peer, a, b, b.name == "B" && ${nested})) |> project({name:a.name})`,
  'nested-exists',nested);

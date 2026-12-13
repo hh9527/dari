@@ -191,15 +191,25 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  let nextSlot=0;
  function existenceFilter(input:Relation,filter:Node,term:Node):Relation{
   let rows=input;
-  function bind(node:Node):Node{
+  function bind(node:Node,parent?:string):Node{
+   const child=(v:Node)=>bind(v,parent);
    if(node.k==='call'&&node.name==='exists'){
     const slot=String(nextSlot++);
-    rows=apply(rows,{...node,slot});
+    const args=[...node.args];
+    const endpoints=args.slice(1,3).map(v=>v.path?.[0]);
+    const anchors=endpoints.filter(name=>parent?name===parent:input.scope.has(name));
+    if(parent&&anchors.length!==1)fail(node,'Nested exists must bind the enclosing peer',{code:'nested-exists',end:node.end});
+    const peer=endpoints.find(name=>name!==anchors[0]);
+    if(args[3]&&findExists(args[3])){
+     if(!peer||anchors.length!==1)fail(node,'Expected one input and one independent peer');
+     args[3]=bind(args[3],peer);
+    }
+    rows=apply(rows,{...node,args,slot,...(parent?{parentFrom:endpoints[0]===parent}:{})});
     return {k:'exists_ref',slot,at:node.at,end:node.end};
    }
-   if(node.k==='binary')return {...node,left:bind(node.left),right:bind(node.right)};
-   if(node.k==='unary')return {...node,value:bind(node.value)};
-   if(node.k==='call')return {...node,args:node.args.map(bind)};
+   if(node.k==='binary')return {...node,left:child(node.left),right:child(node.right)};
+   if(node.k==='unary')return {...node,value:child(node.value)};
+   if(node.k==='call')return {...node,args:node.args.map(child)};
    if(findExists(node))fail(node,'Expected a Boolean filter expression');
    return node;
   }
@@ -240,14 +250,6 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
       (hasRanking?'保留 pivot 已声明的 rank_columns。':'按窗口度量排名可用 '+ranking+'。')
     });
    }
-  }
-  if(operation.name==='exists'&&operation.args[3]){
-   const nested=findExists(operation.args[3]);
-   if(nested)fail(nested,'Nested exists is not supported',{
-    code:'nested-exists',end:nested.end,
-    reason:'exists 的谓词内不能再声明另一个 exists。',
-    suggestion:'两个条件若独立引用同一个根节点，可写成filter(exists(...) && exists(...))。若内层依赖外层对端，改用关联时需保留该依赖，并核对一对多关系是否会展开根行。'
-   });
   }
   let r={...input,steps:[...input.steps],scope:new Map(input.scope)};
   if(operation.name==='lookup_identity'){

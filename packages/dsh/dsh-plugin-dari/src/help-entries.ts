@@ -38,7 +38,7 @@ export const operatorGroups: ReadonlyArray<{
     title: "远端关系与结果", chapter: "REMOTE_RELATIONS",
     entries: [
       ["connect","`rows |> connect(Relation).as!(peer)` 沿关系引入对端。可选关系须明确空值策略。"],
-      ["exists","`filter(exists(Relation, from_node, to_node, peer_predicate))` 保留有匹配的行，`filter(!exists(...))` 保留无匹配的行。"],
+      ["exists","`filter(exists(Relation, from_node, to_node, peer_predicate))` 保留有匹配的行。对端谓词可嵌套 `exists`，内层从该对端出发。`filter(!exists(...))` 保留无匹配的行。"],
       ["semi_join","`left |> semi_join(right, left.id == right.id)` 用右侧查询结果筛选左侧行，保留左侧粒度。右侧可先用 `top_per` 选最新采样，再筛阈值。"],
       ["anti_join","`left |> anti_join(right, left.id == right.id)` 保留右侧结果中没有匹配键的左侧行。"],
       ["inner_join","`left |> inner_join(right, left.id == right.peer)` 只保留匹配行，同时取得右侧列。右侧连接键须已证明唯一，左右列名须互异。"],

@@ -1237,11 +1237,16 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const steps:QueryOperation[]=[];
   for(const original of n.steps){
    const predicateIndex=original.name==='filter'&&original.args.length===1?0:original.name==='exists'?3:-1;
-   const policy=original.args[predicateIndex];
-   const predicate=policy&&nullPolicy(policy);
-   const step=predicate?{...original,args:original.args.map((arg:Node,i:number)=>i!==predicateIndex?arg:
-    {...policy,name:'unwrap_or',args:[predicate,
-     {k:'literal',literal:'Bool',value:policy.name==='allow_none',at:policy.at,end:policy.end}]})}:original;
+   function predicatePolicy(value:Node):Node{
+    const predicate=nullPolicy(value);
+    if(predicate)return {...value,name:'unwrap_or',args:[predicatePolicy(predicate),
+     {k:'literal',literal:'Bool',value:value.name==='allow_none',at:value.at,end:value.end}]};
+    if(value.k==='binary'&&['&&','||'].includes(value.op))
+     return {...value,left:predicatePolicy(value.left),right:predicatePolicy(value.right)};
+    if(value.k==='unary'&&value.op==='!')return {...value,value:predicatePolicy(value.value)};
+    return value;
+   }
+   const step=predicateIndex<0?original:{...original,args:original.args.map((arg:Node,i:number)=>i===predicateIndex?predicatePolicy(arg):arg)};
    const before=steps.length;
    if(step.name==='include_empty'){
     if(step.args.length)err(step,'include_empty takes no arguments');
@@ -1283,7 +1288,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       err(minCount,'exists minimum match count requires a positive integer literal');
      if(step.slot)existenceSlots.set(step.slot,existenceIndex);
      existenceIndex++;
-     steps.push({kind:'exists',...(step.slot?{embedded:true}:{}),relation:r??declared!,from:a!,to:b!,predicate:expression(predicate),...(minCount?{minCount:minCount.value}:{})});
+     steps.push({kind:'exists',...(step.parentFrom===undefined?{}:{parent:step.parentFrom?a!:b!}),...(step.slot?{embedded:true}:{}),relation:r??declared!,from:a!,to:b!,predicate:expression(predicate),...(minCount?{minCount:minCount.value}:{})});
     }
     else {
      const presence=modelPresence(pair?.left??aliases.get(n.start.path[0])!,pair,steps,nodes.length);
@@ -1368,6 +1373,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }else if((branches||steps.at(-1)?.kind==='top_per')&&step.name==='filter'){
     const [authored]=step.args;
     if(step.args.length!==1)err(step,'filter requires one expression');
+    const policy=original.args[0],predicate=nullPolicy(policy);
     const relative=predicate??authored;
     if(relative.k==='binary'&&relative.right.k==='call'&&relative.right.name==='avg'){
      const left=expression(relative.left);
