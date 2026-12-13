@@ -16,7 +16,7 @@ import {renderDiagnostics,type Diagnostic} from './diagnostics.ts';
 import type {SqlRow} from './database.ts';
 import type {ModelExecutionPort} from './model.ts';
 import {storage} from './model.ts';
-import {MAX_RESULT_ROWS,MAX_PRESENTATION_ROWS} from './plan.ts';
+import {presentationLimit,MAX_RESULT_ROWS} from './plan.ts';
 import {createHash,randomUUID} from 'node:crypto';
 const display=(v:any):string=>v&&typeof v==='object'&&typeof v.tag==='string'?(Object.hasOwn(v,'value')?v.tag+'('+String(v.value)+')':v.tag):String(v??'无数据');
 const html=(v:unknown)=>display(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
@@ -327,7 +327,8 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
  }
  function renderChart(n:Node):import('./host.ts').FigureOutput {
   const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));const ref=(key:string)=>a[key].path[0];
-  for(const key of ['data','nodes'])if(a[key]){const b=p.bindings.get(ref(key));if(b?.result?.maxRows===undefined||b.result.maxRows>MAX_PRESENTATION_ROWS||(!b.pivot&&binding(ref(key)).length>MAX_PRESENTATION_ROWS))throw Error('Presentation requires a proven and actual bound <= '+MAX_PRESENTATION_ROWS);}
+  const limit=presentationLimit(n.name);
+  for(const key of ['data','nodes'])if(a[key]){const b=p.bindings.get(ref(key));if(b?.result?.maxRows===undefined||b.result.maxRows>limit||(!b.pivot&&binding(ref(key)).length>limit))throw Error('Presentation requires a proven and actual bound <= '+limit);}
   const withTotal=(figure:import('./host.ts').FigureOutput):import('./host.ts').FigureOutput=>{
    if(figure.kind!=='table')return figure;
    const {fetched_count,total_count}=tableCounts(ref('data'));

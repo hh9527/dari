@@ -48,7 +48,7 @@ export const operatorGroups: ReadonlyArray<{
       ["union_all!","`union_all!(类型, [a, b, ...])` 把各自筛选后的远端分支对齐到公共行类型，再保留重复行合并。","REMOTE_UNION"],
       ["include_empty","在支持的远端计划中保留空聚合分组，具体能力由模型检查。","REMOTE_GROUPING"],
       ["lookup_identity","`rows |> lookup_identity(rows.id, rows.domain, \"label\")` 通过完整结果键补实体名称。","REMOTE_IDENTITY"],
-      ["pivot","`pivot` 放在 `query_remote!` 的投影之后，作为末尾管道算子。\n\n```dari\nrows |> pivot({\n    index: $.hour,\n    columns: $.port,\n    values: $.rate,\n    max_rows: 24,\n    max_columns: 4,\n    rank_columns: [desc(window_measure($.rate)), asc($.port)]\n})\n```\n\n`window_measure($.rate)` 按序列在整窗复用 `rate` 的聚合定义。若投影为 `avg(采样列)`，排名按整窗原始有效采样的均值，图上各点仍是桶内均值。","FIGURES_SERIES"],
+      ["pivot","`pivot` 放在 `query_remote!` 的投影之后，作为末尾管道算子。分组时只按行轴和序列键分组，投影这两列和一个度量。LineChart 可用 max_rows: 500，图例另用 lookup!。\n\n```dari\nrows |> pivot({\n    index: $.hour,\n    columns: $.port,\n    values: $.rate,\n    max_rows: 500,\n    max_columns: 100\n})\n```\n\n全量趋势省略 `rank_columns`，`max_columns` 是容量上界，超出时报错。仅在要求排名选线时加 `rank_columns: [desc(window_measure($.rate)), asc($.port)]`，此时最多保留 max_columns 条线。`window_measure($.rate)` 按序列在整窗复用 `rate` 的聚合定义。若投影为 `avg(采样列)`，排名按整窗原始有效采样的均值，图上各点仍是桶内均值。","FIGURES_SERIES"],
       ["window_measure","在 `pivot` 的 `rank_columns` 中写 `desc(window_measure($.value))`，按整窗重算该投影的聚合。","FIGURES_SERIES"],
       ["first_last_decline","在 `pivot` 的 `rank_columns` 中写 `desc(first_last_decline($.value))`，按首个有效值减末个有效值的正降幅排名。","FIGURES_SERIES"],
     ],
@@ -114,7 +114,7 @@ export const operatorGroups: ReadonlyArray<{
 ];
 
 export const figureEntries = {
-  "LineChart": "`LineChart(data = rows, spec = {x: $.hour, series: $.port, value: $.rate})` 用 `series` 列区分长表序列。输入为 `pivot` 结果时，可以由结果推导轴。",
+  "LineChart": "`LineChart(data = rows, spec = {x: $.hour, series: $.port, value: $.rate})` 用 `series` 列区分长表序列。输入为 `pivot` 结果时，可以由结果推导轴，最多 500 个时间点。",
   "AreaChart": "`AreaChart(data = rows, spec = {x: $.time, value: $.amount})` 绘制时序或连续变化的填充面积图。",
   "BarChart": "`BarChart(data = rows, spec = {category: $.name, value: $.amount})` 比较单个指标的类别值。",
   "GroupedBarChart": "长表输入。`category` 选类别，`series` 选分组，`value` 选指标，按分组并列展示。",

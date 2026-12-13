@@ -21,7 +21,7 @@ export const builtinComponents:Record<string,ComponentContract>={
 export function componentContract(name:string,host?:HostPort):ComponentContract|undefined{
  if(host?.components.includes(name))return (name==='Table'?builtinComponents.Table:host.componentContracts?.[name])??{
   description:'宿主提供的 '+name+' 图表组件；具体 spec 由宿主校验',children:false,attributes:{
-   data:attribute('Table(Schema)','图表输入表引用；已证明的行数上界不超过 110',true),
+   data:attribute('Table(Schema)','图表输入表引用；已证明的行数上界不超过 '+(name==='LineChart'?500:110),true),
    nodes:attribute('Table(Schema)','可选节点数据引用；已证明的行数上界不超过 110'),
    spec:attribute('Schema','图表配置；用 $.field 选择输入表字段')
   }

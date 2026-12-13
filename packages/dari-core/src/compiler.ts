@@ -14,7 +14,7 @@ import {faultDiagnostic,DiagnosticCollector,DiagnosticFailure,UpstreamTypeUnavai
 import {findDataset,encodeIntent,proofTarget,verifyReceipt,storage,ModelCheckFailure} from './model.ts';
 import type {ModelCheckPort as ModelPort,CheckedIntent,IntentType,QueryExprType,QueryOperation} from './model.ts';
 import {parse,Fault,type FaultDetails,type Node} from './syntax.ts';
-import {MAX_RESULT_ROWS,MAX_PRESENTATION_ROWS,MAX_PIVOT_TABLE_COLUMNS,type ResultContract,type Ordering} from './plan.ts';
+import {presentationLimit,MAX_RESULT_ROWS,MAX_PRESENTATION_ROWS,MAX_PIVOT_TABLE_COLUMNS,type ResultContract,type Ordering} from './plan.ts';
 import {primaryCodecs} from './primary-codecs.ts';
 import type {HostPort} from './host.ts';
 export const editorFunctions=[
@@ -1724,13 +1724,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   if(p.host&&n.name==='ColumnChart')err(n,'Unknown component '+n.name+'; available figure components: '+p.host.components.join(', '));
   const attrs:Record<string,Node>=Object.create(null);for(const a of n.attrs){if(Object.hasOwn(attrs,a.name))err(a,'Duplicate attribute '+a.name);attrs[a.name]=a.value;}
   function presentationBound(key:string,binding:Binding):Fault|undefined {
+   const limit=presentationLimit(n.name);
    const maxRows=binding.result?.maxRows;
-   if(maxRows!==undefined&&maxRows<=MAX_PRESENTATION_ROWS)return;
+   if(maxRows!==undefined&&maxRows<=limit)return;
    const ref=attrs[key],name=ref.path[0];
    const current=maxRows===undefined?'尚未证明行数上界':'已证明至多 '+maxRows+' 行';
-   return new Fault(n.name+' input '+key+' ('+name+') requires a proven bound <= '+MAX_PRESENTATION_ROWS,ref.at,{
+   return new Fault(n.name+' input '+key+' ('+name+') requires a proven bound <= '+limit,ref.at,{
     code:'presentation-bound',
-    reason:name+' '+current+'，此组件最多接收 '+MAX_PRESENTATION_ROWS+' 行',
+    reason:name+' '+current+'，此组件最多接收 '+limit+' 行',
     suggestion:binding.modelPlan!==undefined
      ?'调整远端节点 '+name+'，按任务口径聚合，或排序后取所需条数。需要完整总量时，用同一筛选口径另做库内聚合'
      :'调整展现输入 '+name+'，按任务口径聚合，或在最后需要本地处理的节点排序并取所需条数'
@@ -1943,24 +1944,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      if(!actual)return err(location,'pivot '+axis+' references missing projected column '+name);
      if(actual.kind==='option')err(location,'pivot '+axis+' column '+name+' requires a nonnullable type; got '+show(actual));
     });
-    const key=expectedFields.find(([name])=>name===wanted.columns)?.[1];
-    const domain=shape.element.fields?.[wanted.columns]?.codec?.variants?.length;
-    function filterBound(expr:QueryExprType):number|undefined{
-     if(expr.kind==='call'&&expr.name==='unwrap_or'){
-      const [condition,fallback]=expr.args;
-      if(fallback?.kind==='literal'&&fallback.value===false)return filterBound(condition);
-     }
-     if(key?.kind!=='member')return;
-     const sameKey=(candidate:QueryExprType)=>candidate.kind==='member'&&candidate.node===key.node&&candidate.member.id===key.member.id;
-     const parameter=(candidate:QueryExprType)=>candidate.kind==='literal'||candidate.kind==='parameter';
-     if(expr.kind==='mapped_comparison'&&expr.op==='Eq'&&expr.node===key.node&&expr.member.id===key.member.id)return 1;
-     if(expr.kind!=='binary')return;
-     if(expr.op==='=='&&(sameKey(expr.left)&&parameter(expr.right)||sameKey(expr.right)&&parameter(expr.left)))return 1;
-     if(expr.op!=='&&'&&expr.op!=='||')return;
-     const left=filterBound(expr.left),right=filterBound(expr.right);
-     if(expr.op==='&&')return Math.min(left??Infinity,right??Infinity);
-     if(left!==undefined&&right!==undefined)return left+right;
-    }
     if(wanted.rank_columns==='FirstLastDeclineDescKeyAsc'&&!numeric(shape.element.fields![wanted.values])){
      err(d.value.steps.at(-1)!,'Pivot first_last_decline requires a numeric metric');
     }
@@ -1970,18 +1953,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       err(d.value.steps.at(-1)!,'Pivot rank_columns requires an additive numeric metric');
      }
     }
-    const proven=Math.min(shape.pivotColumnBound??Infinity,wanted.rank_columns?wanted.max_columns:Infinity,domain??Infinity,...intent.steps.flatMap(step=>step.kind==='filter'?[filterBound(step.predicate)??Infinity]:[]));
-    if(proven>wanted.max_columns){
-     const options=d.value.steps.at(-1)?.args[0];
-     const budget=options?.fields?.find((field:Node)=>field.name==='max_columns')?.value;
-     err(budget??d,Number.isFinite(proven)
-      ?'Pivot column bound '+proven+' exceeds max_columns ('+wanted.max_columns+')'
-      :'Pivot requires a proven column bound within max_columns ('+wanted.max_columns+')',{
-       code:'pivot-column-bound',
-       reason:'列键 '+wanted.columns+' 的上界必须在检查时证明',
-       suggestion:'按题意筛选有业务依据的类别子集。若题意要求展示全部类别，可拆成多组各自有界的图表。'
-      });
-    }
+    // Both axes are capped by the pivot executor before packing. A possible
+    // key domain larger than the budget does not imply overflow in this window.
    }else if(shape.pivot)err(d,'Model returned an unexpected pivot contract');
    const countedStep=d.value.steps.find((step:Node)=>step.name==='truncate');
    if(countedStep&&(conversion||countedStep!==steps.at(tail?-2:-1)))err(countedStep,'truncate must be the final query operation; use top for an intermediate ranking');
