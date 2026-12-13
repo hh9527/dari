@@ -71,7 +71,7 @@ export const operatorGroups: ReadonlyArray<{
       ["round","`round(value, precision)` 按静态小数位数舍入。"],
       ["concat","`concat(a, b)` 拼接文本。"],
       ["case_when","`case_when(condition, then_value, else_value)` 在两个相容结果之间选择。"],
-      ["ratio","`ratio(a, b)` 计算比值，分母为零时为空。"],
+      ["ratio","`ratio(a, b)` 计算比值，分母为零时为空。若只换算表格显示单位，见 `figures::Table` 的 `spec.scales`。"],
       ["growth_rate","`growth_rate(after, before)` 计算增长率，基线非正时为空。"],
       ["difference","`difference(after, before)` 对相容数值求差。"],
     ],
@@ -129,5 +129,5 @@ export const figureEntries = {
   "Sankey": "`x` 选择起点，`series` 选择终点，`value` 可选择权重。",
   "NetworkGraph": "`x` 选择起点，`series` 选择终点。用 `nodes` 提供至少含 `id` 和 `depth` 的节点表。",
   "Gauge": "`x` 选择名称，`value` 选择 0 到 100 的百分数。",
-  "Table": "`Table(data = rows, spec = {columns: [$.name, $.value]})` 展示字段，`labels` 可设置列名。也可展示 `pivot` 结果。",
+  "Table": "`Table(data = rows, spec = {columns: [$.name, $.value]})` 展示字段，`labels` 可设置列名。普通表格用 `scales: {rate: {factor: 0.000001, unit: \"MB/s\"}}` 将 byte/s 换算为 MB/s，排序与聚合使用原值。另支持展示 `pivot` 结果。",
 };

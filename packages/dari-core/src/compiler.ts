@@ -1359,7 +1359,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      }
      if(value.k==='call'&&['difference','ratio','growth_rate'].includes(value.name)&&value.args.some(hasAggregate)){
       return err(value,value.name+' does not accept aggregate expressions in a remote grouped projection',{
-       code:'remote-grouped-expression',end:value.end
+       code:'remote-grouped-expression',end:value.end,
+       suggestion:'若只需换算表格展示单位，直接投影聚合值，在普通 Table 的 spec.scales 中指定倍率和单位。见 figures::Table。'
       });
      }
      return expression(value);
