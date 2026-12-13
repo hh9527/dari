@@ -10,7 +10,7 @@ export const operatorGroups: ReadonlyArray<{
       ["from","`from(Dataset)` 引入远端模型数据集。"],
       ["project","`rows |> project({name: rows.name})` 选择并命名输出列。"],
       ["filter","`filter(条件)` 保留 True。条件为 Option(Bool) 时，`filter(deny_none(条件))` 排除未知行，`filter(allow_none(条件))` 保留未知行。策略作用于整个条件的结果。"],
-      ["order_by","`rows |> order_by(desc(rows.score), asc(rows.id))` 按指定优先级排序。"],
+      ["order_by","`rows |> order_by(desc(rows.score), asc(rows.id))` 按指定优先级排序。排名取前 N 时，按身份键追加稳定的并列次序。"],
       ["asc","`asc(字段)` 在排序中指定升序。"],
       ["desc","`desc(字段)` 在排序中指定降序。"],
       ["nth","`rows |> order_by(...) |> nth(2)` 返回排序后的第 2 行。位置从 1 开始，并列时用稳定次键。结果至多一行，接 `into_opt()` 可处理不足两行的情况。"],

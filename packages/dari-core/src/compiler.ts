@@ -776,9 +776,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const grouped=value.path[0]==='out';
    const identity=grouped?identities.get(shorthand?'':value.path[1]):determined.get(value.path[0]);
    if(!identity)return field;
-   const member=value.path.at(-1);
-   if(value.path.length!==(grouped&&!shorthand?3:2))return err(value,'Select a member of the grouped identity');
    const {dataset}=identity;
+   const namedIdentity=grouped&&!shorthand&&value.path.length===2;
+   if(namedIdentity&&dataset.identityKeys?.length!==1)return err(value,'Grouped identity requires an explicit member',{
+    code:'identity-projection',end:value.end,reason:dataset.symbol+' 没有单列身份键。',
+    suggestion:dataset.identityKeys?.length?'分别投影身份键 '+dataset.identityKeys.map(key=>expressionHint(value)+'.'+key).join('、'):'通过 info 查看可投影的身份属性。'
+   });
+   if(!namedIdentity&&value.path.length!==(grouped&&!shorthand?3:2))return err(value,'Select a member of the grouped identity');
+   const member=namedIdentity?dataset.identityKeys![0]:value.path.at(-1);
    if(!Object.hasOwn(dataset.members,member))return err(value,'Unknown model member '+expressionHint(value)+' on '+dataset.symbol,{
     code:'unknown-model-member',end:value.end,suggestion:'用 info 查看 '+dataset.symbol+' 的成员名。'
    });

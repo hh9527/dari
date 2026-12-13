@@ -12,7 +12,7 @@ data ranked = query_remote! {
 };
 ```
 
-当模型发布了完整的可投影身份键时，可在紧接的 `project` 使用 `count()`、`avg(列)` 或 `max(列)`。聚合基于分组前的输入行。`let g = rows |> group_by(a)` 后，`avg(g.value)` 与 `avg(a.value)` 等价。命名身份 `group_by({owner:a})` 对应 `avg(g.owner.value)`。沿关系筛选而无需读取对端数据时，可用 `exists` 保留输入粒度。
+当模型发布了完整的可投影身份键时，可在紧接的 `project` 使用 `count()`、`avg(列)` 或 `max(列)`。聚合基于分组前的输入行。`let g = rows |> group_by(a)` 后，`avg(g.value)` 与 `avg(a.value)` 等价。命名身份 `group_by({owner:a})` 对应 `avg(g.owner.value)`。单列身份可直接投影 `g.owner`，复合身份分别投影各键列。沿关系筛选而无需读取对端数据时，可用 `exists` 保留输入粒度。
 
 同名不同身份分别成组。可将身份与普通维度或另一个身份放在同一键对象中。结果的唯一键由各身份的完整键和独立维度组成。只能通过身份读取模型确认由它决定的属性。若身份决定已连接关系的键和条件，且对端至多一行，可直接投影对端的身份属性。可选关联未匹配时保留空值。
 
