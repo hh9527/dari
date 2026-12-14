@@ -49,6 +49,8 @@ data topname = query_remote! {
 
 ## 计算与展现
 
+抽象集合发布完整行身份时，`group_by(node)` 按其全部身份列归并，附加 Trait 保留该身份。跨多值关联统计根记录数可对完整单列根键使用 `count_distinct`。已证明至多一行的表可在表达式中使用 `map_opt(rows |> into_opt(), $.field)`。
+
 `from_union!(Type + TraitA + ?TraitB, [A, B])` 从候选数据集中选择实现全部必选能力的成员。命名清单与展开后的列表等价。若没有成员满足要求，检查失败。`union_all!(Type + TraitA, [a, b])` 逐分支检查，任何分支缺少必选能力都会报错。
 
 两个入口都可用 `+ ?TraitB` 保留缺少该能力的成员。用 `dari_kg_info` 查看能力及实现成员。若该能力提供集合 `parts`，首次投影可写 `count(d.parts)`。必选能力返回 `Int`，可选能力返回 `Option(Int)`。缺少能力时结果为空，具备能力且集合为空时返回 0。各集合独立计数，保留输入行粒度。

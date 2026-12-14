@@ -111,7 +111,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    fail(step,'Use filter or connect before projecting '+union.id);
  }
  if(!reverse)for(const step of tail){
-  if(!['filter','group_by','project','order_by','top','nth','truncate'].includes(step.name))
+  if(!['filter','group_by','project','order_by','top','nth','truncate','top_per','truncate_per','count_distinct'].includes(step.name))
    fail(step,'Use projected columns for filtering, grouping or ranking '+union.id);
  }
  // A member constant exists only after alignment. Keep literal pruning on the
@@ -212,7 +212,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   if(!relation||root?.path?.[0]!==binding.name) return fail(step,'Use a published '+union.id+' relation with the union as the first endpoint');
   const peerBinding=query.bindings.find((node:Node)=>node.name===peer?.path?.[0]);
   if(!peerBinding||findDataset(model,peerBinding.value.args[0]?.path?.[0])?.id!==relation.peer)
-   return fail(peer??step,'Invalid peer Dataset for '+relation.symbol);
+   return fail(peer??step,'Invalid peer Dataset for '+relation.symbol+'; expected '+(sources.get(relation.peer)?.symbol??relation.peer));
   const mappings=new Map(prepared.flatMap(({branch})=>{
    const entry=branch?.edges[edgeIndex];
    return entry?[[entry.dataset,entry] as const]:[];

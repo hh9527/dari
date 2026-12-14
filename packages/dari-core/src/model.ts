@@ -76,6 +76,7 @@ export type VirtualSubDataset = {
 export type AbstractDatasetUnion = {
     id:string;
     all?:string;
+    identityKeys?:string[];
     rowType?:string;
     names:string[];
     datasets:string[];

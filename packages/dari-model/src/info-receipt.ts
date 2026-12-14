@@ -118,7 +118,9 @@ ${manual.body}`);
         sections.push([`## ${heading}`,'',
           '从 `'+item.facts.source+'` 使用 `filter(exists('+heading+', 集合节点, 对端节点, 对端谓词))` 筛选。',
           ...(item.facts.relations[0]?.cardinality?.to?.startsWith('Many')?['每行可匹配多个对端。用存在性筛选保留当前粒度。']:['对端至多匹配一行时，可用 `connect(allow_none('+heading+'), 集合节点, 对端节点)` 保留集合行，并投影对端字段。']),
-          '从对端展开匹配的集合行用 `connect(deny_none('+heading+'), 集合节点, 对端节点)`，每个匹配产生一行。',
+          item.facts.defaultScope
+            ?'从对端用 `connect(deny_none('+heading+')).as!(peer)` 展开 `'+item.facts.defaultScope+'`，每个匹配产生一行。'
+            :'从对端展开匹配的集合行用 `connect(deny_none('+heading+'), 集合节点, 对端节点)`，每个匹配产生一行。',
           ...relations].join('\n'));
         continue;
       }
@@ -134,6 +136,8 @@ ${manual.body}`);
           ?'全量查询使用 `from_union!('+item.facts.rowType+', '+item.facts.all+')`。选成员时，第二个参数使用静态列表，例如 `['+(item.facts.datasetSymbols??item.facts.datasets).slice(0,2).join(', ')+']`。'
           :item.facts.attributes?`使用 \`from_union!(${item.facts.rowType}, ${heading})\` 查询成员。`:'使用成员数据集构造查询。',
         ...(item.facts.description?[item.facts.description]:[]),
+        ...(item.facts.otherScopes??[]).map((scope:{id:string;description:string})=>'同类型其他范围 `'+scope.id+'` '+scope.description),
+        ...(item.facts.identityKeys?.length?['`group_by(node)` 按完整身份 `'+item.facts.identityKeys.join(' + ')+'` 归并。']:[]),
         ...(item.facts.traits??[]).map((t:{symbol:string;member:string;datasets:string[]})=>
           '`+ '+t.symbol+'` 支持 `count(d.'+t.member+')`，实现成员 '+t.datasets.map(id=>
             '`'+(item.facts.datasetSymbols?.[item.facts.datasets.indexOf(id)]??id)+'`').join('、')),

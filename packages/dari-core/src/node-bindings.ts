@@ -102,7 +102,7 @@ export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
     if(binding)currents.set(binding.name,current);continue;
    }
    if(step.args.length!==1)fail(step,'Use connect(Relation).as!(peer), or connect(Relation, from_node, to_node) with declared endpoints');
-   const policy=step.args[0];
+   let policy=step.args[0];
    const symbol=policy.k==='call'&&['allow_none','deny_none'].includes(policy.name)?policy.args[0]:policy;
    if(!symbol)fail(policy,'Missing Relation symbol');
    const union=model?.abstractDatasetUnions?.get(datasets.get(current)?.id??'');
@@ -116,7 +116,34 @@ export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
     current=peer;
     continue;
    }
-   const relation=symbol.k==='ref'&&symbol.path.length===1?model?.relations?.[symbol.path[0]]:undefined;
+   let relation=symbol.k==='ref'&&symbol.path.length===1?model?.relations?.[symbol.path[0]]:undefined;
+   if(!relation&&model&&symbol.k==='ref'&&symbol.path.length===1){
+    const currentId=datasets.get(current)?.id;
+    const defaults=[...model.abstractDatasetUnions?.values()??[]].filter(candidate=>candidate.all&&candidate.members);
+    const matches=defaults.flatMap(candidate=>candidate.relations?.flatMap(edge=>{
+     if(edge.symbol!==symbol.path[0])return [];
+     const member=edge.members.find(item=>item.dataset===currentId&&item.relation);
+     return edge.peer===currentId||member?[{candidate,edge,member}]:[];
+    })??[]);
+    if(matches.length>1)fail(symbol,'Ambiguous relation endpoint; declare both nodes explicitly');
+    if(matches.length){
+     const {candidate,edge,member}=matches[0];
+     if(edge.peer===currentId){
+      if(member)fail(symbol,'Ambiguous relation direction; declare both nodes explicitly');
+      const peer=binding?.name??'__node_'+next++;
+      const source={k:'call',name:'from',unionSource:true,args:[ref(candidate.id,step.at)],at:step.at};
+      add(peer,dataset(source),step.at,binding,source);
+      result.push({...step,args:[policy,ref(peer,step.at),ref(current,step.at)]});
+      current=peer;
+      continue;
+     }
+     if(member?.relation){
+      relation=model.relations?.[member.relation];
+      const concrete={...symbol,path:[member.relation]};
+      policy=policy===symbol?concrete:{...policy,args:[concrete,...policy.args.slice(1)]};
+     }
+    }
+   }
    if(!relation)fail(step,'connect requires a published Relation symbol');
    const source=datasets.get(current);
    if(!source)fail(step,'connect requires a current model node before projection');

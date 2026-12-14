@@ -167,6 +167,23 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     return node&&(node.sourceStart??node.at)<=focus.start&&(node.end??node.at)>=focus.end;
    })):[];
    const leaf=matching.length===1?matching[0]:candidates.length===1?candidates[0]:undefined;
+   if(rawFanout&&leaf&&intent.steps.some(step=>step.kind==='group_by')){
+    const projection=intent.steps.find(step=>step.kind==='project');
+    if(projection?.kind==='project'&&projection.value.kind==='record'){
+     const counts=Object.values(projection.value.fields).filter(value=>value.kind==='call'&&value.name==='count');
+     const site=counts.length===1?modelLocations.get(counts[0]):undefined;
+     if(site&&Object.values(projection.value.fields).every(value=>value.kind==='output'||value===counts[0])){
+      const root=leaf.nodes[leaf.root].dataset;
+      const key=root.grainKeys?.length===1?root.grainKeys[0]:undefined;
+      return new Fault('关联可能展开根记录，无法证明组内计数不会重复',site.at,{
+       stage:'model',code:'relation-detail-grain',end:site.end,
+       reason:'同一条 '+root.symbol+' 记录可能匹配多行，count() 会统计展开后的行数。',
+       suggestion:'仅需分组清单时可移除计数。'+(key&&leaf.steps.filter(step=>step.kind==='connect').length===1?
+        '若需统计不同的根记录，可对根节点的 '+key+' 使用 count_distinct。':'')
+      });
+     }
+    }
+   }
    if(leaf){intent=leaf;query=modelLocations.get(leaf)??query;}
   }
   const names=new Map<string,string>();
@@ -676,7 +693,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const shorthand=spec.k!=='object';
   const entries:Node[]=shorthand?[{name:'',value:spec,at:spec.at}]:spec.fields;
   const dimensions:Node[]=[];
-  const identities=new Map<string,{ref:Node;dataset:DatasetSymbol;deny:boolean}>();
+  type IdentitySource=Pick<DatasetSymbol,'symbol'|'identityKeys'|'identityAttributes'|'grainKeys'> & Partial<Pick<DatasetSymbol,'members'>>;
+  const identities=new Map<string,{ref:Node;dataset:IdentitySource;deny:boolean}>();
   const pair=query.start.name==='pair';
   const before:Node[]=query.steps.slice(0,index);
   const presence=new Map<string,boolean>();
@@ -698,7 +716,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(shorthand)err(spec,'group_by requires a bound node or a named key record');
     dimensions.push(field);continue;
    }
-   const dataset=findDataset(model!,binding.value.args[0].path[0]);
+   const symbol=binding.value.args[0].path[0];
+   const union=model!.abstractDatasetUnions?.get(symbol);
+   const dataset=union?.identityKeys?.length?{
+    symbol,identityKeys:union.identityKeys,identityAttributes:union.members!.flatMap(member=>member.fields.map(([key])=>key))
+   }:findDataset(model!,symbol);
    if(!dataset)return err(ref,'This source has no published entity identity. Group by named dimensions.');
    if(!presence.has(binding.name))return err(ref,'Identity must belong to a node in the input plan');
    const optional=presence.get(binding.name);
@@ -717,7 +739,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    !query.bindings.some((b:Node)=>b.value.unionSource)&&!record.fields.some((f:Node)=>hasAggregate(f.value))&&
    (values.some(i=>!i.dataset.identityKeys?.length)||record.fields.some((f:Node)=>{
     const v=f.value;
-    return v.k==='ref'&&values.some(i=>i.ref.path[0]===v.path[0]&&i.dataset.members[v.path[1]]?.kind==='measure');
+    return v.k==='ref'&&values.some(i=>i.ref.path[0]===v.path[0]&&i.dataset.members?.[v.path[1]]?.kind==='measure');
    })));
   if(pair&&(dimensions.length||values.some(i=>presence.get(i.ref.path[0]))))
    return err(group,'pair requires only the two population identities');
@@ -785,7 +807,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    });
    if(!namedIdentity&&value.path.length!==(grouped&&!shorthand?3:2))return err(value,'Select a member of the grouped identity');
    const member=namedIdentity?dataset.identityKeys![0]:value.path.at(-1);
-   if(!Object.hasOwn(dataset.members,member))return err(value,'Unknown model member '+expressionHint(value)+' on '+dataset.symbol,{
+   if(dataset.members&&!Object.hasOwn(dataset.members,member))return err(value,'Unknown model member '+expressionHint(value)+' on '+dataset.symbol,{
     code:'unknown-model-member',end:value.end,suggestion:'用 info 查看 '+dataset.symbol+' 的成员名。'
    });
    if(!native&&!dataset.identityKeys!.includes(member)&&!dataset.identityAttributes?.includes(member))

@@ -100,10 +100,15 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
   for(const id of [...new Set<string>(args.ids)]){
     const union=graph.abstractDatasetUnions?.get(id)??[...graph.abstractDatasetUnions?.values()??[]].find(item=>item.all===id);
     if(union){
+      const otherScopes=[...graph.abstractDatasetUnions?.values()??[]]
+        .filter(scope=>scope.rowType&&scope.rowType===union.rowType&&scope.id!==union.id)
+        .map(scope=>({id:scope.all??scope.id,description:scope.description??scope.names.join('、')}));
       items.push({id,kind:'AbstractDatasetUnion',names:union.names,facts:{
+        ...(otherScopes.length?{otherScopes}:{}),
         ...(union.description?{description:union.description}:{}),
         ...(union.rowType?{rowType:union.rowType}:{}),
         ...(union.all?{all:union.all}:{}),
+        ...(union.identityKeys?.length?{identityKeys:union.identityKeys}:{}),
         traits:unionTraits(union).map(t=>({...t,datasets:t.datasets.map(dataset=>'datasets/'+encodePart(dataset))})),
         datasets:union.datasets.map(dataset=>'datasets/'+encodePart(dataset)),
         ...(union.relations?.length?{relations:unionRelationFacts(union)}:{}),
@@ -137,6 +142,7 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
       .find(union=>union.relations?.some(relation=>relation.symbol===id));
     if(relationOwner){
       items.push({id,kind:'AbstractDatasetUnionRelation',facts:{
+        ...(relationOwner.all?{defaultScope:relationOwner.all}:{}),
         source:relationOwner.all??relationOwner.id,relations:unionRelationFacts(relationOwner).filter(relation=>relation.symbol===id)
       }});
       continue;
