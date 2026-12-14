@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {createExamRuntime} from '../src/runtime.ts';
+import {apply} from '../src/index.ts';
 import {NextAgentPort} from '../src/nextagent-port.ts';
 import type {PortEvent} from '../src/port.ts';
 
@@ -13,6 +14,7 @@ function fakeNextAgent() {
     sessions: [] as string[],
     requests: [] as {sessionId: string; text: string; idempotencyKey: string}[],
     answers: [] as {sessionId: string; pendingId: string; body: any}[],
+    headers: [] as {path: string; workspace?: string}[],
     anchors: [] as (string | null)[],
     pending: new Map<string, any>(),
     streams: new Map<string, Held[]>(),
@@ -37,6 +39,7 @@ function fakeNextAgent() {
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const path = url.pathname.replace('/api/v1', '');
+    state.headers.push({path, workspace: req.headers['x-subject-id'] as string | undefined});
     const json = (code: number, body: unknown) => { res.writeHead(code, {'content-type': 'application/json'}); res.end(JSON.stringify(body)); };
     if (req.method === 'GET' && path === '/health') return json(200, {ok: true});
     if (req.method === 'POST' && path === '/sessions') {
@@ -103,6 +106,35 @@ function fakeNextAgent() {
     close: () => new Promise(resolve => server.close(resolve))};
 }
 
+// 同一站点按具名连接选择工作区，未指定时沿用服务端默认值。
+{
+  const fake = fakeNextAgent();
+  const url = await fake.listen();
+  const tools = new Map();
+  const cleanup = [];
+  apply({systemPrompt: {section() {}}, tools: {register(tool) { tools.set(tool.name, tool); }}, effect(fn) { cleanup.push(fn()); }});
+  const exec = {agent: {session: {id: 'exam', header: {cwd: process.cwd()}}}};
+  const call = (name, input) => tools.get(name).execute(input, exec);
+  try {
+    const site = {kind: 'nextagent', url};
+    const result = await call('exam_connect', {
+      a: {...site, workspace: 'Workspace_1'}, b: {...site, workspace: 'Workspace_2'}, plain: site,
+      invalid: {...site, workspace: 'Workspace_6'},
+    });
+    assert.match(result.connections[3].error, /workspace/);
+    assert.deepEqual(fake.state.headers.map(h => h.workspace).sort(), ['Workspace_1', 'Workspace_2', undefined]);
+    const created = await call('exam_create_sessions', {one: {connection: 'a'}, two: {connection: 'b'}});
+    assert.deepEqual(created.sessions.map(s => s.workspace), ['Workspace_1', 'Workspace_2']);
+    const listed = await call('exam_list_managed_sessions', {});
+    assert.deepEqual(listed.sessions.map(s => s.workspace), ['Workspace_1', 'Workspace_2']);
+    assert.deepEqual(fake.state.headers.filter(h => h.path === '/sessions').map(h => h.workspace).sort(),
+      ['Workspace_1', 'Workspace_2']);
+  } finally {
+    for (const dispose of cleanup) dispose();
+    await fake.close();
+  }
+}
+
 const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
 
 // ── 事件归一化 ────────────────────────────────────────────────────────────────
@@ -126,7 +158,7 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
 {
   const fake = fakeNextAgent();
   const base = await fake.listen();
-  const port = new NextAgentPort({url: base});
+  const port = new NextAgentPort({url: base, workspace: 'Workspace_3'});
   const runtime = createExamRuntime({port, defaultCwd: '/tmp'});
   try {
     const created = await runtime.dispatch('POST', '/new-session', 's1', {});
@@ -187,6 +219,7 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(report.body.rows.length, 1);
     assert.equal(report.body.rows[0].phases[0].tools.dari_kg_discover.calls, 1);
     assert.equal(report.body.rows[0].phases[0].tools.ask_user_question.calls, 1);
+    assert.ok(fake.state.headers.every(h => h.workspace === 'Workspace_3'), JSON.stringify(fake.state.headers));
   } finally {
     runtime.close();
     await fake.close();

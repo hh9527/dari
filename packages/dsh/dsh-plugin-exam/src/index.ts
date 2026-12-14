@@ -3,7 +3,7 @@ import {isAbsolute, join, relative, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createExamRuntime, sessionName, waitForItems} from './runtime.ts';
 import {connect, DshPort} from './dsh-port.ts';
-import {NextAgentPort} from './nextagent-port.ts';
+import {NextAgentPort, workspaces} from './nextagent-port.ts';
 import {runDecisions} from './decisions.ts';
 import {defaultProfile, parseProfile, type Profile} from './profile.ts';
 import {questionKey, renderReport, type Assessment, type Row} from './report.ts';
@@ -36,7 +36,7 @@ const decision = {oneOf: [
 function connectionSchema(kind: string, key: string, extra: Record<string, object> = {}) {
   return {
     type: 'object',
-    properties: {kind: {const: kind}, [key]: key === 'port' ? {type: 'integer', minimum: 1, maximum: 65535} : {type: 'string'}, workspace_dir: {type: 'string'}, ...extra},
+    properties: {kind: {const: kind}, [key]: key === 'port' ? {type: 'integer', minimum: 1, maximum: 65535} : {type: 'string'}, ...(kind === 'nextagent' ? {} : {workspace_dir: {type: 'string'}}), ...extra},
     required: ['kind', key],
     additionalProperties: false,
   };
@@ -88,8 +88,8 @@ export function apply(ctx) {
     order: 100,
     interpolate: false,
     text: [
-      '用 exam_connect 的对象键命名连接。kind 为 local-dsh-port 时填 port，工作区默认是部署目录下的 exam_ws。kind 为 dsh 时填 url，工作区默认是考官工作区下的 .exam-ws。kind 为 nextagent 时填 url，可选 agentId；该连接不接受 workspace_dir，也不为会话指定工作区。回执的 driver 标明考生框架。',
-      '用 exam_create_sessions 的对象键命名考生会话。每项填 connection，ws_rpath 默认是会话名。显式指定相同的相对路径可共用工作区。会话名在当前考官会话内唯一。',
+      '用 exam_connect 的对象键命名连接。kind 为 local-dsh-port 时填 port，工作区默认是部署目录下的 exam_ws。kind 为 dsh 时填 url，工作区默认是考官工作区下的 .exam-ws。kind 为 nextagent 时填 url，可选 agentId 和 workspace（Workspace_default 或 Workspace_1 至 Workspace_5）。同站点的不同工作区分别建立连接。回执的 driver 标明考生框架。',
+      '用 exam_create_sessions 的对象键命名考生会话。每项填 connection，DSH 的 ws_rpath 默认是会话名。显式指定相同的相对路径可共用工作区。会话名在当前考官会话内唯一。',
       '用 exam_attach_sessions 接入已有会话，每项填 connection 和 session_id。exam_list_managed_sessions 查看管理中的会话。',
       '创建或接入会话成功后即可用 exam_enqueue_tasks 追加任务，作答时也可追加到队尾，当前问继续作答。任务按数组顺序排列，path 相对于考官工作区，name 可以重复。_OPENING 通常放首位，文件全文作为一问。入队只追加，成功返回 sessions:[{session_name,queued}]，queued 是该会话的新增任务数。插件未设条数上限，可一次入队整卷。先解析全部文件再追加；追加阶段某会话失败时，其他会话可能已追加。',
       '首次用 exam_decide({items:{s1:{kind:"Advance"}}}) 派发队列首项，有 _OPENING 就先派开场白。作答中和有阻塞待办时拒绝 Advance。收到 Completed 后推进一次，未收到新的 Completed 前勿再次推进。澄清或审批待办优先处理。decisions 中 progress 为 dispatched 表示已派发，为 finished 表示队列耗尽并自动取消关注。再次入队后直接用 Advance 派发并恢复关注。',
@@ -102,7 +102,7 @@ export function apply(ctx) {
     ].join('\n'),
   });
   const repository = fileURLToPath(new URL('../../../../../', import.meta.url));
-  type Connection = {runtime: ReturnType<typeof createExamRuntime>; base: string; workspaceDir: string; driver: 'dsh' | 'nextagent'};
+  type Connection = {runtime: ReturnType<typeof createExamRuntime>; base: string; workspaceDir: string; driver: 'dsh' | 'nextagent'; workspace?: string};
   type Examiner = {connections: Map<string, Connection>; sessions: Map<string, string>; reportFilename?: string; configuration?: {path: string; profile: Profile}};
   const examiners = new Map<string, Examiner>();
 
@@ -148,7 +148,9 @@ export function apply(ctx) {
       const connection = state.connections.get(spec.connection);
       if (!connection) throw Error('连接不存在：' + spec.connection);
       if (state.sessions.has(name)) throw Error('会话名已存在：' + name);
-      // NextAgent 的工作区由框架决定，不传 cwd。
+      if (connection.driver === 'nextagent' && spec.ws_rpath !== undefined) {
+        throw Error('NextAgent 请在 exam_connect 中选择 workspace，ws_rpath 仅适用于 DSH');
+      }
       const cwd = attach || connection.driver === 'nextagent' ? undefined : sessionWorkspace(connection.workspaceDir, spec.ws_rpath ?? name);
       return {name, spec, connection, cwd};
     });
@@ -160,7 +162,7 @@ export function apply(ctx) {
           attach ? {sessionId: spec.session_id} : {cwd, title: name, agentPreset: state.configuration?.profile.agentPreset}, exec?.signal);
         // NextAgent 的工作区由框架决定，回执不带 cwd。
         const {cwd: createdCwd, ...rest} = result;
-        return {name, connection: spec.connection, driver: connection.driver, ...(connection.driver === 'nextagent' ? rest : result)};
+        return {name, connection: spec.connection, driver: connection.driver, ...(connection.driver === 'nextagent' ? {...rest, ...(connection.workspace && {workspace: connection.workspace})} : result)};
       } catch (error) {
         state.sessions.delete(name);
         return {name, connection: spec.connection, error: error.message};
@@ -179,7 +181,7 @@ export function apply(ctx) {
       additionalProperties: {oneOf: [
         connectionSchema('dsh', 'url'),
         connectionSchema('local-dsh-port', 'port'),
-        connectionSchema('nextagent', 'url', {agentId: {type: 'string', minLength: 1}}),
+        connectionSchema('nextagent', 'url', {agentId: {type: 'string', minLength: 1}, workspace: {type: 'string', enum: workspaces}}),
       ]},
     },
     output,
@@ -189,7 +191,7 @@ export function apply(ctx) {
       const requests = Object.entries(entries).map(([name, value]) => {
         sessionName(name);
         if (state.connections.has(name)) throw Error('连接名已存在：' + name);
-        const spec = value as {kind: string; url?: string; port?: number; workspace_dir?: string; agentId?: string};
+        const spec = value as {kind: string; url?: string; port?: number; workspace_dir?: string; agentId?: string; workspace?: string};
         let deployment: string | undefined;
         if (spec.kind === 'local-dsh-port') {
           if (!Number.isInteger(spec.port) || spec.port < 1 || spec.port > 65535) throw Error('port 须为 1 至 65535 的整数');
@@ -209,14 +211,12 @@ export function apply(ctx) {
           const signal = exec?.signal;
           if (spec.kind === 'nextagent') {
             if (!spec.url?.trim()) throw Error('NextAgent 连接需要 url');
-            const port = new NextAgentPort({url: spec.url.trim(), agentId: spec.agentId});
-            const probe = await fetch(spec.url.trim().replace(/\/+$/, '') + '/api/v1/health', {signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000)});
-            await probe.body?.cancel();
-            if (!probe.ok) throw Error('NextAgent 连接验证失败（HTTP ' + probe.status + '）');
+            const port = new NextAgentPort({url: spec.url.trim(), agentId: spec.agentId, workspace: spec.workspace});
+            await port.probe(signal);
             if (state.connections.has(name)) throw Error('连接名已存在：' + name);
             const runtime = createExamRuntime({port, defaultCwd: workspaceDir});
-            state.connections.set(name, {runtime, base: spec.url.trim(), workspaceDir, driver: 'nextagent'});
-            return {name, driver: 'nextagent', base: spec.url.trim(), workspace_mode: 'agent-defined'};
+            state.connections.set(name, {runtime, base: spec.url.trim(), workspaceDir, driver: 'nextagent', workspace: spec.workspace});
+            return {name, driver: 'nextagent', base: spec.url.trim(), ...(spec.workspace ? {workspace: spec.workspace, workspace_mode: 'explicit'} : {workspace_mode: 'agent-defined'})};
           }
           const url = deployment
             ? (await readFile(join(deployment, 'dsh', 'token'), {encoding: 'utf8', signal})).trim()
@@ -248,7 +248,7 @@ export function apply(ctx) {
       const state = examiner(exec);
       const entries = await Promise.all([...state.connections].map(async ([name, connection]) => {
         const body = await dispatch(connection, 'GET', '/sessions', undefined, undefined, exec?.signal);
-        return body.sessions.map(session => ({...session, connection: name}));
+        return body.sessions.map(session => ({...session, connection: name, ...(connection.workspace && {workspace: connection.workspace})}));
       }));
       return {sessions: entries.flat()};
     },
@@ -408,7 +408,7 @@ export function apply(ctx) {
   }, {
     name: 'exam_create_sessions',
     timeoutMs: 15_000,
-    description: '并行创建具名会话。每项指定 connection，ws_rpath 默认是具名会话名。',
+    description: '并行创建具名会话。每项指定 connection，DSH 的 ws_rpath 默认是具名会话名。',
     parameters: sessionSchema('ws_rpath', false),
     output,
     execute: (entries, exec) => manageSessions(entries, exec, false),

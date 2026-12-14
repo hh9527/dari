@@ -5,6 +5,8 @@ import {randomUUID} from 'node:crypto';
 // pending-inputs/:id/answer 回答待办、runs/:runId/events 分页拉取轨迹。
 // 本期只支持 channel.auth.mode: none，不带凭据。
 
+export const workspaces = ['Workspace_default', 'Workspace_1', 'Workspace_2', 'Workspace_3', 'Workspace_4', 'Workspace_5'];
+
 type Run = {dispatchId: string; requestId: string; runId: string};
 
 /** NextAgent 内置工具以大写开头，报告的阶段规则按 DSH 的小写工具名书写。 */
@@ -16,20 +18,35 @@ const toolName = (id: unknown) => {
 export class NextAgentPort implements CandidatePort {
   private readonly base: string;
   private readonly agentId?: string;
+  private readonly workspace?: string;
   /** 会话 → 按派发顺序保存的请求坐标。dispatchId 是考官生成的派发号，requestId 是 NextAgent 返回的请求号。 */
   private readonly runs = new Map<string, Run[]>();
   private readonly aborts = new Map<string, AbortController>();
   /** 待办 ID → 已投递的答复，形状与 DSH 的 ask_user_question 回执一致，报告据此定位推进下一问的澄清。 */
   private readonly delivered = new Map<string, {id: string; custom: string}[]>();
 
-  constructor(options: {url: string; agentId?: string}) {
+  constructor(options: {url: string; agentId?: string; workspace?: string}) {
+    if (options.workspace !== undefined && !workspaces.includes(options.workspace)) {
+      throw Error('NextAgent workspace 须为 Workspace_default 或 Workspace_1 至 Workspace_5');
+    }
+    this.workspace = options.workspace;
     this.base = options.url.replace(/\/+$/, '');
     this.agentId = options.agentId;
   }
 
   private headers(extra: Record<string, string> = {}) {
     return {'content-type': 'application/json', accept: 'application/json',
+      ...(this.workspace ? {'x-subject-id': this.workspace} : {}),
       ...(this.agentId ? {'x-agent-id': this.agentId} : {}), ...extra};
+  }
+
+  async probe(signal?: AbortSignal) {
+    const timeout = AbortSignal.timeout(5000);
+    const response = await fetch(this.base + '/api/v1/health', {
+      headers: this.headers(), signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    await response.body?.cancel();
+    if (!response.ok) throw Error(`NextAgent 连接验证失败（HTTP ${response.status}）`);
   }
 
   private async call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
