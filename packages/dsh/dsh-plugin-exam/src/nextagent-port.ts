@@ -21,6 +21,8 @@ export class NextAgentPort implements CandidatePort {
   private readonly workspace?: string;
   /** 会话 → 按派发顺序保存的请求坐标。dispatchId 是考官生成的派发号，requestId 是 NextAgent 返回的请求号。 */
   private readonly runs = new Map<string, Run[]>();
+  private readonly cursors = new Map<string, number>();
+  private readonly accepting = new Map<string, Promise<void>>();
   private readonly aborts = new Map<string, AbortController>();
   /** 待办 ID → 已投递的答复，形状与 DSH 的 ask_user_question 回执一致，报告据此定位推进下一问的澄清。 */
   private readonly delivered = new Map<string, {id: string; custom: string}[]>();
@@ -66,6 +68,7 @@ export class NextAgentPort implements CandidatePort {
   async createSession() {
     const created = await this.call<{sessionId: string}>('POST', '/sessions', {});
     this.runs.delete(created.sessionId);
+    this.cursors.delete(created.sessionId);
     return {sessionId: created.sessionId, workspace: null};
   }
 
@@ -90,7 +93,10 @@ export class NextAgentPort implements CandidatePort {
   }
 
   async snapshot(sessionId: string): Promise<PortSnapshot> {
-    const {activeRun} = await this.call<{activeRun: {runId: string} | null}>('GET', `/sessions/${sessionId}/active-run`);
+    const {activeRun} = await this.call<{activeRun: {requestId: string; runId: string} | null}>('GET', `/sessions/${sessionId}/active-run`);
+    if (activeRun && activeRun.runId !== this.latestRun(sessionId)?.runId) {
+      this.recordRun(sessionId, {dispatchId: activeRun.requestId, requestId: activeRun.requestId, runId: activeRun.runId});
+    }
     // 游标只用于状态机判断回合是否开始：-1 表示尚未派发。
     return {running: Boolean(activeRun), cursor: 0};
   }
@@ -98,18 +104,23 @@ export class NextAgentPort implements CandidatePort {
   async sendPrompt(sessionId: string, requestId: string, text: string) {
     // NextAgent 的幂等键由调用方给定；重试同一问时沿用同一 requestId。
     // 幂等键用考官给的 requestId；摘要接口只认 NextAgent 自己返回的 requestId。
-    const accepted = await this.call<{requestId: string; runId: string}>('POST', `/sessions/${sessionId}/requests`, {inputText: text, idempotencyKey: requestId});
-    this.recordRun(sessionId, {dispatchId: requestId, requestId: accepted.requestId, runId: accepted.runId});
+    const acceptance = this.call<{requestId: string; runId: string}>('POST', `/sessions/${sessionId}/requests`,
+      {inputText: text, idempotencyKey: requestId}).then(accepted => {
+        this.recordRun(sessionId, {dispatchId: requestId, requestId: accepted.requestId, runId: accepted.runId});
+      });
+    this.accepting.set(sessionId, acceptance);
+    try { await acceptance; } finally { this.accepting.delete(sessionId); }
   }
 
   subscribe(sessionId: string, sink: (event: PortEvent) => void) {
     const controller = new AbortController();
     this.aborts.set(sessionId, controller);
-    let lastSeen = 0;
+
     let stopped = false;
     const open = async () => {
       while (!stopped && !controller.signal.aborted) {
         try {
+          const lastSeen = this.cursors.get(sessionId);
           const query = lastSeen ? `?lastSeenSequence=${encodeURIComponent(lastSeen)}` : '';
           const timeout = AbortSignal.timeout(24 * 60 * 60 * 1000);
           const res = await fetch(`${this.base}/api/v1/sessions/${sessionId}/stream${query}`, {
@@ -131,9 +142,22 @@ export class NextAgentPort implements CandidatePort {
               if (!data) continue;
               let envelope;
               try { envelope = JSON.parse(data); } catch { continue; }
+              if (stopped || controller.signal.aborted) return;
+              if (envelope.sessionId && envelope.sessionId !== sessionId) continue;
+              // 事件可能先于派题回执到达。等待本次请求坐标确定后再判断归属。
+              if (String(envelope.eventType).startsWith('USER_INPUT_')) {
+                const acceptance = this.accepting.get(sessionId);
+                if (acceptance) await acceptance;
+                if (stopped || controller.signal.aborted) return;
+                const run = this.latestRun(sessionId);
+                if (run && ((envelope.requestId && envelope.requestId !== run.requestId) ||
+                    (envelope.runId && envelope.runId !== run.runId))) continue;
+              }
               // 只有持久化时间线事件可作为服务端回放锚点。
               if (typeof envelope.timelineEventRef === 'string' && envelope.timelineEventRef.trim() &&
-                  Number.isSafeInteger(envelope.sequence)) lastSeen = Math.max(lastSeen, envelope.sequence);
+                  Number.isSafeInteger(envelope.sequence)) {
+                this.cursors.set(sessionId, Math.max(this.cursors.get(sessionId) ?? 0, envelope.sequence));
+              }
               for (const event of this.translate(sessionId, envelope)) sink(event);
             }
           }
@@ -329,5 +353,6 @@ export class NextAgentPort implements CandidatePort {
   close() {
     for (const controller of this.aborts.values()) controller.abort();
     this.aborts.clear();
+    this.cursors.clear();
   }
 }

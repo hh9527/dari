@@ -7,7 +7,7 @@ type Pending = {kind: 'question' | 'approval'; eventId: string; context: Context
   questions?: PortQuestion[]; toolName?: string; reason?: string; form?: unknown};
 type Summary = Awaited<ReturnType<SessionPort['settle']>>;
 type Event =
-  | {type: 'turn'; phase: string}
+  | {type: 'turn'; phase: string; sameSession?: boolean}
   | {type: 'phase'; phase: string}
   | {type: 'stream'; turn: number; event: PortEvent; context: Context}
   | {type: 'read-start'; ticket: Ticket}
@@ -27,7 +27,10 @@ export function reduceSession(state: State, event: Event): {state: State; effect
   const effects: Effect[] = [];
   switch (event.type) {
     case 'turn':
-      return {state: {...initialSession(event.phase), turn: state.turn + 1}, effects};
+      // 同一远端会话的新订阅可能重放已处理的待办。
+      const next = initialSession(event.phase);
+      if (event.sameSession) next.retired = state.retired;
+      return {state: {...next, turn: state.turn + 1}, effects};
     case 'phase':
       return {state: {...state, phase: event.phase}, effects};
     case 'restore-context':

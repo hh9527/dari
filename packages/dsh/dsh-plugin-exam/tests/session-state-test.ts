@@ -73,6 +73,9 @@ try {
   const asked = await runtime.dispatch('POST', '/ask', 'a', {defer: true, text: '第二轮'});
   assert.equal(asked.code, 200);
   assert.notEqual(listeners.get('a'), previous);
+  // 新订阅重放上一轮已答复的待办。
+  listeners.get('a')(question('p'));
+  assert.equal((await runtime.dispatch('GET', '/state', 'a')).body.phase, 'running');
   listeners.get('a')(question('current'));
   previous({type: 'stream-broken'});
   previous(question('late'));
@@ -117,5 +120,30 @@ try {
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(resumed.pending().items.map(item => [item.id, item.context.task_path]), [['fresh', 'C1.md']]);
   resumed.close();
+}
+// 快照发现远端已有活动请求时，拒绝新题并继续接收原请求的待办。
+{
+  let notify;
+  const replies = [];
+  const runtime = createExamRuntime({port: {
+    async createSession() { return {sessionId: 'remote'}; },
+    subscribe(id, sink) { notify = sink; return () => {}; },
+    async snapshot() { return {running: true, cursor: 7}; },
+    async sendPrompt() { assert.fail('已有活动请求时不能发送新题'); },
+    async answerQuestion(id, pendingId, answers) { replies.push({id, pendingId, answers}); },
+    close() {},
+  }});
+  try {
+    await runtime.dispatch('POST', '/new-session', 's', {});
+    const rejected = await runtime.dispatch('POST', '/ask', 's', {defer: true, text: '不要发送'});
+    assert.equal(rejected.code, 409);
+    assert.equal((await runtime.dispatch('GET', '/state', 's')).body.phase, 'running');
+    notify({type: 'question-raised', pendingId: 'p', questions: [{id: 'q', text: '窗口？'}]});
+    const result = await runtime.dispatch('POST', '/clarify', 's', {items: [{item_id: 'p', answers: {q: '一天'}}]});
+    assert.equal(result.code, 200);
+    assert.deepEqual(replies, [{id: 'remote', pendingId: 'p', answers: {q: '一天'}}]);
+  } finally {
+    runtime.close();
+  }
 }
 console.log('session-state-test passed');

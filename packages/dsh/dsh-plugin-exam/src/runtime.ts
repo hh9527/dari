@@ -339,7 +339,7 @@ function sessionHandler(state, cwd, port: CandidatePort, checkpoint?: () => void
           if (!text?.trim()) throw new Error('ask 需要文本');
           if (plan.length && (position >= 0 || advancing) && !requestId) throw Error('任务清单须通过 Advance 推进');
           const previous = {completed, question, context, seqAtTurnStart, lastReply, phase: session.phase};
-          dispatch({type: 'turn', phase: 'idle'});
+          dispatch({type: 'turn', phase: 'idle', sameSession: true});
           const currentGeneration = session.turn;
           if (previous.seqAtTurnStart >= 0) subscribe();
           const target = sessionId;
@@ -349,7 +349,9 @@ function sessionHandler(state, cwd, port: CandidatePort, checkpoint?: () => void
             if (currentGeneration !== session.turn) throw Error('会话已更换');
             if (view.running) {
               dispatch({type: 'phase', phase: 'running'});
-              throw Error('当前会话仍有活动，请用 wait 查看');
+              completed = undefined;
+              lastReconcile = -Infinity;
+              return send(409, {error: '当前会话仍有活动，请用 wait 查看'});
             }
             completed = undefined;
             question = questionId ?? text.match(/^任务 ([A-Z0-9]+-\d+)：/)?.[1] ?? null;

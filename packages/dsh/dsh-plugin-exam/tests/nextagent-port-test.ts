@@ -24,6 +24,7 @@ function fakeNextAgent() {
     current: new Map<string, {requestId: string; runId: string}>(),
     /** 请求计数，用于分配 requestId 与 runId */
     counter: 0,
+    holdAcceptance: undefined as undefined | Promise<void>,
     sequence: 0,
     status: new Map<string, string>(),
   };
@@ -32,7 +33,7 @@ function fakeNextAgent() {
     const sequence = (state.events.get(runId)?.length ?? 0) + 1;
     if (eventType === 'USER_INPUT_REQUIRED') state.pending.set(sessionId, payload);
     if (eventType === 'USER_INPUT_RECEIVED') state.pending.delete(sessionId);
-    const envelope = {timelineEventRef: runId + ':' + sequence, eventId: `${runId}-e${sequence}`, sessionId, sequence, eventType, payload, createdAt: Date.now()};
+    const envelope = {...state.current.get(sessionId), timelineEventRef: runId + ':' + sequence, eventId: `${runId}-e${sequence}`, sessionId, sequence, eventType, payload, createdAt: Date.now()};
     (state.events.get(runId) ?? state.events.set(runId, []).get(runId)!).push(envelope);
     for (const held of state.streams.get(sessionId) ?? []) held.respond(envelope);
   };
@@ -57,13 +58,14 @@ function fakeNextAgent() {
     if (req.method === 'POST' && submit) {
       let body = '';
       req.on('data', chunk => { body += chunk; });
-      req.on('end', () => {
+      req.on('end', async () => {
         const input = JSON.parse(body);
         state.requests.push({sessionId: submit[1], text: input.inputText, idempotencyKey: input.idempotencyKey});
         state.status.set(submit[1], 'running');
         const n = ++state.counter;
         state.current.set(submit[1], {requestId: `r${n}`, runId: `run${n}`});
         push(submit[1], 'REQUEST_ACCEPTED', {status: 'ACCEPTED'});
+        if (state.holdAcceptance) await state.holdAcceptance;
         json(200, {sessionId: submit[1], requestId: `r${n}`, runId: `run${n}`, attempt: 1});
       });
       return;
@@ -243,6 +245,50 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(events[0].type, 'approval-raised');
     await port.answerApproval(sessionId, 'p9', 'allow');
     assert.deepEqual(fake.state.answers[0].body, {answers: [['approve']], answerKinds: ['OPTION_SELECTION']});
+  } finally {
+    port.close();
+    await fake.close();
+  }
+}
+
+// 同一会话换订阅后续读，服务端若仍重放旧请求，只有当前请求的待办可投递。
+{
+  const fake = fakeNextAgent();
+  const port = new NextAgentPort({url: await fake.listen()});
+  const items: PortEvent[] = [];
+  try {
+    const {sessionId} = await port.createSession();
+    const stop = port.subscribe(sessionId, event => items.push(event));
+    for (let i = 0; i < 40 && !fake.state.streams.get(sessionId)?.length; i++) await tick();
+    await port.sendPrompt(sessionId, 'first', '第一题');
+    const approval = (pendingInputId: string) => ({kind: 'AUTHORIZATION', pendingInputId});
+    fake.push(sessionId, 'USER_INPUT_REQUIRED', approval('old'));
+    for (let i = 0; i < 40 && !items.length; i++) await tick();
+    assert.equal(items.length, 1);
+    stop();
+    await port.sendPrompt(sessionId, 'second', '第二题');
+    port.subscribe(sessionId, event => items.push(event));
+    for (let i = 0; i < 40 && fake.state.anchors.length < 2; i++) await tick();
+    assert.deepEqual(fake.state.anchors, [null, '2']);
+    const socket = fake.state.streams.get(sessionId)!.at(-1)!;
+    for (const ids of [{requestId: 'r1'}, {runId: 'run1'}, {requestId: 'r2', runId: 'run2'}]) {
+      socket.respond({...ids, sessionId, eventType: 'USER_INPUT_REQUIRED',
+        payload: approval(ids.runId === 'run2' ? 'current' : 'old')});
+    }
+    for (let i = 0; i < 40 && items.length < 2; i++) await tick();
+    assert.deepEqual(items.map(item => 'pendingId' in item && item.pendingId), ['old', 'current']);
+
+    // 第三题的真实待办先于 HTTP 回执到达，不能拿第二题的坐标过滤它。
+    const gate = Promise.withResolvers<void>();
+    fake.state.holdAcceptance = gate.promise;
+    const sending = port.sendPrompt(sessionId, 'third', '第三题');
+    for (let i = 0; i < 40 && fake.state.counter !== 3; i++) await tick();
+    fake.push(sessionId, 'USER_INPUT_REQUIRED', approval('early'));
+    await tick();
+    gate.resolve();
+    await sending;
+    for (let i = 0; i < 40 && items.length < 3; i++) await tick();
+    assert.deepEqual(items.map(item => 'pendingId' in item && item.pendingId), ['old', 'current', 'early']);
   } finally {
     port.close();
     await fake.close();
