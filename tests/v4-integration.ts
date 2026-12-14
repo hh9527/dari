@@ -8,8 +8,8 @@ const draft = `data rows = query_remote! {
     let first = a |> filter(a.device_name == "Alpha") |> project({id:a.id, label:a.device_name});
     let second = b |> filter(b.device_name != "Beta") |> project({peer:b.id});
     let third = c |> filter(c.device_name != "Gamma") |> project({other:c.id});
-    let matched = first |> semi_join(second, first.id == second.peer);
-    let remaining = matched |> anti_join(third, matched.id == third.other);
+    let matched = first |> filter(exists(second));
+    let remaining = matched |> filter(!exists(third));
     remaining |> order_by(asc(remaining.id)) |> truncate(1)
 }; answer tree! {Answer [Table(data=rows)]};`;
 

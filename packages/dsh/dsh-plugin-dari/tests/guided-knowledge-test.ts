@@ -5,6 +5,7 @@ import { guidedTools } from '../src/guided-tools.ts';
 import type { Knowledge, WorkspaceEntry } from '@local/dari-model';
 import type { ToolDefinition } from '@local/dari-model';
 import { infoContracts } from '../../../dari-model/src/dari-info-contract.ts';
+import { readAbstractDatasetUnions } from '../../../dari-model/src/abstract-dataset-unions.ts';
 
 const graph = {entities:{e:{identity:'types/Id',referenced_by:{datasets:['datasets/d']}}},datasets:{d:{grain:['id'],clock:'ts',dimensions:{id:{type:'Int',referenced_by:['x']}},measures:{n:{unit:'count'}},referenced_by:['x']}},relations:{r:{from_dataset:'datasets/d',to_dataset:'datasets/d',cardinality:{from:'Many',to:'One'},key:{from:'id',to:'id'},guard:null,referenced_by:['x']}},types:{Id:{values:{secret:{}}}},items:[{key:'datasets/d',doc:'Data',names:['Dataset label','vocabulary-secret']}],tools:{pluginSecret:{}}};
 const original = JSON.stringify(graph);
@@ -33,6 +34,17 @@ const ordinaryDataset=await boundInfo.execute({ids:['demo::D']} as never,{});
 assert.deepEqual(ordinaryDataset,JSON.parse(JSON.stringify(ordinaryDataset)));
 const route=(from:string,to:string,via?:string[])=>routes.execute({from,to,...(via?{via}:{})} as never,{});
 const routeValue=await route('demo::D','demo::D',['demo::D']);
+const unions = readAbstractDatasetUnions([
+ {id:'demo::Base::ALL', all:'demo::Base::ALL', rowType:'demo::Base', names:['base'], datasets:['d']},
+ {id:'demo::Base::SUBSET', rowType:'demo::Base', names:['base'], datasets:['d'], members:[{dataset:'d', fields:[]}]},
+ {id:'demo::Other', names:['other'], datasets:['d']}
+], id => id === 'd');
+Object.assign(graph, {abstractDatasetUnions:unions});
+const discovery = await call('dari_kg_discover', {queries:[{entity:'base'},{entity:'other'}]});
+// structuredClone normalizes null-prototype dictionaries while preserving undefined.
+assert.deepEqual(structuredClone(discovery), JSON.parse(JSON.stringify(discovery)));
+assert.deepEqual((discovery as any).data.queries.map((q:any) => q.abstractDatasetUnions.map((u:any) => u.id)),
+ [['demo::Base::ALL','demo::Base::SUBSET'],['demo::Other']]);
 Object.assign(graph,{abstractDatasetUnions:new Map([['demo::Base::ALL',{
  id:'demo::Base::ALL',all:'demo::Base::ALL',rowType:'demo::Base',datasets:['d'],names:[],
  relations:[{symbol:'demo::OWNER',peer:'d',members:[]}]
@@ -44,13 +56,19 @@ for(const [from,to] of [['demo::D','demo::Base::ALL'],['demo::Base','demo::D']])
 }
 Reflect.deleteProperty(graph,'abstractDatasetUnions');
 assert.match(routes.output.render({} as never,routeValue as never)[0].text!,/demo::D → demo::D/);
-await assert.rejects(route('datasets/d','demo::D'),/Use a public Dataset symbol/);
-await assert.rejects(route('datasets/demo::D','demo::D'),/Use a public Dataset symbol/);
-await assert.rejects(route('demo::DRow','demo::D'),/Unknown published Dataset/);
-await assert.rejects(route('demo::D','demo::D',['datasets/d']),/Use a public Dataset symbol/);
+for (const [args, code] of [
+ [{from:'datasets/d',to:'demo::D'}, 'route-invalid-symbol'],
+ [{from:'datasets/demo::D',to:'demo::D'}, 'route-invalid-symbol'],
+ [{from:'demo::DRow',to:'demo::D'}, 'route-unknown-dataset'],
+ [{from:'demo::D',to:'demo::D',via:['datasets/d']}, 'route-invalid-symbol'],
+ [{dataset:'d'}, 'route-invalid-arguments']
+] as const) {
+ const result = await routes.execute(args as never, {});
+ assert.partialDeepStrictEqual(result, {ok:false, error:{code}});
+ assert.deepEqual(result, JSON.parse(JSON.stringify(result)));
+}
 const info=await call('dari_kg_info',{ids:['datasets/d']}) as any;
 assert.equal(info.data.items[0].dataset,'d');assert(!('dimensions' in info.data.items[0].facts));
-await assert.rejects(call('dari_kg_routes',{dataset:'d'}));
 assert.equal((await call('dari_kg_info',{ids:['datasets/d/dimensions/id']}) as any).data.items[0].dimension,'id');
 const aliases=guidedTools([],knowledge,createManuals(),async points=>Object.fromEntries(points.map(point=>[
  point.id,point.kind==='Symbol'?{knowledgeId:'datasets/d'}:{dataset:'demo::D',rowType:'demo::DRow'},

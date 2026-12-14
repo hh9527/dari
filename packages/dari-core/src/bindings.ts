@@ -1,13 +1,30 @@
+import {columnDataset,datasetKeys,evidenceMembers,inferDataset,joinDataset,needsInputStage,sourceDataset,type Dataset} from './dataset.ts';
+import {findDataset,type ModelCheckPort} from './model.ts';
 import {Fault,type Node} from './syntax.ts';
-import type {Diagnostic} from './diagnostics.ts';
+import {checkBindings,type Diagnostic} from './diagnostics.ts';
 
 // Resolve lexical relation bindings to a DAG of ordinary typed query plans.
 // This phase resolves names and input dependencies; the compiler/model still owns typing.
 type Scope=Map<string,Node>;
+type Selection={
+ source:string; names:Map<string,string>; fields:Node[]; columns:Set<string>; reserved?:ReadonlySet<string>;
+};
+export function selectMember(selection:Selection,value:Node):string{
+ const {source,names,fields,columns,reserved}=selection;
+ const member=value.path[1];
+ const prior=names.get(member);
+ if(prior)return prior;
+ let name=member;
+ while(reserved?.has(name)||columns.has(name))name='input_'+name;
+ names.set(member,name);
+ columns.add(name);
+ fields.push({k:'field',name,at:value.at,value:{...value,path:[source,member]}});
+ return name;
+}
 type Relation={
  kind:'relation';bindings:Node[];start:Node;steps:Node[];
- branches?:Node[];regroup?:boolean;editorBindings?:Node[];scope:Scope;orderingScope?:Scope;
- existsPeers?:ReadonlySet<string>;projectedInputs?:ReadonlySet<string>;row:Node;projected:boolean;key:object;
+ dataset:Dataset;branches?:Node[];regroup?:boolean;editorBindings?:Node[];scope:Scope;orderingScope?:Scope;
+ existsPeers?:ReadonlySet<string>;projectedInputs?:ReadonlySet<string>;row:Node;key:object;
 };
 type Local=Relation|{kind:'value';name:string};
 const ref=(name:string,at:number):Node=>({k:'ref',path:[name],at});
@@ -16,7 +33,6 @@ function fail(n:Node,message:string,details:import('./syntax.ts').FaultDetails={
 const display=(n:Node)=>String((n.displayPath??n.path)[0]);
 const parts=(n:Node)=>n.k==='pipeline'?n:{start:n,steps:[],at:n.at};
 const sets=new Set(['union','union_all','intersect','except']);
-const joins=new Set(['join','inner_join','left_join','semi_join','anti_join']);
 
 function findExists(node:Node):Node|undefined{
  if(node.k==='call'&&node.name==='not_exists')
@@ -40,7 +56,7 @@ function findExists(node:Node):Node|undefined{
 export function resolvePlanNames(block:Node,report?:(diagnostic:Diagnostic)=>void):Node{
  if(block.k!=='query'||block.loweredBindings||block.resolvedNames)return block;
  const names=new Map<string,string>();let next=0;
- const bind=(name:string)=>{const id='@local/'+next+++'/'+name;names.set(name,id);return id;};
+ const bind=(name:string)=>{const id='@local/'+block.at+'/'+next+++'/'+name;names.set(name,id);return id;};
  function expression(n:Node):Node{
   if(n.k==='ref'){const name=names.get(n.path[0]);return name?{...n,path:[name,...n.path.slice(1)],displayPath:n.displayPath??n.path}:n;}
   if(n.k==='alias'){const value=expression(n.value);return {...n,value,displayName:n.name,name:bind(n.name)};}
@@ -82,11 +98,68 @@ export function resolvePlanNames(block:Node,report?:(diagnostic:Diagnostic)=>voi
  return {...block,bindings,start,steps,resolvedNames:true};
 }
 
+// A named query used as a relation denotes its plan. Only a value consumer
+// needs a separately materialized result. Resolve local names before sharing
+// plans so that extracting a subquery cannot capture a caller's bindings.
+export function composeRemotePlans(declarations:Node[],warn:(name:string,d:Diagnostic)=>void):Node[]{
+ const plans=new Map<string,Node>();
+ const dependencies=new Map<Node,Set<Node>>();
+ const consumed=new Set<Node>();
+ const materialized=new Set<Node>();
+ const declared=new Set<string>();
+ function visit(value:unknown,reference:(node:Node)=>void){
+  if(!value||typeof value!=='object')return;
+  if('k' in value&&value.k==='ref'){reference(value as Node);return;}
+  for(const child of Object.values(value))visit(child,reference);
+ }
+ for(const declaration of declarations){
+  const {name,value}=declaration;
+  const duplicate=declared.has(name);
+  declared.add(name);
+  if(duplicate&&plans.has(name))materialized.add(plans.get(name)!);
+  if(declaration.k!=='declaration')continue;
+  const query=value.k==='query';
+  if(query)declaration.value=resolvePlanNames(value,d=>warn(name,d));
+  const inputs=new Set<Node>();
+  visit(declaration.value,node=>{
+   const source=plans.get(node.path[0]);
+   if(!source)return;
+   if(!query||typeof node.path[1]==='number'||['total_count','fetched_count'].includes(node.path[1])){
+    materialized.add(source);
+    return;
+   }
+   inputs.add(source);
+   consumed.add(source);
+   node.displayPath=node.path;
+   node.path=['@plan/'+source.name,...node.path.slice(1)];
+  });
+  if(inputs.size)dependencies.set(declaration,inputs);
+  if(!query||duplicate||declaration.declarationKind!=='data'||declaration.annotation)continue;
+  if(!['into_opt','pivot'].includes(value.steps.at(-1)?.name))plans.set(name,declaration);
+ }
+ const outputs=declarations.filter(d=>!consumed.has(d)||materialized.has(d));
+ return outputs.map(d=>{
+  if(!dependencies.has(d))return d;
+  const bindings:Node[]=[];
+  const seen=new Set<Node>();
+  function include(plan:Node){
+   if(seen.has(plan))return;
+   seen.add(plan);
+   for(const source of dependencies.get(plan)??[])include(source);
+   const {start,steps,bindings:locals,at}=plan.value;
+   const value=steps.length?{k:'pipeline',start,steps,at:start.at}:start;
+   bindings.push(...locals,{k:'let',name:'@plan/'+plan.name,displayName:plan.name,value,at,nameAt:plan.at});
+  }
+  for(const source of dependencies.get(d)!)include(source);
+  return {...d,value:{...d.value,bindings:[...structuredClone(bindings),...d.value.bindings]}};
+ });
+}
+
 export function hasPlanBindings(n:Node):boolean{
  return n.k==='query'&&!n.loweredBindings;
 }
 
-export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:ReadonlySet<string>=new Set(),isAbstractUnion:(symbol:string)=>boolean=()=>false):Node[]{
+export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:ReadonlySet<string>,model:ModelCheckPort,report:(error:unknown)=>void,settle:<T,R>(items:T[],work:(item:T)=>R)=>R[]):Node[]{
  const block=declaration.value,locals=new Map<string,Local>(),definitions:Node[]=[];
  let aliasIndex=0;const captures=new Map<string,string>();
  const alias=(at:number)=>ref('r'+aliasIndex++,at);
@@ -102,6 +175,17 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const child=(value:Node)=>rewrite(value,scope,onMissing);
   if(n.k==='ref'){
    const replacement=scope.get(n.path[0]);
+   if(replacement?.selection&&n.path.length===2){
+    const member=n.path[1];
+    const name=replacement.explicit?.has(member)?member:selectMember(replacement.selection,n);
+    return {...n,path:['out',name],displayPath:n.displayPath??n.path};
+   }
+   if(replacement?.columns&&!replacement.peerPrefix&&n.path.length>1&&!replacement.columns.has(n.path[1]))
+    fail(n,'Expected a column projected by '+display(n),{end:n.end});
+   if(replacement?.columns&&n.path.length===1)
+    return {...n,path:replacement.path,identityScope:[...replacement.columns],displayPath:n.displayPath??n.path};
+   if(replacement?.peerPrefix&&n.path.length===2)
+    return {...n,path:['out',replacement.peerPrefix+n.path[1]],displayPath:n.displayPath??n.path};
    if(replacement)return {...n,path:[...replacement.path,...n.path.slice(1)],displayPath:n.displayPath??n.path};
    const local=locals.get(n.path[0]);
    if(local?.kind==='value')return {...n,path:[local.name,...n.path.slice(1)]};
@@ -119,7 +203,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(n.k==='call')return {...n,args:n.args.map(child)};
   if(n.k==='binary')return {...n,left:child(n.left),right:child(n.right)};
   if(n.k==='unary')return {...n,value:child(n.value)};
-  if(n.k==='object')return {...n,fields:n.fields.map((f:Node)=>({...f,value:child(f.value)}))};
+  if(n.k==='object')return {...n,fields:settle(n.fields,(f:Node)=>({...f,value:child(f.value)}))};
   if(n.k==='array')return {...n,items:n.items.map(child)};
   return {...n};
  }
@@ -134,6 +218,10 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const local=locals.get(name);
   if(!local||local.kind!=='relation')fail(n,'Unknown relation binding '+display(n),{code:'relation-input',reason:'此算子需要当前查询块中的关系绑定',suggestion:'在当前查询块中用 let 绑定模型 Dataset 或已有查询管道，再传入该绑定。'});
   // Bindings are immutable: composing a plan never alters its sibling branches.
+  // A deferred projection shares its field array with the input plan. Fork
+  // that graph together so a sibling cannot add fields to this consumer.
+  if(local.row.selection||[...local.scope.values()].some(row=>row.selection))
+   return {...structuredClone(local),key:local.key};
   return {...local,scope:new Map(local.scope),steps:[...local.steps],bindings:[...local.bindings]};
  }
  function inputForProjection(n:Node):Relation{
@@ -148,38 +236,88 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(found.size!==1)fail(n,found.size?'project references multiple input relations; bind their join/Relation explicitly, then use joined |> project({...})':'project has no unambiguous input relation; use input |> project({...})');
   const name=[...found][0];return useRelation(name,n);
  }
- function combine(left:Relation,n:Node):Relation{
-  const pair=n.name==='pair',joined=joins.has(n.name),right=n.args[0];
-  if(n.args.length!==(joined?2:1)||right?.k!=='ref'||right.path.length!==1)fail(n,n.name+' requires a pipeline input and a bound right relation'+(joined?', followed by a condition':''),{code:'relation-input',suggestion:'将左侧关系放在管道上，并使用当前查询块中的绑定 a |> '+n.name+'(b'+(joined?', a.id == b.id':'')+')'});
+ function pair(left:Relation,n:Node):Relation{
+  const right=n.args[0];
+  if(n.args.length!==1||right?.k!=='ref'||right.path.length!==1)fail(n,'pair requires a pipeline input and a bound right relation');
   const inputs=[left,useRelation(right.path[0],right)];
-  if(inputs[0].key===inputs[1].key)fail(n,'Use distinct bound relation inputs; introduce a separate from(...) binding for a self join');
-  if(pair){
-   if(inputs.some(r=>r.projected||r.steps.length))fail(n,'pair requires two independent bound model nodes');
-   const scope=new Map<string,Node>(),bindings=inputs.flatMap(r=>r.bindings);
-   inputs.forEach(r=>{for(const [key,value]of r.scope)scope.set(key,value);});
-   return {kind:'relation',bindings,start:call('pair',inputs.map(r=>r.row),n.at),steps:[],scope,row:inputs[0].row,projected:false,key:{}};
-  }
-  if(['semi_join','anti_join','inner_join','left_join'].includes(n.name)&&inputs.every(r=>r.projected)){
-   const keys:Array<{left:string;right:string}>=[];
-   function collect(condition:Node):void{
-    if(condition.k==='binary'&&condition.op==='&&'){
-     collect(condition.left);collect(condition.right);return;
-    }
-    if(condition.k!=='binary'||condition.op!=='==')
-     fail(condition,'Remote identity joins require equality between projected key columns');
-    const a=condition.left,b=condition.right;
-    if(a.k!=='ref'||b.k!=='ref'||a.path.length!==2||b.path.length!==2)
-     fail(condition,'Remote identity joins require equality between projected key columns');
-    const forward=left.scope.has(a.path[0])&&inputs[1].scope.has(b.path[0]);
-    const reverse=left.scope.has(b.path[0])&&inputs[1].scope.has(a.path[0]);
-    if(forward===reverse)fail(condition,'Each join key comparison must identify one column from each input');
-    keys.push(forward?{left:a.path[1],right:b.path[1]}:{left:b.path[1],right:a.path[1]});
+  if(inputs[0].key===inputs[1].key||inputs.some(r=>r.dataset.schema==='columns'||r.steps.length))fail(n,'pair requires two independent bound model nodes');
+  const scope=new Map<string,Node>(),bindings=inputs.flatMap(r=>r.bindings);
+  inputs.forEach(r=>{for(const [key,value]of r.scope)scope.set(key,value);});
+  return {kind:'relation',bindings,start:call('pair',inputs.map(r=>r.row),n.at),steps:[],scope,row:inputs[0].row,dataset:sourceDataset,key:{}};
+ }
+ // Export the identity and the members read by subsequent consumers. All
+ // aliases of one node share a selection, scoped to this input of the join.
+ function asColumns(input:Relation,site:Node,reserved?:ReadonlySet<string>):Relation{
+  if(input.dataset.container!=='table')fail(site,'Identity matching requires a table');
+  if(input.dataset.schema==='columns')return input;
+  const fields:Node[]=[];
+  const columns=new Set<string>();
+  const scope=new Map<string,Node>();
+  const rows=new Map<string,Node>();
+  function exportRow(row:Node):Node{
+   const id=row.path[0];
+   const existing=rows.get(id);
+   if(existing)return existing;
+   const selection:Selection={source:id,names:new Map(),fields,columns,reserved};
+   const identity=new Set<string>();
+   const source=input.bindings.find(b=>b.name===id)?.value.args[0].path[0];
+   if(!source)fail(site,'Project the grouped keys before matching a grouped input');
+   const dataset=findDataset(model,source),union=model.abstractDatasetUnions?.get(source);
+   const primary=datasetKeys(union)??dataset?.identityKeys;
+   for(const key of evidenceMembers(dataset,union)){
+    const column=selectMember(selection,{...ref(id,site.at),path:[id,key]});
+    if(!primary?.length||primary.includes(key))identity.add(column);
    }
-   collect(n.args[1]);
-   const step={...n,name:'identity_join',keys,mode:n.name};
-   return {...left,bindings:[],branches:inputs.map(ast),regroup:true,steps:[step],scope:['left_join','inner_join'].includes(n.name)?new Map():left.scope,orderingScope:undefined,key:{}};
+   const result={...ref('out',site.at),selection,columns:identity};
+   rows.set(id,result);
+   return result;
   }
-  return remoteUnsupported(n);
+  const row=exportRow(input.row);
+  for(const [name,source] of input.scope)scope.set(name,exportRow(source));
+  if(!columns.size&&site.name!=='order_by'&&site.name!=='group_by')fail(site,'Matching a model input requires a published identity');
+  const project=call('project',[{k:'object',fields,at:site.at}],site.at);
+  return {...input,scope,row,steps:[...input.steps,project],dataset:{...columnDataset,columns,alignedType:input.dataset.alignedType}};
+ }
+ function derivedRelation(left:Relation,operation:Node):Relation|undefined{
+  const connecting=operation.name==='connect';
+  const predicate=operation.args[0];
+  const negative=predicate?.k==='unary'&&predicate.op==='!';
+  const op=connecting?operation:negative?predicate.value:predicate;
+  if(!connecting&&(operation.name!=='filter'||operation.args.length!==1||op?.k!=='call'||op.name!=='exists'))return;
+  if(op.args.length<1||op.args.length>2)return;
+  const policy=connecting?op.args[0]:undefined;
+  if(connecting&&(policy.k!=='call'||!['allow_none','deny_none'].includes(policy.name)||policy.args.length!==1))
+   fail(op,'Projected connect requires connect(deny_none(right)) or connect(allow_none(right))');
+  const edge=op.args.length===2?(connecting?policy.args[0]:op.args[0]):undefined;
+  if(edge&&(edge.k!=='ref'||edge.path.length!==1))fail(edge,'Expected a published Relation symbol');
+  const peer=connecting&&!edge?policy.args[0]:op.args.at(-1);
+  if(peer.k!=='ref'||peer.path.length!==1)fail(peer,'Expected a projected result binding');
+  const target=useRelation(peer.path[0],peer);
+  left=asColumns(left,op,target.dataset.columns);
+  const right=asColumns(target,peer,left.dataset.columns);
+  const mode=connecting?(policy.name==='allow_none'?'left_join':'inner_join'):(negative?'anti_join':'semi_join');
+  const keys=op.bridgeKeys?.map(({left:column,right}:Node)=>({
+   left:column.path[0]==='out'?column.path[1]:rewrite(column,left.scope).path[1],right
+  }))??[];
+  const step={...op,name:'identity_join',keys,mode:keys.length?(policy.name==='allow_none'?'expand_optional':'expand'):mode,edge,args:[],peerRow:right.row};
+  // A derived join publishes one flat row. Preserve qualified references
+  // only for columns actually projected by that side of the join.
+  const scope=new Map(left.scope);
+  if(connecting){
+   for(const side of op.wirePeer?[left]:[left,right]){
+    for(const [name,row] of side.scope){
+     scope.set(name,row.columns||!side.dataset.columns?row:{...row,columns:side.dataset.columns});
+    }
+   }
+  }
+  let row=left.row;
+  if(connecting){
+   const selected=left.row.selection?left:right;
+   const explicit=selected===left?right:left;
+   row=selected.row.selection?{...selected.row,explicit:explicit.dataset.columns,columns:undefined}:ref('out',op.at);
+  }
+  return {...left,row,bindings:[],branches:[ast(left),ast(right)],regroup:true,steps:[step],
+   scope,dataset:connecting?joinDataset(left.dataset,right.dataset):left.dataset,orderingScope:undefined,key:{}};
  }
  function remoteUnsupported(operation:Node):never{
   return fail(operation,'Unsupported remote query operator '+operation.name,{
@@ -221,6 +359,13 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    fail(operation,'Use filter(exists(...)) for an existence predicate',{code:'exists-expression',end:operation.end});
   if(operation.name==='not_exists')
    fail(operation,'Use filter(!exists(...)) for a negative existence predicate',{code:'exists-negation',end:operation.end});
+  const regroupRanked=['group_by','top_per','truncate_per'].includes(operation.name)&&input.steps.some(step=>step.name==='top_per');
+  if(input.dataset.schema==='members'&&(operation.name==='order_by'||regroupRanked))input=asColumns(input,operation);
+  const dataset=inferDataset(input.dataset,operation);
+  if(operation.name==='connect'||operation.name==='filter'){
+   const derived=derivedRelation(input,operation);
+   if(derived)return derived;
+  }
   if(operation.name==='filter'&&operation.args.length===1&&findExists(operation.args[0]))
    return existenceFilter(input,operation,operation.args[0]);
   if(operation.name==='union_all'){
@@ -229,9 +374,8 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     suggestion:'同一公共类型的多个数据集用 from_union!(Type, [Dataset, ...])。分支需要独立筛选时，用 union_all!(Type, [a, b, ...])，随后投影公共字段。'
    });
   }
-  if(input.steps.at(-1)?.name==='into_opt')fail(operation,'into_opt must end the query');
-  if(joins.has(operation.name)||sets.has(operation.name)||operation.name==='pair')return combine(input,operation);
-  if(input.steps.some(s=>s.name==='pivot'))fail(operation,'pivot is terminal');
+  if(operation.name==='pair')return pair(input,operation);
+  if(sets.has(operation.name))return remoteUnsupported(operation);
   if(operation.name==='pivot'){
    const limit=input.steps.find(step=>step.name==='nth'||step.name==='top'||step.name==='truncate');
    if(limit){
@@ -253,37 +397,26 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   }
   let r={...input,steps:[...input.steps],scope:new Map(input.scope)};
   if(operation.name==='lookup_identity'){
-   if(!r.projected)
+   if(r.dataset.schema==='members')
     fail(operation,'lookup_identity requires a projected remote result');
    const step=rewrite(operation,r.scope);
    // A keyed label lookup preserves rows. Keep counted selection on the final
    // relation so the count and its parameters use the same input as the page.
    const counted=r.steps.at(-1)?.name==='truncate'&&r.steps.at(-2)?.name==='order_by';
    const source=counted?{...r,steps:r.steps.slice(0,-2)}:r;
-   return {...r,bindings:[],branches:[ast(source)],regroup:true,
+   return {...r,dataset,bindings:[],branches:[ast(source)],regroup:true,
     steps:counted?[step,...r.steps.slice(-2)]:[step],key:{}};
   }
-  if(operation.name==='distinct'&&r.projected&&
-     !r.steps.some(step=>['top','nth','truncate','take_opt'].includes(step.name))){
-   if(operation.args.length)fail(operation,'distinct accepts no arguments');
-   if(r.branches)return {...r,steps:[...r.steps,operation],key:{}};
-   return {...r,bindings:[],branches:[ast(r)],regroup:true,steps:[operation],key:{}};
-  }
-  if(operation.name==='filter'&&r.steps.some(step=>step.name==='truncate_per')){
-   fail(operation,'Use top_per when filtering the selected rows',{
-    code:'remote-ranked-filter',end:operation.end,
-    reason:'truncate_per 报告每组截取前的总数和实际展示数，筛掉入选行后会改变实际展示数。'
-   });
-  }
+  if(operation.name==='distinct'&&operation.args.length)fail(operation,'distinct accepts no arguments');
   const endpoints=new Map<string,Node>();
-  if((operation.name==='connect'||operation.name==='exists')&&!r.projected){
+  if((operation.name==='connect'||operation.name==='exists')&&r.dataset.schema==='members'){
    const args=operation.args;
    if((operation.name==='exists'?![4,5].includes(args.length):args.length!==3)||args.slice(1,3).some((v:Node)=>v.k!=='ref'||v.path.length!==1))fail(operation,operation.name+' requires a Relation symbol and two bound nodes'+(operation.name==='exists'?' followed by a peer predicate':''));
    for(const endpoint of args.slice(1,3)){
     const name=endpoint.path[0];
     if(!r.scope.has(name)){
      const other=useRelation(name,endpoint);
-     if(other.projected||other.steps.length)fail(endpoint,'connect endpoints must be bound model nodes');
+     if(other.dataset.schema==='columns'||other.steps.length)fail(endpoint,'connect endpoints must be bound model nodes');
      if(operation.name==='connect'&&input.existsPeers?.has(name)){
       // The predicate's witness and the subsequently joined row have independent scopes.
       const fresh='__connected_'+r.bindings.length;
@@ -298,19 +431,8 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     endpoints.set(name,endpoint);
    }
   }
-  if(r.projected){
-   const last=r.steps.at(-1)?.name;
-   const clause=operation.name;
-   const followsSelection=r.steps.some(step=>['truncate','top','nth','take_opt'].includes(step.name));
-   const projectedLeaf=!followsSelection&&!r.branches&&last==='project'&&['group_by','project','filter','top_per','truncate_per'].includes(clause);
-   if(projectedLeaf)r={...r,bindings:[],branches:[ast(r)],regroup:true,steps:[]};
-   const projectedOperators=['order_by','top_per','truncate_per','cast_as','truncate','top','nth','take_opt','pivot','count_distinct'];
-   const consumesBranches=r.branches&&['group_by','project','filter'].includes(clause);
-   const selectsCastFields=clause==='project'&&last==='cast_as';
-   const selectsRankedFields=clause==='project'&&(last==='top'||last==='truncate');
-   if(clause!=='into_opt'&&!selectsRankedFields&&(followsSelection||(!projectedOperators.includes(clause)&&!consumesBranches&&!selectsCastFields))){
-    remoteUnsupported(operation);
-   }
+  if(r.dataset.schema==='columns'&&needsInputStage(r.steps,!!r.branches,operation)){
+   r={...r,bindings:[],branches:[ast(r)],regroup:true,steps:[]};
   }
   const operationScope=operation.name==='order_by'?new Map([...r.orderingScope??[],...r.scope]):r.scope;
   const step=rewrite(operation,operationScope,(reference,local)=>{
@@ -332,6 +454,19 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     suggestion:'绑定 project 的结果，再用该绑定引用投影列。'
    });
   });
+  if(operation.name==='order_by'&&r.dataset.schema==='columns'&&r.steps.at(-1)?.name==='project'){
+   const fields:Node[]=r.steps.at(-1)!.args[0]?.fields??[];
+   step.args=step.args.map((term:Node)=>{
+    const ref=term.args?.[0];
+    if(ref?.k!=='ref'||ref.path.length!==2||ref.path[0]==='out')return term;
+    const field=fields.find(({value})=>value.k==='ref'&&value.path.length===2&&
+     value.path[0]===ref.path[0]&&value.path[1]===ref.path[1]);
+    if(field)return {...term,args:[{...ref,path:['out',field.name]}]};
+    if(r.branches||r.bindings.some(binding=>binding.value.unionSource))
+     fail(ref,'排序字段 '+(ref.displayPath??ref.path).join('.')+' 未投影，请先将该成员投影为结果列。',{end:ref.end});
+    return term;
+   });
+  }
   if(operation.name==='exists'){
    const removed=new Set(input.existsPeers);
    for(const name of endpoints.keys()){
@@ -350,12 +485,13 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(operation.name==='group_by')r.row=ref('out',operation.at);
   if(operation.name==='project'||operation.name==='cast_as'){
    r.projectedInputs=new Set([...r.projectedInputs??[],...r.scope.keys()]);
-   r.orderingScope=r.scope;r.projected=true;r.row=ref('out',operation.at);
+   r.orderingScope=r.scope;r.row=ref('out',operation.at);
    // A projected relation has only its own named output; source row names
    // remain lexical bindings but cannot silently turn into projected columns.
    r.scope=new Map();
   }
   if(operation.name!=='project'&&operation.name!=='order_by')r.orderingScope=undefined;
+  r.dataset=dataset;
   r.key={};return r;
  }
  function expression(value:Node):Relation{
@@ -372,7 +508,11 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    const branches=list.items.map((branch:Node)=>{
     if(branch.k!=='ref'||branch.path.length!==1)fail(branch,'Bind the query branch with let before passing it to union_all!');
     const input=useRelation(branch.path[0],branch);
-    if(input.branches||input.projected||input.start.k!=='ref')
+    if(input.dataset.alignedType===target.path[0]&&!target.traits?.length&&!input.dataset.counts&&input.dataset.container==='table'){
+     const aligned=asColumns(input,branch);
+     return {...ast(aligned),alignedSelection:aligned.row.selection,at:branch.at,end:branch.end};
+    }
+    if(input.branches||input.dataset.schema==='columns'||input.start.k!=='ref')
      fail(branch,'union_all! requires a remote Dataset branch at its source identity grain',{
       code:'union-alignment',end:branch.end,
       suggestion:'在合并前为各数据集编写筛选，合并后再投影公共字段。'
@@ -382,14 +522,15 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     return {...plan,at:branch.at,end:branch.end};
    });
    relation={kind:'relation',bindings:[],start,branches,steps:[],
-    scope:new Map(),row:ref('out',start.at),projected:true,key:{}};
+    scope:new Map(),row:ref('out',start.at),dataset:columnDataset,key:{}};
   }
   else if(start.k==='call'&&start.name==='from'){
-   const a=alias(start.at);relation={kind:'relation',bindings:[{k:'let',name:a.path[0],value:start,at:start.at}],start:a,steps:[],scope:new Map(),row:a,projected:false,key:{}};
+   const alignedType=model.abstractDatasetUnions?.get(start.args[0]?.path?.[0])?.rowType;
+   const a=alias(start.at);relation={kind:'relation',bindings:[{k:'let',name:a.path[0],value:start,at:start.at}],start:a,steps:[],scope:new Map(),row:a,dataset:alignedType?{...sourceDataset,alignedType}:sourceDataset,key:{}};
   }else if(start.k==='call'&&start.name==='project')relation=apply(inputForProjection(start),start);
   else if(start.k==='call'&&start.name==='union_all')
    fail(start,'Use union_all!(Type, [branch_a, branch_b, ...]) in query_remote!');
-  else if(start.k==='call'&&(joins.has(start.name)||sets.has(start.name)||start.name==='pair'))fail(start,start.name+' requires a pipeline input; use left |> '+start.name+'(right'+(joins.has(start.name)?', condition':'')+')');
+  else if(start.k==='call'&&(sets.has(start.name)||start.name==='pair'))fail(start,start.name+' requires a pipeline input; use left |> '+start.name+'(right'+')');
   else fail(start,'A relation plan starts with a bound relation, from(...) or an unambiguous project({...})');
   if(binding){
    relation.scope.set(binding.name,relation.row);observe(relation,binding);locals.set(binding.name,relation);
@@ -397,20 +538,28 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   for(const operation of steps){
    let step=operation;const bindings:Node[]=[];
    while(step.k==='alias'){bindings.unshift(step);step=step.value;}
+   if(bindings.some(binding=>binding.peerPrefix))step={...step,wirePeer:true};
    relation=apply(relation,step);
-   for(const binding of bindings){relation.scope.set(binding.name,relation.row);observe(relation,binding);locals.set(binding.name,relation);}
+   for(const binding of bindings){
+    const peer=step.name==='connect'?relation.steps.at(-1)?.peerRow:undefined;
+    const row=binding.peerPrefix
+     ?{...ref('out',binding.at),peerPrefix:binding.peerPrefix,columns:binding.peerColumns}
+     :peer??relation.row;
+    relation.scope.set(binding.name,row);
+    observe(relation,binding);
+    locals.set(binding.name,relation);
+   }
   }
   return relation;
  }
- for(const binding of block.bindings){
+ const result=checkBindings(block,binding=>{
   const {start}=parts(binding.value);
-  const plan= binding.value.k==='pipeline'||start.k==='alias'||start.k==='call'&&['from','project','pair','union_all!',...joins,...sets].includes(start.name)||start.k==='ref'&&locals.get(start.path[0])?.kind==='relation';
-  if(!plan){if(start.k==='call'&&start.name==='group_by')groupStart(start);const name=emit(rewrite(binding.value,new Map()),binding.name);definitions.at(-1)!.editorBinding=binding;locals.set(binding.name,{kind:'value',name});continue;}
+  const plan= binding.value.k==='pipeline'||start.k==='alias'||start.k==='call'&&['from','project','pair','union_all!',...sets].includes(start.name)||start.k==='ref'&&locals.get(start.path[0])?.kind==='relation';
+  if(!plan){if(start.k==='call'&&start.name==='group_by')groupStart(start);const name=emit(rewrite(binding.value,new Map()),binding.name);definitions.at(-1)!.editorBinding=binding;locals.set(binding.name,{kind:'value',name});return;}
   const relation=expression(binding.value);
   relation.scope.set(binding.name,relation.row);
   observe(relation,binding);locals.set(binding.name,relation);
- }
- const result=expression({k:'pipeline',start:block.start,steps:block.steps,at:block.at});
- if(!result.projected)fail(block,'Return a projected relation with named output fields');
+ },report,()=>expression({k:'pipeline',start:block.start,steps:block.steps,at:block.at}));
+ if(result.dataset.schema==='members'||result.row.selection)fail(block,'Return a projected relation with named output fields');
  return [...definitions,{...declaration,value:ast(result)}];
 }

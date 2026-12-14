@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {DiagnosticFailure} from '../packages/dari-core/src/diagnostics.ts';
 import {check,type Type} from '../packages/dari-core/src/compiler.ts';
 import {resolve} from '../packages/dari-core/src/runtime.ts';
 import {proofTarget,storage,type ModelPort,type DatasetSymbol,type ResultColumn} from '../packages/dari-core/src/model.ts';
@@ -74,10 +75,10 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
 }
 {
  const f=fixture([sample('a')]);
-  const unsupported=remote(3,'id:a.id').replace('top(3)','top(3) |> filter(r.id != "x")')+answer('Table(data=raw)');
+  const unsupported=remote(3,'id:a.id').replace('top(3)','top(3) |> unavailable(r.id != "x")')+answer('Table(data=raw)');
   assert.throws(()=>check(unsupported,f.model),(error:Error)=>{
-   assert.match(error.message,/Unsupported remote query operator filter/);
-   assert.match(error.message,new RegExp('L1:'+ (unsupported.indexOf('filter(')+1) + ' '));
+   assert.match(error.message,/Unsupported model query operation unavailable/);
+   assert.match(error.message,new RegExp('L1:'+ (unsupported.indexOf('unavailable(')+1) + ' '));
    assert.doesNotMatch(error.message,/bound|@block\//);
    return true;
   });
@@ -163,4 +164,29 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
   f.model.castTargets.get(target)!.sources=[dataset.symbol];
   assert.throws(()=>check(filtered,f.model),/Dataset demo::Second cannot align to demo::DeviceBase/);
   f.model.check_type=checkUnion;
+}
+
+{
+ const {model}=fixture([]);
+ function locations(body:string,expressions:string[]){
+  const source=`data raw=query_remote! {${body}};`+answer('Table(data=raw)');
+  assert.throws(()=>check(source,model),(error:unknown)=>{
+   assert(error instanceof DiagnosticFailure);
+   assert.deepEqual(error.diagnostics.map(item=>item.at),expressions.map(expr=>source.indexOf(expr)));
+   return true;
+  });
+ }
+ locations(`let a=from(demo::Device);
+  a |> filter(a.bad_filter == 1) |> project({id:a.bad_field})`,['a.bad_filter','a.bad_field']);
+ locations(`let invalid=from(demo::Invalid).as!(i);
+  from(demo::Unknown).as!(u) |> project({id:u.id})`,['from(demo::Invalid)','from(demo::Unknown)']);
+ locations(`let missing=from(demo::Missing).as!(m);
+  let dependent=missing |> connect(demo::Ignored).as!(child);
+  let other=from(demo::Other).as!(o);
+  other |> project({id:o.id})`,['from(demo::Missing)','from(demo::Other)']);
+ locations(`let a=from(demo::Device); let b=from(demo::Device);
+  let l=a |> project({id:a.bad_left}); let r=b |> project({id:b.bad_right});
+  l |> connect(deny_none(r))`,['a.bad_left','b.bad_right']);
+ locations(`let a=from(demo::Device); let rows=a |> project({id:a.id});
+  rows |> order_by(asc(rows.id)) |> truncate(3) |> project({x:count(),y:avg(rows.id)})`,['count()','avg(rows.id)']);
 }

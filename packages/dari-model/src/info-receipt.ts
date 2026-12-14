@@ -115,11 +115,14 @@ ${manual.body}`);
           })];
       });
       if(item.kind==='AbstractDatasetUnionRelation'){
+        const relation=item.facts.relations[0];
+        const endpoint=relation.peerSymbol??relation.peer;
         sections.push([`## ${heading}`,'',
+          '`'+item.facts.source+'` → `'+endpoint+'`。从集合执行 `connect(deny_none('+heading+')).as!(target)` 时，`target` 是 `'+endpoint+'`。',
           '从 `'+item.facts.source+'` 使用 `filter(exists('+heading+', 集合节点, 对端节点, 对端谓词))` 筛选。',
-          ...(item.facts.relations[0]?.cardinality?.to?.startsWith('Many')?['每行可匹配多个对端。用存在性筛选保留当前粒度。']:['对端至多匹配一行时，可用 `connect(allow_none('+heading+'), 集合节点, 对端节点)` 保留集合行，并投影对端字段。']),
+          ...(item.facts.relations[0]?.cardinality?.to?.startsWith('Many')?['每行可匹配多个对端。用存在性筛选保留当前粒度。']:['对端至多匹配一行时，可用 `connect(allow_none('+heading+')).as!(peer)` 保留集合行，并投影对端字段。']),
           item.facts.defaultScope
-            ?'从对端用 `connect(deny_none('+heading+')).as!(peer)` 展开 `'+item.facts.defaultScope+'`，每个匹配产生一行。'
+            ?'从 `'+endpoint+'` 反向用 `connect(deny_none('+heading+')).as!(peer)` 展开 `'+item.facts.defaultScope+'`，每个匹配产生一行。'
             :'从对端展开匹配的集合行用 `connect(deny_none('+heading+'), 集合节点, 对端节点)`，每个匹配产生一行。',
           ...relations].join('\n'));
         continue;
@@ -137,6 +140,8 @@ ${manual.body}`);
           :item.facts.attributes?`使用 \`from_union!(${item.facts.rowType}, ${heading})\` 查询成员。`:'使用成员数据集构造查询。',
         ...(item.facts.description?[item.facts.description]:[]),
         ...(item.facts.otherScopes??[]).map((scope:{id:string;description:string})=>'同类型其他范围 `'+scope.id+'` '+scope.description),
+        ...(item.facts.referenceKeys?.length?['所属对象引用 `'+item.facts.referenceKeys.join(' + ')+'`，同一对象可对应多行。']:[]),
+        ...(item.facts.subjectKeys?.length?['`top_per(node, …)` 按采样主体 `'+item.facts.subjectKeys.join(' + ')+'` 分区。']:[]),
         ...(item.facts.identityKeys?.length?['`group_by(node)` 按完整身份 `'+item.facts.identityKeys.join(' + ')+'` 归并。']:[]),
         ...(item.facts.traits??[]).map((t:{symbol:string;member:string;datasets:string[]})=>
           '`+ '+t.symbol+'` 支持 `count(d.'+t.member+')`，实现成员 '+t.datasets.map(id=>
@@ -187,6 +192,9 @@ ${manual.body}`);
         }
         if(facts.abstractDatasetUnions?.length)
           details.push('- 所属 AbstractDatasetUnion '+facts.abstractDatasetUnions.map((id:string)=>'`'+id+'`').join('、'));
+        for(const edge of facts.incomingUnionRelations??[]){
+          details.push('- `'+edge.source+'` → `'+edge.symbol+'` → 当前数据集。'+edge.description);
+        }
 
         for(const path of facts.relationPaths??[]){
           details.push('- 组合关系 `'+path.symbol+'`。'+path.description+' 可用 info 查看来源去重条件。');
@@ -205,7 +213,7 @@ ${manual.body}`);
           for(const dimension of dimensions){
             const [identity,domain]=[dimension.lookup_identity,dimension.lookup_domain];
             const policy=dimension.keys.length>1&&dimension.nullable_keys.length
-              ?'，可空，分组时对整个键选择 `allow_none({...})` 或 `deny_none({...})`'
+              ? '，`group_by(deny_none({'+dimension.keys.map(key=>key+': node.'+key).join(', ')+'}))` 排空，保留空组换用 `allow_none`'
               :dimension.nullable_keys.length?'，可空':'';
             details.push('- `'+dimension.name+'` · '+dimension.keys.map(key=>'`'+key+'`').join(' + ')+policy+
               (dimension.description?'。'+dimension.description:'')+

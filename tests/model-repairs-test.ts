@@ -74,13 +74,13 @@ const joinedPartition=`data rows=query_remote! {
  let details=a |> project({device:a.device_id});
  let scores=b |> project({ranked_device:b.device_id});
  let ranked=scores |> order_by(asc(scores.ranked_device)) |> top(5);
- let joined=details |> left_join(ranked,details.device == ranked.ranked_device);
+ let joined=details |> connect(allow_none(ranked));
  let matched=joined |> filter(is_some(joined.ranked_device));
  matched |> truncate_per({device:matched.device},asc(matched.device),4)
    |> order_by(asc(matched.device)) |> top(20)
 };answer tree! {Answer []};`;
 check(joinedPartition,partitionModel);
-check(joinedPartition.replace('left_join','semi_join').replace('joined |> filter(is_some(joined.ranked_device))','joined'),partitionModel);
+check(joinedPartition.replace('connect(allow_none(ranked))','filter(exists(ranked))').replace('joined |> filter(is_some(joined.ranked_device))','joined'),partitionModel);
 // The model owns the proof. Check that the host preserves the model's
 // decision and points failures at the operation even across joined branches.
 const partitionMessage='truncate_per requires a proven partition count bound';

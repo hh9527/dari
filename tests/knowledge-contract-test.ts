@@ -40,6 +40,7 @@ const data=discoverConcepts(graph,{queries:[
   {entity:'???',member:['???']},
   {entity:'network'}
 ]});
+assert.deepEqual(data, JSON.parse(JSON.stringify(data)));
 for(const query of data.queries.slice(0,4)){
   assert(query.results.some(r=>r.dimensions.includes('datasets/sample/dimensions/device_cpu_sample')));
   assert(!query.results.some(r=>r.name==='mem_usage'));

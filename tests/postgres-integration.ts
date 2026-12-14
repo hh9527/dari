@@ -60,7 +60,7 @@ function membership(op: 'semi_join' | 'anti_join') {
         let b = from(ic::NETWORK_DEVICE);
         let lhs = a |> filter(a.device_name ${op === 'semi_join' ? '!=' : '=='} "Alpha") |> project({id:a.id, label:a.device_name});
         let rhs = b |> filter(b.device_name == "Beta") |> project({peer:b.id});
-        let matched = lhs |> ${op}(rhs, lhs.id == rhs.peer);
+        let matched = lhs |> filter(${op === 'semi_join' ? '' : '!'}exists(rhs));
         matched |> order_by(asc(matched.id)) |> truncate(1)
     }; answer tree! {Answer [Table(data=rows)]};`;
 }
@@ -122,7 +122,7 @@ try {
         [source('|> filter(a.device_name == "Beta" || a.device_name == "Beta")'), /共 5 条，展示 4 条/],
         [source('', 'top(4)'), /\| b \| Beta \|/],
         [source('|> filter(in_subnet(a.device_ip_address_ipv4, "10.4.0.0/16") |> unwrap_or(False))'), /共 5 条，展示 4 条/],
-        [membership('semi_join').replace('semi_join','inner_join')
+        [membership('semi_join').replace('filter(exists(rhs))','connect(deny_none(rhs))')
             .replace('project({peer:b.id})','group_by(b) |> project({peer:b.id,n:count()})'),
             /共 2 条，展示 1 条[\s\S]*\| b \| Beta \| b \| 1 \|/],
         [membership('semi_join'), /共 2 条，展示 1 条[\s\S]*\| b \| Beta \|/],

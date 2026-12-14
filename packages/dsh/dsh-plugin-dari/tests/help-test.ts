@@ -14,6 +14,10 @@ assert.match(skill, /## 算子清单/);
 assert.match(skill, /## 图表清单/);
 assert.match(manuals.get('ops::pivot')?.body ?? '', /rows \|> pivot/);
 for (const name of ['semi_join', 'anti_join', 'inner_join', 'left_join']) {
+  assert(!manuals.has('ops::' + name));
+  assert(!skill.includes(name));
+}
+for (const name of ['connect','exists']) {
   assert.match(manuals.get('ops::' + name)?.body ?? '', /help::REMOTE_RELATIONS/);
 }
 assert(!manuals.has('ops::join'));

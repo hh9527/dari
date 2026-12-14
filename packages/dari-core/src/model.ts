@@ -47,14 +47,14 @@ export type QueryOperation =
     {kind:'include_empty'} |
     {kind:'cast_as';target:string;node?:number;traits?:string[];optionalTraits?:string[]} |
     {kind:'pivot';options:PivotOptions} |
-    {kind:'identity_join';keys:{left:string;right:string}[];mode:'semi_join'|'anti_join'|'inner_join'|'left_join'|'expand'|'expand_optional'} |
+    {kind:'identity_join';relation?:string;keys:{left:string;right:string}[];mode:'semi_join'|'anti_join'|'inner_join'|'left_join'|'expand'|'expand_optional'} |
     {kind:'exists';parent?:number;embedded?:true;relation:RelationSymbol;from:number;to:number;predicate:QueryExprType;minCount?:number} |
     {kind:'connect';relation:RelationSymbol;from:number;to:number;required?:boolean;allowMissing?:boolean} |
     {kind:'group_by';value:QueryExprType} |
     {kind:'group_by_identity';node:number} |
     {kind:'filter';predicate:QueryExprType} |
     {kind:'project';value:QueryExprType} |
-    {kind:'top_per';countRows?:boolean;keys:string[];terms:{direction:'Asc'|'Desc';column:string}[];count:number} |
+    {kind:'top_per';countRows?:boolean;byIdentity?:boolean;keys:string[];terms:{direction:'Asc'|'Desc';column:string}[];count:number} |
     {kind:'lookup_identity';identity:string;domain:string;label:string} |
     {kind:'order_by';terms:{direction:'Asc'|'Desc';value:QueryExprType}[]} |
     {kind:'take';count:number} |
@@ -77,6 +77,8 @@ export type AbstractDatasetUnion = {
     id:string;
     all?:string;
     identityKeys?:string[];
+    subjectKeys?:string[];
+    referenceKeys?:string[];
     rowType?:string;
     names:string[];
     datasets:string[];
@@ -191,13 +193,13 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
         return mark({source:mark(source,intent),steps:intent.steps.map(step=>{
             let body:unknown;
             switch(step.kind){
-                case 'identity_join':body={keys:step.keys,mode:step.mode};break;
+                case 'identity_join':body={keys:step.keys,mode:step.mode,...(step.relation?{relation:step.relation}:{})};break;
                 case 'exists':body={...(step.parent===undefined?{}:{parent:intent.nodes[step.parent].id}),...(step.embedded?{embedded:true}:{}),relation:step.relation.wireSymbol??step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,predicate:expression(step.predicate),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;
                 case 'connect':body={relation:step.relation.wireSymbol??step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,...(step.required?{required:true}:step.allowMissing?{allow_missing:true}:{})};break;
                 case 'filter':body=expression(step.predicate);break;
                 case 'group_by':
                 case 'project':body=expression(step.value);break;
-                case 'top_per':body={keys:step.keys,terms:step.terms,count:step.count,...(step.countRows?{count_rows:true}:{})};break;
+                case 'top_per':body={keys:step.keys,...(step.byIdentity?{by_identity:true}:{}),terms:step.terms,count:step.count,...(step.countRows?{count_rows:true}:{})};break;
                 case 'order_by':body={terms:step.terms.map(t=>({direction:t.direction,value:expression(t.value)}))};break;
                 case 'cast_as':body={target:step.target,...(step.traits?.length?{traits:step.traits}:{}),
                     ...(step.optionalTraits?.length?{optional_traits:step.optionalTraits}:{}),...(step.node===undefined?{}:{node:intent.nodes[step.node].id})};break;

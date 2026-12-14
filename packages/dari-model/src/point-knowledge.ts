@@ -66,12 +66,17 @@ function datasetRelationships(graph:SemanticGraph,dataset:string):Fact {
   const subsets=[...graph.virtualSubDatasets?.values()??[]];
   const subset=graph.virtualSubDatasets?.get(dataset);
   const children=subsets.filter(child=>child.parent===dataset);
-  const unions=[...graph.abstractDatasetUnions?.values()??[]]
-    .filter(union=>union.datasets.includes(dataset)).map(union=>union.id);
+  const scopes=[...graph.abstractDatasetUnions?.values()??[]];
+  const unions=scopes.filter(union=>union.datasets.includes(dataset)).map(union=>union.id);
+  const incoming=scopes.flatMap(scope=>(scope.relations??[])
+    .filter(edge=>edge.peer===dataset && (scope.all || !scopes.some(other=>
+      other.all && other.relations?.some(r=>r.symbol===edge.symbol && r.peer===dataset))))
+    .map(edge=>({symbol:edge.symbol,source:scope.all??scope.id,description:edge.description??''})));
   const address=(id:string)=>'datasets/'+encodePart(id);
   const paths=graph.relationPaths?.filter(path=>path.from===dataset);
   return {
     ...(paths?.length?{relationPaths:paths}:{}),
+    ...(incoming.length?{incomingUnionRelations:incoming}:{}),
     ...(unions.length?{abstractDatasetUnions:unions}:{}),
     ...(subset?{virtualSubDataset:{parent:address(subset.parent),predicate:subset.predicate}}:{}),
     ...(children.length?{virtualSubDatasets:children.map(child=>({
@@ -108,6 +113,8 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
         ...(union.description?{description:union.description}:{}),
         ...(union.rowType?{rowType:union.rowType}:{}),
         ...(union.all?{all:union.all}:{}),
+        ...(union.referenceKeys?.length?{referenceKeys:union.referenceKeys}:{}),
+        ...(union.subjectKeys?.length?{subjectKeys:union.subjectKeys}:{}),
         ...(union.identityKeys?.length?{identityKeys:union.identityKeys}:{}),
         traits:unionTraits(union).map(t=>({...t,datasets:t.datasets.map(dataset=>'datasets/'+encodePart(dataset))})),
         datasets:union.datasets.map(dataset=>'datasets/'+encodePart(dataset)),

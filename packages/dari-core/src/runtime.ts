@@ -287,12 +287,12 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{ta
   if(defaults.length)spec.value_labels=Object.fromEntries(defaults);
   if(n.checkedValueLabels){
    spec.value_labels={...spec.value_labels,...Object.fromEntries(Object.entries(n.checkedValueLabels).map(([key,config])=>{
-    const {entries,fallback,labelColumns}=config as {entries:Node;fallback?:Node;labelColumns?:string[]};
+    const {entries,fallback,keyColumn='value',labelColumns}=config as {entries:Node;fallback?:Node;keyColumn?:string;labelColumns?:string[]};
     const rows=labelColumns?binding(entries.path[0]):entries.items.map((entry:Node)=>Object.fromEntries(
      entry.fields.map((field:Node)=>[field.name,value(field.value)])));
     const labels=new Map<unknown,string>();
     for(const row of rows){
-     const input=row.value;
+     const input=row[keyColumn];
      const labelKey=input&&typeof input==='object'&&typeof input.tag==='string'?display(input):input;
      if(labels.has(labelKey))throw Error('Duplicate display label key for '+key);
      labels.set(labelKey,labelColumns?labelColumns.map(column=>row[column]).join(' / '):row.label);
