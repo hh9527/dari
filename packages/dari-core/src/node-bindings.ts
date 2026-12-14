@@ -29,12 +29,21 @@ export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
     throw new Fault('from_union! requires a published row type and a static Dataset list',node.at);
    const unions=[...model?.abstractDatasetUnions?.values()??[]]
     .filter(union=>union.rowType===target.path[0]&&union.members);
-   const union=unions.find(union=>union.all)??(unions.length===1?unions[0]:undefined);
-   if(!union)throw new Fault('No Dataset member contract for '+target.path[0],target.at,{end:target.end});
-   const all=selection.k==='ref'&&selection.path.length===1&&selection.path[0]===union.all;
-   if(!all&&(selection.k!=='array'||!selection.items.length))
-    throw new Fault('Use a nonempty static Dataset list'+(union.all?' or '+union.all:''),selection.at,{end:selection.end});
-   return {...node,name:'from',unionSource:true,args:[{...target,path:[union.id]},...(all?[]:selection.items)]};
+   const primary=unions.find(union=>union.all)??unions[0];
+   if(!primary){
+    const collection=[...model?.abstractDatasetUnions?.values()??[]].find(u=>(u.all??u.id)===target.path[0]);
+    const message=collection?.rowType?'from_union! expects row type '+collection.rowType+' as its first argument; '+target.path[0]+' selects members':
+     'No Dataset member contract for '+target.path[0];
+    throw new Fault(message,target.at,{end:target.end});
+   }
+   const named=selection.k==='ref'&&selection.path.length===1
+    ?unions.find(u=>(u.all??u.id)===selection.path[0]):undefined;
+   if(named)return {...node,name:'from',unionSource:true,args:[{...target,path:[named.id]}]};
+   if(selection.k!=='array'||!selection.items.length)
+    throw new Fault('Use a nonempty static Dataset list or '+unions.map(u=>u.all??u.id).join(', '),selection.at,{end:selection.end});
+   const ids=selection.items.map((item:Node)=>item.k==='ref'&&model?findDataset(model,item.path[0])?.id:undefined);
+   const scope=unions.find(u=>ids.every((id:string|undefined)=>id&&u.datasets.includes(id)))??primary;
+   return {...node,name:'from',unionSource:true,args:[{...target,path:[scope.id]},...selection.items]};
   }
   return Object.fromEntries(Object.entries(node).map(([key,value])=>[key,
    Array.isArray(value)?value.map(item=>item&&typeof item==='object'&&'k'in item?unionSource(item):item):

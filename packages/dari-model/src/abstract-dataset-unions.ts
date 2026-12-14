@@ -6,7 +6,7 @@ export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>
   const unions=new Map<string,AbstractDatasetUnion>();
   for(const declaration of value){
     if(!isRecord(declaration)||typeof declaration.id!=='string'||!declaration.id||unions.has(declaration.id)||
-       (declaration.all!==undefined&&(typeof declaration.rowType!=='string'||declaration.all!==declaration.rowType+'::ALL'))||
+       (declaration.all!=null&&(typeof declaration.rowType!=='string'||declaration.all!==declaration.rowType+'::ALL'))||
        (declaration.rowType!==undefined&&(typeof declaration.rowType!=='string'||!declaration.rowType.trim()))||
        !Array.isArray(declaration.names)||!declaration.names.length||
        declaration.names.some(name=>typeof name!=='string'||!name.trim())||

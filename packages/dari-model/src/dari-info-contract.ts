@@ -30,7 +30,8 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
    const relation=model.relations?.[point.symbol];
    const type=model.types?.[point.symbol];
    const cast=model.castTargets?.get(point.symbol);
-   const union=[...model.abstractDatasetUnions?.values()??[]].find(item=>item.rowType===point.symbol&&item.all);
+   const scopes=[...model.abstractDatasetUnions?.values()??[]].filter(item=>item.rowType===point.symbol);
+   const union=scopes.find(item=>item.all);
    const member=dataset&&point.member?dataset.members[point.member]:undefined;
    const owner=dataset?'datasets/'+encode(dataset.id):undefined;
    const variantAt=point.symbol.lastIndexOf('::');
@@ -45,7 +46,7 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
     :owner??(relation?'relations/'+encode(relation.id):type?typeId(type.name):
       enumId&&enumType?.codec?.variants?.includes(variant)?enumId+'/values/'+encode(variant):
       memberOwner&&qualifiedMember?'datasets/'+encode(memberOwner.id)+'/'+(qualifiedMember.kind==='measure'?'measures':'dimensions')+'/'+encode(qualifiedMember.id):undefined);
-   const memberList=union?{symbol:union.all,source:union.id,members:union.datasets.map(id=>datasets.find(d=>d.id===id)?.symbol??id)}:undefined;
+   const memberList=union?{symbol:union.all,source:union.id,scopes:scopes.filter(item=>!item.all).map(item=>item.id),members:union.datasets.map(id=>datasets.find(d=>d.id===id)?.symbol??id)}:undefined;
    return [point.id,{...(knowledgeId?{knowledgeId}:{}),...(!point.member&&cast?{typeContract:{type:point.symbol,cast,...(memberList?{memberList}:{})}}:!point.member&&type?{typeContract:typeContract(type,true)}:{})}];
   }
   const dataset=datasets.find(d=>d.id===point.dataset);

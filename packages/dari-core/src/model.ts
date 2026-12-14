@@ -44,7 +44,7 @@ export type QueryExprType =
 export type PivotOptions = {index:string;columns:string;values:string;max_rows:number;max_columns:number;rank_columns?:'SumDescKeyAsc'|'WindowMeasureDescKeyAsc'|'FirstLastDeclineDescKeyAsc'};
 export type QueryOperation =
     {kind:'include_empty'} |
-    {kind:'cast_as';target:string} |
+    {kind:'cast_as';target:string;node?:number} |
     {kind:'pivot';options:PivotOptions} |
     {kind:'identity_join';keys:{left:string;right:string}[];mode:'semi_join'|'anti_join'|'inner_join'|'left_join'|'expand'|'expand_optional'} |
     {kind:'exists';parent?:number;embedded?:true;relation:RelationSymbol;from:number;to:number;predicate:QueryExprType;minCount?:number} |
@@ -196,7 +196,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'project':body=expression(step.value);break;
                 case 'top_per':body={keys:step.keys,terms:step.terms,count:step.count,...(step.countRows?{count_rows:true}:{})};break;
                 case 'order_by':body={terms:step.terms.map(t=>({direction:t.direction,value:expression(t.value)}))};break;
-                case 'cast_as':body={target:step.target};break;
+                case 'cast_as':body={target:step.target,...(step.node===undefined?{}:{node:intent.nodes[step.node].id})};break;
                 case 'group_by_identity':body={node:intent.nodes[step.node].id};break;
                 case 'nth':case 'take':body={count:step.count};break;
                 case 'count_distinct':body={column:step.column};break;

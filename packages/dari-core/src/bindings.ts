@@ -369,7 +369,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
       code:'union-alignment',end:branch.end,
       suggestion:'在合并前为各数据集编写筛选，合并后再投影公共字段。'
      });
-    const cast={...call('cast_as',[target],branch.at),end:branch.end,unionAlignment:true};
+    const cast={...call('cast_as',[target],branch.at),end:branch.end,unionAlignment:true,branch,current:input.row};
     const plan=ast(apply(input,cast));
     return {...plan,at:branch.at,end:branch.end};
    });

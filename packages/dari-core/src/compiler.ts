@@ -1320,13 +1320,22 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const symbol=target.path[0];
     if(!(model!.castTargets?.has(symbol)??Object.hasOwn(model!.types??{},symbol)))err(target,'Unknown published cast target '+symbol);
     const sources=model!.castTargets?.get(symbol)?.sources;
-    const source=nodes[aliases.get(n.start.path[0])!]?.dataset;
+    const root=aliases.get(n.start.path[0])!;
+    const current=step.current?aliases.get(step.current.path[0]):undefined;
+    // Preserve source alignment for existing branches that join only to filter.
+    const usePeer=current!==undefined&&current!==root&&(!step.unionAlignment||!sources?.includes(nodes[root].dataset.symbol));
+    const source=nodes[usePeer?current:root]?.dataset;
+    if(usePeer&&modelPresence(root,pair,steps,nodes.length).get(current))
+     err(step.branch??step,'Union alignment requires a matched endpoint; the selected node can be absent',{code:'union-alignment',end:step.end});
     if(step.unionAlignment&&sources&&source&&!sources.includes(source.symbol)){
-     err(step,'Dataset '+source.symbol+' cannot align to '+symbol,{
-      code:'union-alignment',end:step.end,reason:'该分支的源 Dataset 未发布到公共类型 '+symbol+' 的映射。'
+     const subsets=[...model!.virtualSubDatasets?.values()??[]].filter(subset=>subset.parent===source.id);
+     const members=Object.values(model!.datasets).filter(dataset=>sources.includes(dataset.symbol)&&subsets.some(s=>s.dataset===dataset.id));
+     err(step.branch,'Dataset '+source.symbol+' cannot align to '+symbol,{
+      code:'union-alignment',end:step.end,reason:source.symbol+' 未发布到公共类型 '+symbol+' 的映射。',
+      ...(members.length?{suggestion:'该类型已发布的子集有 '+members.map(member=>member.symbol).join('、')+'。请核对所需范围。'}:{})
      });
     }
-    steps.push({kind:'cast_as',target:symbol});
+    steps.push({kind:'cast_as',target:symbol,...(usePeer?{node:current}:{})});
    }else if(branches&&['group_by','project'].includes(step.name)){
     const [record]=step.args;
     if(step.args.length!==1||record.k!=='object')err(step,step.name+' requires a record');

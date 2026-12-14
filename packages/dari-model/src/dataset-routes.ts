@@ -37,7 +37,7 @@ export async function routesByDatasetSymbol(
   }
   const unions = new Map<string, string>();
   for (const union of graph.abstractDatasetUnions?.values() ?? []) {
-    for (const alias of [union.id, union.all, union.rowType]) {
+    for (const alias of [union.id, union.all, union.all ? union.rowType : undefined]) {
       if (alias) unions.set(alias, union.id);
     }
   }

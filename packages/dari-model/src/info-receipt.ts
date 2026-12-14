@@ -42,6 +42,7 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
       lines.push('全量成员清单 `'+c.memberList.symbol+'`');
       lines.push('全量查询 `from_union!('+c.type+', '+c.memberList.symbol+')`');
       lines.push('成员 '+c.memberList.members.map((member:string)=>'`'+member+'`').join('、'));
+      for(const scope of c.memberList.scopes??[])lines.push('指定范围 `from_union!('+c.type+', '+scope+')`');
       lines.push('公共关系覆盖见 `'+c.memberList.symbol+'`');
     }
   }else if(item.kind==='Type'&&c.variants?.length){
@@ -108,6 +109,7 @@ ${manual.body}`);
         sections.push([`## ${heading}`,'',
           '从 `'+item.facts.source+'` 使用 `filter(exists('+heading+', 集合节点, 对端节点, 对端谓词))` 筛选。',
           ...(item.facts.relations[0]?.cardinality?.to?.startsWith('Many')?['每行可匹配多个对端。用存在性筛选保留当前粒度。']:['对端至多匹配一行时，可用 `connect(allow_none('+heading+'), 集合节点, 对端节点)` 保留集合行，并投影对端字段。']),
+          '从对端展开匹配的集合行用 `connect(deny_none('+heading+'), 集合节点, 对端节点)`，每个匹配产生一行。',
           ...relations].join('\n'));
         continue;
       }
@@ -121,7 +123,7 @@ ${manual.body}`);
         ...(item.facts.rowType?['`'+heading+' : AbstractDatasetUnion('+item.facts.rowType+')`','']:[]),
         item.facts.all
           ?'全量查询使用 `from_union!('+item.facts.rowType+', '+item.facts.all+')`。选成员时，第二个参数使用静态列表，例如 `['+(item.facts.datasetSymbols??item.facts.datasets).slice(0,2).join(', ')+']`。'
-          :item.facts.attributes?`使用 \`from(${heading})\` 查询成员。`:'使用成员数据集构造查询。',
+          :item.facts.attributes?`使用 \`from_union!(${item.facts.rowType}, ${heading})\` 查询成员。`:'使用成员数据集构造查询。',
         ...(item.facts.description?[item.facts.description]:[]),
         coverage.join('，'),
         ...item.facts.datasets.map((id:string,index:number)=>{
