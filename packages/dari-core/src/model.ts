@@ -83,7 +83,7 @@ export type AbstractDatasetUnion = {
     rowType?:string;
     names:string[];
     datasets:string[];
-    members?:{dataset:string;traits?:[string,string][];fields:[string,string][];constants?:[string,string][]}[];
+    members?:{dataset:string;traits?:[string,string][];fields:[string,string][];variants?:[string,[string,string][]][];constants?:[string,string][]}[];
     relations?:{symbol:string;peer:string;description?:string;cardinality?:{from:string;to:string};members:{dataset:string;relation?:string;reversed?:boolean;absent?:boolean}[]}[];
 };
 export type UnionTest={op:string;field:string;choices:string[];lhs:number;rhs:number};

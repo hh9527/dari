@@ -43,7 +43,7 @@ export const operatorGroups: ReadonlyArray<{
       ["pair","`left |> pair(right)` 组合两个独立远端总体，按身份对齐后比较。","REMOTE_TIME"],
       ["from_union!","`from_union!(类型, [Dataset, ...])` 按模型契约查询选定成员。`+ Trait` 从候选列表中筛选实现者，命名清单与展开后的列表等价。`+ ?Trait` 保留缺少能力的成员。","REMOTE_UNION"],
       ["union_all!","`union_all!(类型, [a, b, ...])` 把各自筛选后的远端分支对齐到公共行类型，保留重复行。`+ Trait` 逐分支检查，`+ ?Trait` 允许能力缺失。","REMOTE_UNION"],
-      ["include_empty","在支持的远端计划中保留空聚合分组，具体能力由模型检查。","REMOTE_GROUPING"],
+      ["include_empty","单一无载荷枚举键的 group_by |> project({键, 计数}) |> include_empty() 补齐未出现的枚举值，计数填 0。","REMOTE_GROUPING"],
       ["lookup_identity","`rows |> lookup_identity(rows.id, rows.domain, \"label\")` 通过完整结果键补实体名称。","REMOTE_IDENTITY"],
       ["pivot","`pivot` 放在 `query_remote!` 的投影之后，作为末尾管道算子。按行轴和系列键 group_by，投影两键和聚合值。原始采样可按原时刻和系列分组，确认坐标唯一时 max 保留原值。图例用 `$.port.lookup!(labels, [\"device\", \"name\"])`，标签表至多 500 行，键列为 value 或同名 port。\n\n```dari\nlet g = samples |> group_by({hour: samples.hour, port: samples.port});\nlet rows = g |> project({hour: g.hour, port: g.port, rate: avg(samples.rate)});\nrows |> pivot({\n    index: $.hour,\n    columns: $.port,\n    values: $.rate,\n    max_rows: 500,\n    max_columns: 100\n})\n```\n\n全量趋势省略 `rank_columns`，`max_columns` 是容量上界，超出时报错。仅在要求排名选线时加 `rank_columns: [desc(window_measure($.rate)), asc($.port)]`，此时最多保留 max_columns 条线。`window_measure($.rate)` 按序列在整窗复用 `rate` 的聚合定义。若投影为 `avg(采样列)`，排名按整窗原始有效采样的均值，图上各点仍是桶内均值。","FIGURES_SERIES"],
       ["window_measure","在 `pivot` 的 `rank_columns` 中写 `desc(window_measure($.value))`，按整窗重算该投影的聚合。","FIGURES_SERIES"],

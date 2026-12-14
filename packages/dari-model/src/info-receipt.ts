@@ -184,7 +184,13 @@ ${manual.body}`);
         if(datasetType)details.push('`'+c.dataset+' : '+datasetType+'`');
         const predicateText=({member,equals}:{member:string;equals:string})=>'`'+member+' == '+equals+'`';
         if(parent)details.push('- VirtualSubDataset 的父数据集为 `'+(parent.parentSymbol??parent.parent)+'`，筛选条件为 '+predicateText(parent.predicate));
-        for(const child of facts.virtualSubDatasets??[]){
+        const children=facts.virtualSubDatasets??[];
+        if(children.length>1){
+          const disjoint=children.every(child=>child.predicate.member===children[0].predicate.member)&&
+            new Set(children.map(child=>child.predicate.equals)).size===children.length;
+          details.push('- 子集覆盖关系'+(disjoint?'为互斥，':'未证明互斥，')+'未证明穷尽父集。完整范围用 `'+c.dataset+'`。');
+        }
+        for(const child of children){
           const subset=datasets.get(child.dataset)?.facts.virtualSubDataset;
           const predicateShown=subset?.parent===item.id && isDeepStrictEqual(subset.predicate,child.predicate);
           details.push('- VirtualSubDataset 子集 `'+(child.datasetSymbol??child.dataset)+'`'+

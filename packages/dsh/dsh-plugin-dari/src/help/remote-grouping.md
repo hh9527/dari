@@ -45,3 +45,10 @@ data counts = query_remote! {
 按主体统计关联子项且需要保留无匹配主体时，保留可选关联产生的空行，若模型能证明每条子项记录最多出现一次，对子项完整单列键使用 `count(子项.id)`，空行计为零。多条关联路径可能重复展开子项时，可用 `count_distinct(子项.id)` 按身份去重。
 
 同组聚合可直接组合，例如 `ratio(count_if(条件), count())` 表示组内占比。跨组占比先单独求总数，用 `into_opt()` 和 `map_opt(total, $.n)` 取得标量作分母。同组的两个 `count()` 都只统计当前组。
+
+单个无载荷枚举维度可在分组投影后接 `include_empty()`。投影包含枚举键和 `count`、`count_if` 或 `count_distinct`，缺档计 0。空键按原有空值策略保留或排除。按实体补零见 `help::REMOTE_IDENTITY`。
+
+```dari
+let g = events |> group_by({kind: deny_none(events.kind)});
+let counts = g |> project({kind: g.kind, n: count()}) |> include_empty();
+```

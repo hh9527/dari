@@ -541,7 +541,15 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     const plan=ast(apply(input,cast));
     return {...plan,at:branch.at,end:branch.end};
    });
-   relation={kind:'relation',bindings:[],start,branches,steps:[],
+   if(start.unionId&&branches.every((branch:Node)=>branch.bindings.length===1&&branch.steps.at(-1)?.unionAlignment&&
+      branch.steps.slice(0,-1).every((step:Node)=>step.name==='filter'))){
+    const row=alias(start.at);
+    const selection=branches.map((branch:Node)=>({...branch.bindings[0].value.args[0],
+     branchAlias:branch.start.path[0],branchFilters:branch.steps.slice(0,-1)}));
+    const source={...start,name:'from',unionSource:true,args:[{...target,path:[start.unionId]},...selection]};
+    relation={kind:'relation',bindings:[{k:'let',name:row.path[0],value:source,at:start.at}],start:row,steps:[],
+     scope:new Map(),row,dataset:{...sourceDataset,alignedType:target.path[0]},key:{}};
+   }else relation={kind:'relation',bindings:[],start,branches,steps:[],
     scope:new Map(),row:ref('out',start.at),dataset:columnDataset,key:{}};
   }
   else if(start.k==='call'&&start.name==='from'){

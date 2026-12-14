@@ -78,7 +78,8 @@ function newtypeConstructor(target:Type,input:Type):string|undefined {
  if(target.kind==='nominal'&&!target.codec?.variants&&target.inner&&
   !target.displayName?.startsWith('Reference(')&&compatible(target.inner,input))return show(target);
 }
-function comparableTypes(left:Type,right:Type):boolean {
+function comparableTypes(left:Type,right:Type,op?:string):boolean {
+ if((op==='=='||op==='!=')&&(comparesReferenceAndIdentity(left,right)||comparesReferenceAndIdentity(right,left)))return true;
  return same(left,right)||[left,right].every(type=>type.kind==='scalar'&&['Int','Float'].includes(type.name??''));
 }
 function comparesReferenceAndIdentity(left:Type,right:Type):boolean {
@@ -509,7 +510,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     });
     return nullable?optional(scalar('Bool')):scalar('Bool');
    }
-   if(['==','!=','<','>','<=','>='].includes(n.op)){calculation(n,a,'Compare');calculation(n,b,'Compare');if(!comparableTypes(x,y))err(n,'Cannot compare '+show(a)+' and '+show(b),{code:'incompatible-comparison',reason:'比较要求兼容的业务类型',suggestion:comparisonSuggestion(a,b)});const t=scalar('Bool');return nullable?optional(t):t;}
+   if(['==','!=','<','>','<=','>='].includes(n.op)){calculation(n,a,'Compare');calculation(n,b,'Compare');if(!comparableTypes(x,y,n.op))err(n,'Cannot compare '+show(a)+' and '+show(b),{code:'incompatible-comparison',reason:'比较要求兼容的业务类型',suggestion:comparisonSuggestion(a,b)});const t=scalar('Bool');return nullable?optional(t):t;}
    if(semantic(a)==='EpochMillis'||semantic(b)==='EpochMillis'){
     const left=semantic(a)==='EpochMillis',right=semantic(b)==='EpochMillis';
     const result=left&&right&&n.op==='-'?scalar('Int'):left&&y.name==='Int'&&['+','-'].includes(n.op)||right&&x.name==='Int'&&n.op==='+'?scalar('EpochMillis'):undefined;
@@ -925,7 +926,16 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
  }
  function modelQuery(n:Node,parameters:Node[]):IntentType {
   if(!model)err(n,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'当前只完成本地检查，远端结果类型尚未由模型证明',suggestion:'配置实现 ModelCheckPort 的集成模块，再进行完整检查'});
-  n=resolvePublicEndpoints(n,model!);
+  // A domain completion acts on the grouped result. Keep the grouping and
+  // projection adjacent through identity expansion and branch alignment.
+  const stepsInOrder:Node[]=[];
+  for(const step of n.steps){
+   if(step.name==='project'&&stepsInOrder.at(-1)?.name==='include_empty'&&stepsInOrder.at(-2)?.name==='group_by'){
+    const completion=stepsInOrder.pop()!;
+    stepsInOrder.push(step,completion);
+   }else stepsInOrder.push(step);
+  }
+  n=resolvePublicEndpoints({...n,steps:stepsInOrder},model!);
   n=lowerNodeRanking(n,model!);
   n=expandIdentityGroups(n);
   n=lowerAbstractUnion(n,model!,(alias,rootType)=>{
@@ -1150,7 +1160,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     ...n.steps.slice(groupIndex+2)
    ]};
   }
-  if(n.regroup&&n.branches?.length===1&&['filter','group_by'].includes(n.steps[0]?.name)){
+  // Only flatten raw unions. Grouped inputs need their own identity
+  // expansion and preserve the boundary between aggregate levels.
+  if(n.regroup&&n.branches?.length===1&&['filter','group_by'].includes(n.steps[0]?.name)&&
+     !n.branches[0].steps.some((step:Node)=>step.name==='group_by')){
    const source=n.branches[0];
    const lowered=lowerAbstractUnion(lowerNodeRanking(source,model!),model!,()=>{});
    if(lowered.abstractUnion&&!lowered.regroup&&lowered.steps.length===0)
@@ -1299,7 +1312,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const left=expression(value.left),right=expression(value.right);
     const exprType=(e:QueryExprType):Type|undefined=>e.kind==='member'?present(e.member.type):e.kind==='parameter'||e.kind==='literal'?present(e.type):e.kind==='unary'&&e.op==='-'?exprType(e.value):undefined;
     const a=exprType(left),b=exprType(right);
-    if(a&&b&&['==','!=','<','>','<=','>='].includes(value.op)&&!comparableTypes(a,b)){
+    if(a&&b&&['==','!=','<','>','<=','>='].includes(value.op)&&!comparableTypes(a,b,value.op)){
      err(value,'Cannot compare '+show(a)+' and '+show(b),{
       code:'incompatible-comparison',suggestion:comparisonSuggestion(a,b,left.kind==='member'?a:right.kind==='member'?b:undefined)
      });

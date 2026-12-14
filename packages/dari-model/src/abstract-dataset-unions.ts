@@ -28,6 +28,11 @@ export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>
           throw Error('Invalid abstract dataset union member mapping');
         seen.add(member.dataset);
         const fields=member.fields as [string,string][];
+        const variants=member.variants??[];
+        if(!Array.isArray(variants)||variants.some(entry=>!Array.isArray(entry)||entry.length!==2||
+          !fields.some(([name])=>name===entry[0])||!Array.isArray(entry[1])||
+          entry[1].some(pair=>!Array.isArray(pair)||pair.length!==2||pair.some(name=>typeof name!=='string'||!name))))
+          throw Error('Invalid abstract dataset union variant mapping');
         const constants=member.constants;
         if(constants!==undefined&&(!Array.isArray(constants)||
           constants.some(entry=>!Array.isArray(entry)||entry.length!==2||typeof entry[0]!=='string'||
@@ -49,6 +54,7 @@ export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>
         }
         return {
           dataset:member.dataset, fields,
+          ...(variants.length ? {variants:variants as [string,[string,string][]][]} : {}),
           ...(traits.length ? {traits:traits as [string,string][]} : {}),
           ...(constants !== undefined ? {constants:constants as [string,string][]} : {})
         };

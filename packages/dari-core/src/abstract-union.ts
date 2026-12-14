@@ -29,6 +29,13 @@ function projectInputs(visible:Set<string>,reserved=new Set<string>()){
   return {inputs,rewrite};
 }
 
+function referencesAlias(node:Node,alias:string):boolean {
+ if(node.k==='ref')return node.path[0]===alias;
+ if(node.k==='binary')return referencesAlias(node.left,alias)||referencesAlias(node.right,alias);
+ if(node.k==='unary'||node.k==='field')return referencesAlias(node.value,alias);
+ return (node.fields??node.args??node.items??[]).some((child:Node)=>referencesAlias(child,alias));
+}
+
 function replaceTests(node:Node,tests:Map<string,Node>):Node{
  if(node.k==='exists_ref')return tests.get(node.slot)??node;
  if(node.k==='binary')return {...node,left:replaceTests(node.left,tests),right:replaceTests(node.right,tests)};
@@ -40,9 +47,9 @@ function replaceTests(node:Node,tests:Map<string,Node>):Node{
 // Each edge is a set of (bridge grain, endpoint identity) pairs. Align the
 // endpoints independently before comparing fields from different members.
 function joinUnionEndpoints(query:Node,model:ModelCheckPort,unions:Node[]):Node|undefined {
- const groupIndex=query.steps.findIndex((step:Node)=>step.name==='group_by');
- if(groupIndex<0)return;
- const prefix:Node[]=query.steps.slice(0,groupIndex);
+ const boundary=query.steps.findIndex((step:Node)=>step.name==='group_by'||step.name==='project');
+ if(boundary<0)return;
+ const prefix:Node[]=query.steps.slice(0,boundary);
  if(prefix.some(step=>!['filter','connect'].includes(step.name)))return;
  const edges=prefix.filter(step=>step.name==='connect');
  if(edges.length!==2||edges.some(edge=>edge.args[0]?.name!=='deny_none'))return;
@@ -54,10 +61,17 @@ function joinUnionEndpoints(query:Node,model:ModelCheckPort,unions:Node[]):Node|
  const endpoints=edges.map(edge=>unions.find(b=>b.name===edge.args[1].path[0]));
  if(!endpoints[0]||!endpoints[1]||endpoints[0]===endpoints[1])return;
  const {inputs,rewrite}=projectInputs(new Set([bridgeName,...unions.map(b=>b.name)]));
- const group=query.steps[groupIndex],project=query.steps[groupIndex+1];
- if(project?.name!=='project'||group.args[0]?.k!=='object')return;
- const filters=prefix.filter(step=>step.name==='filter').map(rewrite);
- const grouped=rewrite(group),output=rewrite(project);
+ // Both edges require a match. Select on a single endpoint before the
+ // bridge join so its model operators still see the original columns.
+ const selections:Node[][]=[[],[]];
+ const filters:Node[]=[];
+ for(const step of prefix){
+  if(step.name!=='filter')continue;
+  const sides=endpoints.map(endpoint=>referencesAlias(step,endpoint!.name));
+  if(sides[0]===sides[1])filters.push(rewrite(step));
+  else selections[sides[0]?0:1].push(step);
+ }
+ const result=query.steps.slice(boundary).map(rewrite);
  const keys=grain.map((_:string,i:number)=>({left:'left_key_'+i,right:'right_key_'+i}));
  const branches=edges.map((edge,index)=>{
   const endpoint=endpoints[index]!;
@@ -74,12 +88,34 @@ function joinUnionEndpoints(query:Node,model:ModelCheckPort,unions:Node[]):Node|
   }
   const dimensions={k:'object',fields,at};
   const columns={...dimensions,fields:fields.map((field:Node)=>({...field,value:ref('out',field.name)}))};
-  return {...query,start:ref(bridgeName),bindings:[bridge,endpoint],steps:[edge,
+  return {...query,start:ref(bridgeName),bindings:[bridge,endpoint],steps:[edge,...selections[index],
    {k:'call',name:'group_by',args:[dimensions],at},
    {k:'call',name:'project',args:[columns],at}]};
  });
  const join={k:'call',name:'identity_join',mode:'expand',keys,args:[],at:edges[1].at};
- return {...query,bindings:[],branches,regroup:true,steps:[join,...filters,grouped,output,...query.steps.slice(groupIndex+2)]};
+ return {...query,bindings:[],branches,regroup:true,steps:[join,...filters,...result]};
+}
+
+// A required match against a unique peer can be reduced to a semijoin
+// when the peer only occurs in selection predicates. Keep all predicates
+// in one scope so they must hold on the same witness.
+function selectUniquePeer(query:Node,edge:Node,alias:string):Node|undefined {
+ const predicates:Node[]=[],steps:Node[]=[];
+ let index=0;
+ for(const step of query.steps){
+  if(step===edge){index=steps.length;continue;}
+  if(!referencesAlias(step,alias)){steps.push(step);continue;}
+  if(step.name!=='filter'||step.args.length!==1)return;
+  predicates.push(step.args[0]);
+ }
+ if(!predicates.length)predicates.push({k:'literal',literal:'Bool',value:true,at:edge.at});
+ const predicate=predicates.reduce((left,right)=>({k:'binary',left,right,op:'&&',at:left.at,end:right.end}));
+ const [policy,from,to]=edge.args;
+ const slot='selection_'+edge.at;
+
+ steps.splice(index,0,{...edge,name:'exists',slot,args:[policy.args[0],from,to,predicate]},
+  {k:'call',name:'filter',at:edge.at,args:[{k:'exists_ref',slot,at:edge.at}]});
+ return {...query,start:to,steps};
 }
 
 export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alias:string,type:Type)=>void):Node {
@@ -96,7 +132,8 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
  if(!binding.value.unionSource)fail(source,'Use from_union!('+union.rowType+', '+(union.all??'[Dataset, ...]')+')');
  const touchesUnion=(step:Node)=>['connect','exists'].includes(step.name)&&
   step.args.slice(1,3).some((arg:Node)=>arg.path?.[0]===binding.name);
- const incoming=query.start.path?.[0]!==binding.name&&query.steps.find((step:Node)=>step.name==='connect'&&touchesUnion(step));
+ const connection=query.steps.find((step:Node)=>step.name==='connect'&&touchesUnion(step));
+ const incoming=query.start.path?.[0]!==binding.name&&connection;
  // Left joining each member would duplicate unmatched source rows.
  if(incoming){
   const [policy,root]=incoming.args;
@@ -114,6 +151,24 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
  if(new Set(requested).size!==requested.length)fail(source,'Select each member of '+union.id+' at most once');
  const sources=new Map(Object.values(model.datasets).map(dataset=>[dataset.id,dataset]));
  const selected=selectMembers(requested,traits,source.scope??source);
+ // A parent and its virtual child can emit the same identity twice.
+ // Only disjoint restrictions preserve the public cardinality under UNION ALL.
+ const disjoint=selected.every(({dataset},index)=>{
+  const child=model.virtualSubDatasets?.get(dataset);
+  return selected.slice(0,index).every(other=>{
+   const sibling=model.virtualSubDatasets?.get(other.dataset);
+   if((child?.parent??dataset)!==(sibling?.parent??other.dataset))return true;
+   return child&&sibling&&child.predicate.member===sibling.predicate.member&&child.predicate.equals!==sibling.predicate.equals;
+  });
+ });
+ if(disjoint&&connection?.args[0]?.name==='deny_none'&&connection.args[1].path[0]===binding.name){
+  const edge=union.relations?.find(r=>r.symbol===connection.args[0].args[0].path[0]);
+  if(['Optional','One'].includes(edge?.cardinality?.from??'')&&query.steps.every((step:Node)=>
+    step===connection||!['connect','exists','pair'].includes(step.name))){
+   const selection=selectUniquePeer(query,connection,binding.name);
+   if(selection)return lowerAbstractUnion(selection,model,observe);
+  }
+ }
  const mappings=selected.map(member=>new Map(member.fields));
  const fieldsByName:Record<string,Type>=Object.create(null);
  for(const {name,type_name:typeName} of model.castTargets?.get(union.rowType??'')?.dimensions??[]){
@@ -176,7 +231,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    fail(step,'Use filter or connect before projecting '+union.id);
  }
  if(!reverse)for(const step of tail){
-  if(!['filter','group_by','project','order_by','top','nth','truncate','top_per','wide_per','truncate_per','count_distinct'].includes(step.name))
+  if(!['filter','group_by','project','order_by','top','nth','truncate','top_per','wide_per','truncate_per','count_distinct','include_empty'].includes(step.name))
    fail(step,'Use projected columns for filtering, grouping or ranking '+union.id);
  }
  // A member constant exists only after alignment. Keep literal pruning on the
@@ -246,6 +301,61 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    if(node.k==='unary')return {...node,value:fold(node.value)};
    return node.k==='binary'?{...node,left:fold(node.left),right:fold(node.right)}:node;
   }
+  // At a predicate boundary the caller explicitly chooses a truth value for
+  // NULL. Push that choice through the three-valued Boolean operators.
+  function specialize(node:Node,missing?:boolean):Node {
+   const bool=(value:boolean)=>({k:'literal',literal:'Bool',value,at:node.at,end:node.end});
+   const absent=(arg:Node)=>arg?.k==='ref'&&arg.path[0]===binding.name&&arg.path.length===2&&
+    fieldsByName[arg.path[1]]?.kind==='option'&&!mapping.has(arg.path[1]);
+   if(node.k==='call'){
+    const [value,fallback]=node.args;
+    if(['is_some','is_none'].includes(node.name)&&absent(value))return bool(node.name==='is_none');
+    if(['deny_none','allow_none'].includes(node.name)||node.name==='unwrap_or'&&fallback?.literal==='Bool'){
+     const simplified=specialize(value,node.name==='allow_none'||fallback?.value===true);
+     if(simplified.literal==='Bool')return simplified;
+     return {...node,args:[simplified,...node.args.slice(1)]};
+    }
+    if(missing!==undefined&&['contains','not_contains','starts_with','ends_with','in_subnet','not_in_subnet'].includes(node.name)&&absent(value))return bool(missing);
+   }
+   if(node.k==='unary'&&node.op==='!'){
+    const value=specialize(node.value,missing===undefined?undefined:!missing);
+    return value.literal==='Bool'?bool(!value.value):{...node,value};
+   }
+   if(node.k!=='binary')return node;
+   if(node.op!=='&&'&&node.op!=='||'){
+    // Pull a comparison against a common enum back to the concrete enum.
+    // Several concrete cases may have the same image in the public type.
+    if(node.left.path?.[0]===binding.name&&['==','in'].includes(node.op)){
+     const key=node.left.path[1];
+     const variants=member.variants?.find(([name])=>name===key)?.[1];
+     const choices:Node[]=node.op==='in'?node.right.items??[]:[node.right];
+     const field=fieldsByName[key];
+     const target=field?.kind==='option'?field.inner:field;
+     const type=dataset.members[mapping.get(key)??'']?.type;
+     const native=type?.kind==='option'?type.inner:type;
+     if(variants&&native?.name&&target?.name&&choices.length&&choices.every(choice=>{
+      const path=choice.path?.[0]?.split('::')??[];
+      const variant=path.pop();
+      return model.types?.[path.join('::')]?.name===target.name&&target.codec?.variants?.includes(variant);
+     })){
+      const values=variants.flatMap(([name,value])=>{
+       const choice=choices.find(c=>c.path[0].endsWith('::'+value));
+       return choice?[{...choice,path:[(native.displayName??native.name)+'::'+name]}]:[];
+      });
+      if(!values.length&&missing===false)return bool(false);
+      if(values.length===1)return {...node,op:'==',right:values[0]};
+      if(values.length)return {...node,op:'in',right:{k:'array',items:values,at:node.right.at}};
+     }
+    }
+    if(missing!==undefined&&['==','!=','<','>','<=','>=','in'].includes(node.op)&&(absent(node.left)||absent(node.right)))return bool(missing);
+    return node;
+   }
+   const left=specialize(node.left,missing),right=specialize(node.right,missing);
+   const neutral=node.op==='&&';
+   if(left.literal==='Bool')return left.value===neutral?right:left;
+   if(right.literal==='Bool')return right.value===neutral?left:right;
+   return {...node,left,right};
+  }
   function lowerPredicate(node:Node,alias=binding.name):Node{
    if(node.k==='ref'&&node.path[0]===binding.name){
     const name=node.path[1],member=node.path.length===2&&mapping.get(name);
@@ -258,7 +368,19 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    if(node.k==='array')return {...node,items:node.items.map((arg:Node)=>lowerPredicate(arg,alias))};
    return node;
   }
-  return {member,dataset,mapping,lowerPredicate,fold,branch};
+  const input=selection[requested.indexOf(member)];
+  function branchFilters(alias:string):Node[]{
+   const rewrite=(node:Node):Node=>{
+    if(node.k==='ref'&&node.path[0]===input.branchAlias)return {...node,path:[alias,...node.path.slice(1)]};
+    if(node.k==='binary')return {...node,left:rewrite(node.left),right:rewrite(node.right)};
+    if(node.k==='unary')return {...node,value:rewrite(node.value)};
+    if(node.args)return {...node,args:node.args.map(rewrite)};
+    if(node.items)return {...node,items:node.items.map(rewrite)};
+    return node;
+   };
+   return input?.branchFilters?.map(rewrite)??[];
+  }
+  return {member,dataset,mapping,lowerPredicate,fold,branch,branchFilters,specialize};
  });
  if(!reverse){
   // A predicate belongs after alignment when a branch supplies a constant,
@@ -320,16 +442,17 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    if(!match)return [replaceTests(step,tests)];
    const [,root,peer,predicate,minimum]=step.args;
    const refs:Node[]=[];
-   const alternatives=survivors.flatMap<Node>(({member,dataset,lowerPredicate,fold})=>{
+   const alternatives=survivors.flatMap<Node>(({member,dataset,lowerPredicate,fold,branchFilters,specialize})=>{
     const entry=match.mappings.get(member.dataset)!;
     if(entry.absent)return [];
-    const condition=fold(predicate);
+    const condition=specialize(fold(predicate));
     if(condition.k==='literal'&&condition.value===false)return [];
     const name=binding.name+'_peer_'+bindings.length;
     bindings.push({...binding,name,value:{...binding.value,unionSource:false,args:[{...source,path:[dataset.symbol]}]}});
     const target={...root,path:[name]};
     const symbol={...match.symbol,path:[entry.relation]};
-    const args=[symbol,...(entry.reversed?[peer,target]:[target,peer]),lowerPredicate(condition,name)];
+    const combined=branchFilters(name).reduce((left,filter)=>({k:'binary',op:'&&',left,right:filter.args[0],at:filter.at}),lowerPredicate(condition,name));
+    const args=[symbol,...(entry.reversed?[peer,target]:[target,peer]),combined];
     const slot=step.slot+'_'+refs.length;
     refs.push({k:'exists_ref',slot,at:step.at,end:step.end});
     return [{...step,slot,args}];
@@ -383,7 +506,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   !source&&!member.constants?.some(([name])=>name===key)));
  const composed=derived||policies.size>0||tail[0]?.name==='group_by'||tail[0]?.name==='filter';
  const matched=survivors.filter(({branch})=>branch?.retain!==false);
- const branches=(matched.length?matched:[prepared[0]]).map(({member,dataset,lowerPredicate,predicates,empty})=>{
+ const branches=(matched.length?matched:[prepared[0]]).map(({member,dataset,lowerPredicate,predicates,empty,branchFilters})=>{
   const cast:Node={k:'call',name:'cast_as',args:[{...source,path:[union.rowType]}],at:source.at,...(incoming?{current:incoming.args[1]}:{})};
   const branchSource={...binding.value,args:[{...source,path:[dataset.symbol]}]};
   const peers=new Set<Node>();
@@ -449,7 +572,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    return {...field,value:{...field.value,k:'cast_null',dataset:dataset.symbol,member:member.symbol}};
   });
   const branchProject={...projected,args:[{...projected.args[0],fields:branchFields}]};
-  const steps=[...nested,...conditions.filter(s=>s.name!=='filter'),
+  const steps=[...branchFilters(binding.name),...nested,...conditions.filter(s=>s.name!=='filter'),
    ...conditions.filter(s=>s.name==='filter').map(s=>replaceTests(s,tests)),cast,branchProject];
   return {...query,bindings:[{...binding,value:branchSource},...peers],steps,
    editorBindings:undefined};

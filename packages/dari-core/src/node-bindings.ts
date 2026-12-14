@@ -206,7 +206,19 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
  function chain(start:Node,steps:Node[]){
   const bound=start.k==='alias'?start:undefined,first=bound?.value??start;
   let current:string,root:Node;
-  if(first.k==='call'&&first.name==='from'){
+  if(first.name==='union_all!'&&first.args[1]?.k==='array'){
+   const [target,list]=first.args;
+   const ids=list.items.map((item:Node)=>datasets.get(currents.get(item.path?.[0])??'')?.id);
+   const union=[...model?.abstractDatasetUnions?.values()??[]].find(u=>u.rowType===target.path[0]&&
+    u.members&&ids.every((id:string)=>u.datasets.includes(id)));
+   if(union&&new Set(ids).size===ids.length){
+    first.unionId=union.id;
+    current=bound?.name??'__union_'+next++;
+    datasets.set(current,dataset({k:'call',args:[ref(union.id,first.at)],at:first.at}));
+    currents.set(current,current);
+    root=bound??{k:'alias',name:current,value:first,at:first.at};
+   }else{root=bound??first;current='';}
+  }else if(first.k==='call'&&first.name==='from'){
    current=bound?.name??'__node_'+next++;
    const source=dataset(first);
    add(current,source,first.at,bound,model?.abstractDatasetUnions?.has(source.id)?first:undefined);
