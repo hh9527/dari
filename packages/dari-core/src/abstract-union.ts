@@ -1,3 +1,4 @@
+import {collectionCount,selectMembers} from './union-traits.ts';
 import {relationForEndpoints} from './node-bindings.ts';
 import {findDataset,type ModelCheckPort,type UnionTest} from './model.ts';
 import type {Type} from './compiler.ts';
@@ -55,12 +56,14 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
  const reverse=!incoming&&query.start.k==='ref'&&query.start.path[0]!==binding.name;
  if(query.start.k!=='ref')fail(source,'Expected a union source or an independent exists endpoint');
  const members=union.members!;
- const selected=selection.length?selection.map(node=>{
+ const traits:Node[]=source.traits??[];
+ const requested=selection.length?selection.map(node=>{
   const dataset=node.k==='ref'&&node.path.length===1?findDataset(model,node.path[0]):undefined;
   return members.find(member=>member.dataset===dataset?.id)??fail(node,'Select a concrete member of '+union.id);
  }):members;
- if(new Set(selected).size!==selected.length)fail(source,'Select each member of '+union.id+' at most once');
+ if(new Set(requested).size!==requested.length)fail(source,'Select each member of '+union.id+' at most once');
  const sources=new Map(Object.values(model.datasets).map(dataset=>[dataset.id,dataset]));
+ const selected=selectMembers(requested,traits,source.scope??source);
  const mappings=selected.map(member=>new Map(member.fields));
  const fieldsByName:Record<string,Type>=Object.create(null);
  for(const {name,type_name:typeName} of model.castTargets?.get(union.rowType??'')?.dimensions??[]){
@@ -273,6 +276,8 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    value=value.args[0];
    field={...field,value};
   }
+  const count=collectionCount(value,binding.name,traits,members);
+  if(count)return {...field,value:count};
   if(value.k!=='ref'||value.path.length!==2)fail(value,'Project a direct '+union.id+' attribute or connected member');
   if(connectedPeers.has(value.path[0]))return field;
   if(value.path[0]!==binding.name)fail(value,'Project a direct '+union.id+' attribute or connected member');
@@ -323,7 +328,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    const [,root,peer,...args]=step.args;
    if(step.name==='connect'&&step!==incoming){
     const cardinality=entry.reversed?concrete!.fromCardinality:concrete!.toCardinality;
-    if(cardinality!=='One'&&cardinality!=='Optional'&&!fields.some((field:Node)=>field.value.path[0]===peerBinding.name))
+    if(cardinality!=='One'&&cardinality!=='Optional'&&!fields.some((field:Node)=>field.value.path?.[0]===peerBinding.name))
      fail(symbol,'Connection '+relation.symbol+' can multiply rows of '+dataset.symbol);
    }
    peers.add(peerBinding);
@@ -351,7 +356,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    nested.unshift(step);
   }
   const branchFields=fields.map((field:Node)=>{
-   const peer=missingPeers.get(field.value.path[0]);
+   const peer=missingPeers.get(field.value.path?.[0]);
    if(!peer)return field;
    const dataset=sources.get(peer);
    const member=dataset?.members[field.value.path[1]];

@@ -1,3 +1,4 @@
+import {unionTraits} from './abstract-dataset-unions.ts';
 import {semanticId} from './semantic-id.ts';
 import {sharedTypes,show,type Type} from '@local/dari-core';
 import type {MemberSymbol,ModelCheckPort} from '@local/dari-core';
@@ -46,7 +47,7 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
     :owner??(relation?'relations/'+encode(relation.id):type?typeId(type.name):
       enumId&&enumType?.codec?.variants?.includes(variant)?enumId+'/values/'+encode(variant):
       memberOwner&&qualifiedMember?'datasets/'+encode(memberOwner.id)+'/'+(qualifiedMember.kind==='measure'?'measures':'dimensions')+'/'+encode(qualifiedMember.id):undefined);
-   const memberList=union?{symbol:union.all,source:union.id,scopes:scopes.filter(item=>!item.all).map(item=>item.id),members:union.datasets.map(id=>datasets.find(d=>d.id===id)?.symbol??id)}:undefined;
+   const memberList=union?{symbol:union.all,source:union.id,traits:unionTraits(union).map(t=>t.symbol),scopes:scopes.filter(item=>!item.all).map(item=>item.id),members:union.datasets.map(id=>datasets.find(d=>d.id===id)?.symbol??id)}:undefined;
    return [point.id,{...(knowledgeId?{knowledgeId}:{}),...(!point.member&&cast?{typeContract:{type:point.symbol,cast,...(memberList?{memberList}:{})}}:!point.member&&type?{typeContract:typeContract(type,true)}:{})}];
   }
   const dataset=datasets.find(d=>d.id===point.dataset);

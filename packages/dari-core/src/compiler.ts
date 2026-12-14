@@ -9,6 +9,7 @@ import {precision} from './format.ts';
 import {validateTimeFormat,type TimeFormat} from './time-display.ts';
 import {sharedTypes,semantic,timeType} from './shared-types.ts';
 import {hasPlanBindings,lowerPlanBindings,resolvePlanNames} from './bindings.ts';
+import {requireTraits,collectionCount} from './union-traits.ts';
 import {lowerNodeBindings,relationForEndpoints,virtualEndpointSuggestion} from './node-bindings.ts';
 import {faultDiagnostic,DiagnosticCollector,DiagnosticFailure,UpstreamTypeUnavailable,modelErrorText} from './diagnostics.ts';
 import {findDataset,encodeIntent,proofTarget,verifyReceipt,storage,ModelCheckFailure} from './model.ts';
@@ -882,10 +883,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(project.args.length!==1||project.args[0].k!=='object')
     err(project,'After union_all!, project requires a named record of common fields');
    // Nullability depends on the selected members. Apply policies on the aligned row.
+   const target=n.start.args[0];
+   const members=[...model!.abstractDatasetUnions?.values()??[]].filter(u=>u.rowType===target.path[0]).flatMap(u=>u.members??[]);
    const record=project.args[0];
    const policies=record.fields.some((field:Node)=>nullPolicy(field.value));
-   const aligned=policies?{...project,args:[{...record,fields:record.fields.map((field:Node)=>
-    ({...field,value:nullPolicy(field.value)??field.value}))}]}:project;
+   const aligned={...project,args:[{...record,fields:record.fields.map((field:Node)=>{
+    const value=nullPolicy(field.value)??field.value;
+    return {...field,value:collectionCount(value,'out',target.traits??[],members)??value};
+   })}]};
    if(policies)steps.unshift({...project,args:[{...record,fields:record.fields.map((field:Node)=>{
     const ref={k:'ref',path:['out',field.name],at:field.value.at,end:field.value.end};
     return {...field,value:nullPolicy(field.value)?{...field.value,args:[ref]}:ref};
@@ -1105,6 +1110,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }else if(!branches&&(n.start.k!=='ref'||n.start.path.length!==1||!aliases.has(n.start.path[0])))err(n.start,'Model plan requires a bound model node or a lowered pair input');
   function expression(value:Node,allowNotNone=false):QueryExprType {const result=expressionValue(value,allowNotNone);modelLocations.set(result,value);return result;}
   function expressionValue(value:Node,allowNotNone=false):QueryExprType {
+   if(value.k==='collection_count')return {kind:'collection_count',member:value.member};
    if(value.k==='cast_null')return {kind:'cast_null',dataset:value.dataset,member:value.member};
    if(value.k==='call'&&['count','count_if','count_distinct','sum','avg','min','max'].includes(value.name)){
     if(pair&&allowNotNone&&['sum','avg','min','max'].includes(value.name)){
@@ -1335,7 +1341,15 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       ...(members.length?{suggestion:'该类型已发布的子集有 '+members.map(member=>member.symbol).join('、')+'。请核对所需范围。'}:{})
      });
     }
-    steps.push({kind:'cast_as',target:symbol,...(usePeer?{node:current}:{})});
+    const traits:Node[]=target.traits??[];
+    if(traits.length){
+     const member=[...model!.abstractDatasetUnions?.values()??[]].filter(u=>u.rowType===symbol)
+      .flatMap(u=>u.members??[]).find(m=>m.dataset===source.id);
+     requireTraits(traits,member,source.symbol,step.branch??target);
+    }
+    steps.push({kind:'cast_as',target:symbol,
+     traits:traits.filter(term=>!term.optional).map(term=>term.path[0]),
+     optionalTraits:traits.filter(term=>term.optional).map(term=>term.path[0]),...(usePeer?{node:current}:{})});
    }else if(branches&&['group_by','project'].includes(step.name)){
     const [record]=step.args;
     if(step.args.length!==1||record.k!=='object')err(step,step.name+' requires a record');

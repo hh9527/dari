@@ -62,7 +62,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       });
       const relatedDatasets=new Set<string>();
       for(const item of data.items){
-        if(item.kind==='AbstractDatasetUnion'){
+        if(item.kind==='AbstractDatasetUnion'||item.kind==='UnionTrait'){
           for(const id of item.facts.datasets)relatedDatasets.add(id);
         }
         if(item.kind==='AbstractDatasetUnion'||item.kind==='AbstractDatasetUnionRelation'){
@@ -87,7 +87,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       for(const item of data.items){
         if(Object.hasOwn(contracts,item.id))item.dari=contracts[item.id];
         const datasetSymbol=(id:string)=>(contracts[id] as {dataset?:string}|undefined)?.dataset??id;
-        if(item.kind==='AbstractDatasetUnion'){
+        if(item.kind==='AbstractDatasetUnion'||item.kind==='UnionTrait'){
           item.facts.datasetSymbols=item.facts.datasets.map(datasetSymbol);
           if(item.facts.attributes)item.facts.attributeSymbols=Object.fromEntries(
             Object.entries(item.facts.attributes).map(([name,ids])=>[name,(ids as string[]).map(datasetSymbol)]));

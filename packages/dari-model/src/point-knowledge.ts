@@ -1,3 +1,4 @@
+import {unionTraits} from './abstract-dataset-unions.ts';
 import {hasOwnedNodes} from './owned-knowledge.ts';
 import { encodePart, graphRoots, refPath, type AbstractDatasetUnion, type SemanticGraph } from './knowledge-graph.ts';
 import { knowledgeNode, semanticId } from './semantic-id.ts';
@@ -103,6 +104,7 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
         ...(union.description?{description:union.description}:{}),
         ...(union.rowType?{rowType:union.rowType}:{}),
         ...(union.all?{all:union.all}:{}),
+        traits:unionTraits(union).map(t=>({...t,datasets:t.datasets.map(dataset=>'datasets/'+encodePart(dataset))})),
         datasets:union.datasets.map(dataset=>'datasets/'+encodePart(dataset)),
         ...(union.relations?.length?{relations:unionRelationFacts(union)}:{}),
         ...(union.members?.some(member=>member.constants?.length)?{
@@ -116,6 +118,14 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
           ])
         )}:{})
       }});
+      continue;
+    }
+    const implementations=[...graph.abstractDatasetUnions?.values()??[]].flatMap(scope=>
+      unionTraits(scope).filter(t=>t.symbol===id).map(t=>({...t,rowType:scope.rowType})));
+    if(implementations.length){
+      const datasets=[...new Set(implementations.flatMap(t=>t.datasets))].map(dataset=>'datasets/'+encodePart(dataset));
+      items.push({id,kind:'UnionTrait',facts:{member:implementations[0].member,datasets,
+        rowTypes:[...new Set(implementations.map(t=>t.rowType).filter(Boolean))]}});
       continue;
     }
     const composed=graph.relationPaths?.find(p=>p.symbol===id);

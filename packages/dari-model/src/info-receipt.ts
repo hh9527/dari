@@ -43,6 +43,7 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
       lines.push('全量查询 `from_union!('+c.type+', '+c.memberList.symbol+')`');
       lines.push('成员 '+c.memberList.members.map((member:string)=>'`'+member+'`').join('、'));
       for(const scope of c.memberList.scopes??[])lines.push('指定范围 `from_union!('+c.type+', '+scope+')`');
+      if(c.memberList.traits?.length)lines.push('可组合的能力 '+c.memberList.traits.map((name:string)=>'`'+name+'`').join('、'));
       lines.push('公共关系覆盖见 `'+c.memberList.symbol+'`');
     }
   }else if(item.kind==='Type'&&c.variants?.length){
@@ -94,6 +95,14 @@ ${manual.body}`);
   for(const item of value.data.items){
     const c=item.dari;
     const heading=(item.kind==='Dataset'?c?.dataset:undefined)??item.requestedSymbol??(c?.dataset&&c?.symbol?(c.rowType??c.dataset)+'::'+c.symbol:c?.symbol??c?.typeSymbol??c?.dataset??item.id);
+    if(item.kind==='UnionTrait'){
+      sections.push([`## ${heading} · Trait`,
+        '类型约束 '+item.facts.rowTypes.map((type:string)=>'`'+type+' + '+heading+'`').join('、'),
+        '实现成员 '+(item.facts.datasetSymbols??item.facts.datasets).map((id:string)=>'`'+id+'`').join('、'),
+        '逐行投影 `count(d.'+item.facts.member+')`，无关联项时返回 0。',
+        '`+ '+heading+'` 在 `from_union!` 中筛选实现成员，在 `union_all!` 中逐分支检查。`+ ?'+heading+'` 保留缺少能力的成员，其计数为空。'].join('\n'));
+      continue;
+    }
     if(item.kind==='AbstractDatasetUnion'||item.kind==='AbstractDatasetUnionRelation'){
       const relations=(item.facts.relations??[]).flatMap((relation:{
         symbol:string;peer:string;peerSymbol?:string;description?:string;coverage:{dataset:string;symbol?:string;status:string}[]
@@ -125,6 +134,9 @@ ${manual.body}`);
           ?'全量查询使用 `from_union!('+item.facts.rowType+', '+item.facts.all+')`。选成员时，第二个参数使用静态列表，例如 `['+(item.facts.datasetSymbols??item.facts.datasets).slice(0,2).join(', ')+']`。'
           :item.facts.attributes?`使用 \`from_union!(${item.facts.rowType}, ${heading})\` 查询成员。`:'使用成员数据集构造查询。',
         ...(item.facts.description?[item.facts.description]:[]),
+        ...(item.facts.traits??[]).map((t:{symbol:string;member:string;datasets:string[]})=>
+          '`+ '+t.symbol+'` 支持 `count(d.'+t.member+')`，实现成员 '+t.datasets.map(id=>
+            '`'+(item.facts.datasetSymbols?.[item.facts.datasets.indexOf(id)]??id)+'`').join('、')),
         coverage.join('，'),
         ...item.facts.datasets.map((id:string,index:number)=>{
           const symbol=item.facts.datasetSymbols?.[index]??id;

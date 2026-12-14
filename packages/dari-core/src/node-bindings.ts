@@ -1,3 +1,4 @@
+import {validateTraits} from './union-traits.ts';
 import {Fault,type Node} from './syntax.ts';
 import {findDataset,type ModelCheckPort as ModelPort,type DatasetSymbol,type RelationSymbol} from './model.ts';
 
@@ -23,12 +24,14 @@ export function virtualEndpointSuggestion(model:ModelPort,relation:RelationSymbo
 export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
  if(block.k!=='query')return block;
  function unionSource(node:Node):Node {
-  if(node.k==='call'&&node.name==='from_union!'){
+  if(node.k==='call'&&['from_union!','union_all!'].includes(node.name)){
    const [target,selection]=node.args;
-   if(node.args.length!==2||target.k!=='ref'||target.path.length!==1)
-    throw new Fault('from_union! requires a published row type and a static Dataset list',node.at);
    const unions=[...model?.abstractDatasetUnions?.values()??[]]
     .filter(union=>union.rowType===target.path[0]&&union.members);
+   if(node.name==='union_all!'){
+    validateTraits(target,unions);
+    return node;
+   }
    const primary=unions.find(union=>union.all)??unions[0];
    if(!primary){
     const collection=[...model?.abstractDatasetUnions?.values()??[]].find(u=>(u.all??u.id)===target.path[0]);
@@ -36,14 +39,15 @@ export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
      'No Dataset member contract for '+target.path[0];
     throw new Fault(message,target.at,{end:target.end});
    }
+   validateTraits(target,unions);
    const named=selection.k==='ref'&&selection.path.length===1
     ?unions.find(u=>(u.all??u.id)===selection.path[0]):undefined;
-   if(named)return {...node,name:'from',unionSource:true,args:[{...target,path:[named.id]}]};
+   if(named)return {...node,name:'from',unionSource:true,args:[{...target,path:[named.id],scope:selection}]};
    if(selection.k!=='array'||!selection.items.length)
     throw new Fault('Use a nonempty static Dataset list or '+unions.map(u=>u.all??u.id).join(', '),selection.at,{end:selection.end});
    const ids=selection.items.map((item:Node)=>item.k==='ref'&&model?findDataset(model,item.path[0])?.id:undefined);
    const scope=unions.find(u=>ids.every((id:string|undefined)=>id&&u.datasets.includes(id)))??primary;
-   return {...node,name:'from',unionSource:true,args:[{...target,path:[scope.id]},...selection.items]};
+   return {...node,name:'from',unionSource:true,args:[{...target,path:[scope.id],scope:selection},...selection.items]};
   }
   return Object.fromEntries(Object.entries(node).map(([key,value])=>[key,
    Array.isArray(value)?value.map(item=>item&&typeof item==='object'&&'k'in item?unionSource(item):item):

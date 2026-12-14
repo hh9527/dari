@@ -4,6 +4,8 @@ import type {AbstractDatasetUnion} from './knowledge-graph.ts';
 export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>boolean):Map<string,AbstractDatasetUnion>{
   if(!Array.isArray(value))throw Error('Invalid abstract dataset unions');
   const unions=new Map<string,AbstractDatasetUnion>();
+  const collections=new Map<string,string>();
+  const providers=new Map<string,string>();
   for(const declaration of value){
     if(!isRecord(declaration)||typeof declaration.id!=='string'||!declaration.id||unions.has(declaration.id)||
        (declaration.all!=null&&(typeof declaration.rowType!=='string'||declaration.all!==declaration.rowType+'::ALL'))||
@@ -33,7 +35,19 @@ export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>
             !fields.some(field=>field[0]===entry[0]&&field[1]===''))||
           new Set(constants.map(entry=>entry[0])).size!==constants.length))
           throw Error('Invalid abstract dataset union constants');
-        return {dataset:member.dataset,fields,constants:constants as [string,string][]|undefined};
+        const traits=member.traits??[];
+        if(!Array.isArray(traits)||traits.some(pair=>!Array.isArray(pair)||pair.length!==2||
+          pair.some(value=>typeof value!=='string'||!value.trim())||fields.some(([name])=>name===pair[1]))||
+          new Set(traits.map(pair=>pair[0])).size!==traits.length||new Set(traits.map(pair=>pair[1])).size!==traits.length)
+          throw Error('Invalid union trait declaration for '+member.dataset);
+        for(const [symbol,field] of traits){
+          const key=declaration.rowType+'::'+field;
+          if((collections.has(symbol)&&collections.get(symbol)!==field)||(providers.has(key)&&providers.get(key)!==symbol))
+            throw Error('Inconsistent union trait '+symbol+' for '+field);
+          collections.set(symbol,field);
+          providers.set(key,symbol);
+        }
+        return {dataset:member.dataset,fields,...(traits.length?{traits:traits as [string,string][]}:{}),constants:constants as [string,string][]|undefined};
       });
     }
     let relations:AbstractDatasetUnion['relations'];
@@ -70,4 +84,16 @@ export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>
       rowType:typeof declaration.rowType==='string'?declaration.rowType:undefined,names:declaration.names,datasets,members,relations});
   }
   return unions;
+}
+
+export function unionTraits(union:AbstractDatasetUnion){
+  const entries=new Map<string,{symbol:string;member:string;datasets:string[]}>();
+  for(const source of union.members??[]){
+    for(const [symbol,member] of source.traits??[]){
+      const trait=entries.get(symbol)??{symbol,member,datasets:[] as string[]};
+      trait.datasets.push(source.dataset);
+      entries.set(symbol,trait);
+    }
+  }
+  return [...entries.values()];
 }

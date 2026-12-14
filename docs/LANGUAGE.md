@@ -49,6 +49,10 @@ data topname = query_remote! {
 
 ## 计算与展现
 
+`from_union!(Type + TraitA + ?TraitB, [A, B])` 从候选数据集中选择实现全部必选能力的成员。命名清单与展开后的列表等价。若没有成员满足要求，检查失败。`union_all!(Type + TraitA, [a, b])` 逐分支检查，任何分支缺少必选能力都会报错。
+
+两个入口都可用 `+ ?TraitB` 保留缺少该能力的成员。用 `dari_kg_info` 查看能力及实现成员。若该能力提供集合 `parts`，首次投影可写 `count(d.parts)`。必选能力返回 `Int`，可选能力返回 `Option(Int)`。缺少能力时结果为空，具备能力且集合为空时返回 0。各集合独立计数，保留输入行粒度。
+
 远端合并显式指定模型发布的公共行类型。各数据集共用筛选条件时，用 `from_union!(Type, [Dataset, ...])`。各分支需要独立筛选时，先绑定各个分支，再用 `union_all!(Type, [a, b, ...])` 合并。分支保留各自源身份，合并后通过 `project` 选择公共字段。合并保留重复行，最终可按结果列排序并用 `top(N)` 或 `truncate(N)` 限行。
 
 合并后可用 `group_by({}) |> project({mean: avg(merged.value)})` 在远端计算整体均值，也可以提供分组键计算各组均值。`avg` 对每组的非空输入行等权计算，保留业务类型的均值结果类型。整组没有有效值时返回 `None`。
