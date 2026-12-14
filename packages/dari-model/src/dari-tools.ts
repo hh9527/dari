@@ -128,7 +128,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
    const env=environment(exec);
    if(!env.entry.settings.dataFile&&needsDataFile)throw Error('DARI requires the workspace dataFile');
    if(env.entry.settings.requireRunApproval)throw Error('DARI execution is unavailable when requireRunApproval is enabled');
-   const request={method,source:source(env.entry.root,args.src_path),context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus,contextContractId:'dari-context/v2'};
+   const request={method,tableStatistics:true,source:source(env.entry.root,args.src_path),context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus,contextContractId:'dari-context/v2'};
    const result=await submit(env,request,exec.signal);
    exec.signal?.throwIfAborted();
    if(typeof result.dataDocument!=='string'||typeof result.deliveryId!=='string')throw Error('DARI service must provide deliveryId and dataDocument');

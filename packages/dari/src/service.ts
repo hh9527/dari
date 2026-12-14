@@ -37,7 +37,7 @@ export function createServiceHandler(integration:import('./integration.ts').Inte
     if(request.method==='check' && Object.hasOwn(request,'context'))validateClientTimeZone(p,request.context,request.clientTimeZoneStatus,request.contextPhase==='submit'?'submit':'check');
     if(request.method==='check')result={types:[...p.bindings].filter(([,b])=>!b.internal).map(([name,b])=>({name,type:show(b.type),...(b.kind==='model'?{maxRows:b.result?.maxRows,keyColumns:b.result?.keyColumns}: {})})),warnings:p.warnings.length?renderDiagnostics(p.source,p.warnings,'Warnings'):undefined};
     else{
-     const run=resolve(p,request.inputs??{},{model:integration.executor,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextContractId:request.contextContractId});result={answer:run.answer,artifacts:run.artifacts,queries:run.queries,dataDocument:run.dataDocument,deliveryId:run.deliveryId};
+     const run=resolve(p,request.inputs??{},{tableStatistics:request.tableStatistics===true,model:integration.executor,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextContractId:request.contextContractId});result={answer:run.answer,artifacts:run.artifacts,queries:run.queries,dataDocument:run.dataDocument,deliveryId:run.deliveryId};
     }
    }else throw Error('Unknown DARI service method');
    return result;

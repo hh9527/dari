@@ -51,7 +51,7 @@ export function validateClientTimeZone(p:Program, context:unknown, status:unknow
  if(diagnostics.length)throw Error(renderDiagnostics(p.source,diagnostics,phase==='check'?'CheckFailed':'SubmitFailed'));
 }
 
-export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{context?:unknown;clientTimeZoneStatus?:unknown;contextContractId?:string;model?:ModelExecutionPort}={}){
+export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{tableStatistics?:boolean;context?:unknown;clientTimeZoneStatus?:unknown;contextContractId?:string;model?:ModelExecutionPort}={}){
  const model=execution.model;
  if(p.model&&(!model||model.contractId!==p.modelContractId||model.implementationId!==p.modelImplementationId||p.model.contractId!==p.modelContractId||p.model.implementationId!==p.modelImplementationId))throw Error(renderDiagnostics(p.source,[{at:0,message:'Model contract changed; check the plan again',stage:'runtime',code:'stale-model-proof',reason:'当前模型身份或实现与检查时不同，已有查询证明不能复用',suggestion:'对同一稿件重新执行检查，再提交；不要修改业务口径或放宽类型'}],'SubmitFailed'));
  if(p.contextContractId!==execution.contextContractId)throw Error(renderDiagnostics(p.source,[{at:0,message:'Context contract changed; check the plan again',stage:'runtime',code:'stale-context-proof',reason:'当前 context 的类型契约与检查时不同',suggestion:'确认上下文契约后重新检查同一稿件，再提交'}],'SubmitFailed'));
@@ -325,6 +325,34 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
   }
   return labels;
  }
+ function tableStatistics(n:Node,rows:SqlRow[]):string {
+  if(!rows.length)return '';
+  const fields:Record<string,Type>=n.checkedFields;
+  const spec=n.checkedSpec;
+  const lines:string[]=[];
+  for(const key of spec.columns??Object.keys(fields)){
+   const field=fields[key];
+   const type=field?.kind==='option'?field.inner:field;
+   if(type?.kind!=='scalar'||(type.name!=='Int'&&type.name!=='Float'))continue;
+   if(n.checkedValueLabels?.[key]||spec.scales?.[key]||type.presentation)continue;
+   const values=rows.map(row=>readProjection(row,key.split('.'))).filter(value=>value!=null);
+   if(!values.every(Number.isFinite))continue;
+   const zeros=values.filter(value=>value===0).length;
+   const stats=[`非空 ${values.length}`,`零值 ${zeros}`,`非零 ${values.length-zeros}`];
+   if(values.length){
+    stats.push(`最小 ${Math.min(...values)}`,`最大 ${Math.max(...values)}`);
+    if(type.name==='Int'&&values.every(Number.isSafeInteger)){
+     const sum=values.reduce((total:bigint,value:number)=>total+BigInt(value),0n);
+     stats.push(`合计 ${sum}`);
+    }else if(type.name==='Float'){
+     const sum=values.reduce((total:number,value:number)=>total+value,0);
+     if(Number.isFinite(sum))stats.push(`合计约 ${Number(sum.toPrecision(12))}`);
+    }
+   }
+   lines.push('- '+md(spec.labels?.[key]??key)+'　'+stats.join('，'));
+  }
+  return lines.length?'\n\n仅统计已展示的 '+rows.length+' 行，按原始数值计算\n\n'+lines.join('\n'):'';
+ }
  function renderChart(n:Node):import('./host.ts').FigureOutput {
   const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));const ref=(key:string)=>a[key].path[0];
   const limit=presentationLimit(n.name);
@@ -333,8 +361,9 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{co
    if(figure.kind!=='table')return figure;
    const {fetched_count,total_count}=tableCounts(ref('data'));
    const summary=fetched_count<total_count?`共 ${total_count} 条，展示 ${fetched_count} 条`:`共 ${total_count} 条`;
+   const statistics=execution.tableStatistics&&!input.pivot?tableStatistics(n,binding(ref('data'))):'';
    return {...figure,content:summary+'\n\n'+figure.content,
-    html:'<p>'+html(summary)+'</p>'+(figure.html??''),dataText:summary+'\n\n'+(figure.dataText??figure.content)};
+    html:'<p>'+html(summary)+'</p>'+(figure.html??''),dataText:summary+'\n\n'+(figure.dataText??figure.content)+statistics};
   };
   const input=p.bindings.get(ref('data'))!;
   const pivot=input.pivot;

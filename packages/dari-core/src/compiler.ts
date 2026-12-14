@@ -172,7 +172,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(projection?.kind==='project'&&projection.value.kind==='record'){
      const counts=Object.values(projection.value.fields).filter(value=>value.kind==='call'&&value.name==='count');
      const site=counts.length===1?modelLocations.get(counts[0]):undefined;
-     if(site&&Object.values(projection.value.fields).every(value=>value.kind==='output'||value===counts[0])){
+     if(site&&counts[0].kind==='call'&&counts[0].args.length===0&&Object.values(projection.value.fields).every(value=>value.kind==='output'||value===counts[0])){
       const root=leaf.nodes[leaf.root].dataset;
       const key=root.grainKeys?.length===1?root.grainKeys[0]:undefined;
       return new Fault('关联可能展开根记录，无法证明组内计数不会重复',site.at,{
@@ -734,6 +734,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const project=query.steps[index+1],record=project?.args[0];
   if(project?.name!=='project'||record?.k!=='object')return err(group,'group_by requires a following project with named columns');
   const values=[...identities.values()];
+  const shorthandRef=identities.get('')?.ref;
+  const shorthandName=shorthandRef&&(shorthandRef.displayPath??shorthandRef.path)[0];
   // Graph measures and paired populations use the model's native identity operation.
   const native=pair||(!dimensions.length&&!values.some(i=>presence.get(i.ref.path[0]))&&
    !query.bindings.some((b:Node)=>b.value.unionSource)&&!record.fields.some((f:Node)=>hasAggregate(f.value))&&
@@ -805,7 +807,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     code:'identity-projection',end:value.end,reason:dataset.symbol+' 没有单列身份键。',
     suggestion:dataset.identityKeys?.length?'分别投影身份键 '+dataset.identityKeys.map(key=>expressionHint(value)+'.'+key).join('、'):'通过 info 查看可投影的身份属性。'
    });
-   if(!namedIdentity&&value.path.length!==(grouped&&!shorthand?3:2))return err(value,'Select a member of the grouped identity');
+   const qualified=grouped&&shorthand&&value.path.length===3&&value.path[1]===shorthandName;
+   if(!namedIdentity&&!qualified&&value.path.length!==(grouped&&!shorthand?3:2))return err(value,'Select a member of the grouped identity');
    const member=namedIdentity?dataset.identityKeys![0]:value.path.at(-1);
    if(dataset.members&&!Object.hasOwn(dataset.members,member))return err(value,'Unknown model member '+expressionHint(value)+' on '+dataset.symbol,{
     code:'unknown-model-member',end:value.end,suggestion:'用 info 查看 '+dataset.symbol+' 的成员名。'
@@ -820,7 +823,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   });
   const groups=native?values.map(({ref})=>({...group,name:'identity_group',args:[ref],internal:true}))
    :[{...group,args:[{...record,fields:[...keys.values(),...dimensions]}]}];
-  return {...query,groupSources:new Map([...identities].map(([name,i])=>[name,i.ref.path[0]])),steps:[...before,...groups,{...project,args:[{...record,fields}]},...query.steps.slice(index+2)]};
+  const groupSources=new Map([...identities].map(([name,i])=>[name,i.ref.path[0]]));
+  if(shorthandRef)groupSources.set(shorthandName,shorthandRef.path[0]);
+  return {...query,groupSources,steps:[...before,...groups,{...project,args:[{...record,fields}]},...query.steps.slice(index+2)]};
  }
  function dimensionGroupKeys(query:Node, keys:Node[]):Node[] {
   const datasets=new Map<string,DatasetSymbol>();
@@ -873,16 +878,30 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const dimensions=datasets.get(alias)?.dimensions??[];
    const candidates=dimensions.filter(d=>d.keys.length>1&&d.keys.includes(key));
    if(!candidates.length||dimensions.some(d=>d.keys.length===1&&d.keys[0]===key))continue;
-   const complete=candidates.some(d=>d.keys.every(part=>fields.some(f=>{
+   const complete=candidates.find(d=>d.keys.every(part=>fields.some(f=>{
     const other=member(f.value);
     return other!==undefined&&other.path[0]===alias&&other.path[1]===part;
    })));
-   const excludesMissing=field.value.k==='call'&&field.value.name==='deny_none';
-   if(!complete||!excludesMissing)return err(field.value,'Incomplete grouping dimension for '+expressionHint(ref),{
+   if(!complete)return err(field.value,'Incomplete grouping dimension for '+expressionHint(ref),{
     code:'dimension-key',end:field.value.end,
     reason:'该成员属于复合维度 '+candidates.map(d=>d.name+' ['+d.keys.join(', ')+']').join('、')+'。',
     suggestion:'在 group_by 中声明完整键。可空维度用 allow_none({...}) 保留空组，或用 deny_none({...}) 排除未匹配行。'
    });
+   if(complete.nullable_keys.includes(key)&&!(field.value.k==='call'&&field.value.name==='deny_none')){
+    const parts=complete.keys.map(part=>{
+     const item=fields.find(f=>{
+      const other=member(f.value);
+      return other?.path[0]===alias&&other.path[1]===part;
+     })!;
+     return item.name+': '+expressionHint(member(item.value)!);
+    });
+    const record='{'+parts.join(', ')+'}';
+    return err(field.value,'Nullable dimension '+complete.name+' requires allow_none or deny_none',{
+     code:'dimension-null-policy',end:field.value.end,
+     reason:'复合键已齐全，分组时需要显式处理未匹配的身份。',
+     suggestion:'排除未匹配行用 '+complete.name+': deny_none('+record+')，保留空组用 '+complete.name+': allow_none('+record+')。'
+    });
+   }
   }
   return fields;
  }
