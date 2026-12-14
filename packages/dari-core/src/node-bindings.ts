@@ -9,6 +9,41 @@ export function relationForEndpoints(model:ModelPort, relation:RelationSymbol, f
  return inherited&&{...inherited,symbol:relation.symbol,wireSymbol:inherited.symbol};
 }
 
+function publicEndpoints(model:ModelPort,symbol:string,currentId?:string){
+ const defaults=[...model.abstractDatasetUnions?.values()??[]].filter(candidate=>candidate.all&&candidate.members);
+ return defaults.flatMap(candidate=>candidate.relations?.flatMap(edge=>{
+  if(edge.symbol!==symbol)return [];
+  const member=edge.members.find(item=>item.dataset===currentId&&item.relation);
+  return edge.peer===currentId||member?[{candidate,edge,member}]:[];
+ })??[]);
+}
+
+// Resolve a public edge before the concrete relation checks, including nested exists.
+export function resolvePublicEndpoints(query:Node,model:ModelPort):Node {
+ const datasets=new Map<string,string>();
+ for(const binding of query.bindings){
+  const source=binding.value.args?.[0]?.path?.[0];
+  const dataset=source&&findDataset(model,source);
+  if(dataset)datasets.set(binding.name,dataset.id);
+ }
+ const steps=query.steps.map((step:Node)=>{
+  if(!['connect','exists'].includes(step.name))return step;
+  const [arg,from,to,...args]=step.args;
+  const symbol=arg?.k==='call'&&['deny_none','allow_none'].includes(arg.name)?arg.args[0]:arg;
+  if(symbol?.k!=='ref'||symbol.path.length!==1||model.relations?.[symbol.path[0]])return step;
+  const left=datasets.get(from?.path?.[0]),right=datasets.get(to?.path?.[0]);
+  if(!left||!right)return step;
+  const matches=publicEndpoints(model,symbol.path[0],left).filter(({edge,member})=>member&&edge.peer===right);
+  if(matches.length!==1)return step;
+  const member=matches[0].member!;
+  const concrete={...symbol,path:[member.relation]};
+  const policy=arg===symbol?concrete:{...arg,args:[concrete,...arg.args.slice(1)]};
+  const parentFrom=member.reversed&&step.parentFrom!==undefined?!step.parentFrom:step.parentFrom;
+  return {...step,parentFrom,args:[policy,...(member.reversed?[to,from]:[from,to]),...args]};
+ });
+ return {...query,steps};
+}
+
 export function virtualEndpointSuggestion(model:ModelPort,relation:RelationSymbol,dataset:DatasetSymbol,endpoint?:string):string|undefined {
  const subset=model.virtualSubDatasets?.get(dataset.id);
  if(!subset||(endpoint?subset.parent!==endpoint:![relation.from,relation.to].includes(subset.parent)))return;
@@ -119,12 +154,7 @@ export function lowerNodeBindings(block:Node,model?:ModelPort):Node {
    let relation=symbol.k==='ref'&&symbol.path.length===1?model?.relations?.[symbol.path[0]]:undefined;
    if(!relation&&model&&symbol.k==='ref'&&symbol.path.length===1){
     const currentId=datasets.get(current)?.id;
-    const defaults=[...model.abstractDatasetUnions?.values()??[]].filter(candidate=>candidate.all&&candidate.members);
-    const matches=defaults.flatMap(candidate=>candidate.relations?.flatMap(edge=>{
-     if(edge.symbol!==symbol.path[0])return [];
-     const member=edge.members.find(item=>item.dataset===currentId&&item.relation);
-     return edge.peer===currentId||member?[{candidate,edge,member}]:[];
-    })??[]);
+    const matches=publicEndpoints(model,symbol.path[0],currentId);
     if(matches.length>1)fail(symbol,'Ambiguous relation endpoint; declare both nodes explicitly');
     if(matches.length){
      const {candidate,edge,member}=matches[0];

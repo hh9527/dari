@@ -284,8 +284,16 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     if(!r.scope.has(name)){
      const other=useRelation(name,endpoint);
      if(other.projected||other.steps.length)fail(endpoint,'connect endpoints must be bound model nodes');
-     r.bindings.push(...other.bindings.filter((b:Node)=>!r.bindings.some((a:Node)=>a.name===b.name)));
-     r.scope.set(name,other.row);
+     if(operation.name==='connect'&&input.existsPeers?.has(name)){
+      // The predicate's witness and the subsequently joined row have independent scopes.
+      const fresh='__connected_'+r.bindings.length;
+      const binding=other.bindings.find((item:Node)=>item.name===other.row.path[0])!;
+      r.bindings.push({...binding,name:fresh});
+      r.scope.set(name,ref(fresh,endpoint.at));
+     }else{
+      r.bindings.push(...other.bindings.filter((b:Node)=>!r.bindings.some((a:Node)=>a.name===b.name)));
+      r.scope.set(name,other.row);
+     }
     }
     endpoints.set(name,endpoint);
    }

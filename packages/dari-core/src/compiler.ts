@@ -10,7 +10,7 @@ import {validateTimeFormat,type TimeFormat} from './time-display.ts';
 import {sharedTypes,semantic,timeType} from './shared-types.ts';
 import {hasPlanBindings,lowerPlanBindings,resolvePlanNames} from './bindings.ts';
 import {requireTraits,collectionCount} from './union-traits.ts';
-import {lowerNodeBindings,relationForEndpoints,virtualEndpointSuggestion} from './node-bindings.ts';
+import {lowerNodeBindings,resolvePublicEndpoints,relationForEndpoints,virtualEndpointSuggestion} from './node-bindings.ts';
 import {faultDiagnostic,DiagnosticCollector,DiagnosticFailure,UpstreamTypeUnavailable,modelErrorText} from './diagnostics.ts';
 import {findDataset,encodeIntent,proofTarget,verifyReceipt,storage,ModelCheckFailure} from './model.ts';
 import type {ModelCheckPort as ModelPort,CheckedIntent,IntentType,QueryExprType,QueryOperation} from './model.ts';
@@ -888,6 +888,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
  }
  function modelQuery(n:Node,parameters:Node[]):IntentType {
   if(!model)err(n,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'当前只完成本地检查，远端结果类型尚未由模型证明',suggestion:'配置实现 ModelCheckPort 的集成模块，再进行完整检查'});
+  n=resolvePublicEndpoints(n,model!);
   n=lowerNodeRanking(n,model!);
   n=expandIdentityGroups(n);
   n=lowerAbstractUnion(n,model!,(alias,rootType)=>{
