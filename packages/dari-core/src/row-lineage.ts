@@ -39,9 +39,20 @@ export function rowLineage(datasets:ReadonlyMap<string,DatasetSymbol>,sources:Re
   return {columns,peers:[]};
  }
 
- function join(left:RowLineage,right:RowLineage):RowLineage {
+ function join(left:RowLineage,right:RowLineage,identityMatch:boolean):RowLineage {
+  const columns=new Map([...right.columns,...left.columns]);
+  // Only an inner identity match with a single role on each side identifies
+  // both occurrences. Outer joins and named edges keep independent roles.
+  if(identityMatch){
+   const a=endpoints(left),b=endpoints(right);
+   if(a.length===1&&b.length===1&&a[0].dataset.id===b[0].dataset.id){
+    for(const [alias,column] of columns){
+     if(column?.source===b[0].name)columns.set(alias,{...column,source:a[0].name});
+    }
+   }
+  }
   // A shared join key is emitted once, using the left column's provenance.
-  return {columns:new Map([...right.columns,...left.columns]),peers:[...left.peers,...right.peers]};
+  return {columns,peers:[...left.peers,...right.peers]};
  }
 
  function grouping(arg:Node):Columns {

@@ -224,8 +224,12 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    const binding=wrapped.k==='alias'?wrapped:undefined,step=binding?.value??wrapped;
    if(step.k!=='call')fail(step,'Expected a plan operation');
    if(step.name!=='connect'){
-    result.push(step.name==='filter'&&!binding?publicExists(step):wrapped);
-    if(current&&step.name==='order_by'){
+    const lowered=step.name==='filter'?publicExists(step):step;
+    result.push(binding?{...binding,value:lowered}:lowered);
+    const predicate=lowered.name==='filter'?lowered.args[0]:undefined;
+    const test=predicate?.op==='!'?predicate.value:predicate;
+    const derivedFilter=test?.name==='exists'&&test.args.length<=2;
+    if(current&&(step.name==='order_by'||derivedFilter)){
      projected=lineage.sourceRow(current);
      current='';
     }
@@ -243,7 +247,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    if(targetRef?.k==='ref'&&currents.has(targetRef.path[0])){
     const peer=targetRef.path[0];
     const peerRow=lineage.rows.get(peer)??lineage.sourceRow(currents.get(peer)!);
-    projected=lineage.join(projected??lineage.sourceRow(current),peerRow);
+    projected=lineage.join(projected??lineage.sourceRow(current),peerRow,step.args.length===1&&step.args[0].name==='deny_none');
     current='';
     if(binding)lineage.rows.set(binding.name,projected);
     result.push(wrapped);
@@ -338,6 +342,13 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
       policy=policy===symbol?concrete:{...policy,args:[concrete,...policy.args.slice(1)]};
      }
     }
+   }
+   if(!relation&&publicRelations.has(symbol.path?.[0])){
+    const source=datasets.get(current);
+    throw new Fault('Relation '+symbol.path[0]+' does not connect the current Dataset '+source?.symbol,symbol.at,{
+     code:'relation-endpoint-mismatch',end:symbol.end,
+     reason:'单参数 connect 沿当前节点继续。该公共关系需要从其发布的端点出发。'
+    });
    }
    if(!relation)fail(step,'connect requires a published Relation symbol');
    const source=datasets.get(current);

@@ -154,6 +154,21 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   fail(projection??query.steps.at(-1)?.branch??query.steps.at(-1)??source,projection?'project requires a named record of fields':
    query.steps.at(-1)?.unionAlignment?'union_all! requires concrete Dataset branches; this branch already starts from '+union.id:
    'The '+union.id+' branch ends before project; project the required fields before consuming the branch');
+ // Compute row expressions after branch alignment. The branch inputs keep
+ // their native types and include each referenced peer member only once.
+ const scalarFields=projection.args[0].fields;
+ const calculated=scalarFields.some(({value}:Node)=>{
+  const inner=['deny_none','allow_none'].includes(value.name)?value.args[0]:value;
+  return inner.k==='binary'||inner.k==='unary'||(inner.k==='call'&&!collectionCount(inner,binding.name,traits,members));
+ });
+ if(!reverse&&calculated){
+  const {inputs,rewrite}=projectInputs(new Set(query.bindings.map((b:Node)=>b.name)));
+  const result=rewrite(projection);
+  const fields=[...inputs].map(([name,value])=>({k:'field',name,value,at:value.at}));
+  if(!fields.length)fail(projection,'A calculated union projection requires a source column');
+  const sourceProject={...projection,args:[{...projection.args[0],fields}]};
+  return lowerAbstractUnion({...query,steps:[...query.steps.slice(0,projectionIndex),sourceProject,result,...query.steps.slice(projectionIndex+1)]},model,observe);
+ }
  const filters:Node[]=query.steps.slice(0,projectionIndex);
  const tail:Node[]=query.steps.slice(projectionIndex+1);
  if(!reverse)for(const step of filters){
@@ -161,7 +176,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    fail(step,'Use filter or connect before projecting '+union.id);
  }
  if(!reverse)for(const step of tail){
-  if(!['filter','group_by','project','order_by','top','nth','truncate','top_per','truncate_per','count_distinct'].includes(step.name))
+  if(!['filter','group_by','project','order_by','top','nth','truncate','top_per','wide_per','truncate_per','count_distinct'].includes(step.name))
    fail(step,'Use projected columns for filtering, grouping or ranking '+union.id);
  }
  // A member constant exists only after alignment. Keep literal pruning on the
@@ -177,7 +192,8 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    test.lhs=bindTest(left);
    test.rhs=bindTest(right);
   }else if(node.k==='binary'&&left.k==='ref'&&left.path.length===2&&left.path[0]===binding.name){
-   const type=fieldsByName[left.path[1]]?.name;
+   const field=fieldsByName[left.path[1]];
+   const type=(field?.kind==='option'?field.inner:field)?.name;
    const choices=op==='in'&&right.k==='array'?right.items:['==','!='].includes(op)?[right]:[];
    if(type&&choices.length&&choices.every((choice:Node)=>{
     if(choice.k!=='ref'||choice.path.length!==1)return false;
@@ -186,7 +202,14 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
     return actual?.name===type&&actual?.codec?.variants?.includes(variant);
    }))Object.assign(test,{op,field:left.path[1],choices:choices.map((choice:Node)=>choice.path[0])});
   }
-  if(node.k==='call')node.args.forEach(bindTest);
+  if(node.k==='call'){
+   const [value]=node.args.map(bindTest);
+   const fallback=node.args[1];
+   if(node.name==='deny_none'||(node.name==='unwrap_or'&&fallback?.k==='literal'&&fallback.value===false)){
+    const inner=tests[value];
+    if(inner?.op==='in'||inner?.op==='==')Object.assign(test,{...inner,op:'reject_missing'});
+   }
+  }
   if(node.k==='unary')bindTest(node.value);
   indices.set(node,tests.length);
   nodes.push(node);
@@ -215,7 +238,11 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    if(typeof decision.literal==='boolean')return {k:'literal',literal:'Bool',at:node.at,end:node.end,value:decision.literal};
    const residual=nodes[decision.index];
    if(residual!==node)return fold(residual);
-   if(node.k==='call')return {...node,args:node.args.map(fold)};
+   if(node.k==='call'){
+    const args=node.args.map(fold);
+    if(['unwrap_or','deny_none','allow_none'].includes(node.name)&&args[0]?.literal==='Bool'&&node.args[0].k!=='literal')return args[0];
+    return {...node,args};
+   }
    if(node.k==='unary')return {...node,value:fold(node.value)};
    return node.k==='binary'?{...node,left:fold(node.left),right:fold(node.right)}:node;
   }
@@ -234,7 +261,14 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   return {member,dataset,mapping,lowerPredicate,fold,branch};
  });
  if(!reverse){
-  const aligned=new Set(selected.flatMap(member=>member.fields.filter(([,source])=>!source).map(([key])=>key)));
+  // A predicate belongs after alignment when a branch supplies a constant,
+  // lacks the attribute, or uses a different nominal type for its value.
+  const aligned=new Set(Object.keys(fieldsByName).filter(key=>selected.some((member,index)=>{
+   const source=mappings[index].get(key);
+   const type=source&&sources.get(member.dataset)?.members[source]?.type;
+   const target=fieldsByName[key];
+   return !type||(type.kind==='option'?type.inner:type).name!==(target.kind==='option'?target.inner:target).name;
+  })));
   const needsAlignment=(node:Node):boolean=>{
    if(node.k==='ref')return node.path[0]===binding.name&&aligned.has(node.path[1]);
    if(node.k==='binary')return needsAlignment(node.left)||needsAlignment(node.right);

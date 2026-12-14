@@ -233,6 +233,10 @@ ${manual.body}`);
           details.push('- '+sharedCount+' 个同名同契约成员见父数据集 `'+parentCard.dari.dataset+'`，引用时使用当前数据集的行类型。');
           if(absent.length)details.push('- 父数据集独有成员 '+absent.join('、'));
         }
+        for(const alignment of c.alignments??[]){
+          const mappings=alignment.fields.map(([target,source]:[string,string])=>'`'+source+'` → `'+target+'`');
+          details.push('- 本集字段 → `'+alignment.target+'` 联合字段　'+mappings.join('、'));
+        }
         if(c.directRelations?.length){
           details.push('', '### 子集直接关系', '');
           for(const r of c.directRelations)

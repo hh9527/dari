@@ -34,6 +34,7 @@ export type QueryExprType =
     {kind:'cast_null';dataset:string;member:string} |
     {kind:'subnet';value:QueryExprType;cidr:string;negate:boolean} |
     {kind:'mapped_comparison';node:number;member:MemberSymbol;logical:string;value:string;op:'Eq'|'Ne'} |
+    {kind:'fixed_bucket';value:QueryExprType;origin:QueryExprType;width:number;count:number} |
     {kind:'calendar_bucket';node:number;member:MemberSymbol;conversion?:true;unit:'Year'|'Quarter'|'Month'|'Week'|'Day';timeZone:QueryExprType} |
     {kind:'to_datetime_utc';node:number;member:MemberSymbol} |
     {kind:'utc_bucket';node:number;member:MemberSymbol;conversion?:true;unit:'Year'|'Quarter'|'Month'|'Week'|'Day'} |
@@ -54,7 +55,7 @@ export type QueryOperation =
     {kind:'group_by_identity';node:number} |
     {kind:'filter';predicate:QueryExprType} |
     {kind:'project';value:QueryExprType} |
-    {kind:'top_per';countRows?:boolean;byIdentity?:boolean;keys:string[];terms:{direction:'Asc'|'Desc';column:string}[];count:number} |
+    {kind:'top_per'|'wide_per';countRows?:boolean;byIdentity?:boolean;keys:string[];terms:{direction:'Asc'|'Desc';column:string}[];count:number} |
     {kind:'lookup_identity';identity:string;domain:string;label:string} |
     {kind:'order_by';terms:{direction:'Asc'|'Desc';value:QueryExprType}[]} |
     {kind:'take';count:number} |
@@ -138,7 +139,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
     function mark<T extends object>(wire:T,source:object):T{const entry=sourceOf(source);if(entry)evidence.set(wire,entry);return wire;}
     const constants=new Map<number,unknown>(),parameterTypes=new Map<number,Type>();
     let next=0;
-    function scan(e:QueryExprType){if(e.kind==='calendar_bucket')scan(e.timeZone);if(e.kind==='subnet')scan(e.value);if(e.kind==='parameter')next=Math.max(next,e.index+1);if(e.kind==='binary'){scan(e.left);scan(e.right);}if(e.kind==='unary')scan(e.value);if(e.kind==='record')Object.values(e.fields).forEach(scan);if(e.kind==='call')e.args.forEach(scan);}
+    function scan(e:QueryExprType){if(e.kind==='fixed_bucket'){scan(e.value);scan(e.origin);}if(e.kind==='calendar_bucket')scan(e.timeZone);if(e.kind==='subnet')scan(e.value);if(e.kind==='parameter')next=Math.max(next,e.index+1);if(e.kind==='binary'){scan(e.left);scan(e.right);}if(e.kind==='unary')scan(e.value);if(e.kind==='record')Object.values(e.fields).forEach(scan);if(e.kind==='call')e.args.forEach(scan);}
     function scanIntent(intent:IntentType){
         intent.branches?.forEach(scanIntent);
         for(const step of intent.steps){
@@ -164,6 +165,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'mapped_comparison':return {kind:e.kind,value:expression({kind:'member',node:e.node,member:e.member}),logical:e.logical,member:e.value,op:e.op};
                 case 'calendar_bucket':return {kind:e.kind,value:expression({kind:e.conversion?'to_datetime_utc':'member',node:e.node,member:e.member}),unit:e.unit,timeZone:expression(e.timeZone)};
                 case 'to_datetime_utc':return {kind:e.kind,value:expression({kind:'member',node:e.node,member:e.member})};
+                case 'fixed_bucket':return {...e,value:expression(e.value),origin:expression(e.origin)};
                 case 'utc_bucket':return {kind:e.kind,value:expression({kind:e.conversion?'to_datetime_utc':'member',node:e.node,member:e.member}),unit:e.unit};
                 case 'output':return {kind:e.kind,name:e.name};
                 case 'record':return {kind:e.kind,fields:Object.entries(e.fields).map(([name,value])=>{const field={name,value:expression(value)},span=sourceOf(e)?.fields?.[name];if(span)evidence.set(field,{span,fields:{name:span}});return field;})};
@@ -199,7 +201,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'filter':body=expression(step.predicate);break;
                 case 'group_by':
                 case 'project':body=expression(step.value);break;
-                case 'top_per':body={keys:step.keys,...(step.byIdentity?{by_identity:true}:{}),terms:step.terms,count:step.count,...(step.countRows?{count_rows:true}:{})};break;
+                case 'wide_per':case 'top_per':body={keys:step.keys,...(step.byIdentity?{by_identity:true}:{}),terms:step.terms,count:step.count,...(step.countRows?{count_rows:true}:{})};break;
                 case 'order_by':body={terms:step.terms.map(t=>({direction:t.direction,value:expression(t.value)}))};break;
                 case 'cast_as':body={target:step.target,...(step.traits?.length?{traits:step.traits}:{}),
                     ...(step.optionalTraits?.length?{optional_traits:step.optionalTraits}:{}),...(step.node===undefined?{}:{node:intent.nodes[step.node].id})};break;

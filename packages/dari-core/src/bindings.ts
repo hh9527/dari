@@ -26,7 +26,7 @@ type Relation={
  dataset:Dataset;branches?:Node[];regroup?:boolean;editorBindings?:Node[];scope:Scope;orderingScope?:Scope;
  existsPeers?:ReadonlySet<string>;projectedInputs?:ReadonlySet<string>;row:Node;key:object;
 };
-type Local=Relation|{kind:'value';name:string};
+type Local=Relation|{kind:'value';name:string}|{kind:'rowExpression';expression:Node};
 const ref=(name:string,at:number):Node=>({k:'ref',path:[name],at});
 const call=(name:string,args:Node[],at:number):Node=>({k:'call',name,args,at});
 function fail(n:Node,message:string,details:import('./syntax.ts').FaultDetails={}):never{throw new Fault(message,n.at,details);}
@@ -171,6 +171,18 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(b.nameAt===undefined)return;
   r.editorBindings=[...r.editorBindings??[],{k:'ref',path:r.row.path,displayPath:[b.displayName??b.name],at:b.nameAt,after:r.steps.length}];
  }
+ // A row expression closes over lexical node names. Resolve their column
+ // aliases in the consuming plan, where the row scope is known.
+ function usesRow(n:Node):boolean{
+  if(n.k==='ref'){
+   const local=locals.get(n.path[0]);
+   return local?.kind==='rowExpression'||(local?.kind==='relation'&&n.path.length>1);
+  }
+  if(n.k==='binary')return usesRow(n.left)||usesRow(n.right);
+  if(n.k==='unary')return usesRow(n.value);
+  if(n.k==='call')return n.args.some(usesRow);
+  return false;
+ }
  function rewrite(n:Node,scope:Scope,onMissing?:(reference:Node,local:Relation)=>void):Node{
   const child=(value:Node)=>rewrite(value,scope,onMissing);
   if(n.k==='ref'){
@@ -188,6 +200,10 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     return {...n,path:['out',replacement.peerPrefix+n.path[1]],displayPath:n.displayPath??n.path};
    if(replacement)return {...n,path:[...replacement.path,...n.path.slice(1)],displayPath:n.displayPath??n.path};
    const local=locals.get(n.path[0]);
+   if(local?.kind==='rowExpression'){
+    if(n.path.length!==1)fail(n,'Expected a scalar row expression');
+    return child(local.expression);
+   }
    if(local?.kind==='value')return {...n,path:[local.name,...n.path.slice(1)]};
    if(local?.kind==='relation'){
     onMissing?.(n,local);
@@ -292,6 +308,10 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(edge&&(edge.k!=='ref'||edge.path.length!==1))fail(edge,'Expected a published Relation symbol');
   const peer=connecting&&!edge?policy.args[0]:op.args.at(-1);
   if(peer.k!=='ref'||peer.path.length!==1)fail(peer,'Expected a projected result binding');
+  if(!connecting&&!edge&&peer.path[0].includes('::'))
+   fail(peer,'exists requires bound endpoints for a named relation',{code:'exists-endpoints',
+    reason:'单参数 exists 的输入是已绑定的结果集。',
+    suggestion:'使用 filter(exists('+peer.path[0]+', from_node, to_node, predicate))，按关系方向绑定两端并给出对端条件。'});
   const target=useRelation(peer.path[0],peer);
   left=asColumns(left,op,target.dataset.columns);
   const right=asColumns(target,peer,left.dataset.columns);
@@ -359,7 +379,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    fail(operation,'Use filter(exists(...)) for an existence predicate',{code:'exists-expression',end:operation.end});
   if(operation.name==='not_exists')
    fail(operation,'Use filter(!exists(...)) for a negative existence predicate',{code:'exists-negation',end:operation.end});
-  const regroupRanked=['group_by','top_per','truncate_per'].includes(operation.name)&&input.steps.some(step=>step.name==='top_per');
+  const regroupRanked=['group_by','top_per','wide_per','truncate_per'].includes(operation.name)&&input.steps.some(step=>step.name==='top_per');
   if(input.dataset.schema==='members'&&(operation.name==='order_by'||regroupRanked))input=asColumns(input,operation);
   const dataset=inferDataset(input.dataset,operation);
   if(operation.name==='connect'||operation.name==='filter'){
@@ -554,7 +574,11 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  }
  const result=checkBindings(block,binding=>{
   const {start}=parts(binding.value);
-  const plan= binding.value.k==='pipeline'||start.k==='alias'||start.k==='call'&&['from','project','pair','union_all!',...sets].includes(start.name)||start.k==='ref'&&locals.get(start.path[0])?.kind==='relation';
+  const plan= binding.value.k==='pipeline'||start.k==='alias'||start.k==='call'&&['from','project','pair','union_all!',...sets].includes(start.name)||start.k==='ref'&&start.path.length===1&&locals.get(start.path[0])?.kind==='relation';
+  if(!plan&&usesRow(binding.value)){
+   locals.set(binding.name,{kind:'rowExpression',expression:binding.value});
+   return;
+  }
   if(!plan){if(start.k==='call'&&start.name==='group_by')groupStart(start);const name=emit(rewrite(binding.value,new Map()),binding.name);definitions.at(-1)!.editorBinding=binding;locals.set(binding.name,{kind:'value',name});return;}
   const relation=expression(binding.value);
   relation.scope.set(binding.name,relation.row);

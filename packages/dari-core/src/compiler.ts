@@ -22,11 +22,11 @@ import type {HostPort} from './host.ts';
 export const editorFunctions=[
  'from','from_union!','union_all!','project','filter','group_by','order_by','asc','desc',
  'nth','top','truncate','into_opt','connect','exists','pair',
- 'distinct','top_per','truncate_per','pivot','include_empty',
+ 'distinct','top_per','wide_per','truncate_per','pivot','include_empty',
  'input','table','count','count_distinct','count_if','sum','avg','min','max','lookup!','unwrap_or','or',
  'deny_none','allow_none','is_some','is_none','is_empty','map_opt','ratio','growth_rate','difference',
  'round','concat','case_when','contains','not_contains','starts_with','ends_with','in_subnet','not_in_subnet',
- 'to_datetime_utc','to_epoch_millis','to_datetime_tz','utc_bucket','calendar_bucket',
+ 'to_datetime_utc','to_epoch_millis','to_datetime_tz','utc_bucket','calendar_bucket','fixed_bucket',
  ...Object.keys(calendarFunctions)
 ];
 export type Type={kind:string;name?:string;modelLogical?:string;displayName?:string;semantic?:string;presentation?:{multiplier:number;suffix:string;precision?:number};meanResult?:Type;inner?:Type;fields?:Record<string,Type>;input?:Type;output?:Type;codec?:import('./model.ts').ValueCodec};
@@ -1087,6 +1087,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    };
    const groupedKeys=keys.map(field=>{
     const value=field.value;
+    const key=nullPolicy(value)??value;
+    if(key.k==='call'&&key.name==='fixed_bucket'&&key.args.length===4){
+     const bucket={...key,args:[input(key.args[0]),...key.args.slice(1)]};
+     return {...field,value:key===value?bucket:{...value,args:[bucket]}};
+    }
     if(value.name==='allow_none'&&nullPolicy(value))return {...field,value:input(value.args[0])};
     return {...field,value:value.dimensionNullKey
      ?{...value,args:value.args.map(input)}:input(value)};
@@ -1237,6 +1242,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(value.k==='call'&&value.name==='to_datetime_utc'){
     if(value.args.length!==1)err(value,'to_datetime_utc requires one EpochMillis or DateTimeUtc dimension');
     const input=expression(value.args[0]);
+    if(input.kind==='output')return {kind:'call',name:value.name,args:[input]};
     if(input.kind!=='member'||input.member.kind!=='dimension'||!['EpochMillis','DateTimeUtc'].includes(present(input.member.type).semantic??present(input.member.type).name??''))return err(value,'Model to_datetime_utc requires a direct EpochMillis or DateTimeUtc dimension');
     return {kind:'to_datetime_utc',node:input.node,member:input.member};
    }
@@ -1434,6 +1440,21 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(step.args.length!==1||record.k!=='object')err(step,step.name+' requires a record');
     const fields:Record<string,QueryExprType>=Object.create(null);
     const groupKey=(value:Node):QueryExprType=>{
+     if(value.k==='call'&&value.name==='fixed_bucket'){
+      if(value.args.length!==4)err(value,'fixed_bucket requires a timestamp, origin, width in milliseconds and bucket count');
+      const [timestamp,start,width,count]=value.args;
+      for(const size of [width,count]){
+       if(size.k!=='literal'||size.literal!=='Int'||!Number.isSafeInteger(size.value)||size.value<=0)
+        err(size,'fixed_bucket requires positive integer literals for width and count');
+      }
+      if(!Number.isSafeInteger(width.value*count.value))err(count,'fixed_bucket window exceeds the exact millisecond range');
+      const origin=expression(start);
+      if(origin.kind!=='parameter'||origin.type.kind==='option'||origin.type.name!=='DateTimeUtc')
+       err(start,'fixed_bucket requires a nonnullable DateTimeUtc origin');
+      const bucket:QueryExprType={kind:'fixed_bucket',value:expression(timestamp),origin,width:width.value,count:count.value};
+      modelLocations.set(bucket,value);
+      return bucket;
+     }
      if(n.regroup&&value.dimensionNullKey){
       const call:QueryExprType={kind:'call',name:value.name,args:value.args.map(expression)};
       modelLocations.set(call,value);
@@ -1471,6 +1492,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      if(Object.hasOwn(fields,name))err(value,'Duplicate field '+name);
      const operand=nullPolicy(value);
      if(operand?.k==='object')err(operand,'Expected a single projected column, not a key record');
+     if(step.name==='group_by'&&!operand&&value.k==='call'&&value.name==='fixed_bucket')
+      err(value,'fixed_bucket returns an optional key. Use deny_none to exclude missing and out-of-window rows or allow_none to group them together');
      const inner=step.name==='project'?aggregate(operand??value):groupKey(operand??value);
      if(operand&&value.name==='deny_none'){
       const required:QueryExprType={kind:'call',name:'deny_none',args:[inner]};
@@ -1529,7 +1552,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const value=step.args[0];
     if(step.args.length!==1||value.k!=='ref'||value.path.length!==1||!aliases.has(value.path[0]))err(step,'group_by requires a bound model node');
     steps.push({kind:'group_by_identity',node:aliases.get(value.path[0])!});
-   }else if((step.name==='top_per'||step.name==='truncate_per')){
+   }else if((step.name==='top_per'||step.name==='wide_per'||step.name==='truncate_per')){
     if(pair||(!branches&&steps.at(-1)?.kind!=='project'))err(step,'Remote partition ranking requires a projected model result',{
      code:'remote-partition-input',end:step.end,
      suggestion:pair?undefined:'先用 project 投影分区键、排序键和所需列，再对投影结果调用 '+step.name+'。见 help::REMOTE_RESULTS。'
@@ -1549,7 +1572,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      if(term.k!=='call'||!['asc','desc'].includes(term.name)||term.args.length!==1)err(term,'top_per ordering requires asc/desc terms');
      return {direction:term.name==='desc'?'Desc' as const:'Asc' as const,column:column(term.args[0])};
     });
-    steps.push({kind:'top_per',keys,terms,...(byIdentity?{byIdentity:true}:{}),count:count.value,countRows:step.name==='truncate_per'});
+    steps.push({kind:step.name==='wide_per'?'wide_per':'top_per',keys,terms,...(byIdentity?{byIdentity:true}:{}),count:count.value,countRows:step.name==='truncate_per'});
    }else if(step.name==='order_by'){
     if(!step.args.length)err(step,'order_by requires an ordering');
     const terms=settle(step.args,(term:Node)=>{

@@ -25,3 +25,7 @@ query_remote! 的行级 filter 可用 `is_some(a.optional_dimension)` 筛选非�
 远端投影前，字段引用属于由 `from` 或 `connect` 绑定的具体节点，分组后通过结果绑定读取身份属性；投影后，通过结果绑定引用新的列。project 改变行 Schema，distinct 保留该 Schema；写 `let output = rows |> project({...}) |> distinct(); output |> order_by(asc(output.field))`，不要继续用投影前名称引用新列。
 
 同行、关联后和分组投影可用 `difference(a,b)`、`ratio(a,b)`、`growth_rate(a,b)`。输入须为兼容数值，业务类型须允许相应运算。空值传播。差值保留业务类型，比率和增长率返回 `Option(Ratio)`，按百分比展示。比率分母为零、增长率基线非正时结果为空。
+
+## 每组一行展示多个名次
+
+先投影分区键、排序列和要展示的列。`let w = rows |> wide_per({id: rows.id}, desc(rows.value), asc(rows.ts), 3);` 每组返回一行。分区列保留原名，其他列按名次展开为 `value_1`、`ts_1` 至 `value_3`、`ts_3`。同一名次取自同一行，缺位留空。输出至多 500 列。结果可继续排序和限行。

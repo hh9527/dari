@@ -375,3 +375,13 @@ query_remote! 第一版的 zone 是类型化参数，来自顶层 data；模型�
 字段选择器 `$.field` 由组件 data 或 map_opt 的输入行提供类型上下文；`$.x.y` 逐级检查记录字段；`$.x?.y` 的 `?` 要求 x 为 Option，遇到 None 则在选择器边界返回 None，否则继续取字段。含 `?` 的选择器返回 Option(最终字段类型)，不叠加 Option；普通 `.` 不隐式穿透 Option。选择器不是任意表达式或匿名函数，UseValue(ref = prepared.value) 仍使用具名数据引用。
 
 模型数值 newtype 的阈值用显式构造，例如 `temperature > ic::DegreesCelsius(20.0)`。本地和远端直接比较都要求保留该业务类型。
+
+## 按窗口起点分桶
+
+`group_by({slot: deny_none(fixed_bucket(t, start, 3600000, 24))})` 从 `start` 起每小时分一桶，返回桶起点。时间列和起点均用 DateTimeUtc，起点为非空参数。宽度（毫秒）和桶数为正整数字面量。每桶左闭右开，空时间和窗口外的行得到空键。`deny_none` 排除这些行，`allow_none` 将其合为一组。空桶不会生成记录。支持 SQLite 和 PostgreSQL。
+
+查询块内可用 `let same = a.id == b.id;` 复用行表达式。每个使用位置都须能访问原引用的行。
+
+## 每组一行展示多个名次
+
+先投影分区键、排序列和要展示的列。`let w = rows |> wide_per({id: rows.id}, desc(rows.value), asc(rows.ts), 3);` 每组返回一行。分区列保留原名，其他列按名次展开为 `value_1`、`ts_1` 至 `value_3`、`ts_3`。同一名次取自同一行，缺位留空。输出至多 500 列。结果可继续排序和限行。

@@ -72,7 +72,14 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
     const inheritedRelations=model.virtualSubDatasets?.has(dataset.id)
      ?model.inheritedRelations?.flatMap(r=>r.inherited_from&&(r.from===dataset.id||r.to===dataset.id)
        ?[{symbol:r.inherited_from,from:datasetSymbol(r.from),to:datasetSymbol(r.to)}]:[]) : undefined;
+    const alignments=[...model.abstractDatasetUnions?.values()??[]].flatMap(union=>{
+     if(!union.all||!union.rowType)return [];
+     const member=union.members?.find(m=>m.dataset===dataset.id);
+     const fields=member?.fields.filter(([target,source])=>source&&source!==target&&Object.hasOwn(dataset.members,source));
+     return fields?.length?[{target:union.rowType,fields}]:[];
+    });
     value={...source,
+     ...(alignments.length?{alignments}:{}),
      ...(dataset.grainKeys?{grainKeys:dataset.grainKeys}:{}),
      ...(dataset.identityKeys?{identityKeys:dataset.identityKeys}:{}),
      ...(dataset.dimensions?{dimensions:dataset.dimensions}:{}),
