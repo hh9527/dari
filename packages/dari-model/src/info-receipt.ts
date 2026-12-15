@@ -1,9 +1,13 @@
 import {matchCount,referenceLines} from './reference-contracts.ts';
 import type {GroupingDimension} from "../../dari-core/src/model.ts";
-import {memberDirectory,type DirectoryMember} from './member-directory.ts';
+import {memberDirectory,memberRole,type DirectoryMember} from './member-directory.ts';
 import {isDeepStrictEqual} from 'node:util';
 import type {RenderBlock} from './host.ts';
 import type {readPoints} from './point-knowledge.ts';
+
+function dimensionLabel(dimension: GroupingDimension) {
+  return 'dimension '+dimension.name+' ['+dimension.keys.join(', ')+']';
+}
 
 function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], heading:string):string[]|undefined {
   const c=item.dari;
@@ -14,10 +18,13 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
   const lines:string[]=[];
   if(item.kind==='Dataset')return lines;
   if(item.kind==='Dimension'||item.kind==='Measure'){
-    lines.push('# '+item.kind.toLowerCase()+' '+name+': '+c.type);
+    const role=memberRole({kind:item.kind==='Measure'?'measure':'dimension',observation:c.observation});
+    lines.push('# '+role+' '+name+': '+c.type);
+    for(const dimension of c.dimensions??[])lines.push('# '+dimensionLabel(dimension));
+    if(!c.dimensions?.length && (c.capabilities?.groupable??facts.groupable))lines.push('# dimension '+name+' ['+name+']');
     if(item.kind==='Dimension'){
       const capabilities=c.capabilities;
-      for(const key of ['projectable','filterable','groupable']){
+      for(const key of ['projectable','filterable']){
         if((capabilities?(key==='filterable'?capabilities.filters.length>0:capabilities[key]):facts[key])===true)lines.push('# @'+key);
       }
       const ops=capabilities?.filters??facts.ops??facts.filters;
@@ -36,7 +43,7 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
       if(typeof facts[key]==='string')lines.push('# '+key+' = '+singleLine(facts[key]));
     }
   }else if(item.kind==='Type'&&c.cast){
-    for(const dimension of c.cast.dimensions)lines.push('dimension '+dimension.name+': '+dimension.type_name);
+    for(const dimension of c.cast.dimensions)lines.push('attribute '+dimension.name+': '+dimension.type_name);
     for(const measure of c.cast.measures)lines.push('measure '+measure.name+': '+measure.type_name);
     if(c.memberList){
       lines.push('全量成员清单 `'+c.memberList.symbol+'`');
@@ -232,7 +239,7 @@ ${manual.body}`);
             const policy=dimension.keys.length>1&&dimension.nullable_keys.length
               ? '，`group_by(deny_none({'+dimension.keys.map(key=>key+': node.'+key).join(', ')+'}))` 排空，保留空组换用 `allow_none`'
               :dimension.nullable_keys.length?'，可空':'';
-            details.push('- `'+dimension.name+'` · '+dimension.keys.map(key=>'`'+key+'`').join(' + ')+policy+
+            details.push('- `'+dimensionLabel(dimension)+'`'+policy+
               (dimension.description?'。'+dimension.description:'')+
               (identity&&domain?' 排除空值并保留完整键后，可用 `lookup_identity(rows.'+identity+', rows.'+domain+', "device_name")` 补设备名。':''));
           }

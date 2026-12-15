@@ -51,7 +51,13 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
    const id=point.dimension??point.measure;
    const source={dataset:dataset.symbol,...(dataset.rowType?{rowType:dataset.rowType}:{})};
    const castTargets=[...model.castTargets??[]].filter(([,cast])=>cast.sources.includes(dataset.symbol)).map(([target])=>target);
-   if(id!==undefined){const member=Object.values(dataset.members).find(m=>m.id===id&&m.kind===(point.dimension?'dimension':'measure'));if(member)value={...source,...memberContract(member),castTargets};}
+   if(id!==undefined){
+    const member=Object.values(dataset.members).find(m=>m.id===id&&m.kind===(point.dimension?'dimension':'measure'));
+    if(member){
+     const dimensions=dataset.dimensions?.filter(d=>d.keys.includes(member.symbol));
+     value={...source,...memberContract(member),castTargets,...(dimensions?.length?{dimensions}:{})};
+    }
+   }
    else if(point.kind==='Field'&&point.members)value={...source,members:Object.values(dataset.members).filter(m=>point.members!.some(p=>p.kind===m.kind&&p.id===m.id)).map(memberContract)};
    else if(point.kind==='Dataset'){
     const datasetSymbol=(id:string)=>datasets.find(d=>d.id===id)?.symbol??id;

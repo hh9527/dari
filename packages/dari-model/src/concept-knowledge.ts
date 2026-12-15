@@ -156,7 +156,7 @@ export function discoverConcepts(graph:SemanticGraph,args:Record<string,unknown>
   })};
 }
 
-export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof discoverConcepts>;contracts?:Record<string,{dataset?:string;parentType?:string;rowType?:string;symbol?:string;type?:string;variants?:string[];castTargets?:string[];capabilities?:MemberCapabilities}>;clocks?:Record<string,string>}){
+export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof discoverConcepts>;contracts?:Record<string,{dataset?:string;parentType?:string;rowType?:string;symbol?:string;type?:string;variants?:string[];castTargets?:string[];observation?:boolean;capabilities?:MemberCapabilities}>;clocks?:Record<string,string>}){
   const classificationLines=new Map<string,Set<string>>();
   const publicMembers=new Map<string,Map<string,DirectoryMember>>();
   const rowTypes=new Map<string,string>();
@@ -203,7 +203,7 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
           ...(capabilities.groupable?['可分组']:[]),
           ...(capabilities.orderable?['可排序']:[]),
         ]:undefined;
-        members.set(name,{label:entry.label,kind:entry.kind as DirectoryMember['kind'],symbol:name,type:contract.type,badges});
+        members.set(name,{label:entry.label,...(contract.observation?{observation:true}:{}),kind:entry.kind as DirectoryMember['kind'],symbol:name,type:contract.type,badges});
       }else entries.set(entry.kind+' '+name,contract?.type??entry.type);
     }
   }

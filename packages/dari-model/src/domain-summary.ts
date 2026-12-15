@@ -75,7 +75,7 @@ export function renderDomainSummary(graph: object, domain: string): string {
     const objects=[...new Set(d.roles.map(r=>addressId(r.entity)))];
     const parts=[note(d),d.kind===undefined?'':String(d.kind),d.grain===undefined?'':'粒度 '+JSON.stringify(d.grain),
       objects.length?'对象 '+objects.join('、'):'',
-      `${d.dimensions.length} 维度 / ${d.measures.length} 度量`,d.time_roles.length?'支持时间分析':''].filter(Boolean);
+      `${d.dimensions.length + d.measures.length} 个成员`,d.time_roles.length?'支持时间分析':''].filter(Boolean);
     lines.push('- '+code('datasets/'+encodePart(d.id))+'：'+parts.map(prose).join('；'));
   }
   lines.push('', '## 关系导航', '', '按声明方向合并列出可关联的数据集；关系 ID、基数、连接键和覆盖范围通过 Relation 节点或 cap 获取。', '');
