@@ -61,14 +61,36 @@ export function virtualEndpointSuggestion(model:ModelPort,relation:RelationSymbo
 // Lower to the same explicit endpoints consumed by the model proof ABI.
 export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(error:unknown)=>void):Node {
  if(block.k!=='query')return block;
- function unionSource(node:Node):Node {
+ // Names are already lexically unique, including inlined query blocks.
+ // Resolve pure aliases once, before both role inference and plan binding.
+ // A pipeline owns a new plan even when its cursor still points at the
+ // original node. Keep the authored path for diagnostics and editor spans.
+ const identities=new Map<string,string>();
+ function normalizeSource(node:Node):Node {
+  if(node.k==='ref'){
+   const id=identities.get(node.path[0]);
+   return id&&id!==node.path[0]
+    ?{...node,path:[id,...node.path.slice(1)],displayPath:node.displayPath??node.path}:node;
+  }
+  if(node.k==='let'||node.k==='alias'){
+   const value=normalizeSource(node.value);
+   const source=value.k==='ref'&&value.path.length===1?identities.get(value.path[0]):undefined;
+   const terminal=value.k==='pipeline'?value.steps.at(-1):value;
+   // A connect alias can name only the peer of the whole result.
+   const samePlan=terminal?.k==='alias'&&terminal.value.name!=='connect';
+   if(source)identities.set(node.name,source);
+   else if(samePlan)identities.set(node.name,identities.get(terminal.name)??terminal.name);
+   else if(node.k==='alias'||value.k==='pipeline'||value.k==='call'&&['from','union_all!','project'].includes(value.name))
+    identities.set(node.name,node.name);
+   return {...node,value};
+  }
   if(node.k==='call'&&['from_union!','union_all!'].includes(node.name)){
    const [target,selection]=node.args;
    const unions=[...model?.abstractDatasetUnions?.values()??[]]
     .filter(union=>union.rowType===target.path[0]&&union.members);
    if(node.name==='union_all!'){
     validateTraits(target,unions);
-    return node;
+    return {...node,args:[target,normalizeSource(selection)]};
    }
    const primary=unions.find(union=>union.all)??unions[0];
    if(!primary){
@@ -88,10 +110,10 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    return {...node,name:'from',unionSource:true,args:[{...target,path:[scope.id],scope:selection},...selection.items]};
   }
   return Object.fromEntries(Object.entries(node).map(([key,value])=>[key,
-   Array.isArray(value)?value.map(item=>item&&typeof item==='object'&&'k'in item?unionSource(item):item):
-    value&&typeof value==='object'&&'k'in value?unionSource(value as Node):value])) as Node;
+   Array.isArray(value)?value.map(item=>item&&typeof item==='object'&&'k'in item?normalizeSource(item):item):
+    value&&typeof value==='object'&&'k'in value?normalizeSource(value as Node):value])) as Node;
  }
- block=unionSource(block);
+ block={...block,bindings:block.bindings.map(normalizeSource),start:normalizeSource(block.start),steps:block.steps.map(normalizeSource)};
  const publicRelations=new Set([...model?.abstractDatasetUnions?.values()??[]].flatMap(u=>u.relations?.map(r=>r.symbol)??[]));
  function needsLowering(node:Node):boolean{
   if(node.k==='alias'||(node.name==='connect'&&node.args?.length===3)||(node.name==='exists'&&node.args?.length===4)||node.name==='union_all!'||(node.name==='exists'&&publicRelations.has(node.args?.[0]?.path?.[0])))return true;
@@ -216,6 +238,19 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
  // ordered roles before reducing to the peer form, which is bidirectional.
  const derived=new Set<string>();
  const scopes=new Map<string,ReadonlySet<string>>();
+ type PlanScope={
+  current:string;
+  active:ReadonlySet<string>;
+  projected?:RowLineage;
+  group?:ReturnType<typeof lineage.grouping>;
+ };
+ function registerPlan(name:string,{current,active,projected,group}:PlanScope,isDerived:boolean){
+  currents.set(name,current);
+  if(current)scopes.set(name,new Set(active));
+  if(projected)lineage.rows.set(name,projected);
+  if(group)lineage.groups.set(name,group);
+  if(isDerived)derived.add(name);
+ }
  function endpointsOf(name:string){
   const row=lineage.rows.get(name);
   const source=datasets.get(currents.get(name)??name);
@@ -263,8 +298,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    const at=predicate.at,alias='@witness/'+next++;
    const part=chain(peer,[{k:'call',name:'filter',args:[predicate],at}]);
    bindings.push({k:'let',name:alias,at,value:{k:'pipeline',start:part.start,steps:part.steps,at}});
-   currents.set(alias,part.current);
-   if(part.projected)lineage.rows.set(alias,part.projected);
+   registerPlan(alias,part,true);
    target=ref(alias,at);
   }
   return {...call,anchor,args:[concrete,target],wireSymbol:edge?.wireSymbol};
@@ -306,6 +340,21 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   let projected:RowLineage|undefined=first.k==='ref'?lineage.rows.get(first.path[0]):undefined;
   let group=first.k==='ref'?lineage.groups.get(first.path[0]):undefined;
   const result:Node[]=[];
+  function append(step:Node,binding?:Node){
+   result.push(binding?{...binding,value:step}:step);
+   if(binding)registerPlan(binding.name,{current,active,projected,group},true);
+  }
+  // Resolve the new role once. The plan binder uses this endpoint even
+  // when an earlier role, rather than the cursor, anchors the edge.
+  function connectNodes(step:Node,args:Node[],binding?:Node){
+   const role=(endpoint:Node)=>currents.get(endpoint.path[0])??endpoint.path[0];
+   const peer=args.slice(1).find(endpoint=>!active.has(role(endpoint)));
+   if(peer){
+    current=role(peer);
+    active.add(current);
+   }
+   append({...step,args,peerName:peer?.path[0]},binding);
+  }
   for(const wrapped of steps){
    let derivedFilter=false;
    const binding=wrapped.k==='alias'?wrapped:undefined;
@@ -324,7 +373,10 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    if(step.k!=='call')fail(step,'Expected a plan operation');
    if(step.name!=='connect'){
     const lowered=step.name==='filter'?{...step,args:step.args.map(normalize)}:step;
-    result.push(binding?{...binding,value:lowered}:lowered);
+    if(step.name==='pair'&&step.args[0]?.k==='ref'){
+     const peer=currents.get(step.args[0].path[0]);
+     if(peer)active.add(peer);
+    }
     if(current&&(step.name==='order_by'||derivedFilter)){
      projected=lineage.sourceRow(current);
      current='';
@@ -334,16 +386,14 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
      projected=lineage.project(step.args[0]);
      current='';group=undefined;
     }
-    if(binding&&current)currents.set(binding.name,current);
-    if(binding&&projected)lineage.rows.set(binding.name,projected);
-    if(binding&&group)lineage.groups.set(binding.name,group);
+    append(lowered,binding);
     continue;
    }
    step=explicitPeer(step,active,first.path?.[0],projected);
    if(step.witness){
     projected=projected??lineage.sourceRow(current);
     current='';
-    result.push(binding?{...binding,value:step}:step);
+    append(step,binding);
     continue;
    }
    const targetRef=step.args.length===2?step.args[1]:step.args.length===1?step.args[0]?.args?.[0]:undefined;
@@ -352,8 +402,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     const peerRow=lineage.rows.get(peer)??lineage.sourceRow(currents.get(peer)!);
     projected=lineage.join(projected??lineage.sourceRow(current),peerRow,step.args.length===1&&step.args[0].name==='deny_none');
     current='';
-    if(binding)lineage.rows.set(binding.name,projected);
-    result.push(binding?{...binding,value:step}:step);
+    append(step,binding);
     continue;
    }
    if(!current&&step.args.length<=2){
@@ -404,14 +453,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    }
    if(step.args.length===3){
     if(step.args.slice(1).some((n:Node)=>n.k!=='ref'||n.path.length!==1||!datasets.has(currents.get(n.path[0])??n.path[0])))fail(step,'connect(Relation, from_node, to_node) requires two declared model nodes');
-    const endpoints=step.args.slice(1).map((n:Node)=>currents.get(n.path[0])??n.path[0]);
-    result.push(wrapped);
-    current=endpoints.find((name:string)=>!active.has(name))??current;
-    active.add(current);
-    if(binding){
-     currents.set(binding.name,current);
-     scopes.set(binding.name,new Set(active));
-    }
+    connectNodes(step,step.args,binding);
     continue;
    }
    if(step.args.length!==1)fail(step,'Use connect(Relation).as!(peer), or connect(Relation, from_node, to_node) with declared endpoints');
@@ -425,9 +467,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     if(!dataset)return fail(step,'Relation peer must resolve to a published Dataset');
     const peer=binding?.name??'__node_'+next++;
     add(peer,dataset,step.at,binding);
-    result.push({...step,args:[policy,ref(current,step.at),ref(peer,step.at)]});
-    current=peer;
-    active.add(peer);
+    connectNodes(step,[policy,ref(current,step.at),ref(peer,step.at)]);
     continue;
    }
    let relation=symbol.k==='ref'&&symbol.path.length===1?model?.relations?.[symbol.path[0]]:undefined;
@@ -442,9 +482,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
       const peer=binding?.name??'__node_'+next++;
       const source={k:'call',name:'from',unionSource:true,args:[ref(candidate.id,step.at)],at:step.at};
       add(peer,dataset(source),step.at,binding,source);
-      result.push({...step,args:[policy,ref(peer,step.at),ref(current,step.at)]});
-      current=peer;
-      active.add(peer);
+      connectNodes(step,[policy,ref(peer,step.at),ref(current,step.at)]);
       continue;
      }
      if(member?.relation){
@@ -485,9 +523,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    if(peers.length!==1)fail(step,'Relation peer must resolve to exactly one published Dataset');
    const peer=binding?.name??'__node_'+next++;add(peer,peers[0],step.at,binding);
    const from=ref(forward?current:peer,step.at),to=ref(forward?peer:current,step.at);
-   result.push({...step,args:[policy,from,to]});
-   current=peer;
-   active.add(peer);
+   connectNodes(step,[policy,from,to]);
   }
   return {start:root,steps:result,current,projected,group,active};
  }
@@ -498,11 +534,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   }
   const value=binding.value;
   const part=chain(value.k==='pipeline'?value.start:value,value.k==='pipeline'?value.steps:[]);
-  if(part.steps.length||derived.has(part.start.path?.[0]))derived.add(binding.name);
-  currents.set(binding.name,part.current);
-  if(part.current)scopes.set(binding.name,part.active);
-  if(part.projected)lineage.rows.set(binding.name,part.projected);
-  if(part.group)lineage.groups.set(binding.name,part.group);
+  registerPlan(binding.name,part,part.steps.length>0||derived.has(part.start.path?.[0]));
   bindings.push({...binding,value:part.steps.length?{k:'pipeline',start:part.start,steps:part.steps,at:value.at}:part.start});
  },report,()=>chain(block.start,block.steps));
  const lowered={...block,bindings:[...nodes,...bindings],start:final.start,steps:final.steps};

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {generateSql} from '../packages/dari/src/generate-sql.ts';
 import {openModel,replayModel} from '../packages/dari-model/src/telora-model.ts';
 import {check, ModelCheckFailure, type EncodedIntent} from '@local/dari-core';
@@ -109,19 +110,100 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
 
         // A second edge can branch from the root after the cursor has
         // moved to another role. Both the alias and the next edge use it.
-        const branch = query(`
+        const slotBranch = `
             let d=from(ic::NETWORK_DEVICE);
             let s=from(ic::SITE);
             let sl=from(ic::NETWORK_SLOT);
             let located=d |> connect(deny_none(ic::NETWORK_DEVICE_LOCATED_AT_SITE),d,s).as!(site);
             let selected=located |> filter(is_some(site.site_name));
-            let slots=selected |> connect(deny_none(ic::NETWORK_DEVICE_HAS_NETWORK_SLOT),d,sl).as!(slot);
+            let slots=selected |> connect(deny_none(ic::NETWORK_DEVICE_HAS_NETWORK_SLOT),d,sl).as!(slot);`;
+        const branch = query(`${slotBranch}
             let samples=slots |> connect(deny_none(ic::NETWORK_SLOT_HAS_NETWORK_BOARD_KPI)).as!(sample);
             let rows=samples |> project({id:slot.slot_id,cpu:sample.cpu_usage});
             rows |> order_by(asc(rows.id)) |> top(3)
         `);
         check(branch,bridge.model);
         check(branch.replace('let located=d', 'let located=s').replace('is_some(site.site_name)','is_some(s.site_name)'),bridge.model);
+
+        function statementFor(source:string) {
+            let checked:unknown;
+            check(source,{...bridge.model,check_type(intent,input) {
+                const result=bridge.model.check_type(intent,input);
+                checked=result.plan;
+                return result;
+            }});
+            return bridge.bind(checked,[]);
+        }
+        function equivalent(source:string,variant:string) {
+            const expected=statementFor(source);
+            const actual=statementFor(variant);
+            assert.equal(actual.sql,expected.sql);
+            assert.deepEqual(actual.bindings,expected.bindings);
+        }
+        const bySlot = query(`${slotBranch}
+            let g=slots |> group_by(slot);
+            let counts=g |> project({devices:count_distinct(d.id),slots:count_distinct(sl.slot_id)});
+            counts |> order_by(asc(counts.devices)) |> top(3)
+        `);
+        const renameRoot = (source:string) => source
+            .replace('let slots=', 'let a=d; let root=a; let slots=')
+            .replace(',d,sl)',',root,sl)');
+        if (dialect==='Sqlite') {
+            const db=new DatabaseSync(':memory:');
+            try {
+                db.exec(`
+                    CREATE VIEW EntNetworkElementView AS SELECT 1 id, 1 projectId, NULL refParentSubnet;
+                    CREATE VIEW V_SITE AS SELECT 1 SITE_ID, 'HQ' NAME;
+                    CREATE VIEW EnterpriseSlot AS SELECT 10 id, 1 refParentNE UNION ALL SELECT 11, 1;
+                `);
+                for (const source of [bySlot,renameRoot(bySlot)]) {
+                    const statement=statementFor(source);
+                    const rows=db.prepare(statement.sql).all(...statement.bindings);
+                    assert.deepEqual(rows.map(row=>[row.devices,row.slots]),[[1,1],[1,1]]);
+                }
+            } finally {
+                db.close();
+            }
+        }
+        equivalent(bySlot,renameRoot(bySlot));
+        equivalent(branch,renameRoot(branch));
+        equivalent(branch,branch.replace('let located=', 'let root=d; let located=').replace(',d,s)',',root,s)'));
+        equivalent(branch,branch.replace('from(ic::NETWORK_DEVICE);','from(ic::NETWORK_DEVICE).as!(root);')
+            .replace(',d,sl)',',root,sl)'));
+        equivalent(branch,branch.replace('is_some(site.site_name));','is_some(site.site_name)).as!(selectedAgain);')
+            .replace('slots=selected ', 'slots=selectedAgain '));
+        equivalent(related,related.replace('let matched=', 'let p=avg_rx; let matched=')
+            .replaceAll(',avg_rx,onu',',p,onu'));
+        equivalent(related,related.replace('rx_power)});','rx_power)}).as!(p);')
+            .replaceAll(',avg_rx,onu',',p,onu'));
+        equivalent(composite,composite.replace('let hit=', 'let root=a; let hit=').replace('chosen,a,','chosen,root,'));
+        const witness=query(`
+            let d=from(ic::NETWORK_DEVICE);
+            let sl=from(ic::NETWORK_SLOT);
+            let hit=d |> filter(exists(ic::NETWORK_DEVICE_HAS_NETWORK_SLOT,d,sl,True));
+            let linked=hit |> connect(deny_none(ic::NETWORK_DEVICE_HAS_NETWORK_SLOT),d,sl);
+            let result=linked |> project({id:sl.slot_id});
+            result |> order_by(asc(result.id)) |> top(3)
+        `);
+        const witnessAlias=witness.replace('let hit=', 'let peer=sl; let hit=').replace(',sl,True',',peer,True');
+        equivalent(witness,witnessAlias);
+        const nestedWitness=witness.replace('let hit=', 'let k=from(ic::NETWORK_BOARD_KPI); let hit=')
+            .replace(',sl,True',',sl,exists(ic::NETWORK_SLOT_HAS_NETWORK_BOARD_KPI,sl,k,True)');
+        equivalent(nestedWitness,nestedWitness.replace('let hit=', 'let inner=sl; let hit=')
+            .replace(',sl,k,True',',inner,k,True'));
+        assert.throws(()=>check(witnessAlias.replace('result=linked','result=hit'),bridge.model),/only in scope/);
+        assert.throws(()=>check(branch.replace('let slots=', 'let other=from(ic::NETWORK_DEVICE); let slots=')
+            .replace('id:slot.slot_id','id:other.id'),bridge.model),/not an input/);
+        assert.throws(()=>check(branch.replace('let located=d', 'let copy=d; let located=d |> pair(copy)'),bridge.model),
+            /independent bound model nodes/);
+        const paired=query(`
+            let a=from(ic::NETWORK_DEVICE_KPI);
+            let b=from(ic::NETWORK_DEVICE_KPI);
+            let g=a |> pair(b) |> group_by({before:a,after:b});
+            let rows=g |> project({before:avg(a.device_cpu_sample),after:avg(b.device_cpu_sample)});
+            rows |> order_by(desc(rows.before)) |> top(1)
+        `);
+        equivalent(paired,paired.replace('let g=', 'let other=b; let g=').replace('pair(b)','pair(other)'));
 
         const ranked = query(`
             let k=from(ic::SERVER_KPI);
@@ -131,6 +213,8 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             rows |> count_distinct(rows.device)
         `);
         check(ranked,bridge.model);
+        equivalent(ranked,ranked.replace('let latest=', 'let anchor=k; let latest=')
+            .replace('top_per(k,desc(k.', 'top_per(anchor,desc(anchor.'));
         check(ranked.replace('count_distinct(rows.device)','distinct() |> count_distinct(rows.device)'),bridge.model);
         check(ranked.replace('count_distinct(rows.device)','group_by({}) |> project({n:count()})'),bridge.model);
         assert.throws(() => check(ranked.replace('top_per','truncate_per'),bridge.model), /top_per/);

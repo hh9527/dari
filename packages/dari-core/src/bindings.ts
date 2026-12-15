@@ -459,7 +459,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     steps:counted?[step,...r.steps.slice(-2)]:[step],key:{}};
   }
   if(operation.name==='distinct'&&operation.args.length)fail(operation,'distinct accepts no arguments');
-  const endpoints=new Map<string,Node>();
+  const endpoints=new Set<string>();
   if((operation.name==='connect'||operation.name==='exists')&&r.dataset.schema==='members'){
    const args=operation.args;
    if((operation.name==='exists'?![4,5].includes(args.length):args.length!==3)||args.slice(1,3).some((v:Node)=>v.k!=='ref'||v.path.length!==1))fail(operation,operation.name+' requires a Relation symbol and two bound nodes'+(operation.name==='exists'?' followed by a peer predicate':''));
@@ -479,24 +479,14 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
       r.scope.set(name,other.row);
      }
     }
-    endpoints.set(name,endpoint);
+    endpoints.add(name);
    }
   }
   if(r.dataset.schema==='columns'&&needsInputStage(r.steps,!!r.branches,operation)){
    r={...r,bindings:[],branches:[ast(r)],regroup:true,steps:[]};
   }
   const operationScope=operation.name==='order_by'?new Map([...r.orderingScope??[],...r.scope]):r.scope;
-  // An endpoint and its lexical aliases identify the same immutable plan.
-  // Expose aliases only while resolving this operation's predicate.
   const predicateScope=new Map(operationScope);
-  for(const name of endpoints.keys()){
-   const endpoint=locals.get(name);
-   if(endpoint?.kind!=='relation')continue;
-   for(const [alias,local] of locals){
-    if(local.kind==='relation'&&local.key===endpoint.key&&!predicateScope.has(alias))
-     predicateScope.set(alias,operationScope.get(name)!);
-   }
-  }
   // Implicit projections are transparent to grouping. Keep the lexical
   // sources until identity and dimension keys have been proved together.
   const prior=r.steps.at(-1);
@@ -542,19 +532,14 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   }
   if(operation.name==='exists'){
    const removed=new Set(input.existsPeers);
-   for(const name of endpoints.keys()){
+   for(const name of endpoints){
     if(input.scope.has(name))continue;
     removed.add(name);
     r.scope.delete(name);
    }
    if(removed.size)r.existsPeers=removed;
   }
-  if(operation.name==='connect'){
-   // A branch can start at any node already in scope, including an
-   // earlier one. The newly introduced endpoint is the result role.
-   const peer=operation.args.slice(1).find((v:Node)=>!input.scope.has(v.path[0]));
-   if(peer)r.row=r.scope.get(peer.path[0])!;
-  }
+  if(operation.name==='connect'&&operation.peerName)r.row=r.scope.get(operation.peerName)!;
   if(grouping&&origin&&operation.name==='project'){
    r.steps.pop();
    r.steps.push(...expandGroup(origin,prior!,step,selections));
