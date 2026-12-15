@@ -76,7 +76,11 @@ export function inferDataset(input:Dataset,operation:Node):Dataset {
  }
 }
 
-// SQL stage boundaries change evaluation order, never operator availability.
+// Operations that consume the selected rows must run outside the ranking stage.
+export function consumesRanking(name:string):boolean {
+ return ['group_by','distinct','count_distinct','top_per','wide_per','truncate_per'].includes(name);
+}
+
 export function needsInputStage(steps:Node[],composed:boolean,operation:Node):boolean {
  const name=operation.name;
  if(name==='into_opt')return false;
@@ -87,7 +91,7 @@ export function needsInputStage(steps:Node[],composed:boolean,operation:Node):bo
  }
  if(last==='truncate'||last==='top')return name!=='project';
  if(last==='nth'||last==='count_distinct')return true;
- if(steps.some(step=>step.name==='top_per')&&['group_by','distinct','top_per','wide_per','truncate_per'].includes(name))return true;
+ if(steps.some(step=>step.name==='top_per')&&consumesRanking(name))return true;
  if(steps.some(step=>step.name==='top'||step.name==='truncate'))return true;
  if(last==='order_by'&&!['top','truncate','nth','take_opt','pivot'].includes(name))return true;
  if(name==='distinct')return !composed;

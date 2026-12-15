@@ -215,18 +215,19 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
  // A filtered or projected endpoint denotes its entire plan. Resolve the
  // ordered roles before reducing to the peer form, which is bidirectional.
  const derived=new Set<string>();
+ const scopes=new Map<string,ReadonlySet<string>>();
  function endpointsOf(name:string){
   const row=lineage.rows.get(name);
   const source=datasets.get(currents.get(name)??name);
   return row?lineage.endpoints(row).map(endpoint=>endpoint.dataset.id):source?[source.id]:[];
  }
- function explicitPeer(call:Node,current:string,root:string|undefined,projected?:RowLineage):Node{
+ function explicitPeer(call:Node,active:ReadonlySet<string>,root:string|undefined,projected?:RowLineage):Node{
   const exists=call.name==='exists';
   if(!model||call.args.length!==(exists?4:3))return call;
   const [policy,from,to,predicate]=call.args;
   if([from,to].some(node=>node.k!=='ref'||node.path.length!==1))return call;
   const names=[from.path[0],to.path[0]];
-  const anchored=names.map(name=>name===root||!!current&&currents.get(name)===current||
+  const anchored=names.map(name=>name===root||!projected&&active.has(currents.get(name)??name)||
    !!projected&&(lineage.rows.get(name)===projected||
     lineage.endpoints(projected).some(endpoint=>endpoint.name===currents.get(name))));
   if(anchored[0]===anchored[1])return call;
@@ -299,6 +300,8 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   }else {
    root=bound??first;current='';
   }
+  const active=new Set<string>(scopes.get(first.path?.[0]));
+  if(current)active.add(current);
   if(bound&&current)currents.set(bound.name,current);
   let projected:RowLineage|undefined=first.k==='ref'?lineage.rows.get(first.path[0]):undefined;
   let group=first.k==='ref'?lineage.groups.get(first.path[0]):undefined;
@@ -309,7 +312,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    let step=binding?.value??wrapped;
    const normalize=(node:Node):Node=>{
     if(node.k==='call'&&node.name==='exists'){
-     const call=explicitPeer(node,current,first.path?.[0],projected);
+     const call=explicitPeer(node,active,first.path?.[0],projected);
      if(call.args.length<=2)derivedFilter=true;
      return publicMatch(call);
     }
@@ -336,7 +339,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     if(binding&&group)lineage.groups.set(binding.name,group);
     continue;
    }
-   step=explicitPeer(step,current,first.path?.[0],projected);
+   step=explicitPeer(step,active,first.path?.[0],projected);
    if(step.witness){
     projected=projected??lineage.sourceRow(current);
     current='';
@@ -402,8 +405,14 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    if(step.args.length===3){
     if(step.args.slice(1).some((n:Node)=>n.k!=='ref'||n.path.length!==1||!datasets.has(currents.get(n.path[0])??n.path[0])))fail(step,'connect(Relation, from_node, to_node) requires two declared model nodes');
     const endpoints=step.args.slice(1).map((n:Node)=>currents.get(n.path[0])??n.path[0]);
-    result.push(wrapped);current=endpoints[0]===current?endpoints[1]:endpoints[0];
-    if(binding)currents.set(binding.name,current);continue;
+    result.push(wrapped);
+    current=endpoints.find((name:string)=>!active.has(name))??current;
+    active.add(current);
+    if(binding){
+     currents.set(binding.name,current);
+     scopes.set(binding.name,new Set(active));
+    }
+    continue;
    }
    if(step.args.length!==1)fail(step,'Use connect(Relation).as!(peer), or connect(Relation, from_node, to_node) with declared endpoints');
    let policy=step.args[0];
@@ -418,6 +427,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     add(peer,dataset,step.at,binding);
     result.push({...step,args:[policy,ref(current,step.at),ref(peer,step.at)]});
     current=peer;
+    active.add(peer);
     continue;
    }
    let relation=symbol.k==='ref'&&symbol.path.length===1?model?.relations?.[symbol.path[0]]:undefined;
@@ -434,6 +444,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
       add(peer,dataset(source),step.at,binding,source);
       result.push({...step,args:[policy,ref(peer,step.at),ref(current,step.at)]});
       current=peer;
+      active.add(peer);
       continue;
      }
      if(member?.relation){
@@ -474,9 +485,11 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    if(peers.length!==1)fail(step,'Relation peer must resolve to exactly one published Dataset');
    const peer=binding?.name??'__node_'+next++;add(peer,peers[0],step.at,binding);
    const from=ref(forward?current:peer,step.at),to=ref(forward?peer:current,step.at);
-   result.push({...step,args:[policy,from,to]});current=peer;
+   result.push({...step,args:[policy,from,to]});
+   current=peer;
+   active.add(peer);
   }
-  return {start:root,steps:result,current,projected,group};
+  return {start:root,steps:result,current,projected,group,active};
  }
  const bindings:Node[]=[];
  const final=checkBindings(block,binding=>{
@@ -487,6 +500,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   const part=chain(value.k==='pipeline'?value.start:value,value.k==='pipeline'?value.steps:[]);
   if(part.steps.length||derived.has(part.start.path?.[0]))derived.add(binding.name);
   currents.set(binding.name,part.current);
+  if(part.current)scopes.set(binding.name,part.active);
   if(part.projected)lineage.rows.set(binding.name,part.projected);
   if(part.group)lineage.groups.set(binding.name,part.group);
   bindings.push({...binding,value:part.steps.length?{k:'pipeline',start:part.start,steps:part.steps,at:value.at}:part.start});

@@ -14,7 +14,7 @@
 
 模型节点按发布的主体键或身份键分区，投影后分区依据须有一个完整非空身份。关联结果含多个身份时，可用 `linked |> top_per(parents, desc(child.ts), 1)` 指定关联前的父表绑定。`let latest = rows |> top_per(rows, desc(rows.ts), 1);`，原节点仍可用于 `filter` 和 `project`。有完整行键时可继续 `connect`，先选行再关联。先排名再筛非空得到最新记录中的非空值，先筛非空再排名得到最新有效记录。`truncate_per` 可直接接在节点后再投影，保留两列计数，不可再筛选或展开关联。
 
-远端明细、分组投影和已对齐的合并结果都可以接 `top_per`。取最新采样时，先按时间排名，再判断入选行的值。最新行缺测时保留缺测语义。只有取最新有效采样时才在排名前排除缺测。投影分区键、时间、并列排序键和观测值后使用 `out |> top_per(out, desc(out.ts), asc(out.slot_id), 1) |> order_by(desc(out.temperature), asc(out.device_id)) |> top(50)`。分区排名作用于全部满足条件的采样，末尾的 `top(50)` 限定返回的设备数。 如果在 `top_per` 后筛选，各条 `filter` 均作用于入选行，最后按结果排序并限行。
+远端明细、分组投影和已对齐的合并结果都可以接 `top_per`。取最新采样时，先按时间排名，再判断入选行的值。最新行缺测时保留缺测语义。只有取最新有效采样时才在排名前排除缺测。投影分区键、时间、并列排序键和观测值后使用 `out |> top_per(out, desc(out.ts), asc(out.slot_id), 1) |> order_by(desc(out.temperature), asc(out.device_id)) |> top(50)`。分区排名作用于全部满足条件的采样，末尾的 `top(50)` 限定返回的设备数。`top_per` 后的 `filter` 作用于入选行。投影后可直接分组、去重或用 `count_distinct` 计数。返回明细时再按结果排序并限行。
 
 远端 `truncate_per` 使用与 `top_per` 相同的参数。每行带有该组的 `partition_total_count` 和 `partition_fetched_count`。需要证明分区数量有界，末尾的全局排序和限行须覆盖各组返回行数的上界。有限类型域可以提供此证明。分区键对应有界榜单的连接键时，`filter(exists(right))` 或 `connect(deny_none(right))` 也可以提供此证明。
 

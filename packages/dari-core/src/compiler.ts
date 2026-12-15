@@ -1586,8 +1586,13 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }else if((branches||steps.at(-1)?.kind==='top_per')&&step.name==='filter'){
     const [authored]=step.args;
     if(step.args.length!==1)err(step,'filter requires one expression');
-    const policy=original.args[0],predicate=nullPolicy(policy);
-    const relative=predicate??authored;
+    // predicatePolicy has already lowered both null policies to Boolean
+    // fallbacks. Recover the wire policy from that single representation.
+    const fallback=authored.k==='call'&&authored.name==='unwrap_or'&&authored.args.length===2
+     ?authored.args[1]:undefined;
+    const policy=fallback?.k==='literal'&&fallback.literal==='Bool'
+     ?(fallback.value?'allow_none':'deny_none'):undefined;
+    const relative=policy?authored.args[0]:authored;
     if(relative.k==='binary'&&relative.right.k==='call'&&['avg','sum','min','max'].includes(relative.right.name)){
      const left=expression(relative.left);
      if(left.kind!=='output')err(relative.left,'Relative filter requires a projected result column');
@@ -1595,7 +1600,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      if(![1,2].includes(args.length)||args.some(arg=>arg.kind!=='output'))
       err(relative.right,`Use ${relative.right.name}(column) or ${relative.right.name}(column, partition_key) with projected columns`);
      const comparison:QueryExprType={kind:'binary',op:relative.op,left,right:{kind:'call',name:relative.right.name,args}};
-     steps.push({kind:'filter',predicate:predicate?{kind:'call',name:policy.name,args:[comparison]}:comparison});
+     steps.push({kind:'filter',predicate:policy?{kind:'call',name:policy,args:[comparison]}:comparison});
     }else steps.push({kind:'filter',predicate:expression(authored)});
    }else if(['filter','project'].includes(step.name)){
     if(step.args.length!==1)err(step,step.name+' requires one expression');

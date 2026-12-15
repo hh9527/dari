@@ -1,4 +1,4 @@
-import {columnDataset,datasetKeys,evidenceMembers,inferDataset,joinDataset,needsInputStage,sourceDataset,type Dataset} from './dataset.ts';
+import {columnDataset,consumesRanking,datasetKeys,evidenceMembers,inferDataset,joinDataset,needsInputStage,sourceDataset,type Dataset} from './dataset.ts';
 import {findDataset,type ModelCheckPort} from './model.ts';
 import {Fault,type Node} from './syntax.ts';
 import {checkBindings,type Diagnostic} from './diagnostics.ts';
@@ -410,7 +410,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    const field={k:'field',name:key.path[1],at:key.at,value:key};
    operation={...operation,args:[{k:'object',fields:[field],at:key.at,end:key.end}]};
   }
-  const regroupRanked=['group_by','top_per','wide_per','truncate_per'].includes(operation.name)&&input.steps.some(step=>step.name==='top_per');
+  const regroupRanked=consumesRanking(operation.name)&&input.steps.some(step=>step.name==='top_per');
   if(input.dataset.schema==='members'&&(operation.name==='order_by'||regroupRanked))input=asColumns(input,operation);
   const dataset=inferDataset(input.dataset,operation);
   if(operation.name==='connect'||operation.name==='filter'){
@@ -550,9 +550,10 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    if(removed.size)r.existsPeers=removed;
   }
   if(operation.name==='connect'){
-   const endpoints=step.args.slice(1);
-   const peer=endpoints.find((v:Node)=>v.path[0]!==r.row.path[0]);
-   if(peer)r.row=peer;
+   // A branch can start at any node already in scope, including an
+   // earlier one. The newly introduced endpoint is the result role.
+   const peer=operation.args.slice(1).find((v:Node)=>!input.scope.has(v.path[0]));
+   if(peer)r.row=r.scope.get(peer.path[0])!;
   }
   if(grouping&&origin&&operation.name==='project'){
    r.steps.pop();

@@ -107,6 +107,57 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         assert.throws(() => check(related.replace('avg_rx,onu','onu,avg_rx'),bridge.model), /published direction/);
         assert.throws(() => check(related.replace('key:g.res_id,',''),bridge.model), /complete endpoint/);
 
+        // A second edge can branch from the root after the cursor has
+        // moved to another role. Both the alias and the next edge use it.
+        const branch = query(`
+            let d=from(ic::NETWORK_DEVICE);
+            let s=from(ic::SITE);
+            let sl=from(ic::NETWORK_SLOT);
+            let located=d |> connect(deny_none(ic::NETWORK_DEVICE_LOCATED_AT_SITE),d,s).as!(site);
+            let selected=located |> filter(is_some(site.site_name));
+            let slots=selected |> connect(deny_none(ic::NETWORK_DEVICE_HAS_NETWORK_SLOT),d,sl).as!(slot);
+            let samples=slots |> connect(deny_none(ic::NETWORK_SLOT_HAS_NETWORK_BOARD_KPI)).as!(sample);
+            let rows=samples |> project({id:slot.slot_id,cpu:sample.cpu_usage});
+            rows |> order_by(asc(rows.id)) |> top(3)
+        `);
+        check(branch,bridge.model);
+        check(branch.replace('let located=d', 'let located=s').replace('is_some(site.site_name)','is_some(s.site_name)'),bridge.model);
+
+        const ranked = query(`
+            let k=from(ic::SERVER_KPI);
+            let latest=k |> top_per(k,desc(k.server_kpi_ts_raw),1);
+            let hit=latest |> filter(is_some(latest.server_memory_sample));
+            let rows=hit |> project({device:hit.res_id});
+            rows |> count_distinct(rows.device)
+        `);
+        check(ranked,bridge.model);
+        check(ranked.replace('count_distinct(rows.device)','distinct() |> count_distinct(rows.device)'),bridge.model);
+        check(ranked.replace('count_distinct(rows.device)','group_by({}) |> project({n:count()})'),bridge.model);
+        assert.throws(() => check(ranked.replace('top_per','truncate_per'),bridge.model), /top_per/);
+
+        const relative = (condition:string) => query(`
+            let k=from(ic::NETWORK_DEVICE_KPI);
+            let g=k |> group_by(k);
+            let dev=g |> project({id:g.device_kpi_res_id,cpu:avg(g.device_cpu_sample)});
+            dev |> filter(${condition}) |> order_by(desc(dev.cpu),asc(dev.id)) |> top(4)
+        `);
+        function filterSql(condition:string) {
+            let filtered:unknown;
+            check(relative(condition),{...bridge.model,check_type(intent,input) {
+                const result=bridge.model.check_type(intent,input);
+                filtered=result.plan;
+                return result;
+            }});
+            return bridge.bind(filtered,[]).sql;
+        }
+        for (const predicate of ['dev.cpu == max(dev.cpu)','dev.cpu > avg(dev.cpu)','dev.cpu > avg(dev.cpu,dev.id)']) {
+            const keep=filterSql(`(${predicate}) |> unwrap_or(True)`);
+            const drop=filterSql(`(${predicate}) |> unwrap_or(False)`);
+            assert.equal(keep,filterSql(`allow_none(${predicate})`));
+            assert.equal(drop,filterSql(`deny_none(${predicate})`));
+            assert.notEqual(keep,drop);
+        }
+
         // Reuse slots inside one fragment only. Each prefix and rank fragment starts a fresh allocation.
         const slot = dialect === 'Postgres' ? '$1' : dialect === 'Sqlite' ? '?1' : '?';
         const prefix = [{sql: `WITH a AS (SELECT ${slot}, ${slot}), `, bindings: dialect === 'Uql' ? [11, 11] : [11]},
@@ -126,17 +177,6 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         const count = bridge.bind({...synthetic, checked: {...checked, pivot_rank: null}}, [], true);
         assert.deepEqual(count.bindings, [...head, 44]);
 
-        if (dialect === 'Uql') {
-            const relative = `data rows=query_remote! {
-                let k=from(ic::NETWORK_DEVICE_KPI);
-                let g=k |> group_by(k);
-                let dev=g |> project({id:g.device_kpi_res_id,cpu:avg(g.device_cpu_sample)});
-                dev |> filter(deny_none(dev.cpu > avg(dev.cpu)))
-                    |> order_by(desc(dev.cpu),asc(dev.id)) |> top(4)
-            };answer tree! {Answer [Table(data=rows)]};`;
-            check(relative, bridge.model);
-            check(relative.replace('avg(dev.cpu)', 'avg(dev.cpu,dev.id)'), bridge.model);
-        }
         if (dialect === 'Sqlite') {
             const union = `data rows=query_remote! {
                 let d=from_union!(ic::DeviceBase,ic::DeviceBase::ALL);
