@@ -6,7 +6,7 @@
 
 投影和排名保留唯一完整非空身份时可用 `group_by(rows)`。关联后可指定其中一侧，如 `linked |> group_by(parents)`。投影时引用分组键当前的列名。
 
-用 `group_by({...})` 声明分组键，再在 `project` 中用 `count()`、`count(列)`、`count_if(条件)`、`avg(列)`、`min(列)` 或 `max(列)` 计算。空键 `group_by({})` 聚合全部匹配行。`count()` 统计输入行，`count(列)` 统计非空值。`count_if` 比较输入列和同类型参数，可空比较用 `(比较式) |> unwrap_or(False)`。排序和限行作用于聚合结果。
+单列 `group_by(rows.kind)` 等价于 `group_by({kind:rows.kind})`。用 `group_by({...})` 声明分组键，再在 `project` 中用 `count()`、`count(列)`、`count_if(条件)`、`avg(列)`、`min(列)` 或 `max(列)` 计算。空键 `group_by({})` 聚合全部匹配行。`count()` 统计输入行，`count(列)` 统计非空值。`count_if` 比较输入列和同类型参数，可空比较用 `(比较式) |> unwrap_or(False)`。排序和限行作用于聚合结果。
 
 ```dari
 data rows = query_remote! {

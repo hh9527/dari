@@ -18,7 +18,7 @@ query_remote! 通过 from 引入模型源，用 `from(公开Dataset符号).as!(a
 
 模型节点可直接与榜单或投影结果匹配。复合身份须保留全部键。左侧可用模型发布的所属对象引用，`connect(deny_none(right))` 排除空键和未匹配行，`connect(allow_none(right))` 保留左行。取右列须证明右键唯一。`exists` 允许右侧重复。任一键分量为空均无匹配，`!exists` 保留未匹配行。键列可以改名。模型根据来源识别身份。两侧有多个共同身份时，在投影中选定一个。
 
-- `left |> filter(exists(right))` 保留有匹配的左行，`filter(!exists(right))` 保留无匹配的左行。右侧多次命中仍只保留一次左行。
+- `left |> filter(exists(right))` 保留有匹配的左行，`filter(!exists(right))` 保留无匹配的左行。多个结果集可写 `filter(exists(a) || exists(b))`，也可与行条件组合。右侧多次命中仍只保留一次左行。
 - `left |> connect(deny_none(right))` 取得匹配行的右列。`connect(allow_none(right))` 保留全部左行，未匹配时右列为空。右侧身份须可证明唯一，例如按完整身份分组再投影。同名身份键保留左列，其他重名列须改名。可用原绑定区分两侧成员。含模型节点时，用 `project` 明确交付列。
 - 两侧分别保留具体关系的两个端点身份时，用 `filter(exists(Relation, right))` 或 `connect(deny_none(Relation), right)`。保留未匹配行用 `connect(allow_none(Relation), right)`。沿一对多方向取列会展开行。
 

@@ -36,6 +36,13 @@ function referencesAlias(node:Node,alias:string):boolean {
  return (node.fields??node.args??node.items??[]).some((child:Node)=>referencesAlias(child,alias));
 }
 
+function usesSlot(node:Node,slot:string):boolean{
+ if(node.k==='exists_ref')return node.slot===slot;
+ if(node.k==='binary')return usesSlot(node.left,slot)||usesSlot(node.right,slot);
+ if(node.k==='unary')return usesSlot(node.value,slot);
+ return node.k==='call'&&node.args.some((arg:Node)=>usesSlot(arg,slot));
+}
+
 function replaceTests(node:Node,tests:Map<string,Node>):Node{
  if(node.k==='exists_ref')return tests.get(node.slot)??node;
  if(node.k==='binary')return {...node,left:replaceTests(node.left,tests),right:replaceTests(node.right,tests)};
@@ -437,9 +444,13 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   if(!relations.length)fail(source,'An abstract peer must be bound by exists');
   const bindings=query.bindings.filter((item:Node)=>item!==binding);
   const tests=new Map<string,Node>();
+  // A nested relation with the union as its parent must use the same
+  // concrete witness as the outer relation, including its direction.
+  const children=relations.filter(item=>item.step.parentFrom===true);
   const steps=query.steps.flatMap((step:Node)=>{
    const match=relations.find(item=>item.step===step);
    if(!match)return [replaceTests(step,tests)];
+   if(children.includes(match))return [];
    const [,root,peer,predicate,minimum]=step.args;
    const refs:Node[]=[];
    const alternatives=survivors.flatMap<Node>(({member,dataset,lowerPredicate,fold,branchFilters,specialize})=>{
@@ -451,11 +462,28 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
     bindings.push({...binding,name,value:{...binding.value,unionSource:false,args:[{...source,path:[dataset.symbol]}]}});
     const target={...root,path:[name]};
     const symbol={...match.symbol,path:[entry.relation]};
-    const combined=branchFilters(name).reduce((left,filter)=>({k:'binary',op:'&&',left,right:filter.args[0],at:filter.at}),lowerPredicate(condition,name));
+    const nested:Node[]=[];
+    const refsBySlot=new Map<string,Node>();
+    for(const child of children){
+     const slot=child.step.slot;
+     if(!usesSlot(condition,slot))continue;
+     const mapping=child.mappings.get(member.dataset)!;
+     if(mapping.absent){
+      refsBySlot.set(slot,{k:'literal',literal:'Bool',value:false,at:child.step.at});
+      continue;
+     }
+     const childSlot=slot+'_'+name;
+     refsBySlot.set(slot,{k:'exists_ref',slot:childSlot,at:child.step.at});
+     const [, ,other,...tail]=child.step.args;
+     const edge={...child.symbol,path:[mapping.relation]};
+     nested.push({...child.step,slot:childSlot,parentFrom:!mapping.reversed,
+      args:[edge,...(mapping.reversed?[other,target]:[target,other]),...tail]});
+    }
+    const combined=branchFilters(name).reduce((left,filter)=>({k:'binary',op:'&&',left,right:filter.args[0],at:filter.at}),lowerPredicate(replaceTests(condition,refsBySlot),name));
     const args=[symbol,...(entry.reversed?[peer,target]:[target,peer]),combined];
     const slot=step.slot+'_'+refs.length;
     refs.push({k:'exists_ref',slot,at:step.at,end:step.end});
-    return [{...step,slot,args}];
+    return [...nested,{...step,slot,args,...(step.parentFrom===undefined?{}:{parentFrom:!!entry.reversed})}];
    });
    if(minimum&&(minimum.k!=='literal'||minimum.value!==1))
     return fail(minimum,'A union peer supports existence only, not a cross-member minimum count');

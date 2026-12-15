@@ -141,6 +141,7 @@ ${manual.body}`);
         ...(item.facts.description?[item.facts.description]:[]),
         ...(item.facts.otherScopes??[]).map((scope:{id:string;description:string})=>'同类型其他范围 `'+scope.id+'` '+scope.description),
         ...(item.facts.referenceKeys?.length?['所属对象引用 `'+item.facts.referenceKeys.join(' + ')+'`，同一对象可对应多行。']:[]),
+        ...(item.facts.subjectAttributes?.length?['`group_by(node)` 按主体分组后可直接投影 `'+item.facts.subjectAttributes.join('`、`')+'`。']:[]),
         ...(item.facts.subjectKeys?.length?['`top_per(node, …)` 按采样主体 `'+item.facts.subjectKeys.join(' + ')+'` 分区。']:[]),
         ...(item.facts.identityKeys?.length?['`group_by(node)` 按完整身份 `'+item.facts.identityKeys.join(' + ')+'` 归并。']:[]),
         ...(item.facts.traits??[]).map((t:{symbol:string;member:string;datasets:string[]})=>

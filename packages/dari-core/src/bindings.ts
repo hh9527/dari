@@ -30,7 +30,7 @@ type Local=Relation|{kind:'value';name:string}|{kind:'rowExpression';expression:
 const ref=(name:string,at:number):Node=>({k:'ref',path:[name],at});
 const call=(name:string,args:Node[],at:number):Node=>({k:'call',name,args,at});
 function fail(n:Node,message:string,details:import('./syntax.ts').FaultDetails={}):never{throw new Fault(message,n.at,details);}
-const display=(n:Node)=>String((n.displayPath??n.path)[0]);
+const display=(n:Node)=>String((n.displayPath??n.path)[0]).replace(/^@local\/\d+\/\d+\//,'');
 const parts=(n:Node)=>n.k==='pipeline'?n:{start:n,steps:[],at:n.at};
 const sets=new Set(['union','union_all','intersect','except']);
 
@@ -186,6 +186,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  function rewrite(n:Node,scope:Scope,onMissing?:(reference:Node,local:Relation)=>void):Node{
   const child=(value:Node)=>rewrite(value,scope,onMissing);
   if(n.k==='ref'){
+   if(n.internalMarker)return n;
    const replacement=scope.get(n.path[0]);
    if(replacement?.selection&&n.path.length===2){
     const member=n.path[1];
@@ -349,9 +350,20 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  let nextSlot=0;
  function existenceFilter(input:Relation,filter:Node,term:Node):Relation{
   let rows=input;
+  let marked=false;
   function bind(node:Node,parent?:string):Node{
    const child=(v:Node)=>bind(v,parent);
    if(node.k==='call'&&node.name==='exists'){
+    if(node.args.length===1||node.args.length===2){
+     if(parent)fail(node,'A projected existence check cannot reference a nested model peer');
+     rows=derivedRelation(rows,{...filter,args:[node]})!;
+     const step=rows.steps[0];
+     let marker='exists_match_'+nextSlot++;
+     while(rows.dataset.columns?.has(marker))marker+='_';
+     step.marker=marker;
+     marked=true;
+     return {...ref('out',node.at),path:['out',marker],internalMarker:true};
+    }
     const slot=String(nextSlot++);
     const args=[...node.args];
     const endpoints=args.slice(1,3).map(v=>v.path?.[0]);
@@ -372,13 +384,24 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    return node;
   }
   const predicate=bind(term);
-  return apply(rows,{...filter,args:[predicate]});
+  const filtered=apply(rows,{...filter,args:[predicate]});
+  if(!marked)return filtered;
+  const columns=rows.dataset.columns;
+  if(!columns)fail(filter,'Projected existence requires named input columns');
+  // Downstream member references can still extend an implicit projection.
+  filtered.steps.push(call('project',[{k:'object',fields:[],retainColumns:columns,at:filter.at}],filter.at));
+  return filtered;
  }
  function apply(input:Relation,operation:Node):Relation{
   if(operation.name==='exists'&&!operation.slot)
    fail(operation,'Use filter(exists(...)) for an existence predicate',{code:'exists-expression',end:operation.end});
   if(operation.name==='not_exists')
    fail(operation,'Use filter(!exists(...)) for a negative existence predicate',{code:'exists-negation',end:operation.end});
+  const key=operation.args[0];
+  if(operation.name==='group_by'&&operation.args.length===1&&key?.k==='ref'&&key.path.length===2){
+   const field={k:'field',name:key.path[1],at:key.at,value:key};
+   operation={...operation,args:[{k:'object',fields:[field],at:key.at,end:key.end}]};
+  }
   const regroupRanked=['group_by','top_per','wide_per','truncate_per'].includes(operation.name)&&input.steps.some(step=>step.name==='top_per');
   if(input.dataset.schema==='members'&&(operation.name==='order_by'||regroupRanked))input=asColumns(input,operation);
   const dataset=inferDataset(input.dataset,operation);
@@ -455,14 +478,19 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    r={...r,bindings:[],branches:[ast(r)],regroup:true,steps:[]};
   }
   const operationScope=operation.name==='order_by'?new Map([...r.orderingScope??[],...r.scope]):r.scope;
-  const step=rewrite(operation,operationScope,(reference,local)=>{
+  // An endpoint and its lexical aliases identify the same immutable plan.
+  // Expose aliases only while resolving this operation's predicate.
+  const predicateScope=new Map(operationScope);
+  for(const name of endpoints.keys()){
+   const endpoint=locals.get(name);
+   if(endpoint?.kind!=='relation')continue;
+   for(const [alias,local] of locals){
+    if(local.kind==='relation'&&local.key===endpoint.key&&!predicateScope.has(alias))
+     predicateScope.set(alias,operationScope.get(name)!);
+   }
+  }
+  const step=rewrite(operation,predicateScope,(reference)=>{
    const name=reference.path[0];
-   const endpoint=[...endpoints].find(([key])=>operationScope.get(key)?.path[0]===local.row.path[0])?.[1];
-   if(endpoint)fail(reference,'Use the registered endpoint '+display(endpoint)+' in '+operation.name,{
-    code:'relation-endpoint-alias',end:reference.end,
-    reason:display(reference)+' 和 '+display(endpoint)+' 指向同一个节点。当前操作通过端点名 '+display(endpoint)+' 引入该节点。',
-    suggestion:'在当前操作中用 '+display(endpoint)+' 引用该端点。'
-   });
    if(input.existsPeers?.has(name))fail(reference,'The exists endpoint '+display(reference)+' is only in scope inside its predicate',{
     code:'exists-peer-scope',end:reference.end,
     reason:'exists 只按是否存在匹配筛选输入行，对端绑定仅在谓词内可见。',
@@ -593,5 +621,16 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   observe(relation,binding);locals.set(binding.name,relation);
  },report,()=>expression({k:'pipeline',start:block.start,steps:block.steps,at:block.at}));
  if(result.dataset.schema==='members'||result.row.selection)fail(block,'Return a projected relation with named output fields');
- return [...definitions,{...declaration,value:ast(result)}];
+ function finalizeSelections(plan:Node){
+  for(const branch of plan.branches??[])finalizeSelections(branch);
+  for(const step of plan.steps){
+   const record=step.args?.[0];
+   if(!record?.retainColumns)continue;
+   record.fields=Array.from(record.retainColumns,(name)=>({k:'field',name,at:step.at,value:{k:'ref',path:['out',name],at:step.at}}));
+   delete record.retainColumns;
+  }
+ }
+ const plan=ast(result);
+ finalizeSelections(plan);
+ return [...definitions,{...declaration,value:plan}];
 }

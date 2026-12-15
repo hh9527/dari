@@ -89,7 +89,7 @@ export function needsInputStage(steps:Node[],composed:boolean,operation:Node):bo
  if(last==='nth'||last==='count_distinct')return true;
  if(steps.some(step=>step.name==='top_per')&&['group_by','distinct','top_per','wide_per','truncate_per'].includes(name))return true;
  if(steps.some(step=>step.name==='top'||step.name==='truncate'))return true;
- if(last==='order_by'&&!['top','truncate','nth','take_opt'].includes(name))return true;
+ if(last==='order_by'&&!['top','truncate','nth','take_opt','pivot'].includes(name))return true;
  if(name==='distinct')return !composed;
  return !composed&&last==='project'&&['group_by','project','filter','top_per','wide_per','truncate_per'].includes(name);
 }

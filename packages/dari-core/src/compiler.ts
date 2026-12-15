@@ -680,7 +680,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    suggestion:'若要按业务排序选一行，先用 order_by(...) |> top(1)。若要汇总完整输入，可用空键分组和聚合投影。'
   });
  }
- function hasAggregate(n:Node):boolean{return n.k==='unary'&&hasAggregate(n.value)||n.k==='call'&&(['count','count_distinct','count_if','sum','avg','min','max'].includes(n.name)||n.args.some(hasAggregate))||n.k==='binary'&&(hasAggregate(n.left)||hasAggregate(n.right));}
+ const aggregateNames=new Set(['count','count_distinct','count_if','sum','avg','min','max']);
+ function hasAggregate(n:Node):boolean{return n.k==='unary'&&hasAggregate(n.value)||n.k==='call'&&(aggregateNames.has(n.name)||n.args.some(hasAggregate))||n.k==='binary'&&(hasAggregate(n.left)||hasAggregate(n.right));}
  function visitEditorRefs(nodes:Node[],observe:(ref:Node)=>void):void{
   for(const node of nodes){
    if(node.k==='ref')observe(node);
@@ -738,7 +739,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const union=model!.abstractDatasetUnions?.get(symbol);
    const groupKeys=datasetKeys(union);
    const dataset=union&&groupKeys?.length?{
-    symbol,identityKeys:groupKeys,identityAttributes:groupKeys===union.identityKeys?union.members!.flatMap(member=>member.fields.map(([key])=>key)):[]
+    symbol,identityKeys:groupKeys,identityAttributes:groupKeys===union.identityKeys?union.members!.flatMap(member=>member.fields.map(([key])=>key)):union.subjectAttributes??[]
    }:findDataset(model!,symbol);
    if(!dataset)return err(ref,'This source has no published entity identity. Group by named dimensions.');
    if(!presence.has(binding.name))return err(ref,'Identity must belong to a node in the input plan');
@@ -814,9 +815,30 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }
    if(size===determined.size)break;
   }
+  const groupSources=new Map([...identities].map(([name,i])=>[name,i.ref.path[0]]));
+  if(shorthandRef)groupSources.set(shorthandName,shorthandRef.path[0]);
+  // Resolve group aliases only inside aggregate operands. A plain output
+  // reference must still be a key or an identity-determined attribute.
+  const aggregateInput=(v:Node,inside=false):Node=>{
+   if(inside&&v.k==='ref'&&v.path[0]==='out'){
+    const source=groupSources.get(v.path.length===3?v.path[1]:'');
+    if(source&&[2,3].includes(v.path.length))return {...v,path:[source,v.path.at(-1)]};
+    return err(v,'Aggregate input requires an unambiguous source member',{
+     code:'aggregate-source',end:v.end,reason:'该分组引用无法确定聚合前的来源列。',
+     suggestion:'在聚合参数中用分组前的节点名引用成员。'
+    });
+   }
+   if(v.k==='call'){
+    const aggregate=inside||aggregateNames.has(v.name);
+    return {...v,args:v.args.map((arg:Node)=>aggregateInput(arg,aggregate))};
+   }
+   if(v.k==='binary')return {...v,left:aggregateInput(v.left,inside),right:aggregateInput(v.right,inside)};
+   if(v.k==='unary')return {...v,value:aggregateInput(v.value,inside)};
+   return v;
+  };
   const fields=settle(record.fields,(field:Node)=>{
    const value=nullPolicy(field.value)??field.value;
-   if(value.k!=='ref')return field;
+   if(value.k!=='ref')return {...field,value:aggregateInput(field.value)};
    const grouped=value.path[0]==='out';
    const identity=grouped?identities.get(shorthand?'':value.path[1]):determined.get(value.path[0]);
    if(!identity)return field;
@@ -842,9 +864,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   });
   const groups=native?values.map(({ref})=>({...group,name:'identity_group',args:[ref],internal:true}))
    :[{...group,args:[{...record,fields:[...keys.values(),...dimensions]}]}];
-  const groupSources=new Map([...identities].map(([name,i])=>[name,i.ref.path[0]]));
-  if(shorthandRef)groupSources.set(shorthandName,shorthandRef.path[0]);
-  return {...query,groupSources,steps:[...before,...groups,{...project,args:[{...record,fields}]},...query.steps.slice(index+2)]};
+  return {...query,steps:[...before,...groups,{...project,args:[{...record,fields}]},...query.steps.slice(index+2)]};
  }
  function dimensionGroupKeys(query:Node, keys:Node[]):Node[] {
   const datasets=new Map<string,DatasetSymbol>();
@@ -1106,22 +1126,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     return {...field,value:value.dimensionNullKey
      ?{...value,args:value.args.map(input)}:input(value)};
    });
-   // Resolve group aliases only inside aggregate operands. A plain output
-   // reference must still be a key or an identity-determined attribute.
-   const aggregateInput=(v:Node):Node=>{
-    if(v.k==='ref'&&v.path[0]==='out'){
-     const source=n.groupSources?.get(v.path.length===3?v.path[1]:'');
-     if(source&&[2,3].includes(v.path.length))return {...v,path:[source,v.path.at(-1)]};
-     return err(v,'Aggregate input requires an unambiguous source member',{
-      code:'aggregate-source',end:v.end,reason:'该分组引用无法确定聚合前的来源列。',
-      suggestion:'在聚合参数中用分组前的节点名引用成员。'
-     });
-    }
-    if(v.k==='call')return {...v,args:v.args.map(aggregateInput)};
-    if(v.k==='binary')return {...v,left:aggregateInput(v.left),right:aggregateInput(v.right)};
-    if(v.k==='unary')return {...v,value:aggregateInput(v.value)};
-    return v;
-   };
    const condition=(value:Node):Node=>{
     if(value.k==='ref'&&value.path.length===2&&n.bindings.some((binding:Node)=>binding.name===value.path[0]))
      return input(value);
@@ -1140,10 +1144,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(value.k==='binary')
      return {...value,left:lowerAggregate(value.left),right:lowerAggregate(value.right)};
     if(value.k==='call'&&value.name==='count_if'){
-     return {...value,args:value.args.map((arg:Node)=>condition(aggregateInput(arg)))};
+     return {...value,args:value.args.map(condition)};
     }
     if(value.k==='call'&&['count','count_distinct','sum','avg','max','min'].includes(value.name)){
-     return {...value,args:value.args.map((arg:Node)=>input(aggregateInput(arg)))};
+     return {...value,args:value.args.map((arg:Node)=>input(arg))};
     }
     if(value.k==='projection'&&value.path.length===1)return output(value.path[0],value.at);
     return value;
@@ -1231,7 +1235,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }
    if(value.k==='ref'){
     const [alias,...path]=value.path;
-    if(alias==='out'){if(path.length!==1)err(value,'Use out.field for projected model columns');return {kind:'output',name:path[0]};}
+    if(alias==='out'){
+     if(path.length!==1)err(value,'Projected column is not a model node: '+expressionHint(value),{
+      code:'projected-column-path',end:value.end,
+      reason:'投影结果只保留具名列，不能通过列 '+path[0]+' 继续访问模型成员。',
+      suggestion:'需要的属性应在模型节点仍可见时分别投影。再次分组时，非聚合列须由分组键确定。'
+     });
+     return {kind:'output',name:path[0]};
+    }
     const index=aliases.get(alias);
     if(index!==undefined){
      const dataset=nodes[index].dataset,rootType:Type={kind:'schema',fields:Object.fromEntries(Object.entries(dataset.members).map(([key,m])=>[key,m.type]))};
@@ -1358,7 +1369,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }else if(step.name==='identity_join'){
     const edge=step.edge&&model!.relations?.[step.edge.path[0]];
     if(step.edge&&!edge)err(step.edge,'Unknown published Relation symbol '+step.edge.path[0]);
-    steps.push({kind:'identity_join',keys:step.keys,mode:step.mode,relation:step.wireSymbol??edge?.wireSymbol??edge?.symbol});
+    steps.push({kind:'identity_join',keys:step.keys,mode:step.mode,marker:step.marker,relation:step.wireSymbol??edge?.wireSymbol??edge?.symbol});
    }else if(step.name==='connect'||step.name==='exists'){
     const [argument,from,to,predicate,minCount]=step.args;
     const policy=step.name==='connect'&&argument?.k==='call'&&['allow_none','deny_none'].includes(argument.name)?argument:undefined;
@@ -1453,6 +1464,18 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(step.args.length!==1||record.k!=='object')err(step,step.name+' requires a record');
     const fields:Record<string,QueryExprType>=Object.create(null);
     const groupKey=(value:Node):QueryExprType=>{
+     if(value.k==='call'&&['calendar_bucket','utc_bucket'].includes(value.name)){
+      const zoned=value.name==='calendar_bucket';
+      if(value.args.length!==(zoned?3:2))err(value,'Invalid number of arguments to '+value.name);
+      const unit=variant(value.args[1]);
+      if(unit?.type.name!=='CalendarUnit')err(value.args[1],'Expected a static CalendarUnit');
+      const timeZone=zoned?expression(value.args[2]):undefined;
+      if(timeZone&&(timeZone.kind!=='parameter'||timeZone.type.name!=='TimeZone'||timeZone.type.kind==='option'))
+       err(value.args[2],'calendar_bucket requires a nonnullable TimeZone parameter');
+      const bucket:QueryExprType={kind:'projected_bucket',value:expression(value.args[0]),unit:unit!.name,timeZone};
+      modelLocations.set(bucket,value);
+      return bucket;
+     }
      if(value.k==='call'&&value.name==='fixed_bucket'){
       if(value.args.length!==4)err(value,'fixed_bucket requires a timestamp, origin, width in milliseconds and bucket count');
       const [timestamp,start,width,count]=value.args;
@@ -1495,7 +1518,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       if(steps.at(-1)?.kind!=='group_by')return expression(value);
       if(value.name==='count'?value.args.length>1:value.args.length!==1)
        err(value,'Invalid number of arguments to '+value.name);
-      const call:QueryExprType={kind:'call',name:value.name,args:value.args.map(expression)};
+      const args=value.name==='count_if'?value.args.map(predicatePolicy):value.args;
+      const call:QueryExprType={kind:'call',name:value.name,args:args.map(expression)};
       modelLocations.set(call,value);
       return call;
      }
@@ -1880,7 +1904,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   if(p.host&&n.name==='ColumnChart')err(n,'Unknown component '+n.name+'; available figure components: '+p.host.components.join(', '));
   const attrs:Record<string,Node>=Object.create(null);for(const a of n.attrs){if(Object.hasOwn(attrs,a.name))err(a,'Duplicate attribute '+a.name);attrs[a.name]=a.value;}
   function presentationBound(key:string,binding:Binding):Fault|undefined {
-   const limit=presentationLimit(n.name);
+   const limit=presentationLimit(n.name,!!binding.pivot);
    const maxRows=binding.result?.maxRows;
    if(maxRows!==undefined&&maxRows<=limit)return;
    const ref=attrs[key],name=ref.path[0];

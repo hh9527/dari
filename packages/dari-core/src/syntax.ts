@@ -22,11 +22,15 @@ export function parse(source:string,findings?:Fault[]):Node[]{
  const precedence:Record<string,number>={'||':1,'&&':2,'==':3,'!=':3,'in':3,'not_in':3,'<':4,'>':4,'<=':4,'>=':4,'+':5,'-':5,'*':6,'/':6,'%':6};
  function expr(min=0,plan=false):Node{
   let n=atom();
-  while(precedence[peek()]!==undefined&&precedence[peek()]>=min){
-   const op=take().text;
-   n={k:'binary',op,left:n,right:expr(precedence[op]+1),at:n.at,sourceStart:n.sourceStart??n.at};
-  }
-  while(min===0&&is('|>')&&(['unwrap_or','or'].includes(ts[pos+1]?.text)||(!plan&&n.k==='ref'&&ts[pos+1]?.text==='into_opt'))&&ts[pos+2]?.text==='('){
+  while(true){
+   if(precedence[peek()]!==undefined&&precedence[peek()]>=min){
+    const op=take().text;
+    n={k:'binary',op,left:n,right:expr(precedence[op]+1),at:n.at,sourceStart:n.sourceStart??n.at};
+    continue;
+   }
+   if(min!==0||!is('|>')||ts[pos+2]?.text!=='(')break;
+   const next=ts[pos+1]?.text;
+   if(!['unwrap_or','or'].includes(next)&&(plan||n.k!=='ref'||next!=='into_opt'))break;
    take();const operator=take();need('(');
    const args=list(')',()=>expr());
    if(operator.text==='into_opt'){

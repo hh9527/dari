@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 import {DiagnosticFailure} from '../packages/dari-core/src/diagnostics.ts';
 import {check,type Type} from '../packages/dari-core/src/compiler.ts';
 import {resolve} from '../packages/dari-core/src/runtime.ts';
@@ -61,7 +62,8 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
 {
  const f=fixture(Array.from({length:500},(_,i)=>sample(String(i))));
   assert.throws(()=>check(remote(501)+answer('"unused"'),f.model),/500|bound/);
-  assert.throws(()=>check(remote(500)+answer('Table(data=raw)'),f.model),/Table input data \(raw\).*110[\s\S]*已证明至多 500 行[\s\S]*调整远端节点 raw/);
+  const full=check(remote(500,'id:a.id')+answer('Table(data=raw)'),f.model,{host:dariHost});
+  assert.equal(resolve(full,{},{model:f.model}).values.raw.length,500);
   assert.equal(check(remote(50)+answer('Table(data=raw)'),f.model).bindings.get('raw')?.result?.maxRows,50);
 }
 {

@@ -114,7 +114,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
  const pathUsage='Pass the path of an existing .dari file inside the workspace in src_path. Relative and absolute paths are accepted. Example: { "src_path": "/path/of/source.dari" }.';
  const pathParameters={type:'object' as const,properties:{src_path:{type:'string' as const,description:pathUsage}},required:['src_path'],additionalProperties:false};
  const tools:ToolDefinition[]=[...(['check','resolve'] as const).map(method=>({
-  name:'dari_'+(method==='resolve'?'submit':method),description:pathUsage+' '+(method==='check'?'Check the complete .dari file without reading business rows. Uses external model type proof for query_remote! and internal proof for tree!.':'Check and execute a .dari file, publish its artifacts and deliver the unique Answer as a visible conversation message. Do not repeat the delivered Answer. The tool receipt includes displayed chart/table/value data for analysis. If delivery is unavailable, forward the returned Answer verbatim; add observations separately.'),
+  name:'dari_'+(method==='resolve'?'submit':method),description:pathUsage+' '+(method==='check'?'Check the complete .dari file without reading business rows. Uses external model type proof for query_remote! and internal proof for tree!.':'正式交付完整分析稿，执行并向用户展示 Answer。成功即完成本次交付，空结果同样有效。若无法直接展示，原样转发返回的 Answer。'),
   parameters:pathParameters,output,
   async execute(args:{src_path:string},exec:ToolExec){
    if(Object.keys(args).some(k=>k!=='src_path'))throw Error('Only src_path is accepted');
@@ -143,7 +143,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
    await publish(deliveryId+'-data.md',result.dataDocument);
    await publish(deliveryId+'-answer.md',answer);
    const messageId=deliveryId;agent.inject({id:messageId,role:'user',source:{kind:'push-to-user',label:'dari',href:fileUrls.get(deliveryId+'-answer.md')!},content:[{type:'text',text:'Answer delivered: '+deliveryId}]});
-   return {text:'Succeed\n-------\n- answer message: '+messageId+'\nThe Answer is delivered; do not repeat it. Use the following displayed data for observations; HTML/SVG reading is unnecessary.\n\n'+result.dataDocument};
+   return {text:'Succeed\n-------\n- answer message: '+messageId+'\nAnswer 已展示，无需复述。本次交付已完成，空结果同样有效。请勿改稿或追加核查。\n\n'+result.dataDocument};
   }
  })),{
   name:'dari_renew_context',description:pathUsage+' Start a fresh context time snapshot for this session. Subsequent dari_submit reads current data with the fresh snapshot.',parameters:pathParameters,output,

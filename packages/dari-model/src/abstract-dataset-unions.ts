@@ -62,12 +62,15 @@ export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>
     }
     const identityKeys=declaration.identityKeys??[];
     const subjectKeys=declaration.subjectKeys??[];
+    const subjectAttributes=declaration.subjectAttributes??[];
     const referenceKeys=declaration.referenceKeys??[];
-    for(const [label,keys] of Object.entries({identity:identityKeys,subject:subjectKeys,reference:referenceKeys})){
+    for(const [label,keys] of Object.entries({identity:identityKeys,subject:subjectKeys,subjectAttributes,reference:referenceKeys})){
       if(!Array.isArray(keys)||new Set(keys).size!==keys.length||
          keys.some(key=>typeof key!=='string'||!key||!members?.every(member=>member.fields.some(([field])=>field===key))))
         throw Error('Invalid abstract dataset '+label+' keys for '+declaration.id);
     }
+    if(Array.isArray(subjectAttributes)&&subjectAttributes.length&&(!Array.isArray(subjectKeys)||!subjectKeys.length))
+      throw Error('Subject attributes require subject keys for '+declaration.id);
     let relations:AbstractDatasetUnion['relations'];
     if(declaration.relations!==undefined){
       if(!members||!Array.isArray(declaration.relations))throw Error('Invalid abstract dataset union relations');
@@ -107,6 +110,7 @@ export function readAbstractDatasetUnions(value:unknown,hasDataset:(id:string)=>
       ...(relations !== undefined ? {relations} : {}),
       ...(Array.isArray(identityKeys)&&identityKeys.length?{identityKeys}:{}),
       ...(Array.isArray(referenceKeys)&&referenceKeys.length?{referenceKeys}:{}),
+      ...(Array.isArray(subjectAttributes)&&subjectAttributes.length?{subjectAttributes}:{}),
       ...(Array.isArray(subjectKeys)&&subjectKeys.length?{subjectKeys}:{})});
   }
   return unions;

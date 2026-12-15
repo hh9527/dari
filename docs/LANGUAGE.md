@@ -8,7 +8,7 @@
 
 DARI 用有类型、有上界的流水线组织数据与展现。type 定义类型，data 声明可缓存节点，节点引用建立 DAG。let 命名节点内的计划片段和表达式。执行从 answer 按需展开，query_remote! 组织模型查询，tree! 编排展现。
 
-query_remote! 由模型适配器执行，结果每次运行按节点缓存。每个实际执行的远端阶段必须证明最多 500 行，单个图表或表格输入必须证明最多 110 行。
+query_remote! 由模型适配器执行，结果每次运行按节点缓存。每个实际执行的远端阶段必须证明最多 500 行，普通表格和折线图最多 500 行，透视表和其余图表最多 110 行。
 
 关系处理遵循有类型约束的 SQL 语义。query_remote! 内 let 使用不可变、按声明顺序的词法作用域，支持同名 shadow：先在旧作用域中求右侧的类型与计划，再发布新绑定。新绑定可以有不同 Schema，已绑定的分支仍引用原来的计划。project 从输入成员推导输出 Schema，以绑定的名称引用结果列，没有凭空出现的行变量。单输入 project 可根据成员引用确定输入，多输入必须显式声明 join 或模型 Relation。先筛选源行再聚合与先聚合再筛选结果是不同计划，编译器保留作者表达的顺序。
 
@@ -138,7 +138,7 @@ query_remote! 的 top(n) 和 truncate(n) 产生 Table(S)。into_opt() 将检查�
 
 行数上界沿计划传播：映射与筛选不扩大输入上界，连接采用乘积上界，左连接计入缺行保留，无分组聚合至多一行，take 取输入上界与参数的较小值。映射、筛选和 take 保留内部排序键；分组与聚合使旧顺序失效。连续两次 order_by 明确报错，多个排序条件放在同一次调用，例如 `order_by(desc(output.rank), asc(output.name))`，按参数顺序依次破除并列；take 后的 order_by 是独立重排。SQL 的内部排序列不会交付给作者，子查询别名使用阶段编号。
 
-每个顶层 query_remote! 数据节点必须证明不超过 500 行；每个 Table 或图表输入必须证明不超过 110 行。已知输入上界时不强制重复 take。into_opt 改变容器类型，不能继续应用表算子。group_by 产生待投影的分组契约，只接受 project 消费；重复分组会给出分组诊断，不伪装成投影位置错误。
+每个顶层 query_remote! 数据节点必须证明不超过 500 行；普通表格和折线图最多 500 行，透视表和其余图表最多 110 行。已知输入上界时不强制重复 take。into_opt 改变容器类型，不能继续应用表算子。group_by 产生待投影的分组契约，只接受 project 消费；重复分组会给出分组诊断，不伪装成投影位置错误。
 
 `rows |> top_per(rows, desc(rows.ts), 1)` 对模型节点按主体键或身份键排名，对投影结果按唯一完整非空身份排名。`truncate_per` 使用相同分区规则。远端明细或聚合投影后可以接 `top_per`。取每台设备最新采样时，先过滤无效采样，投影设备标识、采样时间、业务排序键和所需值，再按设备分区、采样时间降序取一条，最后全局排序和限行。例如投影包含设备 ID、日期和度量的日聚合后，使用 `daily |> top_per({device: daily.device_id}, desc(daily.rate), asc(daily.day), 1) |> order_by(desc(daily.rate), asc(daily.device_id)) |> top(5)`。分区键和排序键引用当前投影的列。分区内的条数限制作用于每个分区，末尾的全局排序和取数限制远端返回行数。
 
@@ -161,7 +161,7 @@ if let Some(name) = value 在 tree! 分支中收窄 Option(T) 为 T。name 只�
 
 ## 完整输入上的关系组合
 
-每个顶层 query_remote! 节点在 check 时必须证明至多 500 行，包括未使用的查询。展现输入必须证明至多 110 行，并满足组件类型与空数据规则。
+每个顶层 query_remote! 节点在 check 时必须证明至多 500 行，包括未使用的查询。普通表格和折线图最多 500 行，透视表和其余图表最多 110 行，并满足组件类型与空数据规则。
 
 有限标量包含文本 contains/not_contains/starts_with/ends_with、IPv4 in_subnet/not_in_subnet、整数余数和可选行 map_opt 投影。表常量通过 table([...]) 构造；空表需 Table(Schema) 注解。模型参数仍由模型生成 codec 解析；query_remote! 对发布了相应网段筛选能力的 IPv4 维度支持 in_subnet 和 not_in_subnet，CIDR 字符串字面量由模型在检查时验证。
 

@@ -172,10 +172,10 @@ const expired=scopeFinding(
  `let filtered=${probe} |> filter(a.name == "A"); filtered |> project({name:b.name})`,
  'exists-peer-scope','b.name');
 assert.match(expired.suggestion!,/connect/);
-const wrongAlias=scopeFinding(
- 'a |> filter(exists(demo::Peer, a, b, peer.name == "B")) |> project({name:a.name})',
- 'relation-endpoint-alias','peer.name');
-assert.match(wrongAlias.suggestion!,/用 b 引用/);
+const aliasQuery=scopeQuery('a |> filter(exists(demo::Peer, a, b, peer.name == "B")) |> project({name:a.name})');
+assert.equal(rejected(aliasQuery,refusal).code,'model-grouping');
+scopeFinding(`let filtered=${probe} |> filter(a.name == "A"); filtered |> project({name:peer.name})`,
+ 'relation-scope','peer.name');
 const unrelated=scopeFinding(
  'a |> filter(exists(demo::Peer, a, b, c.name == "B")) |> project({name:a.name})',
  'relation-scope','c.name');

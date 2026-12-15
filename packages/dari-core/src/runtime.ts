@@ -355,7 +355,7 @@ export function resolve(p:Program,inputs:Record<string,unknown>={},execution:{ta
  }
  function renderChart(n:Node):import('./host.ts').FigureOutput {
   const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));const ref=(key:string)=>a[key].path[0];
-  const limit=presentationLimit(n.name);
+  const limit=presentationLimit(n.name,!!p.bindings.get(ref('data'))?.pivot);
   for(const key of ['data','nodes'])if(a[key]){const b=p.bindings.get(ref(key));if(b?.result?.maxRows===undefined||b.result.maxRows>limit||(!b.pivot&&binding(ref(key)).length>limit))throw Error('Presentation requires a proven and actual bound <= '+limit);}
   const withTotal=(figure:import('./host.ts').FigureOutput):import('./host.ts').FigureOutput=>{
    if(figure.kind!=='table')return figure;

@@ -1,7 +1,7 @@
 import {datasetKeys,evidenceMembers} from './dataset.ts';
 import {checkBindings} from './diagnostics.ts';
 import {rowLineage,type RowLineage} from './row-lineage.ts';
-import {validateTraits} from './union-traits.ts';
+import {requireTraits,validateTraits} from './union-traits.ts';
 import {Fault,type Node} from './syntax.ts';
 import {findDataset,type ModelCheckPort as ModelPort,type DatasetSymbol,type RelationSymbol} from './model.ts';
 
@@ -94,7 +94,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
  block=unionSource(block);
  const publicRelations=new Set([...model?.abstractDatasetUnions?.values()??[]].flatMap(u=>u.relations?.map(r=>r.symbol)??[]));
  function needsLowering(node:Node):boolean{
-  if(node.k==='alias'||(node.name==='exists'&&publicRelations.has(node.args?.[0]?.path?.[0])))return true;
+  if(node.k==='alias'||node.name==='union_all!'||(node.name==='exists'&&publicRelations.has(node.args?.[0]?.path?.[0])))return true;
   return Object.values(node).some(value=>[value].flat().some(item=>
    item&&typeof item==='object'&&'k'in item&&needsLowering(item as Node)));
  }
@@ -208,10 +208,16 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   let current:string,root:Node;
   if(first.name==='union_all!'&&first.args[1]?.k==='array'){
    const [target,list]=first.args;
-   const ids=list.items.map((item:Node)=>datasets.get(currents.get(item.path?.[0])??'')?.id);
+   const inputs=list.items.map((item:Node)=>datasets.get(currents.get(item.path?.[0])??''));
+   const ids=inputs.map((input:DatasetSymbol|undefined)=>input?.id);
+   const sources=model?.castTargets?.get(target.path[0])?.sources;
    const union=[...model?.abstractDatasetUnions?.values()??[]].find(u=>u.rowType===target.path[0]&&
     u.members&&ids.every((id:string)=>u.datasets.includes(id)));
-   if(union&&new Set(ids).size===ids.length){
+   if(union&&new Set(ids).size===ids.length&&(!sources||inputs.every((input:DatasetSymbol)=>sources.includes(input.symbol)))){
+    inputs.forEach((input:DatasetSymbol,index:number)=>{
+     const member=union.members?.find(m=>m.dataset===input.id);
+     requireTraits(target.traits??[],member,input.symbol,list.items[index]);
+    });
     first.unionId=union.id;
     current=bound?.name??'__union_'+next++;
     datasets.set(current,dataset({k:'call',args:[ref(union.id,first.at)],at:first.at}));

@@ -8,7 +8,7 @@
 
 用 `dari_kg_info` 查 Dataset、Relation、成员和类型的公开符号。行的粒度由来源和关系决定，身份由契约声明。按字段 `group_by({...})` 后每组一行，用 `project` 输出分组键和 `count()`、`avg(列)` 等计算。`group_by(node)` 按身份分组，`group_by({owner:node,kind:d.kind})` 可混合身份与维度。相同显示名称可以对应不同身份。枚举作为排序键时，模型须声明其业务顺序。
 
-`Option(T)` 表示可空值，`Bool` 筛选条件需明确空值行为。例如 `(条件) |> unwrap_or(False)` 将空值视为不匹配。已证明的远端结果上界为 500 行，LineChart 至多 500 行，其余组件至多 110 行。需要前 N 名时按业务排序后用 `top(N)`。
+`Option(T)` 表示可空值，`Bool` 筛选条件需明确空值行为。例如 `(条件) |> unwrap_or(False)` 将空值视为不匹配。已证明的远端结果上界为 500 行，普通 Table 和 LineChart 至多 500 行，透视表和其余图表至多 110 行。需要前 N 名时按业务排序后用 `top(N)`。
 
 ## 完整分析稿
 
@@ -37,4 +37,4 @@ answer tree! {
 };
 ```
 
-`tree!` 负责组织展示。正文引用已求得的标量用 `UseValue(ref = name)`，引用报告用 `UseReport(ref = name)`。检查失败时按 `dari_check` 返回的位置和原因修稿，提交后核对实际展示的数据。
+`tree!` 负责组织展示。正文引用已求得的标量用 `UseValue(ref = name)`，引用报告用 `UseReport(ref = name)`。检查失败时按 `dari_check` 返回的位置和原因修稿。

@@ -30,7 +30,7 @@ export async function createIntegration(options): Promise<Integration> {
 
 CLI 和 service 将 `--database` 作为 options.database 交给集成模块。集成模块按需打开业务库，检查与 LSP 仅需模型。
 
-远端结果按节点复用。检查证明每个远端阶段最多 500 行、单个展现输入最多 110 行，执行时再次核对实际行数。
+远端结果按节点复用。检查证明每个远端阶段最多 500 行、普通表格和折线图最多 500 行，透视表和其余图表最多 110 行，执行时再次核对实际行数。
 
 ## 展现与上下文
 
