@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {generateSql} from '../packages/dari/src/generate-sql.ts';
 import {openModel,replayModel} from '../packages/dari-model/src/telora-model.ts';
 import {check, ModelCheckFailure, type EncodedIntent} from '@local/dari-core';
 const draft = `data rows = query_remote! {
@@ -40,6 +44,11 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             assert.deepEqual(statement.bindings, ['Alpha', 'Beta', 'Gamma']);
             assert.deepEqual(statement.sql.match(/\$\d+|\?/g), dialect === 'Postgres' ? ['$1', '$2', '$3'] : ['?', '?', '?']);
             assert.equal(statement.sql.includes('COUNT(*)'), total);
+            const declarations = [...statement.sql.matchAll(/(__rel_[\d_]+) AS \(/g)].map(match => match[1]);
+            assert.ok(declarations.length >= 4);
+            assert.equal(new Set(declarations).size, declarations.length);
+            const references = [...statement.sql.matchAll(/(?:FROM|JOIN) (__rel_[\d_]+)/g)].map(match => match[1]);
+            assert.deepEqual(new Set(references), new Set(declarations));
         }
 
         // Reuse slots inside one fragment only. Each prefix and rank fragment starts a fresh allocation.
@@ -70,8 +79,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                     |> order_by(desc(dev.cpu),asc(dev.id)) |> top(4)
             };answer tree! {Answer [Table(data=rows)]};`;
             check(relative, bridge.model);
-            assert.throws(() => check(relative.replace('avg(dev.cpu)', 'avg(dev.cpu,dev.id)'), bridge.model),
-                /UQL does not support remote relative filters with a partition key/);
+            check(relative.replace('avg(dev.cpu)', 'avg(dev.cpu,dev.id)'), bridge.model);
         }
         if (dialect === 'Sqlite') {
             const union = `data rows=query_remote! {
@@ -106,4 +114,38 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
     } finally {
         await bridge.close();
     }
+}
+
+const directory = mkdtempSync(join(tmpdir(), 'dari-sql-'));
+try {
+    writeFileSync(join(directory, 'cases.txt'), 'queries.dari\n');
+    writeFileSync(join(directory, 'queries.dari'), `
+        data prev_data = query_remote! {
+            let t = from(ic::TENANT);
+            t |> group_by({}) |> project({n:count()}) |> into_opt()
+        };
+        data total = map_opt(prev_data, $.n);
+        data result = query_remote! {
+            let t = from(ic::TENANT);
+            let g = t |> group_by({key:t.tenant_id});
+            let p = g |> project({key:g.key, share:ratio(count(),total)});
+            p |> filter(deny_none(p.share > Ratio(0.25))) |> order_by(desc(p.share)) |> truncate(3)
+        };
+        answer tree! {Answer [Table(data=result)]};`);
+    await generateSql(['--model', artifact, '-o', directory, '-f', 'sqlite,postgres,uql', '@'+join(directory,'cases.txt')]);
+    for (const dialect of ['sqlite', 'postgres', 'uql']) {
+        const text = readFileSync(join(directory, dialect, 'queries.sql'), 'utf8');
+        const sections = [...text.matchAll(/^--- data (.+)$/gm)].map(match=>match[1]);
+        assert.deepEqual(sections, ['prev_data', 'result', 'result.total']);
+        const slots = [...text.matchAll(/^--- bindings: (.+)$/gm)].map(match=>JSON.parse(match[1]));
+        assert.deepEqual(slots[0], {1:{type:'Int',value:1}});
+        assert.deepEqual(slots[1], {
+            1:{type:'Int',ref:'prev_data'},
+            2:{type:'Float',value:0.25},
+            3:{type:'Bool',value:dialect==='sqlite' ? 0 : false},
+        });
+        assert.deepEqual(slots[2], slots[1]);
+    }
+} finally {
+    rmSync(directory, {recursive:true, force:true});
 }
