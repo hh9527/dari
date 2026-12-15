@@ -62,10 +62,14 @@ export type QueryOperation =
     {kind:'take';count:number} |
     {kind:'nth';count:number} |
     {kind:'count_distinct';column:string} |
-    {kind:'distinct'} |
-    {kind:'take_opt'};
+    {kind:'distinct'};
 // This is the dependent query type passed to the model's semantic checker.
-export type IntentType = {kind:'query';nodes:NodeType[];root:number;branches?:IntentType[];regroup?:boolean;pair?:{left:number;right:number};steps:(QueryOperation&{id:string})[]};
+export type ScanSource = {kind:'scan';nodes:NodeType[];root:number;pair?:{left:number;right:number}};
+export type InputSource =
+    {kind:'regroup'|'lookup_identity';inputs:[IntentType]} |
+    {kind:'identity_join';inputs:[IntentType,IntentType]} |
+    {kind:'union_all';inputs:IntentType[]};
+export type IntentType = {source:ScanSource|InputSource;steps:(QueryOperation&{id:string})[]};
 export type ProofReceipt={contractId:string;inputDigest:string;consumedStepIds:string[]};
 export type ModelShape = {element:Type;container:'table'|'option';maxRows?:number;keyColumns?:readonly string[];pivot?:PivotOptions;pivotColumnBound?:number};
 export type CheckedIntent = ModelShape & {plan:unknown;receipt:ProofReceipt;hasTotal?:boolean};
@@ -143,7 +147,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
     let next=0;
     function scan(e:QueryExprType){if(e.kind==='projected_bucket'){scan(e.value);if(e.timeZone)scan(e.timeZone);}if(e.kind==='fixed_bucket'){scan(e.value);scan(e.origin);}if(e.kind==='calendar_bucket')scan(e.timeZone);if(e.kind==='subnet')scan(e.value);if(e.kind==='parameter')next=Math.max(next,e.index+1);if(e.kind==='binary'){scan(e.left);scan(e.right);}if(e.kind==='unary')scan(e.value);if(e.kind==='record')Object.values(e.fields).forEach(scan);if(e.kind==='call')e.args.forEach(scan);}
     function scanIntent(intent:IntentType){
-        intent.branches?.forEach(scanIntent);
+        if(intent.source.kind!=='scan')intent.source.inputs.forEach(scanIntent);
         for(const step of intent.steps){
             switch(step.kind){
                 case 'exists':
@@ -156,11 +160,12 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
     }
     scanIntent(intent);
     function encode(intent:IntentType):object{
+        const nodes=intent.source.kind==='scan'?intent.source.nodes:[];
         function expression(e:QueryExprType):unknown{return mark(expressionValue(e) as object,e);}
         function expressionValue(e:QueryExprType):unknown{
             switch(e.kind){
                 case 'exists_ref':return {kind:e.kind,index:e.index};
-                case 'member':return {kind:e.kind,node:intent.nodes[e.node].id,member:e.member.symbol};
+                case 'member':return {kind:e.kind,node:nodes[e.node].id,member:e.member.symbol};
                 case 'collection_count':return {kind:e.kind,member:e.member};
                 case 'cast_null':return {kind:e.kind,dataset:e.dataset,member:e.member};
                 case 'subnet':return {kind:e.kind,value:expression(e.value),cidr:e.cidr,negate:e.negate};
@@ -188,31 +193,30 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 default:throw Error('Unsupported intent expression '+(e as {kind:string}).kind);
             }
         }
-        const operation=intent.steps[0]?.kind;
-        const source=intent.branches
-            ? {kind:operation==='identity_join'||operation==='lookup_identity'?operation:intent.regroup?'regroup':'union_all',
-               inputs:intent.branches.map(encode)}
-            : {kind:'scan',root:intent.nodes[intent.root]?.id??'',
-               ...(intent.pair?{pair:{left:intent.nodes[intent.pair.left].id,right:intent.nodes[intent.pair.right].id}}:{}),
-               nodes:intent.nodes.map(n=>mark({id:n.id,dataset:n.dataset.symbol},n))};
+        const input=intent.source;
+        const source=input.kind==='scan'
+            ? {kind:input.kind,root:nodes[input.root]?.id??'',
+               ...(input.pair?{pair:{left:nodes[input.pair.left].id,right:nodes[input.pair.right].id}}:{}),
+               nodes:nodes.map(n=>mark({id:n.id,dataset:n.dataset.symbol},n))}
+            : {kind:input.kind,inputs:input.inputs.map(encode)};
         return mark({source:mark(source,intent),steps:intent.steps.map(step=>{
             let body:unknown;
             switch(step.kind){
                 case 'identity_join':body={keys:step.keys,mode:step.mode,...(step.marker?{marker:step.marker}:{}),...(step.relation?{relation:step.relation}:{})};break;
-                case 'exists':body={...(step.parent===undefined?{}:{parent:intent.nodes[step.parent].id}),...(step.embedded?{embedded:true}:{}),relation:step.relation.wireSymbol??step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,predicate:expression(step.predicate),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;
-                case 'connect':body={relation:step.relation.wireSymbol??step.relation.symbol,from:intent.nodes[step.from].id,to:intent.nodes[step.to].id,...(step.required?{required:true}:step.allowMissing?{allow_missing:true}:{})};break;
+                case 'exists':body={...(step.parent===undefined?{}:{parent:nodes[step.parent].id}),...(step.embedded?{embedded:true}:{}),relation:step.relation.wireSymbol??step.relation.symbol,from:nodes[step.from].id,to:nodes[step.to].id,predicate:expression(step.predicate),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;
+                case 'connect':body={relation:step.relation.wireSymbol??step.relation.symbol,from:nodes[step.from].id,to:nodes[step.to].id,...(step.required?{required:true}:step.allowMissing?{allow_missing:true}:{})};break;
                 case 'filter':body=expression(step.predicate);break;
                 case 'group_by':
                 case 'project':body=expression(step.value);break;
                 case 'wide_per':case 'top_per':body={keys:step.keys,...(step.byIdentity?{by_identity:true}:{}),terms:step.terms,count:step.count,...(step.countRows?{count_rows:true}:{})};break;
                 case 'order_by':body={terms:step.terms.map(t=>({direction:t.direction,value:expression(t.value)}))};break;
                 case 'cast_as':body={target:step.target,...(step.traits?.length?{traits:step.traits}:{}),
-                    ...(step.optionalTraits?.length?{optional_traits:step.optionalTraits}:{}),...(step.node===undefined?{}:{node:intent.nodes[step.node].id})};break;
-                case 'group_by_identity':body={node:intent.nodes[step.node].id};break;
+                    ...(step.optionalTraits?.length?{optional_traits:step.optionalTraits}:{}),...(step.node===undefined?{}:{node:nodes[step.node].id})};break;
+                case 'group_by_identity':body={node:nodes[step.node].id};break;
                 case 'nth':case 'take':body={count:step.count};break;
                 case 'count_distinct':body={column:step.column};break;
                 case 'lookup_identity':body={identity:step.identity,domain:step.domain,label:step.label};break;
-                case 'distinct':case 'include_empty':case 'take_opt':body={};break;
+                case 'distinct':case 'include_empty':body={};break;
                 case 'pivot':body=mark(step.options,step.options);break;
                 default:throw Error('Unsupported model operation '+(step as {kind:string}).kind);
             }

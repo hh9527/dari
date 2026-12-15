@@ -37,7 +37,8 @@ let checkedIdentity=false;
 const identityModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
  ...dataset,identityKeys:['tenant_id','device_id'],
 }},check_type(intent){
- const [source]=intent.branches??[];
+ assert.equal(intent.source.kind,'regroup');
+ const [source]=intent.source.inputs;
  assert(source);
  assert.deepEqual(intent.steps.map(step=>step.kind),['group_by','project','order_by','take']);
  const keys=intent.steps[0];
@@ -141,8 +142,10 @@ assert.equal(compoundDiagnostic.reason!.match(/是可空参数/g)?.length,2);
 for(const policy of ['allow_none','deny_none'])
  assert.ok(compoundDiagnostic.suggestion!.includes(policy+'('+compoundDiagnostic.expression+')'));
 // Context diagnoses discriminate Table from an already optional row.
-const table=analyze('data rows=table([{n:1}]);data picked=take_opt(rows);answer tree! {Answer []};').diagnostics[0];
-assert.equal(table.code,'plan-operator-context');assert.match(table.suggestion!,/原查询的末尾/);
+const table=analyze('data rows=table([{n:1},{n:2}]);data picked=into_opt(rows);answer tree! {Answer []};').diagnostics[0];
+assert.equal(table.code,'optional-row-bound');assert.match(table.suggestion!,/top\(1\)/);
+const repeated=analyze('data rows=table([{n:1}]);data picked=into_opt(rows);data again=into_opt(picked);answer tree! {Answer []};').diagnostics[0];
+assert.equal(repeated.code,'plan-operator-context');assert.match(repeated.suggestion!,/map_opt\(picked,/);
 console.log('Model repairs: located grouping guidance, stable identity versus reference, explicit nullable comparison and plan-context suggestions passed');
 
 const detail=rejected(ungrouped,'graph raw projection crosses a multiplying relation; declare row_grain association for explicit relationship rows, or use correlated EXISTS to retain root row grain');

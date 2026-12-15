@@ -1,4 +1,4 @@
-import {columnDataset,consumesRanking,datasetKeys,evidenceMembers,inferDataset,joinDataset,needsInputStage,sourceDataset,type Dataset} from './dataset.ts';
+import {columnDataset,datasetKeys,evidenceMembers,inferDataset,joinDataset,sourceDataset,type Dataset} from './dataset.ts';
 import {findDataset,type ModelCheckPort} from './model.ts';
 import {Fault,type Node} from './syntax.ts';
 import {checkBindings,type Diagnostic} from './diagnostics.ts';
@@ -6,6 +6,48 @@ import {checkBindings,type Diagnostic} from './diagnostics.ts';
 // Resolve lexical relation bindings to a DAG of ordinary typed query plans.
 // This phase resolves names and input dependencies; the compiler/model still owns typing.
 type Scope=Map<string,Node>;
+export type PlanInput=
+ {kind:'regroup'|'lookup_identity';inputs:[Node]}|
+ {kind:'identity_join';inputs:[Node,Node]}|
+ {kind:'union_all';inputs:Node[]};
+
+type Stage={
+ last?:string;
+ partitionRanked?:true;
+ limit?:Node;
+ expanded?:boolean;
+ grouped?:boolean;
+};
+function advanceStage(stage:Stage,operation:Node,expands=false):Stage {
+ const last=operation.name;
+ return {
+  ...stage,last,
+  partitionRanked:last==='top_per'?true:stage.partitionRanked,
+  limit:stage.limit??(['top','truncate','nth'].includes(last)?operation:undefined),
+  expanded:stage.expanded||expands,
+  grouped:stage.grouped||last==='group_by'||last==='identity_group',
+ };
+}
+const partitionConsumers=new Set(['group_by','distinct','count_distinct','top_per','wide_per','truncate_per']);
+const projectionConsumers=new Set(['group_by','project','filter','top_per','wide_per','truncate_per']);
+const orderedConsumers=new Set(['top','truncate','nth','pivot']);
+function consumesStage(stage:Stage,hasInput:boolean,operation:Node):boolean {
+ const name=operation.name;
+ if(name==='into_opt')return false;
+ switch(stage.last){
+  case 'top':case 'truncate': {
+   if(name!=='project')return true;
+   if(stage.last==='truncate')return false;
+   const fields:Node[]=operation.args[0]?.fields??[];
+   return fields.some(field=>!['ref','projection'].includes(field.value.k));
+  }
+  case 'nth':case 'count_distinct':return true;
+  case 'order_by':if(!orderedConsumers.has(name))return true;
+ }
+ return !!stage.limit||!!stage.partitionRanked&&partitionConsumers.has(name)||
+  !hasInput&&(name==='distinct'||stage.last==='project'&&(
+   projectionConsumers.has(name)||name==='order_by'&&!!stage.expanded&&!stage.grouped));
+}
 export type Selection={
  origin?:Node;
  source:string; names:Map<string,string>; fields:Node[]; columns:Set<string>; reserved?:ReadonlySet<string>;
@@ -23,8 +65,8 @@ export function selectMember(selection:Selection,value:Node):string{
  return name;
 }
 type Relation={
- kind:'relation';bindings:Node[];start:Node;steps:Node[];
- dataset:Dataset;branches?:Node[];regroup?:boolean;editorBindings?:Node[];scope:Scope;orderingScope?:Scope;
+ kind:'relation';bindings:Node[];start:Node;steps:Node[];stage:Stage;
+ dataset:Dataset;input?:PlanInput;editorBindings?:Node[];scope:Scope;orderingScope?:Scope;
  existsPeers?:ReadonlySet<string>;projectedInputs?:ReadonlySet<string>;row:Node;key:object;
 };
 type Local=Relation|{kind:'value';name:string}|{kind:'rowExpression';expression:Node};
@@ -167,7 +209,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  function emit(value:Node,label:string):string{
   const name=fresh();definitions.push({k:'internal_plan',name,value,at:value.at,internal:true,owner:declaration.owner??declaration.name,label});return name;
  }
- function ast(r:Relation):Node{return {k:'query',bindings:r.bindings,start:r.start,branches:r.branches,regroup:r.regroup,steps:r.steps,editorBindings:r.editorBindings,at:block.at,end:block.end,loweredBindings:true};}
+ function ast(r:Relation):Node{return {k:'query',bindings:r.bindings,start:r.start,input:r.input,steps:r.steps,editorBindings:r.editorBindings,at:block.at,end:block.end,loweredBindings:true};}
  function observe(r:Relation,b:Node){
   if(b.nameAt===undefined)return;
   r.editorBindings=[...r.editorBindings??[],{k:'ref',path:r.row.path,displayPath:[b.displayName??b.name],at:b.nameAt,after:r.steps.length}];
@@ -261,7 +303,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(inputs[0].key===inputs[1].key||inputs.some(r=>r.dataset.schema==='columns'||r.steps.length))fail(n,'pair requires two independent bound model nodes');
   const scope=new Map<string,Node>(),bindings=inputs.flatMap(r=>r.bindings);
   inputs.forEach(r=>{for(const [key,value]of r.scope)scope.set(key,value);});
-  return {kind:'relation',bindings,start:call('pair',inputs.map(r=>r.row),n.at),steps:[],scope,row:inputs[0].row,dataset:sourceDataset,key:{}};
+  return {kind:'relation',bindings,start:call('pair',inputs.map(r=>r.row),n.at),steps:[],stage:{},scope,row:inputs[0].row,dataset:sourceDataset,key:{}};
  }
  // Export the identity and the members read by subsequent consumers. All
  // aliases of one node share a selection, scoped to this input of the join.
@@ -295,7 +337,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   for(const [name,source] of input.scope)scope.set(name,exportRow(source));
   if(!columns.size&&site.name!=='order_by'&&site.name!=='group_by')fail(site,'Matching a model input requires a published identity');
   const project=call('project',[{k:'object',fields,at:site.at}],site.at);
-  return {...input,scope,row,steps:[...input.steps,project],dataset:{...columnDataset,columns,alignedType:input.dataset.alignedType}};
+  return {...input,scope,row,steps:[...input.steps,project],stage:advanceStage(input.stage,project),dataset:{...columnDataset,columns,alignedType:input.dataset.alignedType}};
  }
  function derivedRelation(left:Relation,operation:Node):Relation|undefined{
   const connecting=operation.name==='connect';
@@ -345,7 +387,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    const explicit=selected===left?right:left;
    row=selected.row.selection?{...selected.row,explicit:explicit.dataset.columns,columns:undefined}:ref('out',op.at);
   }
-  return {...left,row,bindings:[],branches:[ast(left),ast(right)],regroup:true,steps:[step],
+  return {...left,row,bindings:[],input:{kind:'identity_join',inputs:[ast(left),ast(right)]},steps:[step],stage:advanceStage({},step),
    scope,dataset:connecting?joinDataset(left.dataset,right.dataset):left.dataset,orderingScope:undefined,key:{}};
  }
  function remoteUnsupported(operation:Node):never{
@@ -397,7 +439,9 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const columns=rows.dataset.columns;
   if(!columns)fail(filter,'Projected existence requires named input columns');
   // Downstream member references can still extend an implicit projection.
-  filtered.steps.push(call('project',[{k:'object',fields:[],retainColumns:columns,at:filter.at}],filter.at));
+  const project=call('project',[{k:'object',fields:[],retainColumns:columns,at:filter.at}],filter.at);
+  filtered.steps.push(project);
+  filtered.stage=advanceStage(filtered.stage,project);
   return filtered;
  }
  function apply(input:Relation,operation:Node):Relation{
@@ -410,7 +454,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    const field={k:'field',name:key.path[1],at:key.at,value:key};
    operation={...operation,args:[{k:'object',fields:[field],at:key.at,end:key.end}]};
   }
-  const regroupRanked=consumesRanking(operation.name)&&input.steps.some(step=>step.name==='top_per');
+  const regroupRanked=input.stage.partitionRanked&&partitionConsumers.has(operation.name);
   if(input.dataset.schema==='members'&&(operation.name==='order_by'||regroupRanked))input=asColumns(input,operation);
   const dataset=inferDataset(input.dataset,operation);
   if(operation.name==='connect'||operation.name==='filter'){
@@ -428,7 +472,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(operation.name==='pair')return pair(input,operation);
   if(sets.has(operation.name))return remoteUnsupported(operation);
   if(operation.name==='pivot'){
-   const limit=input.steps.find(step=>step.name==='nth'||step.name==='top'||step.name==='truncate');
+   const limit=input.stage.limit;
    if(limit){
     const options=operation.args[0];
     const fields:Node[]=options?.k==='object'?options.fields:[];
@@ -455,8 +499,9 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    // relation so the count and its parameters use the same input as the page.
    const counted=r.steps.at(-1)?.name==='truncate'&&r.steps.at(-2)?.name==='order_by';
    const source=counted?{...r,steps:r.steps.slice(0,-2)}:r;
-   return {...r,dataset,bindings:[],branches:[ast(source)],regroup:true,
-    steps:counted?[step,...r.steps.slice(-2)]:[step],key:{}};
+   const steps=counted?[step,...r.steps.slice(-2)]:[step];
+   return {...r,dataset,bindings:[],input:{kind:'lookup_identity',inputs:[ast(source)]},steps,
+    stage:steps.reduce((stage,step)=>advanceStage(stage,step),{}),key:{}};
   }
   if(operation.name==='distinct'&&operation.args.length)fail(operation,'distinct accepts no arguments');
   const endpoints=new Set<string>();
@@ -482,8 +527,9 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     endpoints.add(name);
    }
   }
-  if(r.dataset.schema==='columns'&&needsInputStage(r.steps,!!r.branches,operation)){
-   r={...r,bindings:[],branches:[ast(r)],regroup:true,steps:[]};
+  const previous=r.steps.at(-1);
+  if(r.dataset.schema==='columns'&&consumesStage(r.stage,!!r.input,operation)){
+   r={...r,bindings:[],input:{kind:'regroup',inputs:[ast(r)]},steps:[],stage:{}};
   }
   const operationScope=operation.name==='order_by'?new Map([...r.orderingScope??[],...r.scope]):r.scope;
   const predicateScope=new Map(operationScope);
@@ -517,15 +563,15 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     suggestion:'绑定 project 的结果，再用该绑定引用投影列。'
    });
   });
-  if(operation.name==='order_by'&&r.dataset.schema==='columns'&&r.steps.at(-1)?.name==='project'){
-   const fields:Node[]=r.steps.at(-1)!.args[0]?.fields??[];
+  if(operation.name==='order_by'&&r.dataset.schema==='columns'&&previous?.name==='project'){
+   const fields:Node[]=previous.args[0]?.fields??[];
    step.args=step.args.map((term:Node)=>{
     const ref=term.args?.[0];
     if(ref?.k!=='ref'||ref.path.length!==2||ref.path[0]==='out')return term;
     const field=fields.find(({value})=>value.k==='ref'&&value.path.length===2&&
      value.path[0]===ref.path[0]&&value.path[1]===ref.path[1]);
     if(field)return {...term,args:[{...ref,path:['out',field.name]}]};
-    if(r.branches||r.bindings.some(binding=>binding.value.unionSource))
+    if(r.input||r.bindings.some(binding=>binding.value.unionSource))
      fail(ref,'排序字段 '+(ref.displayPath??ref.path).join('.')+' 未投影，请先将该成员投影为结果列。',{end:ref.end});
     return term;
    });
@@ -544,6 +590,12 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    r.steps.pop();
    r.steps.push(...expandGroup(origin,prior!,step,selections));
   }else r.steps.push(grouping&&origin?{...step,groupOrigin:origin}:step);
+  const symbol=operation.name==='connect'&&operation.args[0];
+  const relation=symbol&&model.relations?.[(symbol.k==='call'?symbol.args[0]:symbol).path?.[0]];
+  const expands=relation&&(
+   input.scope.has(operation.args[1]?.path?.[0])?relation.toCardinality:relation.fromCardinality
+  ).startsWith('Many');
+  r.stage=advanceStage(r.stage,step,!!expands);
   if(operation.name==='group_by')r.row=ref('out',operation.at);
   if(operation.name==='project'||operation.name==='cast_as'){
    r.projectedInputs=new Set([...r.projectedInputs??[],...r.scope.keys()]);
@@ -574,7 +626,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
      const aligned=asColumns(input,branch);
      return {...ast(aligned),alignedSelection:aligned.row.selection,at:branch.at,end:branch.end};
     }
-    if(input.branches||input.dataset.schema==='columns'||input.start.k!=='ref')
+    if(input.input||input.dataset.schema==='columns'||input.start.k!=='ref')
      fail(branch,'union_all! requires a remote Dataset branch at its source identity grain',{
       code:'union-alignment',end:branch.end,
       suggestion:'在合并前为各数据集编写筛选，合并后再投影公共字段。'
@@ -589,14 +641,14 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     const selection=branches.map((branch:Node)=>({...branch.bindings[0].value.args[0],
      branchAlias:branch.start.path[0],branchFilters:branch.steps.slice(0,-1)}));
     const source={...start,name:'from',unionSource:true,args:[{...target,path:[start.unionId]},...selection]};
-    relation={kind:'relation',bindings:[{k:'let',name:row.path[0],value:source,at:start.at}],start:row,steps:[],
+    relation={kind:'relation',bindings:[{k:'let',name:row.path[0],value:source,at:start.at}],start:row,steps:[],stage:{},
      scope:new Map(),row,dataset:{...sourceDataset,alignedType:target.path[0]},key:{}};
-   }else relation={kind:'relation',bindings:[],start,branches,steps:[],
+   }else relation={kind:'relation',bindings:[],start,input:{kind:'union_all',inputs:branches},steps:[],stage:{},
     scope:new Map(),row:ref('out',start.at),dataset:columnDataset,key:{}};
   }
   else if(start.k==='call'&&start.name==='from'){
    const alignedType=model.abstractDatasetUnions?.get(start.args[0]?.path?.[0])?.rowType;
-   const a=alias(start.at);relation={kind:'relation',bindings:[{k:'let',name:a.path[0],value:start,at:start.at}],start:a,steps:[],scope:new Map(),row:a,dataset:alignedType?{...sourceDataset,alignedType}:sourceDataset,key:{}};
+   const a=alias(start.at);relation={kind:'relation',bindings:[{k:'let',name:a.path[0],value:start,at:start.at}],start:a,steps:[],stage:{},scope:new Map(),row:a,dataset:alignedType?{...sourceDataset,alignedType}:sourceDataset,key:{}};
   }else if(start.k==='call'&&start.name==='project')relation=apply(inputForProjection(start),start);
   else if(start.k==='call'&&start.name==='union_all')
    fail(start,'Use union_all!(Type, [branch_a, branch_b, ...]) in query_remote!');
@@ -636,7 +688,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  },report,()=>expression({k:'pipeline',start:block.start,steps:block.steps,at:block.at}));
  if(result.dataset.schema==='members'||result.row.selection)fail(block,'Return a projected relation with named output fields');
  function finalizeSelections(plan:Node){
-  for(const branch of plan.branches??[])finalizeSelections(branch);
+  for(const branch of plan.input?.inputs??[])finalizeSelections(branch);
   for(const step of plan.steps){
    const record=step.args?.[0];
    if(!record?.retainColumns)continue;

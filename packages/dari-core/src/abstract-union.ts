@@ -51,42 +51,43 @@ function replaceTests(node:Node,tests:Map<string,Node>):Node{
  return node;
 }
 
-// Each edge is a set of (bridge grain, endpoint identity) pairs. Align the
-// endpoints independently before comparing fields from different members.
-function joinUnionEndpoints(query:Node,model:ModelCheckPort,unions:Node[]):Node|undefined {
+// Align each collection independently, then join its rows on the shared
+// bridge grain. Each further endpoint consumes the previous join output.
+function joinThroughBridge(query:Node,model:ModelCheckPort,unions:Node[]):Node|undefined {
  const boundary=query.steps.findIndex((step:Node)=>step.name==='group_by'||step.name==='project');
  if(boundary<0)return;
  const prefix:Node[]=query.steps.slice(0,boundary);
  if(prefix.some(step=>!['filter','connect'].includes(step.name)))return;
  const edges=prefix.filter(step=>step.name==='connect');
- if(edges.length!==2||edges.some(edge=>edge.args[0]?.name!=='deny_none'))return;
+ if(edges.length<2||edges.length!==unions.length||edges.some(edge=>edge.args[0]?.name!=='deny_none'))return;
  const bridgeName=edges[0].args[2]?.path?.[0];
- if(!bridgeName||edges[1].args[2]?.path?.[0]!==bridgeName)return;
+ if(!bridgeName||edges.some(edge=>edge.args[2]?.path?.[0]!==bridgeName))return;
  const bridge=query.bindings.find((b:Node)=>b.name===bridgeName);
  const grain=bridge&&findDataset(model,bridge.value.args[0].path[0])?.grainKeys;
  if(!grain?.length)return;
  const endpoints=edges.map(edge=>unions.find(b=>b.name===edge.args[1].path[0]));
- if(!endpoints[0]||!endpoints[1]||endpoints[0]===endpoints[1])return;
+ if(endpoints.some(endpoint=>!endpoint)||new Set(endpoints).size!==edges.length)return;
  const {inputs,rewrite}=projectInputs(new Set([bridgeName,...unions.map(b=>b.name)]));
  // Both edges require a match. Select on a single endpoint before the
  // bridge join so its model operators still see the original columns.
- const selections:Node[][]=[[],[]];
+ const selections:Node[][]=edges.map(()=>[]);
  const filters:Node[]=[];
  for(const step of prefix){
   if(step.name!=='filter')continue;
-  const sides=endpoints.map(endpoint=>referencesAlias(step,endpoint!.name));
-  if(sides[0]===sides[1])filters.push(rewrite(step));
-  else selections[sides[0]?0:1].push(step);
+  const sides=endpoints.flatMap((endpoint,index)=>referencesAlias(step,endpoint!.name)?[index]:[]);
+  if(sides.length===1)selections[sides[0]].push(step);
+  else filters.push(rewrite(step));
  }
  const result=query.steps.slice(boundary).map(rewrite);
- const keys=grain.map((_:string,i:number)=>({left:'left_key_'+i,right:'right_key_'+i}));
+ const leftKey=(index:number)=>'left_key_'+index;
+ const rightKey=(branch:number,index:number)=>branch===1?'right_key_'+index:`right_${branch}_key_${index}`;
  const branches=edges.map((edge,index)=>{
   const endpoint=endpoints[index]!;
   const union=model.abstractDatasetUnions!.get(endpoint.value.args[0].path[0])!;
   if(!union.identityKeys?.length)throw new Fault('Joining two collections requires published endpoint identities',edge.at);
   const at=edge.at;
   const ref=(...path:string[])=>({k:'ref',path,at});
-  const fields:Node[]=grain.map((key:string,i:number)=>({k:'field',name:index?keys[i].right:keys[i].left,value:ref(bridgeName,key),at}));
+  const fields:Node[]=grain.map((key:string,i:number)=>({k:'field',name:index?rightKey(index,i):leftKey(i),value:ref(bridgeName,key),at}));
   for(const key of union.identityKeys)
    fields.push({k:'field',name:'endpoint_'+index+'_'+fields.length,value:ref(endpoint.name,key),at});
   for(const [name,value] of inputs){
@@ -99,8 +100,12 @@ function joinUnionEndpoints(query:Node,model:ModelCheckPort,unions:Node[]):Node|
    {k:'call',name:'group_by',args:[dimensions],at},
    {k:'call',name:'project',args:[columns],at}]};
  });
- const join={k:'call',name:'identity_join',mode:'expand',keys,args:[],at:edges[1].at};
- return {...query,bindings:[],branches,regroup:true,steps:[join,...filters,...result]};
+ const joined=branches.slice(1).reduce<Node>((input,branch,index)=>{
+  const keys=grain.map((_:string,i:number)=>({left:leftKey(i),right:rightKey(index+1,i)}));
+  const join={k:'call',name:'identity_join',mode:'expand',keys,args:[],at:edges[index+1].at};
+  return {...query,bindings:[],input:{kind:'identity_join',inputs:[input,branch]},steps:[join]};
+ },branches[0]);
+ return {...joined,steps:[...joined.steps,...filters,...result]};
 }
 
 // A required match against a unique peer can be reduced to a semijoin
@@ -129,10 +134,8 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
  const unions=query.bindings.filter((entry:Node)=>model.abstractDatasetUnions?.get(entry.value.args?.[0]?.path?.[0])?.members);
  const binding=unions[0];
  if(!binding)return query;
- if(unions.length===2){
-  const joined=joinUnionEndpoints(query,model,unions);
-  if(joined)return joined;
- }
+ const joined=joinThroughBridge(query,model,unions);
+ if(joined)return joined;
  const [source,...selection]=binding.value.args as Node[];
  const union=model.abstractDatasetUnions!.get(source.path[0])!;
  const fail=(node:Node,message:string):never=>{throw new Fault(message,node.at,{code:'abstract-union'});};
@@ -606,5 +609,5 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    editorBindings:undefined};
  });
  if(branches.length===1&&!composed&&!relations.some(({step})=>step.name==='connect'))return {...branches[0],steps:[...branches[0].steps,...tail]};
- return {...query,bindings:[],branches,steps:tail,abstractUnion:true,...(branches.length===1?{regroup:true}:{}),editorBindings:undefined};
+ return {...query,bindings:[],input:{kind:branches.length===1?'regroup':'union_all',inputs:branches},steps:tail,editorBindings:undefined};
 }

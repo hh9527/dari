@@ -5,7 +5,7 @@ import {findDataset,type ModelCheckPort} from './model.ts';
 // Materialize the needed members inside the remote plan. The ranking must
 // run before later joins, even when a join filters or multiplies the rows.
 export function lowerNodeRanking(query:Node,model:ModelCheckPort):Node {
- if(query.branches||query.start.k!=='ref')return query;
+ if(query.input||query.start.k!=='ref')return query;
  const steps:Node[]=query.steps;
  const index=steps.findIndex(s=>['top_per','truncate_per','project','group_by'].includes(s.name));
  const rank=steps[index];
@@ -59,7 +59,7 @@ export function lowerNodeRanking(query:Node,model:ModelCheckPort):Node {
   ranked.args[0]=rewrite({k:'object',fields,at:partition.at});
  }
  const leaf=():Node=>({...query,bindings:[...active].map(name=>bindings.get(name)),steps:[...prefix,inputs.projection]});
- let plan:Node={...query,bindings:[],regroup:true,branches:[leaf()],steps:[ranked]};
+ let plan:Node={...query,bindings:[],input:{kind:'regroup',inputs:[leaf()]},steps:[ranked]};
  let projected=false;
  for(let i=index+1;i<steps.length;i++){
   const step=steps[i];
@@ -91,7 +91,7 @@ export function lowerNodeRanking(query:Node,model:ModelCheckPort):Node {
    const edge={...step,args:[required,a,b]};
    const branch={...query,start:many?peer:anchor,bindings:[binding,bindings.get(other)],steps:[edge,right.projection]};
    const join={...step,name:'identity_join',mode:rel.name==='allow_none'?'expand_optional':'expand',keys};
-   plan={...query,bindings:[],regroup:true,branches:[plan,branch],steps:[join]};
+   plan={...query,bindings:[],input:{kind:'identity_join',inputs:[plan,branch]},steps:[join]};
    // A matched endpoint can supply an aligned row along with the anchor key.
    // Project away the join keys only after expanding the ranked rows.
    const alignment=steps[i+1];

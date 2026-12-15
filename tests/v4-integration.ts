@@ -94,6 +94,22 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             `);
             check(publicJoin,bridge.model);
         }
+        const bridgeJoin=query(`
+            let a=from(ic::CURRENT_ALARM);
+            let x=from_union!(ic::DeviceBase,[ic::NETWORK_DEVICE,ic::SERVER_DEVICE]);
+            let y=from_union!(ic::DeviceBase,[ic::NETWORK_DEVICE,ic::SERVER_DEVICE]);
+            let z=from_union!(ic::DeviceBase,[ic::NETWORK_DEVICE,ic::SERVER_DEVICE]);
+            let p=a |> connect(deny_none(ic::DEVICE_HAS_MAIN_ALARM),x,a);
+            let q=p |> connect(deny_none(ic::DEVICE_HAS_MAIN_ALARM),y,a);
+            let r=q |> connect(deny_none(ic::DEVICE_HAS_MAIN_ALARM),z,a);
+            let out=r |> project({x:x.device_id,y:y.device_id,z:z.device_id});
+            out |> order_by(asc(out.x)) |> top(3)
+        `);
+        check(bridgeJoin,{...bridge.model,check_type(intent,input) {
+            assert.equal(intent.source.kind,'identity_join');
+            assert.equal(intent.source.inputs[0].source.kind,'identity_join');
+            return bridge.model.check_type(intent,input);
+        }});
         const related = query(`
             let k=from(ic::PON_ONU_KPI);
             let g=k |> group_by(k);

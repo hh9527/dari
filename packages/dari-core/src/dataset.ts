@@ -71,29 +71,7 @@ export function inferDataset(input:Dataset,operation:Node):Dataset {
   case 'truncate':return {...input,counts:'page'};
   case 'truncate_per':return {...input,counts:'partition'};
   case 'pivot':return {...input,container:'pivot'};
-  case 'take_opt':case 'into_opt':return {...input,container:'option'};
+  case 'into_opt':return {...input,container:'option'};
   default:return input;
  }
-}
-
-// Operations that consume the selected rows must run outside the ranking stage.
-export function consumesRanking(name:string):boolean {
- return ['group_by','distinct','count_distinct','top_per','wide_per','truncate_per'].includes(name);
-}
-
-export function needsInputStage(steps:Node[],composed:boolean,operation:Node):boolean {
- const name=operation.name;
- if(name==='into_opt')return false;
- const last=steps.at(-1)?.name;
- if(last==='top'&&name==='project'){
-  const fields:Node[]=operation.args[0]?.fields??[];
-  return fields.some(field=>!['ref','projection'].includes(field.value.k));
- }
- if(last==='truncate'||last==='top')return name!=='project';
- if(last==='nth'||last==='count_distinct')return true;
- if(steps.some(step=>step.name==='top_per')&&consumesRanking(name))return true;
- if(steps.some(step=>step.name==='top'||step.name==='truncate'))return true;
- if(last==='order_by'&&!['top','truncate','nth','take_opt','pivot'].includes(name))return true;
- if(name==='distinct')return !composed;
- return !composed&&last==='project'&&['group_by','project','filter','top_per','wide_per','truncate_per'].includes(name);
 }
