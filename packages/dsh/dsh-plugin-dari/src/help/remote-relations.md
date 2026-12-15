@@ -10,7 +10,7 @@ query_remote! 通过 from 引入模型源，用 `from(公开Dataset符号).as!(a
 
 `filter(!exists(Relation, from_node, to_node, peer_predicate))` 保留没有匹配对端行的输入行。对端谓词和端点作用域与 `exists` 一致。
 
-投影保留一个能确定关系方向的完整非空端点身份后，可继续 `let linked = rows |> connect(deny_none(Relation)).as!(peer);`。改名、排序和取榜首保留来源。`linked` 优先读取原投影列，也能读取唯一匹配的对端成员。重名时用 `peer` 指定对端。沿一对多方向展开时，若两端身份唯一且每个子项至多归属一个主体，可用 `count(peer.id)` 统计子项。用 `allow_none` 保留无子项的主体。
+投影保留一个能确定关系方向的完整非空端点身份后，可继续 `let linked = rows |> connect(deny_none(Relation)).as!(peer);`。改名、排序和取榜首保留来源。`linked` 优先读取原投影列，也能读取唯一匹配的对端成员。重名时用 `peer` 指定对端。用 `allow_none` 保留无子项的主体，`count(peer.id)` 统计对端 ID 非空的行数，`count_distinct(peer.id)` 统计不同 ID 数。
 
 ## 按身份匹配数据集
 
@@ -34,8 +34,8 @@ query_remote! 通过 from 引入模型源，用 `from(公开Dataset符号).as!(a
 
 ```dari
 data matched = query_remote! {
-    let item = from(demo::Item);
-    let group = from(demo::Group);
+    let item = from(demo::Item::SOURCE);
+    let group = from(demo::Group::SOURCE);
     item |> filter(exists(demo::ITEM_OF_GROUP, item, group, group.name == "A"))
          |> group_by({}) |> project({total: count()})
 };
@@ -43,7 +43,7 @@ data matched = query_remote! {
 
 ```dari
 data rows = query_remote! {
-    let linked = from(demo::Items).as!(a)
+    let linked = from(demo::Item::SOURCE).as!(a)
         |> connect(deny_none(demo::ITEM_OF_GROUP)).as!(b);
     let output = linked |> project({item:a.name,group:b.name});
     output |> order_by(asc(output.item)) |> top(10)

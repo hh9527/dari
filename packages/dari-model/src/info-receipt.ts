@@ -103,7 +103,7 @@ ${manual.body}`);
         '`+ '+heading+'` 在 `from_union!` 中筛选实现成员，在 `union_all!` 中逐分支检查。`+ ?'+heading+'` 保留缺少能力的成员，其计数为空。'].join('\n'));
       continue;
     }
-    if(item.kind==='AbstractDatasetUnion'||item.kind==='AbstractDatasetUnionRelation'){
+    if(item.kind==='UnionSet'||item.kind==='UnionSetRelation'){
       const relations=(item.facts.relations??[]).flatMap((relation:{
         symbol:string;peer:string;peerSymbol?:string;description?:string;coverage:{dataset:string;symbol?:string;status:string}[]
       })=>{
@@ -114,7 +114,7 @@ ${manual.body}`);
             return members.length?['  - '+label+' '+members.map(member=>'`'+(member.symbol??member.dataset)+'`').join('、')]:[];
           })];
       });
-      if(item.kind==='AbstractDatasetUnionRelation'){
+      if(item.kind==='UnionSetRelation'){
         const relation=item.facts.relations[0];
         const endpoint=relation.peerSymbol??relation.peer;
         sections.push([`## ${heading}`,'',
@@ -133,8 +133,8 @@ ${manual.body}`);
         const values=constantsByMember.map(fields=>fields.find(([field])=>field===name)?.[1]);
         if(values.every(value=>value!==undefined))coverage.push('`'+name+'` 有 '+new Set(values).size+' 个不同的成员常量值');
       }
-      sections.push([`## ${heading} · AbstractDatasetUnion`,'',
-        ...(item.facts.rowType?['`'+heading+' : AbstractDatasetUnion('+item.facts.rowType+')`','']:[]),
+      sections.push([`## ${heading} · UnionSet`,'',
+        ...(item.facts.rowType?['`'+heading+' : UnionSet('+item.facts.rowType+')`','']:[]),
         item.facts.all
           ?'全量查询使用 `from_union!('+item.facts.rowType+', '+item.facts.all+')`。选成员时，第二个参数使用静态列表，例如 `['+(item.facts.datasetSymbols??item.facts.datasets).slice(0,2).join(', ')+']`。'
           :item.facts.attributes?`使用 \`from_union!(${item.facts.rowType}, ${heading})\` 查询成员。`:'使用成员数据集构造查询。',
@@ -173,6 +173,16 @@ ${manual.body}`);
       const description=item.doc?.trim()||facts.description||facts.doc;
       const label=description||item.names?.[0]||(item.kind==='Dataset'?'可查询数据集。':undefined);
       const details:string[]=[];
+      for(const source of c.sources??[]){
+        const value=source.absent?'None':source.constant??source.member??'模型派生';
+        details.push('- `'+source.dataset+'` → `'+value+'`');
+      }
+      for(const entry of c.normalization??[]){
+        details.push('- `'+entry.member+'` 已归一化 '+entry.count+' 个来源值，枚举比较覆盖全部已声明别名。');
+      }
+      for(const mapping of c.mappings??[]){
+        details.push('- 对应 `'+mapping.member+'` 的 `'+mapping.value+'`');
+      }
       let directory:string[]=[];
       for(const ref of item.references??[]){
         if(item.kind==='Dataset'||[ref.member,ref.discriminator,ref.resolved].includes(c.symbol))
@@ -181,11 +191,11 @@ ${manual.body}`);
       if(facts.inheritedFrom)details.push('继承自 `'+facts.inheritedFrom+'`。');
       if(item.kind==='Dataset'){
         const parent=facts.virtualSubDataset;
-        const datasetType=parent?.rowType?'VirtualSubDataset('+parent.rowType+')':c.rowType?'Dataset('+c.rowType+')':undefined;
+        const datasetType=parent?.rowType?'Subset('+parent.rowType+')':c.rowType?'Dataset('+c.rowType+')':undefined;
         if(datasetType)details.push('`'+c.dataset+' : '+datasetType+'`');
         const predicateText=({member,equals}:{member:string;equals:string})=>'`'+member+' == '+equals+'`';
-        if(parent)details.push('- VirtualSubDataset 的父数据集为 `'+(parent.parentSymbol??parent.parent)+'`，筛选条件为 '+predicateText(parent.predicate));
-        const children=facts.virtualSubDatasets??[];
+        if(parent)details.push('- Subset 的父数据集为 `'+(parent.parentSymbol??parent.parent)+'`，筛选条件为 '+predicateText(parent.predicate));
+        const children: {dataset:string;datasetSymbol?:string;predicate:{member:string;equals:string}}[]=facts.virtualSubDatasets??[];
         if(children.length>1){
           const disjoint=children.every(child=>child.predicate.member===children[0].predicate.member)&&
             new Set(children.map(child=>child.predicate.equals)).size===children.length;
@@ -194,11 +204,11 @@ ${manual.body}`);
         for(const child of children){
           const subset=datasets.get(child.dataset)?.facts.virtualSubDataset;
           const predicateShown=subset?.parent===item.id && isDeepStrictEqual(subset.predicate,child.predicate);
-          details.push('- VirtualSubDataset 子集 `'+(child.datasetSymbol??child.dataset)+'`'+
+          details.push('- Subset 子集 `'+(child.datasetSymbol??child.dataset)+'`'+
             (predicateShown?'':'，筛选条件为 '+predicateText(child.predicate)));
         }
         if(facts.abstractDatasetUnions?.length)
-          details.push('- 所属 AbstractDatasetUnion '+facts.abstractDatasetUnions.map((id:string)=>'`'+id+'`').join('、'));
+          details.push('- 所属 UnionSet '+facts.abstractDatasetUnions.map((id:string)=>'`'+id+'`').join('、'));
         for(const edge of facts.incomingUnionRelations??[]){
           details.push('- `'+edge.source+'` → `'+edge.symbol+'` → 当前数据集。'+edge.description);
         }

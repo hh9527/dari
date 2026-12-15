@@ -4,7 +4,7 @@
 
 ```dari
 data ranked = query_remote! {
-    let rows = from(demo::Items).as!(a);
+    let rows = from(demo::Item::SOURCE).as!(a);
     let filtered = rows |> filter(a.category == demo::Category::A);
     let grouped = filtered |> group_by(a);
     let output = grouped |> project({label:grouped.name,value:count()});

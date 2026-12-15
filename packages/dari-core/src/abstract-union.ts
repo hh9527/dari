@@ -399,7 +399,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    const source=mappings[index].get(key);
    const type=source&&sources.get(member.dataset)?.members[source]?.type;
    const target=fieldsByName[key];
-   return !type||(type.kind==='option'?type.inner:type).name!==(target.kind==='option'?target.inner:target).name;
+   return !type||(type.kind==='option'?type.inner!:type).name!==(target.kind==='option'?target.inner!:target).name;
   })));
   const needsAlignment=(node:Node):boolean=>{
    if(node.k==='ref')return node.path[0]===binding.name&&aligned.has(node.path[1]);
@@ -564,11 +564,6 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    if(!concrete||!relationForEndpoints(model,concrete,from,to))
     fail(step,'Invalid '+relation.symbol+' mapping for '+dataset.symbol);
    const [,root,peer,...args]=step.args;
-   if(step.name==='connect'&&step!==incoming){
-    const cardinality=entry.reversed?concrete!.fromCardinality:concrete!.toCardinality;
-    if(cardinality!=='One'&&cardinality!=='Optional'&&!fields.some((field:Node)=>field.value.path?.[0]===peerBinding.name))
-     fail(symbol,'Connection '+relation.symbol+' can multiply rows of '+dataset.symbol);
-   }
    peers.add(peerBinding);
    const concreteSymbol={...symbol,path:[entry.relation]};
    conditions.push({...step,args:[policy?{...policy,args:[concreteSymbol]}:concreteSymbol,...(entry.reversed?[peer,root]:[root,peer]),...args]});

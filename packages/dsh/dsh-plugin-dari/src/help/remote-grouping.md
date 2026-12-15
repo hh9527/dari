@@ -10,7 +10,7 @@
 
 ```dari
 data rows = query_remote! {
-    let a = from(demo::Items);
+    let a = from(demo::Item::SOURCE);
     let grouped = a |> group_by({category: a.category});
     let output = grouped |> project({category: grouped.category, total: count()});
     output |> order_by(desc(output.total)) |> top(10)
@@ -21,7 +21,7 @@ data rows = query_remote! {
 
 ```dari
 data counts = query_remote! {
-    let events = from(demo::Events).as!(e);
+    let events = from(demo::Event::SOURCE).as!(e);
     let grouped = events |> group_by({
         subject: deny_none({kind: e.subject_kind, id: e.subject_id})
     });
@@ -42,7 +42,7 @@ data counts = query_remote! {
 
 投影后可用 `rows |> filter(rows.value == max(rows.value))` 保留全部并列最大行。相对筛选支持列类型允许的 `min`、`max`、`avg`、`sum`，保留原行粒度。第二个参数指定分区，例如 `rows |> filter(rows.value > avg(rows.value, rows.device_id))` 在各设备内比较。
 
-按主体统计关联子项且需要保留无匹配主体时，保留可选关联产生的空行，若模型能证明每条子项记录最多出现一次，对子项完整单列键使用 `count(子项.id)`，空行计为零。多条关联路径可能重复展开子项时，可用 `count_distinct(子项.id)` 按身份去重。
+关联后按展开的行计数。用 `allow_none` 保留无匹配主体时，`count()` 会计入占位行，`count(子项.id)` 只计非空行。若同一子项出现多次，按单列身份去重用 `count_distinct(子项.id)`。
 
 同组聚合可直接组合，例如 `ratio(count_if(条件), count())` 表示组内占比。跨组占比先单独求总数，用 `into_opt()` 和 `map_opt(total, $.n)` 取得标量作分母。同组的两个 `count()` 都只统计当前组。
 

@@ -12,7 +12,7 @@
 
 ```dari
 data rows = query_remote! {
-    let a = from(demo::Samples);
+    let a = from(demo::Sample::SOURCE);
     let grouped = a |> group_by({day: utc_bucket(a.ts, CalendarUnit::Day)});
     let daily = grouped |> project({day: grouped.day, value: avg(a.metric)});
     daily |> order_by(asc(daily.day)) |> top(100)
@@ -26,7 +26,7 @@ EpochMillis 先显式 to_datetime_utc，再 utc_bucket；远端转换源须为�
 ```dari
 data ctx = context! { tz: Context::ClientTz };
 data daily = query_remote! {
-    let a = from(demo::Samples);
+    let a = from(demo::Sample::SOURCE);
     let grouped = a |> group_by({day: calendar_bucket(a.ts, CalendarUnit::Day, ctx.tz)});
     let daily = grouped |> project({day: grouped.day, value: avg(a.metric)});
     daily |> order_by(asc(daily.day)) |> top(100)

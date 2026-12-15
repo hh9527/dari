@@ -176,23 +176,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     return node&&(node.sourceStart??node.at)<=focus.start&&(node.end??node.at)>=focus.end;
    })):[];
    const leaf=matching.length===1?matching[0]:candidates.length===1?candidates[0]:undefined;
-   if(rawFanout&&leaf&&intent.steps.some(step=>step.kind==='group_by')){
-    const projection=intent.steps.find(step=>step.kind==='project');
-    if(projection?.kind==='project'&&projection.value.kind==='record'){
-     const counts=Object.values(projection.value.fields).filter(value=>value.kind==='call'&&value.name==='count');
-     const site=counts.length===1?modelLocations.get(counts[0]):undefined;
-     if(site&&counts[0].kind==='call'&&counts[0].args.length===0&&Object.values(projection.value.fields).every(value=>value.kind==='output'||value===counts[0])){
-      const root=leaf.scan.nodes[leaf.scan.root].dataset;
-      const key=root.grainKeys?.length===1?root.grainKeys[0]:undefined;
-      return new Fault('关联可能展开根记录，无法证明组内计数不会重复',site.at,{
-       stage:'model',code:'relation-detail-grain',end:site.end,
-       reason:'同一条 '+root.symbol+' 记录可能匹配多行，count() 会统计展开后的行数。',
-       suggestion:'仅需分组清单时可移除计数。'+(key&&leaf.plan.steps.filter(step=>step.kind==='connect').length===1?
-        '若需统计不同的根记录，可对根节点的 '+key+' 使用 count_distinct。':'')
-      });
-     }
-    }
-   }
    if(leaf){intent=leaf.plan;query=modelLocations.get(intent)??query;}
   }
   const scan=intent.source.kind==='scan'?intent.source:undefined;
@@ -975,7 +958,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const parts=complete.keys.map(part=>{
      const item=fields.find(f=>{
       const other=member(f.value);
-      return other?.path[0]===alias&&other.path[1]===part;
+      return other && other.path[0]===alias && other.path[1]===part;
      })!;
      return item.name+': '+expressionHint(member(item.value)!);
     });

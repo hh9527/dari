@@ -7,9 +7,9 @@ import {generateSql} from '../packages/dari/src/generate-sql.ts';
 import {openModel,replayModel} from '../packages/dari-model/src/telora-model.ts';
 import {check, ModelCheckFailure, type EncodedIntent} from '@local/dari-core';
 const draft = `data rows = query_remote! {
-    let a = from(ic::NETWORK_DEVICE);
-    let b = from(ic::NETWORK_DEVICE);
-    let c = from(ic::NETWORK_DEVICE);
+    let a = from(ic::NetworkDevice::SOURCE);
+    let b = from(ic::NetworkDevice::SOURCE);
+    let c = from(ic::NetworkDevice::SOURCE);
     let first = a |> filter(a.device_name == "Alpha") |> project({id:a.id, label:a.device_name});
     let second = b |> filter(b.device_name != "Beta") |> project({peer:b.id});
     let third = c |> filter(c.device_name != "Gamma") |> project({other:c.id});
@@ -54,7 +54,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
 
         const query = (body: string) => `data rows=query_remote! {${body}}; answer tree! {Answer [Table(data=rows)]};`;
         const observations = query(`
-            let k=from(ic::NETWORK_DEVICE_KPI);
+            let k=from(ic::NetworkDeviceKpi::SOURCE);
             let ids=k |> project({id:k.device_kpi_res_id}) |> distinct();
             let selected=k |> filter(exists(ids));
             let g=selected |> group_by({device:k,hour:k.device_kpi_utc_hour});
@@ -66,7 +66,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         }
         assert.throws(() => check(observations.replace('g.device.device_kpi_res_id','g.device.device_name'),bridge.model), /does not determine/);
         const composite = query(`
-            let a=from(ic::CURRENT_ALARM);
+            let a=from(ic::CurrentAlarm::SOURCE);
             let devices=from_union!(ic::DeviceBase,ic::DeviceBase::ALL);
             let chosen=devices |> filter(deny_none(devices.vendor == "Huawei"));
             let hit=a |> filter(exists(ic::DEVICE_HAS_MAIN_ALARM,chosen,a,True));
@@ -85,7 +85,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         assert.throws(() => check(composite.replace('kind:a.resource_kind,',''),bridge.model), /published dimension/);
         for (const policy of ['allow_none','deny_none']) {
             const publicJoin = query(`
-                let a=from(ic::CURRENT_ALARM);
+                let a=from(ic::CurrentAlarm::SOURCE);
                 let d=from_union!(ic::DeviceBase,ic::DeviceBase::ALL);
                 let chosen=d |> filter(deny_none(d.vendor == "Huawei"));
                 let hit=a |> connect(${policy}(ic::DEVICE_HAS_MAIN_ALARM),chosen,a);
@@ -95,10 +95,10 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             check(publicJoin,bridge.model);
         }
         const bridgeJoin=query(`
-            let a=from(ic::CURRENT_ALARM);
-            let x=from_union!(ic::DeviceBase,[ic::NETWORK_DEVICE,ic::SERVER_DEVICE]);
-            let y=from_union!(ic::DeviceBase,[ic::NETWORK_DEVICE,ic::SERVER_DEVICE]);
-            let z=from_union!(ic::DeviceBase,[ic::NETWORK_DEVICE,ic::SERVER_DEVICE]);
+            let a=from(ic::CurrentAlarm::SOURCE);
+            let x=from_union!(ic::DeviceBase,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]);
+            let y=from_union!(ic::DeviceBase,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]);
+            let z=from_union!(ic::DeviceBase,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]);
             let p=a |> connect(deny_none(ic::DEVICE_HAS_MAIN_ALARM),x,a);
             let q=p |> connect(deny_none(ic::DEVICE_HAS_MAIN_ALARM),y,a);
             let r=q |> connect(deny_none(ic::DEVICE_HAS_MAIN_ALARM),z,a);
@@ -111,10 +111,10 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             return bridge.model.check_type(intent,input);
         }});
         const related = query(`
-            let k=from(ic::PON_ONU_KPI);
+            let k=from(ic::PonOnuKpi::SOURCE);
             let g=k |> group_by(k);
             let avg_rx=g |> project({key:g.res_id,power:avg(k.onu_hw_optics_rx_power)});
-            let onu=from(ic::PON_ONU);
+            let onu=from(ic::PonDevice::ONU);
             let matched=onu |> filter(exists(ic::ONU_KPI_OF_ONU_ROLE,avg_rx,onu,is_some(avg_rx.power)));
             let joined=matched |> connect(deny_none(ic::ONU_KPI_OF_ONU_ROLE),avg_rx,onu);
             let result=joined |> project({name:onu.pon_onu_name,power:avg_rx.power});
@@ -127,9 +127,9 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         // A second edge can branch from the root after the cursor has
         // moved to another role. Both the alias and the next edge use it.
         const slotBranch = `
-            let d=from(ic::NETWORK_DEVICE);
-            let s=from(ic::SITE);
-            let sl=from(ic::NETWORK_SLOT);
+            let d=from(ic::NetworkDevice::SOURCE);
+            let s=from(ic::Site::SOURCE);
+            let sl=from(ic::NetworkSlot::SOURCE);
             let located=d |> connect(deny_none(ic::NETWORK_DEVICE_LOCATED_AT_SITE),d,s).as!(site);
             let selected=located |> filter(is_some(site.site_name));
             let slots=selected |> connect(deny_none(ic::NETWORK_DEVICE_HAS_NETWORK_SLOT),d,sl).as!(slot);`;
@@ -184,7 +184,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         equivalent(bySlot,renameRoot(bySlot));
         equivalent(branch,renameRoot(branch));
         equivalent(branch,branch.replace('let located=', 'let root=d; let located=').replace(',d,s)',',root,s)'));
-        equivalent(branch,branch.replace('from(ic::NETWORK_DEVICE);','from(ic::NETWORK_DEVICE).as!(root);')
+        equivalent(branch,branch.replace('from(ic::NetworkDevice::SOURCE);','from(ic::NetworkDevice::SOURCE).as!(root);')
             .replace(',d,sl)',',root,sl)'));
         equivalent(branch,branch.replace('is_some(site.site_name));','is_some(site.site_name)).as!(selectedAgain);')
             .replace('slots=selected ', 'slots=selectedAgain '));
@@ -194,8 +194,8 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             .replaceAll(',avg_rx,onu',',p,onu'));
         equivalent(composite,composite.replace('let hit=', 'let root=a; let hit=').replace('chosen,a,','chosen,root,'));
         const witness=query(`
-            let d=from(ic::NETWORK_DEVICE);
-            let sl=from(ic::NETWORK_SLOT);
+            let d=from(ic::NetworkDevice::SOURCE);
+            let sl=from(ic::NetworkSlot::SOURCE);
             let hit=d |> filter(exists(ic::NETWORK_DEVICE_HAS_NETWORK_SLOT,d,sl,True));
             let linked=hit |> connect(deny_none(ic::NETWORK_DEVICE_HAS_NETWORK_SLOT),d,sl);
             let result=linked |> project({id:sl.slot_id});
@@ -203,18 +203,18 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         `);
         const witnessAlias=witness.replace('let hit=', 'let peer=sl; let hit=').replace(',sl,True',',peer,True');
         equivalent(witness,witnessAlias);
-        const nestedWitness=witness.replace('let hit=', 'let k=from(ic::NETWORK_BOARD_KPI); let hit=')
+        const nestedWitness=witness.replace('let hit=', 'let k=from(ic::NetworkBoardKpi::SOURCE); let hit=')
             .replace(',sl,True',',sl,exists(ic::NETWORK_SLOT_HAS_NETWORK_BOARD_KPI,sl,k,True)');
         equivalent(nestedWitness,nestedWitness.replace('let hit=', 'let inner=sl; let hit=')
             .replace(',sl,k,True',',inner,k,True'));
         assert.throws(()=>check(witnessAlias.replace('result=linked','result=hit'),bridge.model),/only in scope/);
-        assert.throws(()=>check(branch.replace('let slots=', 'let other=from(ic::NETWORK_DEVICE); let slots=')
+        assert.throws(()=>check(branch.replace('let slots=', 'let other=from(ic::NetworkDevice::SOURCE); let slots=')
             .replace('id:slot.slot_id','id:other.id'),bridge.model),/not an input/);
         assert.throws(()=>check(branch.replace('let located=d', 'let copy=d; let located=d |> pair(copy)'),bridge.model),
             /independent bound model nodes/);
         const paired=query(`
-            let a=from(ic::NETWORK_DEVICE_KPI);
-            let b=from(ic::NETWORK_DEVICE_KPI);
+            let a=from(ic::NetworkDeviceKpi::SOURCE);
+            let b=from(ic::NetworkDeviceKpi::SOURCE);
             let g=a |> pair(b) |> group_by({before:a,after:b});
             let rows=g |> project({before:avg(a.device_cpu_sample),after:avg(b.device_cpu_sample)});
             rows |> order_by(desc(rows.before)) |> top(1)
@@ -222,7 +222,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         equivalent(paired,paired.replace('let g=', 'let other=b; let g=').replace('pair(b)','pair(other)'));
 
         const ranked = query(`
-            let k=from(ic::SERVER_KPI);
+            let k=from(ic::ServerKpi::SOURCE);
             let latest=k |> top_per(k,desc(k.server_kpi_ts_raw),1);
             let hit=latest |> filter(is_some(latest.server_memory_sample));
             let rows=hit |> project({device:hit.res_id});
@@ -236,7 +236,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         assert.throws(() => check(ranked.replace('top_per','truncate_per'),bridge.model), /top_per/);
 
         const relative = (condition:string) => query(`
-            let k=from(ic::NETWORK_DEVICE_KPI);
+            let k=from(ic::NetworkDeviceKpi::SOURCE);
             let g=k |> group_by(k);
             let dev=g |> project({id:g.device_kpi_res_id,cpu:avg(g.device_cpu_sample)});
             dev |> filter(${condition}) |> order_by(desc(dev.cpu),asc(dev.id)) |> top(4)
@@ -317,12 +317,12 @@ try {
     writeFileSync(join(directory, 'cases.txt'), 'queries.dari\n');
     writeFileSync(join(directory, 'queries.dari'), `
         data prev_data = query_remote! {
-            let t = from(ic::TENANT);
+            let t = from(ic::Tenant::SOURCE);
             t |> group_by({}) |> project({n:count()}) |> into_opt()
         };
         data total = map_opt(prev_data, $.n);
         data result = query_remote! {
-            let t = from(ic::TENANT);
+            let t = from(ic::Tenant::SOURCE);
             let g = t |> group_by({key:t.tenant_id});
             let p = g |> project({key:g.key, share:ratio(count(),total)});
             p |> filter(deny_none(p.share > Ratio(0.25))) |> order_by(desc(p.share)) |> truncate(3)

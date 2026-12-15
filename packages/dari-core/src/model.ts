@@ -21,6 +21,7 @@ export type DatasetSymbol = {
 };
 export type MemberCapabilities = {projectable:boolean;groupable:boolean;filters:readonly string[];orderable:boolean};
 export type MemberSymbol = {
+    variantSourceCounts?:Readonly<Record<string,number>>;
     kind:'dimension'|'measure'; id:string; symbol:string; owner:string; type:Type; capabilities?:MemberCapabilities; sumSource?:string; observation?:boolean;
 };
 export type RelationSymbol={fromIdentityDeterminesJoin?:boolean;toIdentityDeterminesJoin?:boolean;paths?:readonly (readonly [string,string])[];kind:'relation';id:string;symbol:string;wireSymbol?:string;inherited_from?:string|null;from:string;to:string;fromCardinality:'One'|'Optional'|'Many0'|'Many1';toCardinality:'One'|'Optional'|'Many0'|'Many1'};
@@ -74,12 +75,12 @@ export type ProofReceipt={contractId:string;inputDigest:string;consumedStepIds:s
 export type ModelShape = {element:Type;container:'table'|'option';maxRows?:number;keyColumns?:readonly string[];pivot?:PivotOptions;pivotColumnBound?:number};
 export type CheckedIntent = ModelShape & {plan:unknown;receipt:ProofReceipt;hasTotal?:boolean};
 export type ResultColumn = {name:string;type:string;nullable:boolean};
-export type VirtualSubDataset = {
+export type Subset = {
     dataset:string;
     parent:string;
     predicate:{member:string;equals:string};
 };
-export type AbstractDatasetUnion = {
+export type UnionSet = {
     id:string;
     all?:string;
     identityKeys?:string[];
@@ -89,7 +90,7 @@ export type AbstractDatasetUnion = {
     rowType?:string;
     names:string[];
     datasets:string[];
-    members?:{dataset:string;traits?:[string,string][];fields:[string,string][];variants?:[string,[string,string][]][];constants?:[string,string][]}[];
+    members?:{dataset:string;traits?:[string,string][];fields:[string,string][];variants?:[string,[string,string][]][];domains?:[string,string[]][];constants?:[string,string][]}[];
     relations?:{symbol:string;peer:string;description?:string;cardinality?:{from:string;to:string};members:{dataset:string;relation?:string;reversed?:boolean;absent?:boolean}[]}[];
 };
 export type UnionTest={op:string;field:string;choices:string[];lhs:number;rhs:number};
@@ -108,8 +109,8 @@ export type ModelCheckPort = {
         measures:{name:string;type_name:string}[];
     }>;
     datasets:Record<string,DatasetSymbol>;
-    abstractDatasetUnions?:ReadonlyMap<string,AbstractDatasetUnion>;
-    virtualSubDatasets?:ReadonlyMap<string,VirtualSubDataset>;
+    abstractDatasetUnions?:ReadonlyMap<string,UnionSet>;
+    virtualSubDatasets?:ReadonlyMap<string,Subset>;
     relations?:Record<string,RelationSymbol>;
     inheritedRelations?:readonly RelationSymbol[];
     check_type(intent:IntentType,encoded:EncodedIntent):CheckedIntent;

@@ -1,4 +1,4 @@
-import type {AbstractDatasetUnion, DatasetSymbol} from './model.ts';
+import type {UnionSet, DatasetSymbol} from './model.ts';
 import {Fault,type Node} from './syntax.ts';
 
 // Lexical view of the Dataset. The model checks types, grain, identities and
@@ -14,13 +14,13 @@ export type Dataset = {
 
 // A reference supports matching but never makes a row unique. A subject
 // partitions observations without determining their measured attributes.
-export function datasetKeys(union:AbstractDatasetUnion|undefined){
+export function datasetKeys(union:UnionSet|undefined){
  return union?.subjectKeys??union?.identityKeys;
 }
 
 // Internal projections must retain the evidence needed by later consumers.
 // A reference or observation subject supplies match columns, never uniqueness.
-export function evidenceMembers(dataset?:DatasetSymbol,union?:AbstractDatasetUnion){
+export function evidenceMembers(dataset?:DatasetSymbol,union?:UnionSet){
  const members=new Set([
   ...dataset?.identityKeys??[],
   ...union?.identityKeys??[],

@@ -100,13 +100,13 @@ Dari 将 `from_union!` 和 `union_all!` 的模型类型对齐编入远端意图�
 
 模型可在 `ontology.polymorphic_references` 发布引用数组。每个引用声明内部数据集 ID `datasetId`、公开符号 `dataset`、成员 `member`、判别字段 `discriminator`、解析后身份字段 `resolved`、说明 `description` 和候选数组 `targets`。每个候选声明 `relation`、`dataset`、`identity` 与 `kind`。引用候选范围由模型独立声明。路径搜索仅沿已发布的关系遍历，按遍历方向显示基数。指标覆盖范围与引用范围分别核对。
 
-### AbstractDatasetUnion
+### UnionSet
 
 模型可在构建信息 `ontology.abstract_dataset_unions` 中发布知识 ID `id`、发现词汇 `names` 和成员数据集的内部 ID `datasets`。可以同时发布公共行类型 `rowType` 和逐成员属性映射 `members`，其中每个映射包含 `dataset` 与 `fields`（公共属性和发布成员符号的二元组）。公共属性的结果类型来自模型的 `cast_as` 契约。集合要用于远端合并，模型须发布公共行类型及其成员映射。
 
 `dari_kg_discover` 返回集合的成员范围。`dari_kg_info` 接受集合的知识 ID，并展示已声明的公共属性分别覆盖哪些成员。
 
-使用 `from_union!(ic::DeviceBase, ic::DeviceBase::ALL)` 选择全部成员，或用 `from_union!(ic::DeviceBase, [ic::NETWORK_DEVICE, ic::SERVER_DEVICE])` 选择子集。筛选可引用每个选中成员均具备筛选映射的公共属性。投影选择公共属性，排序和限行作用于合并结果。
+使用 `from_union!(ic::DeviceBase, ic::DeviceBase::ALL)` 选择全部成员，或用 `from_union!(ic::DeviceBase, [ic::NetworkDevice::SOURCE, ic::ServerDevice::SOURCE])` 选择子集。筛选可引用每个选中成员均具备筛选映射的公共属性。投影选择公共属性，排序和限行作用于合并结果。
 
 ```dari
 data matches = query_remote! {
