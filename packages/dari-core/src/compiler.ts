@@ -9,7 +9,7 @@ import {calendarTypes,calendarFunctions} from './calendar.ts';
 import {precision} from './format.ts';
 import {validateTimeFormat,type TimeFormat} from './time-display.ts';
 import {sharedTypes,semantic,timeType} from './shared-types.ts';
-import {selectMember,hasPlanBindings,lowerPlanBindings,composeRemotePlans} from './bindings.ts';
+import {type Selection,selectMember,hasPlanBindings,lowerPlanBindings,composeRemotePlans} from './bindings.ts';
 import {requireTraits,collectionCount} from './union-traits.ts';
 import {lowerNodeBindings,resolvePublicEndpoints,relationForEndpoints,virtualEndpointSuggestion} from './node-bindings.ts';
 import {faultDiagnostic,DiagnosticCollector,DiagnosticFailure,UpstreamTypeUnavailable,modelErrorText} from './diagnostics.ts';
@@ -757,7 +757,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const shorthandRef=identities.get('')?.ref;
   const shorthandName=shorthandRef&&(shorthandRef.displayPath??shorthandRef.path)[0];
   // Graph measures and paired populations use the model's native identity operation.
-  const native=pair||(!dimensions.length&&!values.some(i=>presence.get(i.ref.path[0]))&&
+  const native=pair||(!query.implicitGroup&&!dimensions.length&&!values.some(i=>presence.get(i.ref.path[0]))&&
    !query.bindings.some((b:Node)=>b.value.unionSource)&&!record.fields.some((f:Node)=>hasAggregate(f.value))&&
    (values.some(i=>!i.dataset.identityKeys?.length)||record.fields.some((f:Node)=>{
     const v=f.value;
@@ -866,7 +866,23 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    :[{...group,args:[{...record,fields:[...keys.values(),...dimensions]}]}];
   return {...query,steps:[...before,...groups,{...project,args:[{...record,fields}]},...query.steps.slice(index+2)]};
  }
- function dimensionGroupKeys(query:Node, keys:Node[]):Node[] {
+ function expandSelectedGroup(origin:Node,group:Node,project:Node,selections:Map<string,Selection>):Node[]{
+  const {groupOrigin,...key}=group;
+  const query=expandIdentityGroups({...origin,steps:[...origin.steps,key,project],implicitGroup:true});
+  const [expanded,output]=query.steps.slice(origin.steps.length);
+  const record=expanded.args[0];
+  if(record.k!=='object')return err(record,'Expected an identity or a key record');
+  const fields=dimensionGroupKeys(query,record.fields,output);
+  const steps=[{...expanded,args:[{...record,fields}]},output];
+  visitEditorRefs(steps,value=>{
+   const selection=selections.get(value.path[0]);
+   if(!selection)return;
+   if(value.path.length!==2)return err(value,'Select a member of the grouped identity');
+   value.path=['out',selectMember(selection,value)];
+  });
+  return steps;
+ }
+ function dimensionGroupKeys(query:Node, keys:Node[],project:Node):Node[] {
   const datasets=new Map<string,DatasetSymbol>();
   for(const binding of query.bindings){
    const symbol=binding.value.args?.[0]?.path?.[0];
@@ -878,6 +894,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const ref=value.k==='call'&&policies.includes(value.name)?value.args[0]:value;
    return ref?.k==='ref'&&ref.path.length===2?ref:undefined;
   };
+  const paths=new Map<string,string>();
+  const used=new Set<string>();
+  for(const field of keys){
+   if(used.has(field.name))err(field,'Duplicate group key '+field.name);
+   used.add(field.name);
+  }
+  const ambiguous=new Set<string>();
+  const flat=new Set<string>();
   const explicit=new Set<Node>();
   const fields=keys.flatMap(field=>{
    const value=field.value;
@@ -899,7 +923,19 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     code:'dimension-null-policy',suggestion:'将完整键写入 allow_none({...}) 或 deny_none({...})。'
    });
    const missing=parts.filter(part=>dimension.nullable_keys.includes(part.value.path[1])).map(part=>part.value);
+   const names=new Set<string>();
    return parts.map(part=>{
+    if(names.has(part.name))return err(part,'Duplicate dimension member '+part.name);
+    names.add(part.name);
+    if(field.name){
+     if(flat.has(part.name))ambiguous.add(part.name);
+     flat.add(part.name);
+     let name=part.name;
+     while(used.has(name))name='dimension_'+name;
+     used.add(name);
+     paths.set(field.name+'.'+part.name,name);
+     part={...part,name};
+    }
     const ref=part.value;
     explicit.add(ref);
     const isNullable=dimension.nullable_keys.includes(ref.path[1]);
@@ -909,6 +945,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      return {...part,value:{...ref,k:'call',name:'deny_none',args:[ref]}};
     return part;
    });
+  });
+  if(paths.size)visitEditorRefs([project],ref=>{
+   if(ref.path[0]!=='out')return;
+   if(ref.path.length===2&&ambiguous.has(ref.path[1])&&!keys.some(key=>key.name===ref.path[1]))
+    err(ref,'Ambiguous dimension member '+ref.path[1]+'. Qualify it with its group key.');
+   if(ref.path.length!==3)return;
+   const column=paths.get(ref.path.slice(1).join('.'));
+   if(column)ref.path=['out',column];
   });
   for(const field of fields){
    const ref=member(field.value);
@@ -1088,7 +1132,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const group:Node=n.steps[groupIndex],project:Node|undefined=n.steps[groupIndex+1];
    if(group.args.length!==1||group.args[0].k!=='object')err(group,'group_by requires one key record');
    if(project?.name!=='project'||project.args.length!==1||project.args[0].k!=='object')err(group,'Remote group_by requires a following project with named columns');
-   const keys=dimensionGroupKeys(n,group.args[0].fields);
+   const keys=dimensionGroupKeys(n,group.args[0].fields,project!);
    const resultFields:Node[]=project!.args[0].fields;
    const inputFields:Node[]=[];
    const output=(name:string,at:number):Node=>({k:'ref',path:['out',name],at});
@@ -1238,7 +1282,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(alias==='out'){
      if(path.length!==1)err(value,'Projected column is not a model node: '+expressionHint(value),{
       code:'projected-column-path',end:value.end,
-      reason:'投影结果只保留具名列，不能通过列 '+path[0]+' 继续访问模型成员。',
+      reason:!path.length?'这里需要具名结果列。':'投影结果只保留具名列，不能通过列 '+path[0]+' 继续访问模型成员。',
       suggestion:'需要的属性应在模型节点仍可见时分别投影。再次分组时，非聚合列须由分组键确定。'
      });
      return {kind:'output',name:path[0]};
@@ -2036,7 +2080,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    try{if(!model)err(d.value,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'远端结果类型尚未由模型证明；独立本地节点仍会继续检查',suggestion:'配置实现 ModelCheckPort 的集成模块后完成远端证明'});d.value=lowerNodeBindings(d.value,model,finding);}catch(error){finding(error);failed.add(d.name);continue;}
   }
   if(d.k==='declaration'&&hasPlanBindings(d.value)){
-   try{const expanded=lowerPlanBindings(d,()=>`@block/${localId++}`,new Set(p.bindings.keys()),model!,finding,settle);declarations.splice(declarationIndex,1,...expanded);declarationIndex--;}
+   try{const expanded=lowerPlanBindings(d,()=>`@block/${localId++}`,new Set(p.bindings.keys()),model!,finding,settle,expandSelectedGroup);declarations.splice(declarationIndex,1,...expanded);declarationIndex--;}
    catch(error){finding(error);failed.add(d.name);}
    continue;
   }

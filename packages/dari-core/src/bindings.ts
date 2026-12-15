@@ -6,7 +6,8 @@ import {checkBindings,type Diagnostic} from './diagnostics.ts';
 // Resolve lexical relation bindings to a DAG of ordinary typed query plans.
 // This phase resolves names and input dependencies; the compiler/model still owns typing.
 type Scope=Map<string,Node>;
-type Selection={
+export type Selection={
+ origin?:Node;
  source:string; names:Map<string,string>; fields:Node[]; columns:Set<string>; reserved?:ReadonlySet<string>;
 };
 export function selectMember(selection:Selection,value:Node):string{
@@ -159,7 +160,7 @@ export function hasPlanBindings(n:Node):boolean{
  return n.k==='query'&&!n.loweredBindings;
 }
 
-export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:ReadonlySet<string>,model:ModelCheckPort,report:(error:unknown)=>void,settle:<T,R>(items:T[],work:(item:T)=>R)=>R[]):Node[]{
+export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:ReadonlySet<string>,model:ModelCheckPort,report:(error:unknown)=>void,settle:<T,R>(items:T[],work:(item:T)=>R)=>R[],expandGroup:(origin:Node,group:Node,project:Node,selections:Map<string,Selection>)=>Node[]):Node[]{
  const block=declaration.value,locals=new Map<string,Local>(),definitions:Node[]=[];
  let aliasIndex=0;const captures=new Map<string,string>();
  const alias=(at:number)=>ref('r'+aliasIndex++,at);
@@ -271,11 +272,12 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const columns=new Set<string>();
   const scope=new Map<string,Node>();
   const rows=new Map<string,Node>();
+  const origin=ast(input);
   function exportRow(row:Node):Node{
    const id=row.path[0];
    const existing=rows.get(id);
    if(existing)return existing;
-   const selection:Selection={source:id,names:new Map(),fields,columns,reserved};
+   const selection:Selection={origin,source:id,names:new Map(),fields,columns,reserved};
    const identity=new Set<string>();
    const source=input.bindings.find(b=>b.name===id)?.value.args[0].path[0];
    if(!source)fail(site,'Project the grouped keys before matching a grouped input');
@@ -313,6 +315,8 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    fail(peer,'exists requires bound endpoints for a named relation',{code:'exists-endpoints',
     reason:'单参数 exists 的输入是已绑定的结果集。',
     suggestion:'使用 filter(exists('+peer.path[0]+', from_node, to_node, predicate))，按关系方向绑定两端并给出对端条件。'});
+  if(op.anchor&&!left.scope.has(op.anchor.path[0]))
+   fail(op.anchor,'Relation endpoint '+display(op.anchor)+' is not in the input scope');
   const target=useRelation(peer.path[0],peer);
   left=asColumns(left,op,target.dataset.columns);
   const right=asColumns(target,peer,left.dataset.columns);
@@ -330,6 +334,10 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
      scope.set(name,row.columns||!side.dataset.columns?row:{...row,columns:side.dataset.columns});
     }
    }
+  }
+  if(op.witness){
+   step.peerRow={...ref('out',op.at),peerPrefix:op.witness.prefix};
+   scope.set(op.witness.role,step.peerRow);
   }
   let row=left.row;
   if(connecting){
@@ -489,6 +497,23 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
      predicateScope.set(alias,operationScope.get(name)!);
    }
   }
+  // Implicit projections are transparent to grouping. Keep the lexical
+  // sources until identity and dimension keys have been proved together.
+  const prior=r.steps.at(-1);
+  const grouping=operation.name==='group_by'||(operation.name==='project'&&prior?.name==='group_by');
+  const selections=new Map<string,Selection>();
+  const groupKey=key?.k==='call'&&['allow_none','deny_none'].includes(key.name)?key.args[0]:key;
+  const origin=operation.name==='group_by'
+   ?(groupKey?.k==='ref'?r.scope.get(groupKey.path[0]):r.row)?.selection?.origin
+   :prior?.groupOrigin;
+  if(grouping&&origin){
+   for(const [name,row] of predicateScope){
+    const selection:Selection|undefined=row.selection;
+    if(!selection||selection.origin!==origin)continue;
+    selections.set(selection.source,selection);
+    predicateScope.set(name,ref(selection.source,row.at));
+   }
+  }
   const step=rewrite(operation,predicateScope,(reference)=>{
    const name=reference.path[0];
    if(input.existsPeers?.has(name))fail(reference,'The exists endpoint '+display(reference)+' is only in scope inside its predicate',{
@@ -529,7 +554,10 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    const peer=endpoints.find((v:Node)=>v.path[0]!==r.row.path[0]);
    if(peer)r.row=peer;
   }
-  r.steps.push(step);
+  if(grouping&&origin&&operation.name==='project'){
+   r.steps.pop();
+   r.steps.push(...expandGroup(origin,prior!,step,selections));
+  }else r.steps.push(grouping&&origin?{...step,groupOrigin:origin}:step);
   if(operation.name==='group_by')r.row=ref('out',operation.at);
   if(operation.name==='project'||operation.name==='cast_as'){
    r.projectedInputs=new Set([...r.projectedInputs??[],...r.scope.keys()]);

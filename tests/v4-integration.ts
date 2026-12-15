@@ -51,6 +51,62 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             assert.deepEqual(new Set(references), new Set(declarations));
         }
 
+        const query = (body: string) => `data rows=query_remote! {${body}}; answer tree! {Answer [Table(data=rows)]};`;
+        const observations = query(`
+            let k=from(ic::NETWORK_DEVICE_KPI);
+            let ids=k |> project({id:k.device_kpi_res_id}) |> distinct();
+            let selected=k |> filter(exists(ids));
+            let g=selected |> group_by({device:k,hour:k.device_kpi_utc_hour});
+            let result=g |> project({id:g.device.device_kpi_res_id,hour:g.hour,cpu:avg(g.device.device_cpu_sample)});
+            result |> filter(exists(ids)) |> order_by(asc(result.id)) |> top(5)
+        `);
+        for (const condition of ['exists(ids)', '!exists(ids)', 'exists(ids) || is_some(k.device_cpu_sample)']) {
+            check(observations.replace('exists(ids)',condition),bridge.model);
+        }
+        assert.throws(() => check(observations.replace('g.device.device_kpi_res_id','g.device.device_name'),bridge.model), /does not determine/);
+        const composite = query(`
+            let a=from(ic::CURRENT_ALARM);
+            let devices=from_union!(ic::DeviceBase,ic::DeviceBase::ALL);
+            let chosen=devices |> filter(deny_none(devices.vendor == "Huawei"));
+            let hit=a |> filter(exists(ic::DEVICE_HAS_MAIN_ALARM,chosen,a,True));
+            let g=hit |> group_by({device:deny_none({kind:a.resource_kind,id:a.main_device_id})});
+            let result=g |> project({id:g.device.id,kind:g.device.kind,n:count()});
+            result |> order_by(desc(result.n)) |> top(5)
+        `);
+        check(composite,bridge.model);
+        const rematched = composite.replace('result |> order_by','result |> filter(exists(devices)) |> order_by');
+        check(rematched,bridge.model);
+        check(rematched.replaceAll('g.device.', 'g.'),bridge.model);
+        const repeated = composite.replace('device:deny_none', 'other:deny_none({kind:a.resource_kind,id:a.main_device_id}),device:deny_none');
+        assert.throws(() => check(repeated.replace('g.device.id','g.id'),bridge.model), /Ambiguous dimension member/);
+        check(composite.replace('device:deny_none','device:allow_none'),bridge.model);
+        assert.throws(() => check(composite.replace('g.device.id','g.device.other'),bridge.model));
+        assert.throws(() => check(composite.replace('kind:a.resource_kind,',''),bridge.model), /published dimension/);
+        for (const policy of ['allow_none','deny_none']) {
+            const publicJoin = query(`
+                let a=from(ic::CURRENT_ALARM);
+                let d=from_union!(ic::DeviceBase,ic::DeviceBase::ALL);
+                let chosen=d |> filter(deny_none(d.vendor == "Huawei"));
+                let hit=a |> connect(${policy}(ic::DEVICE_HAS_MAIN_ALARM),chosen,a);
+                let result=hit |> project({device:chosen.device_id,csn:a.alarm_csn});
+                result |> order_by(asc(result.csn)) |> top(3)
+            `);
+            check(publicJoin,bridge.model);
+        }
+        const related = query(`
+            let k=from(ic::PON_ONU_KPI);
+            let g=k |> group_by(k);
+            let avg_rx=g |> project({key:g.res_id,power:avg(k.onu_hw_optics_rx_power)});
+            let onu=from(ic::PON_ONU);
+            let matched=onu |> filter(exists(ic::ONU_KPI_OF_ONU_ROLE,avg_rx,onu,is_some(avg_rx.power)));
+            let joined=matched |> connect(deny_none(ic::ONU_KPI_OF_ONU_ROLE),avg_rx,onu);
+            let result=joined |> project({name:onu.pon_onu_name,power:avg_rx.power});
+            result |> order_by(asc(result.name)) |> top(5)
+        `);
+        check(related,bridge.model);
+        assert.throws(() => check(related.replace('avg_rx,onu','onu,avg_rx'),bridge.model), /published direction/);
+        assert.throws(() => check(related.replace('key:g.res_id,',''),bridge.model), /complete endpoint/);
+
         // Reuse slots inside one fragment only. Each prefix and rank fragment starts a fresh allocation.
         const slot = dialect === 'Postgres' ? '$1' : dialect === 'Sqlite' ? '?1' : '?';
         const prefix = [{sql: `WITH a AS (SELECT ${slot}, ${slot}), `, bindings: dialect === 'Uql' ? [11, 11] : [11]},

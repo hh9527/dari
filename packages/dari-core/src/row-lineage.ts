@@ -76,6 +76,18 @@ export function rowLineage(datasets:ReadonlyMap<string,DatasetSymbol>,sources:Re
    }else columns.set(name,origin(value));
   }
   add('',arg);
+  // A unique flat spelling denotes the same component as the nested key.
+  // Never substitute a component for a declared top-level field.
+  const flat:Columns=new Map();
+  for(const field of arg.fields??[]){
+   const value=field.value;
+   const record=value.k==='call'&&['deny_none','allow_none'].includes(value.name)?value.args[0]:value;
+   for(const part of record?.fields??[]){
+    const key=part.name;
+    flat.set(key,flat.has(key)?undefined:columns.get(field.name+'.'+key));
+   }
+  }
+  for(const [key,column] of flat)if(!columns.has(key))columns.set(key,column);
   return columns;
  }
 
