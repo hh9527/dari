@@ -19,8 +19,10 @@ export type GroupingDimension = {
     lookup_identity?:string|null;
     lookup_domain?:string|null;
 };
+export type IdentityTarget = {member:string;logical:string;role:'record'|'subject'|'reference'};
+export type IdentityLift = {concrete:string;abstract_type:string};
 export type DatasetSymbol = {
-    kind:'dataset'; id:string; symbol:string; rowType?:string; dimensions?:readonly GroupingDimension[]; grainKeys?:readonly string[]; identityKeys?:readonly string[]; identityAttributes?:readonly string[]; members:Record<string,MemberSymbol>;
+    kind:'dataset'; id:string; symbol:string; rowType?:string; dimensions?:readonly GroupingDimension[]; grainKeys?:readonly string[]; identityKeys?:readonly string[]; identityAttributes?:readonly string[]; identityTargets?:readonly IdentityTarget[]; members:Record<string,MemberSymbol>;
 };
 export type MemberCapabilities = {projectable:boolean;groupable:boolean;filters:readonly string[];orderable:boolean};
 export type MemberSymbol = {
@@ -106,6 +108,7 @@ export type ModelCheckPort = {
     implementationId:string;
     types?:Record<string,Type>;
     supportsLiteralFalse?:boolean;
+    identityLifts?:readonly IdentityLift[];
     castTargets?:ReadonlyMap<string, {
         sources:string[];
         dimensions:{name:string;type_name:string}[];

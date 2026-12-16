@@ -20,7 +20,7 @@ export function datasetKeys(union:UnionSet|undefined){
 
 // Internal projections must retain the evidence needed by later consumers.
 // A reference or observation subject supplies match columns, never uniqueness.
-export function evidenceMembers(dataset?:DatasetSymbol,union?:UnionSet){
+export function evidenceMembers(dataset?:DatasetSymbol,union?:UnionSet,includeTargets=true){
  const members=new Set([
   ...dataset?.identityKeys??[],
   ...union?.identityKeys??[],
@@ -32,6 +32,10 @@ export function evidenceMembers(dataset?:DatasetSymbol,union?:UnionSet){
    members.add(dimension.lookup_domain);
    members.add(dimension.lookup_identity);
   }
+ }
+ if(includeTargets)for(const target of dataset?.identityTargets??[]){
+  const member=dataset?.members[target.member];
+  if(member?.kind==='dimension'&&member.capabilities?.projectable!==false)members.add(target.member);
  }
  return members;
 }

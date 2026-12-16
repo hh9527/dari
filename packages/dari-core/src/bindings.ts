@@ -13,6 +13,7 @@ export type PlanInput=
 
 type Stage={
  last?:string;
+ ordered?:boolean;
  partitionRanked?:true;
  limit?:Node;
  expanded?:boolean;
@@ -22,6 +23,7 @@ function advanceStage(stage:Stage,operation:Node,expands=false):Stage {
  const last=operation.name;
  return {
   ...stage,last,
+  ordered:last==='order_by'||last==='project'&&stage.ordered,
   partitionRanked:last==='top_per'?true:stage.partitionRanked,
   limit:stage.limit??(['top','truncate','nth'].includes(last)?operation:undefined),
   expanded:stage.expanded||expands,
@@ -30,7 +32,7 @@ function advanceStage(stage:Stage,operation:Node,expands=false):Stage {
 }
 const partitionConsumers=new Set(['group_by','distinct','count_distinct','top_per','wide_per','truncate_per']);
 const projectionConsumers=new Set(['group_by','project','filter','top_per','wide_per','truncate_per']);
-const orderedConsumers=new Set(['top','truncate','nth','pivot']);
+const orderedConsumers=new Set(['top','truncate','nth','pivot','project']);
 function consumesStage(stage:Stage,hasInput:boolean,operation:Node):boolean {
  const name=operation.name;
  if(name==='into_opt')return false;
@@ -44,6 +46,7 @@ function consumesStage(stage:Stage,hasInput:boolean,operation:Node):boolean {
   case 'nth':case 'count_distinct':return true;
   case 'order_by':if(!orderedConsumers.has(name))return true;
  }
+ if(stage.last==='project'&&stage.ordered&&name==='project'&&!stage.limit)return false;
  return !!stage.limit||!!stage.partitionRanked&&partitionConsumers.has(name)||
   !hasInput&&(name==='distinct'||stage.last==='project'&&(
    projectionConsumers.has(name)||name==='order_by'&&!!stage.expanded&&!stage.grouped));
@@ -248,14 +251,14 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     if(n.path.length!==1)fail(n,'Expected a scalar row expression');
     return child(local.expression);
    }
-   if(local?.kind==='value')return {...n,path:[local.name,...n.path.slice(1)]};
+   if(local?.kind==='value')return {...n,path:[local.name,...n.path.slice(1)],displayPath:n.displayPath??n.path};
    if(local?.kind==='relation'){
     onMissing?.(n,local);
     fail(n,'Relation '+display(n)+' is not an input of this plan',{code:'relation-scope',end:n.end});
    }
    if(globals.has(n.path[0])){
     let name=captures.get(n.path[0]);if(!name){name=emit(ref(n.path[0],n.at),n.path[0]);captures.set(n.path[0],name);}
-    return {...n,path:[name,...n.path.slice(1)]};
+    return {...n,path:[name,...n.path.slice(1)],displayPath:n.displayPath??n.path};
    }
    if(n.path[0]==='out')fail(n,'Unknown binding out; bind a project result with let and use that name');
    return n;
@@ -325,9 +328,10 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    if(!source)fail(site,'Project the grouped keys before matching a grouped input');
    const dataset=findDataset(model,source),union=model.abstractDatasetUnions?.get(source);
    const primary=datasetKeys(union)??dataset?.identityKeys;
-   for(const key of evidenceMembers(dataset,union)){
+   const identityMembers=primary?.length?new Set(primary):evidenceMembers(dataset,union,false);
+   for(const key of evidenceMembers(dataset,union,['connect','exists'].includes(site.name)&&!site.wireSymbol)){
     const column=selectMember(selection,{...ref(id,site.at),path:[id,key]});
-    if(!primary?.length||primary.includes(key))identity.add(column);
+    if(identityMembers.has(key))identity.add(column);
    }
    const result={...ref('out',site.at),selection,columns:identity};
    rows.set(id,result);
@@ -419,6 +423,10 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     const endpoints=args.slice(1,3).map(v=>v.path?.[0]);
     const anchors=endpoints.filter(name=>parent?name===parent:input.scope.has(name));
     if(parent&&anchors.length!==1)fail(node,'Nested exists must bind the enclosing peer',{code:'nested-exists',end:node.end});
+    if(!parent&&endpoints.length===2&&endpoints.every(Boolean)&&anchors.length===0)
+     fail(node,'exists requires an endpoint from the input relation',{code:'exists-endpoints',end:node.end,
+      reason:'两个端点都在当前输入作用域之外。',
+      suggestion:'从关系的一端开始管道，用 let 声明另一端，并按发布的关系方向传入两个端点。'});
     const peer=endpoints.find(name=>name!==anchors[0]);
     if(args[3]&&findExists(args[3])){
      if(!peer||anchors.length!==1)fail(node,'Expected one input and one independent peer');
@@ -511,8 +519,11 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    for(const endpoint of args.slice(1,3)){
     const name=endpoint.path[0];
     if(!r.scope.has(name)){
+     if(operation.name==='exists'&&locals.get(name)?.kind!=='relation')
+      fail(endpoint,'Unknown exists endpoint '+display(endpoint),{code:'exists-endpoints',end:endpoint.end,
+       suggestion:'先用 let 和 from(Dataset) 声明该端点，再按发布的关系方向传入。'});
      const other=useRelation(name,endpoint);
-     if(other.dataset.schema==='columns'||other.steps.length)fail(endpoint,'connect endpoints must be bound model nodes');
+     if(other.dataset.schema==='columns'||other.steps.length)fail(endpoint,operation.name+' endpoints must be bound model nodes');
      if(operation.name==='connect'&&input.existsPeers?.has(name)){
       // The predicate's witness and the subsequently joined row have independent scopes.
       const fresh='__connected_'+r.bindings.length;

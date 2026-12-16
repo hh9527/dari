@@ -179,6 +179,10 @@ query_remote! 的两期对齐写为 left |> pair(right)。普通关联使用 inp
 
 `filter(exists(right))` 按存在性保留左侧行，不因右侧多次命中而复制左侧行；统计重合设备数时，先对设备标识去重。
 
+需要按关系和对端条件筛选时，使用 `filter(exists(Relation, from_node, to_node, predicate))`。先用 `let` 声明两个节点，按关系发布的方向传入端点，其中一端来自当前管道。对端在 `predicate` 内可见。需要在后续步骤读取对端字段时，用 `connect` 引入对端。
+
+模型可以发布具体身份到抽象身份的映射。`==` 和 `!=` 可比较对应的具体身份、抽象身份及其 `Reference`。两个不同的具体身份仍各自独立。可空引用参与比较时，结果可能为空，用于 `filter` 前须明确空值的处理方式。
+
 ### 比例的显示尺度
 
 模型以类型 property 发布 presentation 元数据，包含 multiplier 和 suffix，业务 newtype 继承内层的显示约定。Percent(12) 与 Ratio(0.12) 均显示为 12%；正文 UseValue、表格和图表消费同一类型契约。计算、比较、排序及编码继续使用原数值。空值保持无数据语义。

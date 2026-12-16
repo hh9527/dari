@@ -249,7 +249,7 @@ ${manual.body}`);
               :dimension.nullable_keys.length?'，可空':'';
             details.push('- `'+dimensionLabel(dimension)+'`'+policy+
               (dimension.description?'。'+dimension.description:'')+
-              (identity&&domain?' 排除空值并保留完整键后，可用 `lookup_identity(rows.'+identity+', rows.'+domain+', "device_name")` 补设备名。':''));
+              (identity&&domain?' 排除空值并保留完整键后，可用 `lookup_identity(rows.'+identity+', rows.'+domain+', "label")` 补实体名称。':''));
           }
         }
 

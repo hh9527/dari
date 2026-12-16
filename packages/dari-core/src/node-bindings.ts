@@ -116,7 +116,9 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
  block={...block,bindings:block.bindings.map(normalizeSource),start:normalizeSource(block.start),steps:block.steps.map(normalizeSource)};
  const publicRelations=new Set([...model?.abstractDatasetUnions?.values()??[]].flatMap(u=>u.relations?.map(r=>r.symbol)??[]));
  function needsLowering(node:Node):boolean{
-  if(node.k==='alias'||(node.name==='connect'&&node.args?.length===3)||(node.name==='exists'&&node.args?.length===4)||node.name==='union_all!'||(node.name==='exists'&&publicRelations.has(node.args?.[0]?.path?.[0])))return true;
+  if(node.k==='alias'||(node.name==='connect'&&(node.args?.length===3||
+   node.args?.length===2&&publicRelations.has(node.args[0]?.args?.[0]?.path?.[0])))||
+   (node.name==='exists'&&node.args?.length===4)||node.name==='union_all!'||(node.name==='exists'&&publicRelations.has(node.args?.[0]?.path?.[0])))return true;
   return Object.values(node).some(value=>[value].flat().some(item=>
    item&&typeof item==='object'&&'k'in item&&needsLowering(item as Node)));
  }
@@ -355,6 +357,43 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    }
    append({...step,args,peerName:peer?.path[0]},binding);
   }
+  function boundPublicMatch(call:Node):Node{
+   if(call.args.length!==2||!model||call.anchor)return call;
+   const [arg,target]=call.args;
+   const connecting=call.name==='connect';
+   const symbol=connecting&&arg.k==='call'&&['allow_none','deny_none'].includes(arg.name)&&arg.args.length===1
+    ?arg.args[0]:arg;
+   const name=symbol.path?.[0];
+   if(!name||!publicRelations.has(name)||target.k!=='ref'||target.path.length!==1)return call;
+   const input=projected??(current?lineage.sourceRow(current):undefined);
+   const left=input?lineage.endpoints(input):[];
+   const right=endpointsOf(target.path[0]);
+   const concreteBetween=(from:string,to:string)=>publicEndpoints(model,name,from)
+    .flatMap(({edge,member})=>{
+     if(edge.peer!==to||!member?.relation)return [];
+     const relation=model.relations?.[member.relation];
+     if(!relation)return [];
+     const concrete=relationForEndpoints(model,relation,member.reversed?to:from,member.reversed?from:to);
+     return concrete?[concrete]:[];
+    });
+   const matches=left.flatMap(({dataset})=>right.flatMap(id=>[
+    ...concreteBetween(dataset.id,id),...concreteBetween(id,dataset.id)
+   ]));
+   if(matches.length===1){
+    const [relation]=matches;
+    const concrete={...symbol,path:[relation.symbol]};
+    return {...call,wireSymbol:relation.wireSymbol,args:[connecting?{...arg,args:[concrete]}:concrete,target]};
+   }
+   if(matches.length===0){
+    const hasUnionEdge=(from:string,to:string)=>model.abstractDatasetUnions?.get(from)?.relations?.some(edge=>edge.symbol===name&&edge.peer===to);
+    const unionMatches=left.flatMap(({dataset})=>right.filter(id=>hasUnionEdge(dataset.id,id)||hasUnionEdge(id,dataset.id)));
+    if(unionMatches.length===1&&(!connecting||first.k==='ref'))return publicMatch(call,connecting?first:undefined);
+   }
+   throw new Fault('Published abstract relation '+name+' requires a unique endpoint pair for a bound input',call.at,{
+    code:'relation-endpoint-mismatch',end:call.end,
+    reason:'绑定结果参与连接时，两个端点须唯一匹配已发布的关系。',
+   });
+  }
   for(const wrapped of steps){
    let derivedFilter=false;
    const binding=wrapped.k==='alias'?wrapped:undefined;
@@ -363,7 +402,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     if(node.k==='call'&&node.name==='exists'){
      const call=explicitPeer(node,active,first.path?.[0],projected);
      if(call.args.length<=2)derivedFilter=true;
-     return publicMatch(call);
+     return boundPublicMatch(call);
     }
     if(node.k==='binary')return {...node,left:normalize(node.left),right:normalize(node.right)};
     if(node.k==='unary')return {...node,value:normalize(node.value)};
@@ -390,6 +429,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     continue;
    }
    step=explicitPeer(step,active,first.path?.[0],projected);
+   step=boundPublicMatch(step);
    if(step.witness){
     projected=projected??lineage.sourceRow(current);
     current='';

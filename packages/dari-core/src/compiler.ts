@@ -79,8 +79,14 @@ function newtypeConstructor(target:Type,input:Type):string|undefined {
  if(target.kind==='nominal'&&!target.codec?.variants&&target.inner&&
   !target.displayName?.startsWith('Reference(')&&compatible(target.inner,input))return show(target);
 }
-function comparableTypes(left:Type,right:Type,op?:string):boolean {
- if((op==='=='||op==='!=')&&(comparesReferenceAndIdentity(left,right)||comparesReferenceAndIdentity(right,left)))return true;
+function comparableTypes(left:Type,right:Type,op:string,model?:ModelPort):boolean {
+ if(op==='=='||op==='!='){
+  if(comparesReferenceAndIdentity(left,right)||comparesReferenceAndIdentity(right,left))return true;
+  const target=(type:Type)=>type.modelLogical?.replace(/^Reference\(([^()]+)\)$/,'$1');
+  const a=target(left),b=target(right);
+  if(model?.identityLifts?.some(({concrete,abstract_type})=>
+   concrete===a&&abstract_type===b||concrete===b&&abstract_type===a))return true;
+ }
  return same(left,right)||[left,right].every(type=>type.kind==='scalar'&&['Int','Float'].includes(type.name??''));
 }
 function comparesReferenceAndIdentity(left:Type,right:Type):boolean {
@@ -397,7 +403,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     suggestion:'若需保留关联双方并按一侧统计另一侧的记录数，先对两个节点使用 group_by({left:a, right:b})，投影双方的身份键，再按统计主体分组，对被计数一侧的身份键使用 count_distinct。若关联只用于筛选，使用 exists 保留度量来源的行粒度。'
    });
   }
-  if(/^union_all branch .* is aggregated before (?:device|type) alignment/.test(message))return new Fault(message,focus?.start??query.at,{
+  if(/^union_all branch .* is aggregated before type alignment/.test(message))return new Fault(message,focus?.start??query.at,{
    stage:'model',code:'union-alignment-grain',end:focus?.end,
    reason:'该分支已按关联结果聚合，按公共类型合并需要满足目标类型身份粒度的模型源。'
   });
@@ -474,7 +480,13 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    return {kind:'array',inner};
   }
   if(n.k==='object'){const fields:Record<string,Type>=Object.create(null);settle(n.fields,(f:Node)=>{if(Object.hasOwn(fields,f.name))err(f,'Duplicate field '+f.name);fields[f.name]=infer(f.value,env);});return{kind:'schema',fields};}
-  if(n.k==='ref'){const v=variant(n);if(v){n.enumVariant=v;n.resolvedType=v.type;return v.type;}const [name,...path]=n.path;let t=env[name]??p.bindings.get(name)?.type;if(!t&&failed.has(name))throw new UpstreamTypeUnavailable();if(!t&&path.length&&env.out)err(n,'Unknown binding '+(n.displayPath??n.path)[0]+' after projection',{code:'projected-scope',reason:'project 后的字段属于新的结果；distinct 后也应通过当前结果名称访问',suggestion:'写 let output = rows |> project({...}) |> distinct(); output |> order_by(asc(output.field))；查询源字段用原节点，投影后的列用结果绑定'});if(!t)err(n,'Unknown binding '+name+'; available bindings: '+[...Object.keys(env),...[...p.bindings].filter(([,b])=>!b.internal).map(([name])=>name)].slice(0,8).join(', '));const rootType=t!;for(const key of path){if(t!.kind==='array'&&typeof key==='number'){t=t!.inner!;continue;}if(t!.kind==='table'&&p.bindings.get(name)?.result?.maxRows===1&&typeof key==='number'){
+  if(n.k==='ref'){const v=variant(n);if(v){n.enumVariant=v;n.resolvedType=v.type;return v.type;}const [name,...path]=n.path;let t=env[name]??p.bindings.get(name)?.type;if(!t&&failed.has(name))throw new UpstreamTypeUnavailable();if(!t&&path.length&&env.out)err(n,'Unknown binding '+(n.displayPath??n.path)[0]+' after projection',{code:'projected-scope',reason:'project 后的字段属于新的结果；distinct 后也应通过当前结果名称访问',suggestion:'写 let output = rows |> project({...}) |> distinct(); output |> order_by(asc(output.field))；查询源字段用原节点，投影后的列用结果绑定'});if(!t){
+   const spelling=(n.displayPath??n.path)[0];
+   const visible=[...new Set([...Object.keys(env).filter(name=>!/^r\d+$/.test(name)),...[...p.bindings].filter(([,b])=>!b.internal).map(([name])=>name)])].slice(0,8);
+   err(n,'Unknown binding '+spelling+(visible.length?'; available bindings: '+visible.join(', '):''),{
+    code:'unknown-binding',suggestion:'使用当前作用域中通过 let 或 .as! 声明的绑定名。'
+   });
+  }const rootType=t!;for(const key of path){if(t!.kind==='array'&&typeof key==='number'){t=t!.inner!;continue;}if(t!.kind==='table'&&p.bindings.get(name)?.result?.maxRows===1&&typeof key==='number'){
     err(n,'Cannot access '+key+' on '+show(t!),{code:'table-index',suggestion:'用 '+name+' |> into_opt() 取得可选行，再用 map_opt(row, $.field) 选择列。'});
    }if(t!.kind==='table'&&p.bindings.get(name)?.result?.maxRows===1&&t!.inner?.fields?.[key]){
     err(n,'Cannot access '+key+' on '+show(t!),{code:'table-row-access',suggestion:'该表至多一行。用 map_opt('+name+' |> into_opt(), $.'+key+') 取得可空值。'});
@@ -503,7 +515,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const result=scalar(n.op==='-'?'Int':'Bool');
     return n.resolvedType=nullable?optional(result):result;
    }
-   if(['==','!=','<','>','<=','>='].includes(n.op)){calculation(n,a,'Compare');calculation(n,b,'Compare');if(!comparableTypes(x,y,n.op))err(n,'Cannot compare '+show(a)+' and '+show(b),{code:'incompatible-comparison',reason:'比较要求兼容的业务类型',suggestion:comparisonSuggestion(a,b)});const t=scalar('Bool');return nullable?optional(t):t;}
+   if(['==','!=','<','>','<=','>='].includes(n.op)){calculation(n,a,'Compare');calculation(n,b,'Compare');if(!comparableTypes(x,y,n.op,model))err(n,'Cannot compare '+show(a)+' and '+show(b),{code:'incompatible-comparison',reason:'比较要求兼容的业务类型',suggestion:comparisonSuggestion(a,b)});const t=scalar('Bool');return nullable?optional(t):t;}
    if(semantic(a)==='EpochMillis'||semantic(b)==='EpochMillis'){
     const left=semantic(a)==='EpochMillis',right=semantic(b)==='EpochMillis';
     const result=left&&y.name==='Int'&&['+','-'].includes(n.op)||right&&x.name==='Int'&&n.op==='+'?scalar('EpochMillis'):undefined;
@@ -1050,7 +1062,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    });
    n={...n,steps:[...n.steps.slice(0,-1),{...last,args:[{...record,fields}]}]};
   }
-  if(!n.input&&ranked){
+  const orderedProjection=n.steps.some((step:Node,index:number)=>step.name==='project'&&n.steps[index-1]?.name==='order_by');
+  if(!n.input&&(ranked||orderedProjection)){
    const project=n.steps.findIndex((s:Node)=>s.name==='project');
    if(project>=0&&!n.steps.slice(0,project).some((s:Node)=>['group_by','identity_group'].includes(s.name))){
     const input={...n,steps:n.steps.slice(0,project+1)};
@@ -1370,7 +1383,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const right=reverse?first:otherOperand(value.right,first);
     const exprType=(e:QueryExprType):Type|undefined=>e.kind==='member'?present(e.member.type):e.kind==='parameter'||e.kind==='literal'?present(e.type):e.kind==='unary'&&e.op==='-'?exprType(e.value):undefined;
     const a=exprType(left),b=exprType(right);
-    if(a&&b&&['==','!=','<','>','<=','>='].includes(value.op)&&!comparableTypes(a,b,value.op)){
+    if(a&&b&&['==','!=','<','>','<=','>='].includes(value.op)&&!comparableTypes(a,b,value.op,model)){
      err(value,'Cannot compare '+show(a)+' and '+show(b),{
       code:'incompatible-comparison',suggestion:comparisonSuggestion(a,b)
      });
@@ -1731,7 +1744,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(steps.at(-1)?.kind!=='order_by'){
      const globalGroup=steps.at(-2);
      if(position.value===1&&globalGroup?.kind==='group_by'&& globalGroup.value.kind==='record'&&Object.keys(globalGroup.value.fields).length===0)continue;
-     err(step,'nth requires order_by immediately before selection');
+     if(!branches||steps.at(-1)?.kind!=='project')err(step,'nth requires order_by before selection');
     }
     steps.push({kind:'nth',count:position.value});
    }else if(step.name==='truncate'||step.name==='top'){
