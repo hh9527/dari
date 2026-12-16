@@ -303,7 +303,8 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    registerPlan(alias,part,true);
    target=ref(alias,at);
   }
-  return {...call,anchor,args:[concrete,target],wireSymbol:edge?.wireSymbol};
+  const match={...call,anchor,args:[concrete,target],wireSymbol:edge?.wireSymbol};
+  return edge?match:publicMatch(match);
  }
  function chain(start:Node,steps:Node[]){
   const bound=start.k==='alias'?start:undefined,first=bound?.value??start;
