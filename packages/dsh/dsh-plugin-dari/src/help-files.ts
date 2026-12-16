@@ -12,6 +12,7 @@ import binding from './help/let-binding.md';
 import workWithNone from './help/work-with-none.md';
 import dataset from './help/dataset.md';
 import unionSet from './help/union-set.md';
+import timeDimension from './help/time-dimension.md';
 import remoteTime from './help/remote-time.md';
 import time from './help/time.md';
 import nullBounds from './help/dari-null-bounds.md';
@@ -52,6 +53,7 @@ export function createManuals(): ReadonlyMap<string, Manual> {
     'help::REMOTE_IDENTITY': identity,
     'help::REMOTE_RELATIONS': relations,
     'help::REMOTE_RESULTS': results,
+    'help::TIME_DIMENSION': timeDimension,
     'help::REMOTE_TIME': remoteTime,
     'help::TIME': time,
     'help::NULL_BOUNDS': nullBounds,

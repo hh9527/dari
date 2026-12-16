@@ -6,7 +6,7 @@ import type {RenderBlock} from './host.ts';
 import type {readPoints} from './point-knowledge.ts';
 
 function dimensionLabel(dimension: GroupingDimension) {
-  return 'dimension '+dimension.name+' ['+dimension.keys.join(', ')+']';
+  return (dimension.temporal?'time_dimension ':'dimension ')+dimension.name+' ['+dimension.keys.join(', ')+']';
 }
 
 function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], heading:string):string[]|undefined {
@@ -232,6 +232,7 @@ ${manual.body}`);
           (isDeepStrictEqual(grainKeys,identityKeys)?'源记录唯一键':keyList(identityKeys))+'。');
         if(facts.clock&&facts.kind==='Event')details.push('时间口径为事件发生时间。');
         const dimensions:readonly GroupingDimension[] = c.dimensions??[];
+        if(dimensions.some(d=>d.temporal))details.push('时间粒度与周期位置见 `help::TIME_DIMENSION`。');
         if(dimensions.length){
           details.push('', '### 分组维度', '');
           for(const dimension of dimensions){

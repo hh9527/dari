@@ -1,3 +1,4 @@
+import {isCalendarPart} from './calendar.ts';
 import {datasetKeys} from './dataset.ts';
 import {lowerNodeRanking} from './node-ranking.ts';
 import {expandRelationPaths} from './relation-paths.ts';
@@ -26,7 +27,7 @@ export const editorFunctions=[
  'input','table','count','count_distinct','count_if','sum','avg','min','max','lookup!','unwrap_or','or',
  'deny_none','allow_none','is_some','is_none','is_empty','map_opt','ratio','growth_rate','difference',
  'round','concat','case_when','contains','not_contains','starts_with','ends_with','in_subnet','not_in_subnet',
- 'to_datetime_utc','to_epoch_millis','to_datetime_tz','utc_bucket','calendar_bucket','fixed_bucket',
+ 'to_datetime_utc','to_epoch_millis','to_datetime_tz','time_bucket','utc_bucket','calendar_bucket','fixed_bucket',
  ...Object.keys(calendarFunctions)
 ];
 export type Type={kind:string;name?:string;modelLogical?:string;displayName?:string;semantic?:string;presentation?:{multiplier:number;suffix:string;precision?:number};meanResult?:Type;inner?:Type;fields?:Record<string,Type>;input?:Type;output?:Type;codec?:import('./model.ts').ValueCodec};
@@ -86,12 +87,7 @@ function comparesReferenceAndIdentity(left:Type,right:Type):boolean {
  const reference=present(left).displayName??'';
  return reference==='Reference('+show(present(right))+')';
 }
-function comparisonSuggestion(left:Type,right:Type,column?:Type):string {
- const times=[semantic(present(left)),semantic(present(right))];
- if(times.includes('DateTimeUtc')&&times.includes('EpochMillis'))
-  return column&&semantic(present(column))==='EpochMillis'
-   ?'该列为 EpochMillis。使用同类型端点，或用 to_epoch_millis(t) 转换 DateTimeUtc 端点。'
-   :'用 to_datetime_utc(t) 把 EpochMillis 端点转换成 DateTimeUtc 后再比较。';
+function comparisonSuggestion(left:Type,right:Type):string {
  if(comparesReferenceAndIdentity(left,right)||comparesReferenceAndIdentity(right,left))return '用 dari_kg_routes 查找实体关系，再用 connect(Relation) 关联';
  const enumeration=[present(left),present(right)].find(type=>type.codec?.variants);
  if(enumeration)return '使用 '+show(enumeration)+'::Variant 形式的已发布成员，或引用同类型的值';
@@ -447,6 +443,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   if(!t.codec.variants.includes(name))err(n,'Unknown enum variant '+name+' on '+show(t)+'; available: '+t.codec.variants.join(', '),{code:'enum-member',reason:'封闭枚举成员必须来自发布的类型定义',suggestion:'使用列出的精确 Type::Variant 符号，保留大小写；不要改成字符串或构造不存在的成员'});
   return {type:t,name};
  }
+ function bucketUnit(node:Node):import('./model.ts').BucketUnit {
+  const unit=variant(node);
+  if(!unit || (unit.type.name!=='BucketUnit' && unit.type.name!=='CalendarUnit'))
+   return err(node,'Expected a static BucketUnit variant');
+  return unit.name as import('./model.ts').BucketUnit;
+ }
  function assign(n:Node,wanted:Type,env:Record<string,Type>={}){const got=infer(n,env);if(!compatible(wanted,got))err(n,'Expected '+show(wanted)+'; got '+show(got),mismatchDetails(wanted,got));}
  function infer(n:Node,env:Record<string,Type>={}):Type{
   if(n.k==='ref'&&n.path.length===2&&['fetched_count','total_count'].includes(n.path[1])&&
@@ -496,10 +498,15 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     });
     return nullable?optional(scalar('Bool')):scalar('Bool');
    }
+   if(timeType(a)&&timeType(b)&&['==','!=','<','>','<=','>=','-'].includes(n.op)){
+    n.instantOperands=true;
+    const result=scalar(n.op==='-'?'Int':'Bool');
+    return n.resolvedType=nullable?optional(result):result;
+   }
    if(['==','!=','<','>','<=','>='].includes(n.op)){calculation(n,a,'Compare');calculation(n,b,'Compare');if(!comparableTypes(x,y,n.op))err(n,'Cannot compare '+show(a)+' and '+show(b),{code:'incompatible-comparison',reason:'比较要求兼容的业务类型',suggestion:comparisonSuggestion(a,b)});const t=scalar('Bool');return nullable?optional(t):t;}
    if(semantic(a)==='EpochMillis'||semantic(b)==='EpochMillis'){
     const left=semantic(a)==='EpochMillis',right=semantic(b)==='EpochMillis';
-    const result=left&&right&&n.op==='-'?scalar('Int'):left&&y.name==='Int'&&['+','-'].includes(n.op)||right&&x.name==='Int'&&n.op==='+'?scalar('EpochMillis'):undefined;
+    const result=left&&y.name==='Int'&&['+','-'].includes(n.op)||right&&x.name==='Int'&&n.op==='+'?scalar('EpochMillis'):undefined;
     if(!result)return err(n,'EpochMillis permits instant subtraction or integer millisecond offsets');
     return n.resolvedType=nullable?optional(result):result;
    }
@@ -517,13 +524,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    return n.resolvedType=nullable||n.op==='/'?optional(t):t;
   }
   if(n.k==='call'){
-   if(n.name==='utc_bucket'||n.name==='calendar_bucket'){
-    const zoned=n.name==='calendar_bucket';
-    if(n.args.length!==(zoned?3:2))err(n,n.name+' requires DateTimeUtc, a static CalendarUnit'+(zoned?' and TimeZone':''));
-    const input=infer(n.args[0],env),unit=variant(n.args[1]);
-    if(present(input).name!=='DateTimeUtc')err(n,n.name+' requires DateTimeUtc; convert the instant explicitly with to_datetime_utc');
-    if(unit?.type.name!=='CalendarUnit')return err(n.args[1],'utc_bucket requires a static CalendarUnit::Year/Quarter/Month/Week/Day');
-    if(zoned){const zone=infer(n.args[2],env);if(zone.kind==='option'||zone.name!=='TimeZone')err(n.args[2],'calendar_bucket requires a nonnullable TimeZone; obtain it from context! or construct TimeZone explicitly');n.calendarBucketUnit=unit.name;}else n.utcBucketUnit=unit.name;return n.resolvedType=input.kind==='option'?optional(scalar('DateTimeUtc')):scalar('DateTimeUtc');
+   if(['time_bucket','utc_bucket','calendar_bucket'].includes(n.name)){
+    const zoned=n.name==='calendar_bucket'||n.name==='time_bucket'&&n.args.length===3;
+    if(n.args.length!==(zoned?3:2))err(n,n.name+' requires an Instant, a static BucketUnit'+(zoned?' and TimeZone':''));
+    const input=infer(n.args[0],env),unit=bucketUnit(n.args[1]);
+    if(!timeType(input))err(n.args[0],n.name+' requires an Instant (EpochMillis, DateTimeUtc or DateTimeTz)');
+    if(zoned){const zone=infer(n.args[2],env);if(zone.kind==='option'||zone.name!=='TimeZone')err(n.args[2],'calendar_bucket requires a nonnullable TimeZone; obtain it from context! or construct TimeZone explicitly');n.calendarBucketUnit=unit;}else n.utcBucketUnit=unit;
+    const result=scalar(isCalendarPart(unit)?'Int':'DateTimeUtc');
+    return n.resolvedType=input.kind==='option'?optional(result):result;
    }
    if(Object.hasOwn(calendarFunctions,n.name)&&!(['is_empty','contains'].includes(n.name)&&n.args[0]&&infer(n.args[0],env).kind!=='range')){
     const args=settle(n.args,(a:Node)=>infer(a,env));
@@ -1049,6 +1057,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     n={...n,bindings:[],input:{kind:'regroup',inputs:[input]},steps:n.steps.slice(project+1)};
    }
   }
+  const isBucket=(v:Node)=>v.k==='call'&&['time_bucket','utc_bucket','calendar_bucket','fixed_bucket'].includes(v.name);
   if(!n.input){
    const index=n.steps.findIndex((step:Node)=>step.name==='project');
    const project:Node|undefined=n.steps[index];
@@ -1056,7 +1065,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const sourceMember=(v:Node)=>v.k==='ref'&&v.path.length===2&&n.bindings.some((b:Node)=>b.name===v.path[0]);
    const referencesRow=(v:Node):boolean=>sourceMember(v)||v.k==='call'&&v.args.some(referencesRow)||
     v.k==='binary'&&(referencesRow(v.left)||referencesRow(v.right))||v.k==='unary'&&referencesRow(v.value);
-   const scalarRow=(v:Node):boolean=>v.k==='binary'||v.k==='unary'||v.k==='call'&&
+   const scalarRow=(v:Node):boolean=>isBucket(v)||v.k==='binary'||v.k==='unary'||v.k==='call'&&
     ['or','unwrap_or','case_when','is_some','is_none','ratio','difference','growth_rate'].includes(v.name);
    const needsProjection=(v:Node)=>scalarRow(nullPolicy(v)??v)&&referencesRow(v);
    if(record?.k==='object'&&!n.steps.slice(0,index).some((s:Node)=>['group_by','cast_as'].includes(s.name))&&
@@ -1137,7 +1146,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const groupedKeys=keys.map(field=>{
     const value=field.value;
     const key=nullPolicy(value)??value;
-    if(key.k==='call'&&key.name==='fixed_bucket'&&key.args.length===4){
+    if(isBucket(key)&&key.args.length){
      const bucket={...key,args:[input(key.args[0]),...key.args.slice(1)]};
      return {...field,value:key===value?bucket:{...value,args:[bucket]}};
     }
@@ -1229,7 +1238,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    // Pure scalar computations can be evaluated before the remote query.
    if((value.k==='binary'&&['+','-','*','/','%'].includes(value.op)||
        value.k==='unary'&&value.op==='-'||
-       value.k==='call'&&['to_datetime_utc','utc_bucket','calendar_bucket'].includes(value.name))&&!usesNode(value)){
+       value.k==='call'&&['to_datetime_utc','time_bucket','utc_bucket','calendar_bucket'].includes(value.name))&&!usesNode(value)){
     return scalarParameter(value);
    }
    if(value.k==='exists_ref'){
@@ -1280,14 +1289,33 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(input.kind!=='member'||input.member.kind!=='dimension'||!['EpochMillis','DateTimeUtc'].includes(present(input.member.type).semantic??present(input.member.type).name??''))return err(value,'Model to_datetime_utc requires a direct EpochMillis or DateTimeUtc dimension');
     return {kind:'to_datetime_utc',node:input.node,member:input.member};
    }
-   if(value.k==='call'&&['utc_bucket','calendar_bucket'].includes(value.name)){
-    const zoned=value.name==='calendar_bucket';
-    if(value.args.length!==(zoned?3:2))err(value,value.name+' requires a DateTimeUtc dimension, a static CalendarUnit'+(zoned?' and a TimeZone parameter':''));
-    const input=expression(value.args[0]),unit=variant(value.args[1]);
-    if((input.kind!=='member'&&input.kind!=='to_datetime_utc')||input.member.kind!=='dimension'||input.kind==='member'&&present(input.member.type).name!=='DateTimeUtc')return err(value,'Model utc_bucket requires a DateTimeUtc dimension or to_datetime_utc(EpochMillis dimension)');
-    if(unit?.type.name!=='CalendarUnit')err(value.args[1],'utc_bucket requires a static CalendarUnit::Year/Quarter/Month/Week/Day');
-    const base={node:input.node,member:input.member,...(input.kind==='to_datetime_utc'?{conversion:true as const}:{}),unit:unit!.name as 'Year'|'Quarter'|'Month'|'Week'|'Day'};
-    if(zoned){const zone=expression(value.args[2]);if(zone.kind!=='parameter'||zone.type.kind==='option'||zone.type.name!=='TimeZone')return err(value.args[2],'Model calendar_bucket requires a nonnullable TimeZone parameter');return {kind:'calendar_bucket',...base,timeZone:zone};}
+   if(value.k==='call'&&value.name==='fixed_bucket'){
+    if(value.args.length!==4)err(value,'fixed_bucket requires a timestamp, origin, width in milliseconds and bucket count');
+    const [timestamp,start,width,count]=value.args;
+    for(const size of [width,count]){
+     if(size.k!=='literal'||size.literal!=='Int'||!Number.isSafeInteger(size.value)||size.value<=0)
+      err(size,'fixed_bucket requires positive integer literals for width and count');
+    }
+    if(!Number.isSafeInteger(width.value*count.value))err(count,'fixed_bucket window exceeds the exact millisecond range');
+    const origin=scalarParameter(start,'DateTimeUtc');
+    if(origin.kind!=='parameter'||origin.type.kind==='option'||origin.type.name!=='DateTimeUtc')
+     err(start,'fixed_bucket requires a nonnullable DateTimeUtc origin');
+    const bucket:QueryExprType={kind:'fixed_bucket',value:expression(timestamp),origin,width:width.value,count:count.value};
+    modelLocations.set(bucket,value);
+    return bucket;
+   }
+   if(value.k==='call'&&['time_bucket','utc_bucket','calendar_bucket'].includes(value.name)){
+    const zoned=value.name==='calendar_bucket'||value.name==='time_bucket'&&value.args.length===3;
+    if(value.args.length!==(zoned?3:2))err(value,value.name+' requires an Instant, a static BucketUnit'+(zoned?' and a TimeZone parameter':''));
+    const input=expression(value.args[0]),unit=bucketUnit(value.args[1]);
+    const timeZone=zoned?expression(value.args[2]):undefined;
+    if(timeZone&&(timeZone.kind!=='parameter'||timeZone.type.name!=='TimeZone'||timeZone.type.kind==='option'))
+     return err(value.args[2],'calendar_bucket requires a nonnullable TimeZone parameter');
+    if(input.kind==='output'||input.kind==='call'&&input.name==='to_datetime_utc')
+     return {kind:'projected_bucket',value:input,unit,timeZone};
+    if((input.kind!=='member'&&input.kind!=='to_datetime_utc')||input.member.kind!=='dimension'||input.kind==='member'&&present(input.member.type).name!=='DateTimeUtc')return err(value,value.name+' requires a DateTimeUtc dimension or to_datetime_utc(EpochMillis dimension)');
+    const base={node:input.node,member:input.member,...(input.kind==='to_datetime_utc'?{conversion:true as const}:{}),unit};
+    if(timeZone)return {kind:'calendar_bucket',...base,timeZone};
     return {kind:'utc_bucket',...base};
    }
    if(nullPolicy(value)){
@@ -1330,12 +1358,21 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       }
      }
     }
-    const left=expression(value.left),right=expression(value.right);
+    const comparison=['==','!=','<','>','<=','>='].includes(value.op);
+    const otherOperand=(node:Node,peer:QueryExprType)=>{
+     const target=peer.kind==='member'?semantic(peer.member.type):undefined;
+     return comparison&&target&&!usesNode(node)&&['DateTimeUtc','EpochMillis'].includes(target)&&!variant(node)
+      ?scalarParameter(node,target):expression(node);
+    };
+    const reverse=comparison&&!usesNode(value.left)&&usesNode(value.right);
+    const first=expression(reverse?value.right:value.left);
+    const left=reverse?otherOperand(value.left,first):first;
+    const right=reverse?first:otherOperand(value.right,first);
     const exprType=(e:QueryExprType):Type|undefined=>e.kind==='member'?present(e.member.type):e.kind==='parameter'||e.kind==='literal'?present(e.type):e.kind==='unary'&&e.op==='-'?exprType(e.value):undefined;
     const a=exprType(left),b=exprType(right);
     if(a&&b&&['==','!=','<','>','<=','>='].includes(value.op)&&!comparableTypes(a,b,value.op)){
      err(value,'Cannot compare '+show(a)+' and '+show(b),{
-      code:'incompatible-comparison',suggestion:comparisonSuggestion(a,b,left.kind==='member'?a:right.kind==='member'?b:undefined)
+      code:'incompatible-comparison',suggestion:comparisonSuggestion(a,b)
      });
     }
     return {kind:'binary',op:value.op,left,right};
@@ -1348,8 +1385,13 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(usesNode(value))err(value,'Computed model expression '+(value.name??value.k)+' cannot be a query parameter; use a published member or a supported remote expression. For display labels, project the source fields and use figure field mappings');
    return scalarParameter(value);
   }
-  function scalarParameter(value:Node):QueryExprType {
-   const inferred=infer(value),base=present(inferred);
+  function scalarParameter(value:Node,target?:string):QueryExprType {
+   let inferred=infer(value);
+   if(target&&timeType(inferred)&&semantic(inferred)!==target){
+    value={k:'call',name:target==='EpochMillis'?'to_epoch_millis':'to_datetime_utc',args:[value],at:value.at,end:value.end};
+    inferred=infer(value);
+   }
+   const base=present(inferred);
    const published=base.name&&sharedTypes[base.name]&&Object.values(model!.types??{}).find(t=>t.modelLogical&&same(t,base));
    const t=published?(inferred.kind==='option'?optional(published):published):inferred;
    if(!['scalar','nominal'].includes(present(t).kind))err(value,'Query parameters must be logical scalars');
@@ -1474,33 +1516,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(step.args.length!==1||record.k!=='object')err(step,step.name+' requires a record');
     const fields:Record<string,QueryExprType>=Object.create(null);
     const groupKey=(value:Node):QueryExprType=>{
-     if(value.k==='call'&&['calendar_bucket','utc_bucket'].includes(value.name)){
-      const zoned=value.name==='calendar_bucket';
-      if(value.args.length!==(zoned?3:2))err(value,'Invalid number of arguments to '+value.name);
-      const unit=variant(value.args[1]);
-      if(unit?.type.name!=='CalendarUnit')err(value.args[1],'Expected a static CalendarUnit');
-      const timeZone=zoned?expression(value.args[2]):undefined;
-      if(timeZone&&(timeZone.kind!=='parameter'||timeZone.type.name!=='TimeZone'||timeZone.type.kind==='option'))
-       err(value.args[2],'calendar_bucket requires a nonnullable TimeZone parameter');
-      const bucket:QueryExprType={kind:'projected_bucket',value:expression(value.args[0]),unit:unit!.name,timeZone};
-      modelLocations.set(bucket,value);
-      return bucket;
-     }
-     if(value.k==='call'&&value.name==='fixed_bucket'){
-      if(value.args.length!==4)err(value,'fixed_bucket requires a timestamp, origin, width in milliseconds and bucket count');
-      const [timestamp,start,width,count]=value.args;
-      for(const size of [width,count]){
-       if(size.k!=='literal'||size.literal!=='Int'||!Number.isSafeInteger(size.value)||size.value<=0)
-        err(size,'fixed_bucket requires positive integer literals for width and count');
-      }
-      if(!Number.isSafeInteger(width.value*count.value))err(count,'fixed_bucket window exceeds the exact millisecond range');
-      const origin=expression(start);
-      if(origin.kind!=='parameter'||origin.type.kind==='option'||origin.type.name!=='DateTimeUtc')
-       err(start,'fixed_bucket requires a nonnullable DateTimeUtc origin');
-      const bucket:QueryExprType={kind:'fixed_bucket',value:expression(timestamp),origin,width:width.value,count:count.value};
-      modelLocations.set(bucket,value);
-      return bucket;
-     }
      if(n.input&&n.input.kind!=='union_all'&&value.dimensionNullKey){
       const call:QueryExprType={kind:'call',name:value.name,args:value.args.map(expression)};
       modelLocations.set(call,value);

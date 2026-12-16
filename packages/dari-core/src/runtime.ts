@@ -270,7 +270,11 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   return plainValue(n);
  }
  function plainValue(n:Node):any {if(n.k==='array')return n.items.map(value);if(n.k==="unary"){const v=operand(n.value);return v===null?null:n.op==='!'?!v:-v;}if(n.k==="binary"){
-  const a=operand(n.left),b=operand(n.right);
+  const read=(node:Node)=>{
+   const result=operand(node);
+   return n.instantOperands&&result!==null?epochMillis(result):result;
+  };
+  const a=read(n.left),b=read(n.right);
   if(n.op==='&&'||n.op==='||'){
    const decisive=n.op==='||';
    if(a===decisive||b===decisive)return decisive;
