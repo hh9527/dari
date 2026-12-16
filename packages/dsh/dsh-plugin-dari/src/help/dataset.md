@@ -9,7 +9,7 @@ let events = from(demo::Event::SOURCE);
 let alerts = from(demo::Event::ALERT);
 ```
 
-`Dataset(T)` 以 `T::SOURCE` 读取全集。`Subset(T)` 由模型限定行范围，默认继承父集成员。例如 `ALERT` 已经限定事件类别，可以继续按时间筛选。点读子集符号核对范围和可用关系。
+`Dataset(T)` 以 `T::SOURCE` 读取全集。`Subset(T)` 由模型限定行范围，继承父集身份、字段、关系和已实现的 Trait。`Extension` 按完整身份一对一补充字段，可直接通过当前节点读取。例如 `ALERT` 已经限定事件类别，可以继续按时间筛选。点读子集符号核对范围和可用关系。
 
 ## 选择字段和维度
 

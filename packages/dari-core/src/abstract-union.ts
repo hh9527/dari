@@ -157,7 +157,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
  const requested=selection.length?selection.map(node=>{
   const dataset=node.k==='ref'&&node.path.length===1?findDataset(model,node.path[0]):undefined;
   return members.find(member=>member.dataset===dataset?.id)??fail(node,'Select a concrete member of '+union.id);
- }):members;
+ }):members.filter(member=>union.datasets.includes(member.dataset));
  if(new Set(requested).size!==requested.length)fail(source,'Select each member of '+union.id+' at most once');
  const sources=new Map(Object.values(model.datasets).map(dataset=>[dataset.id,dataset]));
  const selected=selectMembers(requested,traits,source.scope??source);
@@ -171,7 +171,8 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    return child&&sibling&&child.predicate.member===sibling.predicate.member&&child.predicate.equals!==sibling.predicate.equals;
   });
  });
- if(disjoint&&connection?.args[0]?.name==='deny_none'&&connection.args[1].path[0]===binding.name){
+ if(!disjoint)fail(source.scope??source,'集合成员的身份范围重叠或无法证明互斥，请选择父集或互斥的子集');
+ if(connection?.args[0]?.name==='deny_none'&&connection.args[1].path[0]===binding.name){
   const edge=union.relations?.find(r=>r.symbol===connection.args[0].args[0].path[0]);
   if(['Optional','One'].includes(edge?.cardinality?.from??'')&&query.steps.every((step:Node)=>
     step===connection||!['connect','exists','pair'].includes(step.name))){

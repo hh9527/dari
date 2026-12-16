@@ -106,7 +106,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    if(selection.k!=='array'||!selection.items.length)
     throw new Fault('Use a nonempty static Dataset list or '+unions.map(u=>u.all??u.id).join(', '),selection.at,{end:selection.end});
    const ids=selection.items.map((item:Node)=>item.k==='ref'&&model?findDataset(model,item.path[0])?.id:undefined);
-   const scope=unions.find(u=>ids.every((id:string|undefined)=>id&&u.datasets.includes(id)))??primary;
+   const scope=unions.find(u=>ids.every((id:string|undefined)=>id&&u.members?.some(member=>member.dataset===id)))??primary;
    return {...node,name:'from',unionSource:true,args:[{...target,path:[scope.id],scope:selection},...selection.items]};
   }
   return Object.fromEntries(Object.entries(node).map(([key,value])=>[key,
@@ -312,7 +312,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    const ids=inputs.map((input:DatasetSymbol|undefined)=>input?.id);
    const sources=model?.castTargets?.get(target.path[0])?.sources;
    const union=[...model?.abstractDatasetUnions?.values()??[]].find(u=>u.rowType===target.path[0]&&
-    u.members&&ids.every((id:string)=>u.datasets.includes(id)));
+    u.members&&ids.every((id:string)=>u.members?.some(member=>member.dataset===id)));
    if(union&&new Set(ids).size===ids.length&&(!sources||inputs.every((input:DatasetSymbol)=>sources.includes(input.symbol)))){
     inputs.forEach((input:DatasetSymbol,index:number)=>{
      const member=union.members?.find(m=>m.dataset===input.id);

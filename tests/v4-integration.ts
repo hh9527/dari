@@ -67,7 +67,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         assert.throws(() => check(observations.replace('g.device.device_kpi_res_id','g.device.device_name'),bridge.model), /does not determine/);
         const composite = query(`
             let a=from(ic::CurrentAlarm::SOURCE);
-            let devices=from_union!(ic::DeviceBase,ic::DeviceBase::ALL);
+            let devices=from_union!(ic::AbstractDevice,ic::AbstractDevice::ALL);
             let chosen=devices |> filter(deny_none(devices.vendor == "Huawei"));
             let hit=a |> filter(exists(ic::DEVICE_HAS_MAIN_ALARM,chosen,a,True));
             let g=hit |> group_by({device:deny_none({kind:a.resource_kind,id:a.main_device_id})});
@@ -86,7 +86,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         for (const policy of ['allow_none','deny_none']) {
             const publicJoin = query(`
                 let a=from(ic::CurrentAlarm::SOURCE);
-                let d=from_union!(ic::DeviceBase,ic::DeviceBase::ALL);
+                let d=from_union!(ic::AbstractDevice,ic::AbstractDevice::ALL);
                 let chosen=d |> filter(deny_none(d.vendor == "Huawei"));
                 let hit=a |> connect(${policy}(ic::DEVICE_HAS_MAIN_ALARM),chosen,a);
                 let result=hit |> project({device:chosen.device_id,csn:a.alarm_csn});
@@ -96,9 +96,9 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         }
         const bridgeJoin=query(`
             let a=from(ic::CurrentAlarm::SOURCE);
-            let x=from_union!(ic::DeviceBase,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]);
-            let y=from_union!(ic::DeviceBase,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]);
-            let z=from_union!(ic::DeviceBase,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]);
+            let x=from_union!(ic::AbstractDevice,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]);
+            let y=from_union!(ic::AbstractDevice,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]);
+            let z=from_union!(ic::AbstractDevice,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]);
             let p=a |> connect(deny_none(ic::DEVICE_HAS_MAIN_ALARM),x,a);
             let q=p |> connect(deny_none(ic::DEVICE_HAS_MAIN_ALARM),y,a);
             let r=q |> connect(deny_none(ic::DEVICE_HAS_MAIN_ALARM),z,a);
@@ -279,7 +279,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
 
         if (dialect === 'Sqlite') {
             const union = `data rows=query_remote! {
-                let d=from_union!(ic::DeviceBase,ic::DeviceBase::ALL);
+                let d=from_union!(ic::AbstractDevice,ic::AbstractDevice::ALL);
                 let a=d |> filter(d.resource_kind == ic::ResourceKind::Server || d.resource_kind == ic::ResourceKind::Storage)
                     |> project({id:d.device_id});
                 a |> order_by(asc(a.id)) |> truncate(5)
