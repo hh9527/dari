@@ -267,7 +267,10 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     lineage.endpoints(projected).some(endpoint=>endpoint.name===currents.get(name))));
   if(anchored[0]===anchored[1])return call;
   const peer=anchored[0]?to:from,anchor=anchored[0]?from:to;
-  if(!projected&&!derived.has(peer.path[0]))return call;
+  // Filter the peer in its own plan when the predicate matches a projected result.
+  const projectedPredicate=exists&&predicate.k==='call'&&predicate.name==='exists'&&
+   (predicate.args.length===1||predicate.args.length===2);
+  if(!projected&&!derived.has(peer.path[0])&&!projectedPredicate)return call;
   const symbol=!exists&&policy.k==='call'&&['allow_none','deny_none'].includes(policy.name)&&policy.args.length===1?policy.args[0]:policy;
   if(symbol.k!=='ref'||symbol.path.length!==1)return call;
   const name=symbol.path[0],relation=model.relations?.[name];

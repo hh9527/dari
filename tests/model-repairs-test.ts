@@ -195,3 +195,20 @@ const sequential=rejected(scopeQuery(
  `${probe} |> filter(exists(demo::Peer, a, c, c.name == "C")) |> project({name:a.name})`
 ),'passed binding checks');
 assert.match(sequential.message,/passed binding checks/);
+
+const projectedPeer=scopeQuery(
+ 'let selected=c |> project({id:c.device_id}); a |> filter(exists(demo::Peer, a, b, exists(selected))) |> project({name:a.name})');
+const explicitProjectedPeer=scopeQuery(
+ 'let selected=c |> project({id:c.device_id}); let admitted=b |> filter(exists(selected)); a |> filter(exists(demo::Peer, a, admitted, True)) |> project({name:a.name})');
+function capturePeerPlan(source:string){
+ let plan:unknown;
+ const checker={...model,datasets:{...model.datasets,[dataset.symbol]:{...dataset,identityKeys:['device_id']}},
+ relations:{...model.relations,'demo::Peer':{
+  kind:'relation' as const,id:'peer',symbol:'demo::Peer',from:dataset.id,to:dataset.id,
+  fromCardinality:'One' as const,toCardinality:'Many0' as const
+ }},check_type(intent:unknown){plan=intent;throw new ModelCheckFailure([{message:'captured peer plan'}]);}};
+ assert.match(analyze(source,checker).diagnostics[0].message,/captured peer plan/);
+ assert.ok(plan);
+ return plan;
+}
+assert.deepEqual(capturePeerPlan(projectedPeer),capturePeerPlan(explicitProjectedPeer));
