@@ -5,6 +5,14 @@ import {requireTraits,validateTraits} from './union-traits.ts';
 import {Fault,type Node} from './syntax.ts';
 import {findDataset,type ModelCheckPort as ModelPort,type DatasetSymbol,type RelationSymbol} from './model.ts';
 
+function hasProjectedExistence(node:Node):boolean {
+ if(node.k==='call')return (node.name==='exists'&&(node.args.length===1||node.args.length===2))||
+  node.args.some(hasProjectedExistence);
+ if(node.k==='binary')return hasProjectedExistence(node.left)||hasProjectedExistence(node.right);
+ if(node.k==='unary')return hasProjectedExistence(node.value);
+ return false;
+}
+
 export function relationForEndpoints(model:ModelPort, relation:RelationSymbol, from:string, to:string):RelationSymbol|undefined {
  if(relation.from===from&&relation.to===to)return relation;
  const inherited=model.inheritedRelations?.find(candidate=>
@@ -268,8 +276,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   if(anchored[0]===anchored[1])return call;
   const peer=anchored[0]?to:from,anchor=anchored[0]?from:to;
   // Filter the peer in its own plan when the predicate matches a projected result.
-  const projectedPredicate=exists&&predicate.k==='call'&&predicate.name==='exists'&&
-   (predicate.args.length===1||predicate.args.length===2);
+  const projectedPredicate=exists&&hasProjectedExistence(predicate);
   if(!projected&&!derived.has(peer.path[0])&&!projectedPredicate)return call;
   const symbol=!exists&&policy.k==='call'&&['allow_none','deny_none'].includes(policy.name)&&policy.args.length===1?policy.args[0]:policy;
   if(symbol.k!=='ref'||symbol.path.length!==1)return call;
