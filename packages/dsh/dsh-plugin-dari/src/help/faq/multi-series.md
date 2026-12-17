@@ -6,7 +6,7 @@
 
 接口趋势可用接口 ID 标识序列，再用 `value_labels: {port: $.port.lookup!(picked, ["device", "iface"])}` 显示「设备 / 接口」。`picked` 是有界标签表，将接口 ID 投影为唯一、非空的 `value`，设备和接口名为非空文本列。省略列名数组时读取 `label` 列。
 
-`Table(data = pivot_result)` 的列由透视结果生成，`spec` 支持 `title` 和行索引的时间格式。若索引为 `$.day`，表格和折线图可共用 `formats: {day: date_format}`。
+`Table(data = pivot_result)` 最多展示 110 行和 12 个数据列。列由透视结果生成，`spec` 支持 `title` 和行索引的时间格式。若索引为 `$.day`，表格和折线图可共用 `formats: {day: date_format}`。
 
 ## 什么时候用长表，什么时候用宽表？
 

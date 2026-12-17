@@ -131,6 +131,7 @@ export function resolvePlanNames(block:Node,report?:(diagnostic:Diagnostic)=>voi
    }
    scan(value);
    for(const alias of aliases){
+    if(alias===value||value.k==='pipeline'&&alias===value.steps.at(-1))continue;
     const unused=!used.has(alias.name);
     report({at:alias.nameAt??alias.at,stage:'type',code:'let-alias-shadow',
      message:'let '+b.name+' shadows .as!('+b.name+') after its initializer'+(unused?'; the postfix binding is unused':''),
@@ -303,7 +304,10 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const right=n.args[0];
   if(n.args.length!==1||right?.k!=='ref'||right.path.length!==1)fail(n,'pair requires a pipeline input and a bound right relation');
   const inputs=[left,useRelation(right.path[0],right)];
-  if(inputs[0].key===inputs[1].key||inputs.some(r=>r.dataset.schema==='columns'||r.steps.length))fail(n,'pair requires two independent bound model nodes');
+  if(inputs[0].key===inputs[1].key||inputs.some(r=>r.dataset.schema==='columns'||r.steps.length))fail(n,'pair requires two independent bound model nodes',{
+   reason:'pair 对齐两个独立总体的分组聚合。两端须分别从原始模型节点开始。',
+   suggestion:'若只需筛选共同引用相同实体的行，两侧投影完整引用后可用 filter(exists(right))，见 faq::JOIN_AFTER_PROJECT。'
+  });
   const scope=new Map<string,Node>(),bindings=inputs.flatMap(r=>r.bindings);
   inputs.forEach(r=>{for(const [key,value]of r.scope)scope.set(key,value);});
   return {kind:'relation',bindings,start:call('pair',inputs.map(r=>r.row),n.at),steps:[],stage:{},scope,row:inputs[0].row,dataset:sourceDataset,key:{}};

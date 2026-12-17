@@ -1666,7 +1666,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const keys=byIdentity?(partition.identityScope??[]):settle(fieldsOf(partition),field=>column(field.value));
     if(!byIdentity&&!keys.length)err(step,'top_per requires at least one partition key');
     const terms=settle(step.args.slice(1,-1),(term:Node)=>{
-     if(term.k!=='call'||!['asc','desc'].includes(term.name)||term.args.length!==1)err(term,'top_per ordering requires asc/desc terms');
+     if(term.k!=='call'||!['asc','desc'].includes(term.name)||term.args.length!==1)err(term,step.name+' ordering requires asc/desc terms',{
+      code:'partition-order',end:term.end,
+      reason:'第一个参数已指定分区，最后一个参数是每组行数，中间只能放排序项。',
+      suggestion:'分区使用一个身份绑定或一组具名列。见 ops::'+step.name+'。'
+     });
      return {direction:term.name==='desc'?'Desc' as const:'Asc' as const,column:column(term.args[0])};
     });
     steps.push({kind:step.name==='wide_per'?'wide_per':'top_per',keys,terms,...(byIdentity?{byIdentity:true}:{}),count:count.value,countRows:step.name==='truncate_per'});
@@ -1995,9 +1999,16 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(n.children.length)err(n,'Table cannot have children');
    for(const key of Object.keys(attrs))if(!['data','spec',...Object.keys(commonAttributes)].includes(key))err(attrs[key],'Unknown Pivot Table attribute '+key);
    attributeType('data',pivotTable.type);
-   const bound=presentationBound('data',pivotTable);
-   if(bound)throw bound;
-   if(pivotTable.pivot.max_columns>MAX_PIVOT_TABLE_COLUMNS)err(attrs.data,'Pivot Table allows at most '+MAX_PIVOT_TABLE_COLUMNS+' data columns; set max_columns accordingly',{code:'presentation-bound'});
+   const limit=presentationLimit('Table',true);
+   const {max_rows,max_columns,rank_columns}=pivotTable.pivot;
+   if(max_rows>limit||max_columns>MAX_PIVOT_TABLE_COLUMNS){
+    const issues=[];
+    if(max_rows>limit)issues.push('Table input data ('+attrs.data.path[0]+') requires a proven bound <= '+limit+' (max_rows='+max_rows+')');
+    if(max_columns>MAX_PIVOT_TABLE_COLUMNS)issues.push('Pivot Table allows at most '+MAX_PIVOT_TABLE_COLUMNS+' data columns (max_columns='+max_columns+')');
+    err(attrs.data,issues.join(' / '),{code:'presentation-bound',
+     reason:'表格的行列预算由 pivot 的 max_rows 和 max_columns 决定。',
+     suggestion:rank_columns?'按选线口径核对行列预算。':'全量透视超出预算会失败。若任务要求排名选线，参见 ops::pivot 的 rank_columns。'});
+   }
    const fields={...pivotTable.type.inner!.fields!};
    const index=pivotTable.pivot.index;
    const options=attrs.spec?configObject(attrs.spec).fields??[]:[];
