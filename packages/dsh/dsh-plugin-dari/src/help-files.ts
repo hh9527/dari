@@ -23,7 +23,7 @@ import faqMultiSeries from './help/faq/multi-series.md';
 import faqNullPredicate from './help/faq/null-predicate.md';
 import faqPeriodPosition from './help/faq/period-position.md';
 import faqRankThenQuery from './help/faq/rank-then-query.md';
-import faqUnionByTrait from './help/faq/union-by-trait.md';
+import faqWorkWithDataset from './help/faq/work-with-dataset.md';
 import faqTimeRange from './help/faq/time-range.md';
 
 export interface Manual {
@@ -55,7 +55,7 @@ const questions = {
   'faq::PERIOD_POSITION': faqPeriodPosition,
   'faq::RANK_THEN_QUERY': faqRankThenQuery,
   'faq::TIME_RANGE': faqTimeRange,
-  'faq::UNION_BY_TRAIT': faqUnionByTrait,
+  'faq::WORK_WITH_DATASET': faqWorkWithDataset,
 };
 
 export function isManualId(id: string): boolean {
@@ -64,6 +64,7 @@ export function isManualId(id: string): boolean {
 
 // Old conversations can still request a previous ID without publishing a second catalog.
 const redirects = new Map([
+  ['faq::UNION_BY_TRAIT', 'faq::WORK_WITH_DATASET'],
   ['help::REMOTE_UNION', 'ops::from_union!'], ['help::UNIONSET', 'ops::from_union!'],
   ['help::DATASET', 'ops::from'], ['help::LET_BINDING', 'syntax::let'],
   ['help::REMOTE_GROUPING', 'ops::group_by'], ['help::REMOTE_IDENTITY', 'faq::GROUP_BY_ENTITY'],

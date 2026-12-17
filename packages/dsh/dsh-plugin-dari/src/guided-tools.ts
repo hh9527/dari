@@ -161,8 +161,11 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         const contracts=await infoContracts(points,exec);
         for(const id of catalogs){
           const namespace=id.split('::')[1];
-          const body=datasetCatalog(graph,namespace,contracts);
-          if(body)help.push({id,title:namespace+' 数据集目录',body});
+          const catalog=datasetCatalog(graph,namespace,contracts);
+          if(!catalog)continue;
+          const guide=manuals.get('faq::WORK_WITH_DATASET');
+          const body=guide?`${guide.title} 参见 \`${guide.id}\`。\n\n${catalog}`:catalog;
+          help.push({id,title:namespace+' 数据集目录',body});
         }
       }
       const helpErrors=manualIds.filter(id=>!help.some(item=>item.id===id)).map(id=>({id,error:'请按 dari-work 目录选择完整的参考或 FAQ 条目 ID。'}));

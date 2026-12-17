@@ -5,6 +5,9 @@ import {canonicalManualId, createManuals, createSkillContent} from '../src/help-
 const manuals = createManuals();
 const skill = createSkillContent(manuals);
 assert(!manuals.has('help::LOCAL'));
+assert.equal(canonicalManualId('faq::UNION_BY_TRAIT'), 'faq::WORK_WITH_DATASET');
+const datasetGuide = manuals.get('faq::WORK_WITH_DATASET')!.body;
+for (const op of ['from', 'from_union!', 'union_all!', 'connect']) assert(datasetGuide.includes(op + '('), op);
 assert.match(manuals.get('ops::time_windows')?.body ?? '', /TimeUnit::Hour/);
 assert(!skill.includes('query_local!'));
 assert.match(skill, /group_by/);

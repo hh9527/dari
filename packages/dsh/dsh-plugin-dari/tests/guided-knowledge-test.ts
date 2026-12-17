@@ -40,12 +40,15 @@ const unions = readUnionSets([
  {id:'demo::Other', names:['other'], datasets:['d']}
 ], id => id === 'd');
 Object.assign(graph, {abstractDatasetUnions:unions});
-const catalog=await boundInfo.execute({ids:['help::demo::DATASETS','faq::UNION_BY_TRAIT']} as never,{});
+const catalog=await boundInfo.execute({ids:['help::demo::DATASETS']} as never,{});
 assert.deepEqual(structuredClone(catalog),JSON.parse(JSON.stringify(catalog)));
 const catalogText=boundInfo.output.render({} as never,catalog as never).map(block=>block.text).join('\n');
 assert.match(catalogText,/demo::Base::ALL/);
 assert.match(catalogText,/demo::D/);
-assert.match(catalogText,/faq::UNION_BY_TRAIT/);
+const guideId=catalogText.match(/`(faq::\w+)`/)?.[1];
+assert.equal(guideId,'faq::WORK_WITH_DATASET');
+const guide=await boundInfo.execute({ids:[guideId]} as never,{});
+assert.match(boundInfo.output.render({} as never,guide as never)[0].text!,/from_union!/);
 const discovery = await call('dari_kg_discover', {queries:[{entity:'base'},{entity:'other'}]});
 // structuredClone normalizes null-prototype dictionaries while preserving undefined.
 assert.deepEqual(structuredClone(discovery), JSON.parse(JSON.stringify(discovery)));
