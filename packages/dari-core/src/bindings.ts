@@ -12,44 +12,39 @@ export type PlanInput=
  {kind:'union_all';inputs:Node[]};
 
 type Stage={
- last?:string;
+ projected?:boolean;
  ordered?:boolean;
- partitionRanked?:true;
  limit?:Node;
+ closed?:boolean;
  expanded?:boolean;
  grouped?:boolean;
 };
+const partitionOperators=new Set(['top_per','wide_per','truncate_per']);
 function advanceStage(stage:Stage,operation:Node,expands=false):Stage {
- const last=operation.name;
+ const name=operation.name;
  return {
-  ...stage,last,
-  ordered:last==='order_by'||last==='project'&&stage.ordered,
-  partitionRanked:last==='top_per'?true:stage.partitionRanked,
-  limit:stage.limit??(['top','truncate','nth'].includes(last)?operation:undefined),
+  ...stage,
+  projected:stage.projected||name==='project'||name==='cast_as',
+  ordered:name==='order_by'||stage.ordered&&['project','top','truncate','nth'].includes(name),
+  limit:stage.limit??(['top','truncate','nth'].includes(name)?operation:undefined),
+  closed:stage.closed||['top','truncate','nth','count_distinct'].includes(name),
   expanded:stage.expanded||expands,
-  grouped:stage.grouped||last==='group_by'||last==='identity_group',
+  grouped:stage.grouped||name==='group_by'||name==='identity_group',
  };
 }
-const partitionConsumers=new Set(['group_by','distinct','count_distinct','top_per','wide_per','truncate_per']);
-const projectionConsumers=new Set(['group_by','project','filter','top_per','wide_per','truncate_per']);
-const orderedConsumers=new Set(['top','truncate','nth','pivot','project']);
-function consumesStage(stage:Stage,hasInput:boolean,operation:Node):boolean {
+function requiresInput(stage:Stage,hasInput:boolean,operation:Node):boolean {
  const name=operation.name;
  if(name==='into_opt')return false;
- switch(stage.last){
-  case 'top':case 'truncate': {
-   if(name!=='project')return true;
-   if(stage.last==='truncate')return false;
-   const fields:Node[]=operation.args[0]?.fields??[];
-   return fields.some(field=>!['ref','projection'].includes(field.value.k));
-  }
-  case 'nth':case 'count_distinct':return true;
-  case 'order_by':if(!orderedConsumers.has(name))return true;
+ // Counted selection is rendered with its output projection so both results
+ // use the same counted input. Other closed plans compose as ordinary inputs.
+ if(stage.closed)return stage.limit?.name!=='truncate'||name!=='project'||!hasInput;
+ if(!hasInput&&name==='distinct')return true;
+ if(!hasInput&&stage.projected){
+  return partitionOperators.has(name)||['group_by','project','filter'].includes(name)||
+   name==='count_distinct'&&stage.ordered||
+   name==='order_by'&&(stage.ordered||!!stage.expanded&&!stage.grouped);
  }
- if(stage.last==='project'&&stage.ordered&&name==='project'&&!stage.limit)return false;
- return !!stage.limit||!!stage.partitionRanked&&partitionConsumers.has(name)||
-  !hasInput&&(name==='distinct'||stage.last==='project'&&(
-   projectionConsumers.has(name)||name==='order_by'&&!!stage.expanded&&!stage.grouped));
+ return false;
 }
 export type Selection={
  origin?:Node;
@@ -466,8 +461,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    const field={k:'field',name:key.path[1],at:key.at,value:key};
    operation={...operation,args:[{k:'object',fields:[field],at:key.at,end:key.end}]};
   }
-  const regroupRanked=input.stage.partitionRanked&&partitionConsumers.has(operation.name);
-  if(input.dataset.schema==='members'&&(operation.name==='order_by'||regroupRanked))input=asColumns(input,operation);
+  if(input.dataset.schema==='members'&&operation.name==='order_by')input=asColumns(input,operation);
   const dataset=inferDataset(input.dataset,operation);
   if(operation.name==='connect'||operation.name==='filter'){
    const derived=derivedRelation(input,operation);
@@ -542,9 +536,18 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     endpoints.add(name);
    }
   }
-  const previous=r.steps.at(-1);
-  if(r.dataset.schema==='columns'&&consumesStage(r.stage,!!r.input,operation)){
-   r={...r,bindings:[],input:{kind:'regroup',inputs:[ast(r)]},steps:[],stage:{}};
+  const countPair=operation.name==='count_distinct'&&r.start.name==='pair';
+  if(r.dataset.schema==='columns'&&(countPair||requiresInput(r.stage,!!r.input,operation))){
+   // Sort preserves rows. Carry it into the projected plan so the consumer
+   // sees the same order and the sort keys remain in scope.
+   const counted=r.dataset.counts==='page'&&operation.name==='project';
+   const selection=counted?r.steps.findIndex(step=>step.name==='truncate'):r.steps.length;
+   const before=r.steps[selection-1];
+   const carrySort=before?.name==='order_by'&&before.args.every((term:Node)=>term.args[0]?.path?.[0]==='out');
+   const boundary=selection-(carrySort?1:0);
+   const steps=r.steps.slice(boundary);
+   const source={...r,steps:r.steps.slice(0,boundary)};
+   r={...r,bindings:[],input:{kind:'regroup',inputs:[ast(source)]},steps,stage:steps.reduce((state,step)=>advanceStage(state,step),{})};
   }
   const operationScope=operation.name==='order_by'?new Map([...r.orderingScope??[],...r.scope]):r.scope;
   const predicateScope=new Map(operationScope);
@@ -578,8 +581,9 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     suggestion:'绑定 project 的结果，再用该绑定引用投影列。'
    });
   });
-  if(operation.name==='order_by'&&r.dataset.schema==='columns'&&previous?.name==='project'){
-   const fields:Node[]=previous.args[0]?.fields??[];
+  if(operation.name==='order_by'&&r.stage.projected){
+   const projection=r.steps.findLast(step=>step.name==='project');
+   const fields:Node[]=projection?.args[0]?.fields??[];
    step.args=step.args.map((term:Node)=>{
     const ref=term.args?.[0];
     if(ref?.k!=='ref'||ref.path.length!==2||ref.path[0]==='out')return term;
@@ -612,7 +616,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   ).startsWith('Many');
   r.stage=advanceStage(r.stage,step,!!expands);
   if(operation.name==='group_by')r.row=ref('out',operation.at);
-  if(operation.name==='project'||operation.name==='cast_as'){
+  if(['project','cast_as','count_distinct','wide_per'].includes(operation.name)){
    r.projectedInputs=new Set([...r.projectedInputs??[],...r.scope.keys()]);
    r.orderingScope=r.scope;r.row=ref('out',operation.at);
    // A projected relation has only its own named output; source row names

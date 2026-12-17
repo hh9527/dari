@@ -1063,30 +1063,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    });
    n={...n,input:{kind:'union_all',inputs},steps};
   }
-  // A post-limit projection runs in the projected stage, including in join inputs.
-  const last=n.steps.at(-1),prior=n.steps.at(-2);
-  const ranked=last?.name==='project'&&['top','truncate'].includes(prior?.name);
-  if(ranked){
-   const record=last.args[0];
-   if(last.args.length!==1||record?.k!=='object'||!record.fields.length)err(last,'Expected a nonempty projection after ranking');
-   const fields=settle(record.fields,(field:Node)=>{
-    const value=field.value;
-    if(value.k==='projection'&&value.path.length===1)
-     return {...field,value:{...value,k:'ref',path:['out',...value.path]}};
-    if(value.k!=='ref'||value.path.length!==2||value.path[0]!=='out')
-     err(value,'After top or truncate, project can only select or rename result columns');
-    return field;
-   });
-   n={...n,steps:[...n.steps.slice(0,-1),{...last,args:[{...record,fields}]}]};
-  }
-  const orderedProjection=n.steps.some((step:Node,index:number)=>step.name==='project'&&n.steps[index-1]?.name==='order_by');
-  if(!n.input&&(ranked||orderedProjection)){
-   const project=n.steps.findIndex((s:Node)=>s.name==='project');
-   if(project>=0&&!n.steps.slice(0,project).some((s:Node)=>['group_by','identity_group'].includes(s.name))){
-    const input={...n,steps:n.steps.slice(0,project+1)};
-    n={...n,bindings:[],input:{kind:'regroup',inputs:[input]},steps:n.steps.slice(project+1)};
-   }
-  }
   const isBucket=(v:Node)=>v.k==='call'&&['time_bucket','utc_bucket','calendar_bucket','fixed_bucket'].includes(v.name);
   if(!n.input){
    const index=n.steps.findIndex((step:Node)=>step.name==='project');
@@ -1244,13 +1220,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const index=nodes.length;aliases.set(binding.name,index);const node={kind:'node' as const,index,id:'node_'+index,dataset};nodes.push(node);modelLocations.set(node,call.args[0]);
   }
   let pair:ScanSource['pair'];
-  if(n.start.k==='call'&&n.start.name==='pair'){
+  if(!branches&&n.start.k==='call'&&n.start.name==='pair'){
    if(n.start.args.length!==2||n.start.args.some((a:Node)=>a.k!=='ref'||a.path.length!==1||!aliases.has(a.path[0])))err(n.start,'pair requires two bound model nodes');
    pair={left:aliases.get(n.start.args[0].path[0])!,right:aliases.get(n.start.args[1].path[0])!};
    if(pair.left===pair.right)err(n.start,'pair requires two independent model populations');
   }else if(!branches&&(n.start.k!=='ref'||n.start.path.length!==1||!aliases.has(n.start.path[0])))err(n.start,'Model plan requires a bound model node or a lowered pair input');
   function expression(value:Node,allowNotNone=false):QueryExprType {const result=expressionValue(value,allowNotNone);modelLocations.set(result,value);return result;}
   function expressionValue(value:Node,allowNotNone=false):QueryExprType {
+   if(value.k==='projection'&&branches&&value.path.length===1&&!value.path[0].endsWith('?'))return {kind:'output',name:value.path[0]};
    if(value.k==='collection_count')return {kind:'collection_count',member:value.member};
    if(value.k==='cast_null')return {kind:'cast_null',dataset:value.dataset,member:value.member};
    if(value.k==='call'&&['count','count_if','count_distinct','sum','avg','min','max'].includes(value.name)){
@@ -1594,7 +1571,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      }else fields[name]=inner;
     });
     steps.push({kind:step.name==='group_by'?'group_by':'project',value:{kind:'record',fields}});
-   }else if((branches||steps.at(-1)?.kind==='top_per')&&step.name==='filter'){
+   }else if(branches&&step.name==='filter'){
     const [authored]=step.args;
     if(step.args.length!==1)err(step,'filter requires one expression');
     // predicatePolicy has already lowered both null policies to Boolean
@@ -1649,20 +1626,20 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const value=step.args[0];
     if(step.args.length!==1||value.k!=='ref'||value.path.length!==1||!aliases.has(value.path[0]))err(step,'group_by requires a bound model node');
     steps.push({kind:'group_by_identity',node:aliases.get(value.path[0])!});
-   }else if((step.name==='top_per'||step.name==='wide_per'||step.name==='truncate_per')){
-    if(pair||(!branches&&steps.at(-1)?.kind!=='project'))err(step,'Remote partition ranking requires a projected model result',{
+   }else if(['top_per','wide_per','truncate_per'].includes(step.name)){
+    if(!branches)err(step,'Remote partition ranking requires named result columns',{
      code:'remote-partition-input',end:step.end,
-     suggestion:pair?undefined:'先用 project 投影分区键、排序键和所需列，再对投影结果调用 '+step.name+'。见 ops::'+step.name+'。'
+     suggestion:'先用 project 投影分区键、排序键和所需列，再对投影结果调用 '+step.name+'。见 ops::'+step.name+'。'
     });
     const column=(value:Node)=>{
      const expr=expression(value);
-     if(expr.kind!=='output')return err(value,'Remote top_per requires projected columns');
+     if(expr.kind!=='output')return err(value,step.name+' requires projected columns');
      return expr.name;
     };
     const count=step.args.at(-1);
     if(step.args.length<3||count.k!=='literal'||!Number.isInteger(count.value)||count.value<1||count.value>MAX_RESULT_ROWS)err(step,'top_per requires partition keys, ordering, and a static count in 1..500');
     const partition=step.args[0];
-    const byIdentity=branches&&partition.k==='ref'&&partition.path.length===1&&partition.path[0]==='out';
+    const byIdentity=partition.k==='ref'&&partition.path.length===1&&partition.path[0]==='out';
     const keys=byIdentity?(partition.identityScope??[]):settle(fieldsOf(partition),field=>column(field.value));
     if(!byIdentity&&!keys.length)err(step,'top_per requires at least one partition key');
     const terms=settle(step.args.slice(1,-1),(term:Node)=>{
@@ -1752,30 +1729,22 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     steps.push({kind:'distinct'});
    }else if(step.name==='count_distinct'){
     const [value]=step.args;
-    if(pair)err(step,'Remote count_distinct does not support pair results',{
-     code:'remote-count-distinct-composition',end:step.end,
-     suggestion:'若要对合并结果计数，先确认合并后的输入完整，再按业务身份去重并计数。'
-    });
-    if(step.args.length!==1||value.k!=='ref'||value.path.length!==2||value.path[0]!=='out'||!(steps.at(-1)?.kind==='project'||branches&&steps.at(-1)?.kind!=='group_by')||step!==n.steps.at(-1))err(step,'Remote count_distinct requires a projected column and must end the query');
-    steps.push({kind:'count_distinct',column:value.path[1]});
+    if(step.args.length!==1)err(step,'Remote count_distinct requires a projected column');
+    const column=expression(value);
+    if(column.kind!=='output')return err(value,'Remote count_distinct requires a projected column');
+    steps.push({kind:'count_distinct',column:column.name});
    }else if(step.name==='nth'){
     const [position]=step.args;
     if(step.args.length!==1||position.k!=='literal'||!Number.isSafeInteger(position.value)||position.value<1)
      err(step,'nth requires a positive integer position, starting at 1');
-    if(steps.at(-1)?.kind!=='order_by'){
-     const globalGroup=steps.at(-2);
-     if(position.value===1&&globalGroup?.kind==='group_by'&& globalGroup.value.kind==='record'&&Object.keys(globalGroup.value.fields).length===0)continue;
-     if(!branches||steps.at(-1)?.kind!=='project')err(step,'nth requires order_by before selection');
-    }
     steps.push({kind:'nth',count:position.value});
    }else if(step.name==='truncate'||step.name==='top'){
     if(step.args.length!==1||step.args[0].k!=='literal'||!Number.isInteger(step.args[0].value)||step.args[0].value<1||step.args[0].value>MAX_RESULT_ROWS)err(step,step.name+' requires a static integer 1..500');
     steps.push({kind:'take',count:step.args[0].value});
    }else if(step.name==='group_by'){
-    err(step,'Remote group_by is supported after union_all',{
+    err(step,'group_by requires named keys or a bound identity with a grouped projection',{
      code:'remote-group-by-composition',end:step.end,
-     reason:'单个模型查询通过同时投影可分组维度和模型度量来分组。',
-     suggestion:'直接 project({键: 节点.可分组维度, 值: 节点.度量})。若要按实体身份分组，在投影前用 group_by(节点)。所需聚合须由模型发布为度量。'
+     suggestion:'用 group_by({键: 来源.字段}) 声明分组键，或用 group_by(已绑定的身份)，随后用 project 声明结果列。'
     });
    }else err(step,'Unsupported model query operation '+step.name);
    for(const added of steps.slice(before))modelLocations.set(added,step);
@@ -2162,7 +2131,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const conversion=lastStep?.name==='into_opt'?lastStep:undefined;
    if(conversion?.args.length)err(conversion,'into_opt accepts no arguments');
    const steps=conversion?d.value.steps.slice(0,-1):d.value.steps;
-   const tail=steps.at(-1)?.name==='project'&&['top','truncate'].includes(steps.at(-2)?.name)?steps.at(-1):undefined;
+   const countedStep=steps.find((step:Node)=>step.name==='truncate');
    const query={...d.value,steps};
    const intent=modelQuery(query,parameters);
    const encoded=encodeIntent(intent,sourceEvidence,model?.supportsLiteralFalse);
@@ -2219,8 +2188,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     // Both axes are capped by the pivot executor before packing. A possible
     // key domain larger than the budget does not imply overflow in this window.
    }else if(shape.pivot)err(d,'Model returned an unexpected pivot contract');
-   const countedStep=d.value.steps.find((step:Node)=>step.name==='truncate');
-   if(countedStep&&(conversion||countedStep!==steps.at(tail?-2:-1)))err(countedStep,'truncate must be the final query operation; use top for an intermediate ranking');
+   if(countedStep&&(conversion||steps.slice(steps.indexOf(countedStep)+1).some((step:Node)=>step.name!=='project')))err(countedStep,'truncate must be the final query operation; use top for an intermediate ranking');
    const counted=!!countedStep;
    if(counted&&!shape.hasTotal)err(countedStep,'truncate requires model support for an exact total; use top for a ranked result');
    const take=intent.steps.find(s=>s.kind==='take');

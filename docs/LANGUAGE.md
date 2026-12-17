@@ -140,7 +140,7 @@ query_remote! 的 top(n) 和 truncate(n) 产生 Table(S)。into_opt() 将检查�
 
 每个顶层 query_remote! 数据节点必须证明不超过 500 行；普通表格和折线图最多 500 行，透视表和其余图表最多 110 行。已知输入上界时不强制重复 take。into_opt 改变容器类型，不能继续应用表算子。group_by 产生待投影的分组契约，只接受 project 消费；重复分组会给出分组诊断，不伪装成投影位置错误。
 
-`rows |> top_per(rows, desc(rows.ts), 1)` 对模型节点按主体键或身份键排名，对投影结果按唯一完整非空身份排名。`truncate_per` 使用相同分区规则。远端明细或聚合投影后可以接 `top_per`。取每台设备最新采样时，先过滤无效采样，投影设备标识、采样时间、业务排序键和所需值，再按设备分区、采样时间降序取一条，最后全局排序和限行。例如投影包含设备 ID、日期和度量的日聚合后，使用 `daily |> top_per({device: daily.device_id}, desc(daily.rate), asc(daily.day), 1) |> order_by(desc(daily.rate), asc(daily.device_id)) |> top(5)`。分区键和排序键引用当前投影的列。分区内的条数限制作用于每个分区，末尾的全局排序和取数限制远端返回行数。
+`rows |> top_per(rows, desc(rows.ts), 1)` 对模型节点按主体键或身份键排名，对投影结果按唯一完整非空身份排名。`truncate_per` 使用相同分区规则。远端明细或聚合投影后可以接 `top_per`。取每台设备最新采样时，先过滤无效采样，投影设备标识、采样时间、业务排序键和所需值，再按设备分区、采样时间降序取一条，最后全局排序和限行。例如投影包含设备 ID、日期和度量的日聚合后，使用 `daily |> top_per({device: daily.device_id}, desc(daily.rate), asc(daily.day), 1) |> order_by(desc(daily.rate), asc(daily.device_id)) |> top(5)`。分区键和排序键引用当前投影的列。分区内的条数限制作用于每个分区，末尾的全局排序和取数限制远端返回行数。 `top_per` 的结果可继续筛选、投影、分组或再次按当前列分区。最终返回的表仍须满足远端行数上界。
 
 远端 `truncate_per` 使用与 `top_per` 相同的参数。每行带有该组的 `partition_total_count` 和 `partition_fetched_count`。需要证明分区数量有界，末尾的全局排序和限行须覆盖各组返回行数的上界。有限类型域可以提供此证明。分区键对应有界榜单的连接键时，`filter(exists(right))` 或 `connect(deny_none(right))` 也可以提供此证明。
 

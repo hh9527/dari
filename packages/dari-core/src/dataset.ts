@@ -72,7 +72,8 @@ export function inferDataset(input:Dataset,operation:Node):Dataset {
    return {...input,columns:new Set([...input.columns,label.value])};
   }
   case 'connect':case 'group_by':return {...input,alignedType:undefined};
-  case 'cast_as':return columnDataset;
+  case 'cast_as':case 'wide_per':return columnDataset;
+  case 'count_distinct':return {...columnDataset,columns:new Set(['count'])};
   case 'truncate':return {...input,counts:'page'};
   case 'truncate_per':return {...input,counts:'partition'};
   case 'pivot':return {...input,container:'pivot'};

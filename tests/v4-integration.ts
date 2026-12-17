@@ -220,6 +220,9 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             rows |> order_by(desc(rows.before)) |> top(1)
         `);
         equivalent(paired,paired.replace('let g=', 'let other=b; let g=').replace('pair(b)','pair(other)'));
+        check(paired.replace('top(1)', 'top(1) |> count_distinct(rows.before)'),bridge.model);
+        check(query(`let a=from(ic::NetworkDeviceKpi::SOURCE);
+            a |> group_by({}) |> project({n:count()}) |> nth(1)`),bridge.model);
 
         const ranked = query(`
             let k=from(ic::ServerKpi::SOURCE);
