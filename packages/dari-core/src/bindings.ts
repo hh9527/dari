@@ -76,7 +76,7 @@ type Local=Relation|{kind:'value';name:string}|{kind:'rowExpression';expression:
 const ref=(name:string,at:number):Node=>({k:'ref',path:[name],at});
 const call=(name:string,args:Node[],at:number):Node=>({k:'call',name,args,at});
 function fail(n:Node,message:string,details:import('./syntax.ts').FaultDetails={}):never{throw new Fault(message,n.at,details);}
-const display=(n:Node)=>String((n.displayPath??n.path)[0]).replace(/^@local\/\d+\/\d+\//,'');
+export const displayBinding=(n:Node)=>String((n.displayPath??n.path)[0]).replace(/^@local\/\d+\/\d+\//,'');
 const parts=(n:Node)=>n.k==='pipeline'?n:{start:n,steps:[],at:n.at};
 const sets=new Set(['union','union_all','intersect','except']);
 
@@ -240,7 +240,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     return {...n,path:['out',name],displayPath:n.displayPath??n.path};
    }
    if(replacement?.columns&&!replacement.peerPrefix&&n.path.length>1&&!replacement.columns.has(n.path[1]))
-    fail(n,'Expected a column projected by '+display(n),{end:n.end});
+    fail(n,'Expected a column projected by '+displayBinding(n),{end:n.end});
    if(replacement?.columns&&n.path.length===1)
     return {...n,path:replacement.path,identityScope:[...replacement.columns],displayPath:n.displayPath??n.path};
    if(replacement?.peerPrefix&&n.path.length===2)
@@ -254,7 +254,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    if(local?.kind==='value')return {...n,path:[local.name,...n.path.slice(1)],displayPath:n.displayPath??n.path};
    if(local?.kind==='relation'){
     onMissing?.(n,local);
-    fail(n,'Relation '+display(n)+' is not an input of this plan',{code:'relation-scope',end:n.end});
+    fail(n,'Relation '+displayBinding(n)+' is not an input of this plan',{code:'relation-scope',end:n.end});
    }
    if(globals.has(n.path[0])){
     let name=captures.get(n.path[0]);if(!name){name=emit(ref(n.path[0],n.at),n.path[0]);captures.set(n.path[0],name);}
@@ -279,7 +279,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  }
  function useRelation(name:string,n:Node):Relation{
   const local=locals.get(name);
-  if(!local||local.kind!=='relation')fail(n,'Unknown relation binding '+display(n),{code:'relation-input',reason:'此算子需要当前查询块中的关系绑定',suggestion:'在当前查询块中用 let 绑定模型 Dataset 或已有查询管道，再传入该绑定。'});
+  if(!local||local.kind!=='relation')fail(n,'Unknown relation binding '+displayBinding(n),{code:'relation-input',reason:'此算子需要当前查询块中的关系绑定',suggestion:'在当前查询块中用 let 绑定模型 Dataset 或已有查询管道，再传入该绑定。'});
   // Bindings are immutable: composing a plan never alters its sibling branches.
   // A deferred projection shares its field array with the input plan. Fork
   // that graph together so a sibling cannot add fields to this consumer.
@@ -362,7 +362,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     reason:'单参数 exists 的输入是已绑定的结果集。',
     suggestion:'使用 filter(exists('+peer.path[0]+', from_node, to_node, predicate))，按关系方向绑定两端并给出对端条件。'});
   if(op.anchor&&!left.scope.has(op.anchor.path[0]))
-   fail(op.anchor,'Relation endpoint '+display(op.anchor)+' is not in the input scope');
+   fail(op.anchor,'Relation endpoint '+displayBinding(op.anchor)+' is not in the input scope');
   const target=useRelation(peer.path[0],peer);
   left=asColumns(left,op,target.dataset.columns);
   const right=asColumns(target,peer,left.dataset.columns);
@@ -520,7 +520,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     const name=endpoint.path[0];
     if(!r.scope.has(name)){
      if(operation.name==='exists'&&locals.get(name)?.kind!=='relation')
-      fail(endpoint,'Unknown exists endpoint '+display(endpoint),{code:'exists-endpoints',end:endpoint.end,
+      fail(endpoint,'Unknown exists endpoint '+displayBinding(endpoint),{code:'exists-endpoints',end:endpoint.end,
        suggestion:'先用 let 和 from(Dataset) 声明该端点，再按发布的关系方向传入。'});
      const other=useRelation(name,endpoint);
      if(other.dataset.schema==='columns'||other.steps.length)fail(endpoint,operation.name+' endpoints must be bound model nodes');
@@ -563,12 +563,12 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   }
   const step=rewrite(operation,predicateScope,(reference)=>{
    const name=reference.path[0];
-   if(input.existsPeers?.has(name))fail(reference,'The exists endpoint '+display(reference)+' is only in scope inside its predicate',{
+   if(input.existsPeers?.has(name))fail(reference,'The exists endpoint '+displayBinding(reference)+' is only in scope inside its predicate',{
     code:'exists-peer-scope',end:reference.end,
     reason:'exists 只按是否存在匹配筛选输入行，对端绑定仅在谓词内可见。',
     suggestion:'需要对端明细时用 connect 引入对端，并核对一对多关系是否会展开输入行。'
    });
-   if(input.projectedInputs?.has(name))fail(reference,'Relation '+display(reference)+' is not an input of this plan',{
+   if(input.projectedInputs?.has(name))fail(reference,'Relation '+displayBinding(reference)+' is not an input of this plan',{
     code:'relation-scope',end:reference.end,
     reason:'投影后的字段属于新的结果，投影前的模型节点已离开当前作用域。',
     suggestion:'绑定 project 的结果，再用该绑定引用投影列。'

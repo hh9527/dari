@@ -10,7 +10,7 @@ import {calendarTypes,calendarFunctions} from './calendar.ts';
 import {precision} from './format.ts';
 import {validateTimeFormat,type TimeFormat} from './time-display.ts';
 import {sharedTypes,semantic,timeType} from './shared-types.ts';
-import {type Selection,selectMember,hasPlanBindings,lowerPlanBindings,composeRemotePlans} from './bindings.ts';
+import {displayBinding,type Selection,selectMember,hasPlanBindings,lowerPlanBindings,composeRemotePlans} from './bindings.ts';
 import {requireTraits,collectionCount} from './union-traits.ts';
 import {lowerNodeBindings,resolvePublicEndpoints,relationForEndpoints,virtualEndpointSuggestion} from './node-bindings.ts';
 import {faultDiagnostic,DiagnosticCollector,DiagnosticFailure,UpstreamTypeUnavailable,modelErrorText} from './diagnostics.ts';
@@ -853,7 +853,22 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     suggestion:dataset.identityKeys?.length?'分别投影身份键 '+dataset.identityKeys.map(key=>expressionHint(value)+'.'+key).join('、'):'通过 info 查看可投影的身份属性。'
    });
    const qualified=grouped&&shorthand&&value.path.length===3&&value.path[1]===shorthandName;
-   if(!namedIdentity&&!qualified&&value.path.length!==(grouped&&!shorthand?3:2))return err(value,'Select a member of the grouped identity');
+   if(!namedIdentity&&!qualified&&value.path.length!==(grouped&&!shorthand?3:2)){
+    const [,alias,member]=value.path;
+    const related=grouped&&shorthand&&value.path.length===3&&!native
+     ?[...determined.values()].find(({ref})=>ref.path[0]!==shorthandRef.path[0]&&
+      displayBinding(ref)===alias)
+     :undefined;
+    const knownMember=related?.dataset.members&&Object.hasOwn(related.dataset.members,member)&&
+     (related.dataset.identityKeys?.includes(member)||related.dataset.identityAttributes?.includes(member));
+    return err(value,'Select a member of the grouped identity',{
+     code:'identity-projection',end:value.end,expression:expressionHint(value),
+     ...(knownMember?{
+      reason:alias+' 是当前查询中独立关联的节点。'+member+' 由分组身份确定。',
+      suggestion:'直接使用 '+alias+'.'+member+' 投影该关联节点的成员。'
+     }:{})
+    });
+   }
    const member=namedIdentity?dataset.identityKeys![0]:value.path.at(-1);
    if(dataset.members&&!Object.hasOwn(dataset.members,member))return err(value,'Unknown model member '+expressionHint(value)+' on '+dataset.symbol,{
     code:'unknown-model-member',end:value.end,suggestion:'用 info 查看 '+dataset.symbol+' 的成员名。'
@@ -881,7 +896,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   visitEditorRefs(steps,value=>{
    const selection=selections.get(value.path[0]);
    if(!selection)return;
-   if(value.path.length!==2)return err(value,'Select a member of the grouped identity');
+   if(value.path.length!==2)return err(value,'Select a member of the grouped identity',{
+    code:'identity-projection',end:value.end,expression:expressionHint(value)
+   });
    value.path=['out',selectMember(selection,value)];
   });
   return steps;
