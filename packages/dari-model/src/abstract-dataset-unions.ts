@@ -71,6 +71,9 @@ export function readUnionSets(value:unknown,hasDataset:(id:string)=>boolean):Map
     const subjectKeys=declaration.subjectKeys??[];
     const subjectAttributes=declaration.subjectAttributes??[];
     const referenceKeys=declaration.referenceKeys??[];
+    const target=declaration.referenceTarget;
+    if(target!=null&&(typeof target!=='string'||!target||!Array.isArray(referenceKeys)||!referenceKeys.length))
+      throw Error('Invalid reference target for '+declaration.id);
     for(const [label,keys] of Object.entries({identity:identityKeys,subject:subjectKeys,subjectAttributes,reference:referenceKeys})){
       if(!Array.isArray(keys)||new Set(keys).size!==keys.length||
          keys.some(key=>typeof key!=='string'||!key||!members?.every(member=>member.fields.some(([field])=>field===key))))
@@ -117,10 +120,35 @@ export function readUnionSets(value:unknown,hasDataset:(id:string)=>boolean):Map
       ...(relations !== undefined ? {relations} : {}),
       ...(Array.isArray(identityKeys)&&identityKeys.length?{identityKeys}:{}),
       ...(Array.isArray(referenceKeys)&&referenceKeys.length?{referenceKeys}:{}),
+      ...(typeof target==='string'?{referenceTarget:target}:{}),
       ...(Array.isArray(subjectAttributes)&&subjectAttributes.length?{subjectAttributes}:{}),
       ...(Array.isArray(subjectKeys)&&subjectKeys.length?{subjectKeys}:{})});
   }
+  for(const source of unions.values()){
+    if(!source.referenceTarget)continue;
+    const targets=[...unions.values()].filter(target=>target.rowType===source.referenceTarget);
+    if(!targets.length||targets.some(target=>!target.identityKeys?.length||target.identityKeys.length!==source.referenceKeys?.length))
+      throw Error('Unresolved target identity for '+source.id);
+  }
   return unions;
+}
+
+export function unionReferences(unions:ReadonlyMap<string,UnionSet>|undefined){
+  const scopes=[...unions?.values()??[]];
+  return scopes.flatMap(source=>{
+    const keys=source.referenceKeys;
+    if(!source.referenceTarget||!keys)return [];
+    return scopes.flatMap(target=>target.rowType===source.referenceTarget&&target.identityKeys
+      ?[{from:source.id,to:target.id,keys,identity:target.identityKeys}]
+      :[]);
+  });
+}
+
+export function unionMatchLines(matches:ReturnType<typeof unionReferences>,label:(id:string)=>string){
+  if(!matches.length)return [];
+  return ['### 身份匹配',
+    ...matches.map(link=>'- `'+label(link.from)+'` 的 `'+link.keys.join(' + ')+'` → `'+label(link.to)+'` 的身份 `'+link.identity.join(' + ')+'`'),
+    '引用端可有多行。任一端 a 用 `a |> filter(exists(b))` 保留有匹配的行。'];
 }
 
 export function unionTraits(union:UnionSet){

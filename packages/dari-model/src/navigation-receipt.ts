@@ -1,3 +1,4 @@
+import {unionMatchLines} from './abstract-dataset-unions.ts';
 import {matchCount,referenceLines} from './reference-contracts.ts';
 import type {RenderBlock} from './host.ts';
 import type {searchPoints,routePoints} from './point-navigation.ts';
@@ -36,6 +37,7 @@ export function renderRoutes(_args:unknown,value:
   if ('error' in value) return [{type:'text', text:`[${value.error.code}] ${value.error.message}`}];
   const label=(id:string)=>value.labels?.[id]??id;
   const r=value.data,lines=[`## ${label(r.from)} → ${label(r.to)}`,''];
+  lines.push(...unionMatchLines(r.matches??[],label));
   for(const ref of r.references??[])lines.push(...referenceLines(ref),'');
   if(r.via.length)lines.push(`必经节点（依次）：${r.via.map(label).join(' → ')}`,'');
   for(const path of r.compositions??[]){
@@ -62,7 +64,7 @@ export function renderRoutes(_args:unknown,value:
     lines.push('');
   }
   if(r.status==='search_incomplete')lines.push('达到搜索预算，路径搜索未完成。可缩小范围后重试。');
-  else if(!r.paths.length)lines.push('✗ 未找到满足约束的关系路径');
+  else if(!r.paths.length&&!r.matches?.length)lines.push('✗ 未找到满足约束的关系路径');
   else if(r.truncated)lines.push('路径超过返回上限，最多展示 20 条');
   return [{type:'text',text:lines.join('\n').trim()}];
 }

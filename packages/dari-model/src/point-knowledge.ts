@@ -1,4 +1,4 @@
-import {unionTraits} from './abstract-dataset-unions.ts';
+import {unionReferences,unionTraits} from './abstract-dataset-unions.ts';
 import {hasOwnedNodes} from './owned-knowledge.ts';
 import { encodePart, graphRoots, refPath, type UnionSet, type SemanticGraph } from './knowledge-graph.ts';
 import { knowledgeNode, semanticId } from './semantic-id.ts';
@@ -116,11 +116,13 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
     const union=graph.abstractDatasetUnions?.get(id)??[...graph.abstractDatasetUnions?.values()??[]].find(item=>item.all===id);
     if(union){
       const members=union.members?.filter(member=>union.datasets.includes(member.dataset));
+      const matches=unionReferences(graph.abstractDatasetUnions).filter(link=>link.from===union.id||link.to===union.id);
       const otherScopes=[...graph.abstractDatasetUnions?.values()??[]]
         .filter(scope=>scope.rowType&&scope.rowType===union.rowType&&scope.id!==union.id)
         .map(scope=>({id:scope.all??scope.id,description:scope.description??scope.names.join('、')}));
       items.push({id,kind:'UnionSet',names:union.names,facts:{
         ...(otherScopes.length?{otherScopes}:{}),
+        ...(matches.length?{matches}:{}),
         ...(union.description?{description:union.description}:{}),
         ...(union.rowType?{rowType:union.rowType}:{}),
         ...(union.all?{all:union.all}:{}),

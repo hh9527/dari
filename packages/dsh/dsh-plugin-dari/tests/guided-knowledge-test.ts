@@ -40,6 +40,12 @@ const unions = readUnionSets([
  {id:'demo::Other', names:['other'], datasets:['d']}
 ], id => id === 'd');
 Object.assign(graph, {abstractDatasetUnions:unions});
+const catalog=await boundInfo.execute({ids:['help::demo::DATASETS','faq::UNION_BY_TRAIT']} as never,{});
+assert.deepEqual(structuredClone(catalog),JSON.parse(JSON.stringify(catalog)));
+const catalogText=boundInfo.output.render({} as never,catalog as never).map(block=>block.text).join('\n');
+assert.match(catalogText,/demo::Base::ALL/);
+assert.match(catalogText,/demo::D/);
+assert.match(catalogText,/faq::UNION_BY_TRAIT/);
 const discovery = await call('dari_kg_discover', {queries:[{entity:'base'},{entity:'other'}]});
 // structuredClone normalizes null-prototype dictionaries while preserving undefined.
 assert.deepEqual(structuredClone(discovery), JSON.parse(JSON.stringify(discovery)));

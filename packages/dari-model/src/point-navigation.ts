@@ -1,4 +1,5 @@
 import {encodePart} from './knowledge-graph.ts';
+import {unionReferences} from './abstract-dataset-unions.ts';
 import {knowledgePoints} from './point-knowledge.ts';
 import {knowledgeNode,semanticId} from './semantic-id.ts';
 import {lexicalQuery,matchLexical} from './knowledge-match.ts';
@@ -60,6 +61,8 @@ type Edge={from:string;to:string;relation:string;cardinality:Record<string,unkno
 type Path={nodes:string[];edges:Edge[];filters?:{endpoint:'from'|'to';predicate:Subset['predicate']}[]};
 export function routePoints(graph:SemanticGraph,args:Record<string,any>){
   const direct=findRoutes(graph,args);
+  const matches=direct.via.length?[]:unionReferences(graph.abstractDatasetUnions).filter(link=>
+    (link.from===direct.from&&link.to===direct.to)||(link.from===direct.to&&link.to===direct.from));
   const subset=(id:string)=>id.startsWith('datasets/')
     ?graph.virtualSubDatasets?.get(decodeURIComponent(id.slice('datasets/'.length)))
     :undefined;
@@ -88,8 +91,8 @@ export function routePoints(graph:SemanticGraph,args:Record<string,any>){
     .sort((a,b)=>a.edges.length-b.edges.length).slice(0,20);
   const roots=new Set([direct.from,direct.to,...paths.flatMap(path=>path.nodes)]);
   const references=graph.polymorphicReferences?.filter(ref=>roots.has('datasets/'+encodePart(ref.datasetId)));
-  return {...direct,...annotations,...(references?.length?{references}:{}),paths,truncated:truncated||direct.paths.length+alternatives.length>20,
-    status:paths.length?'connected' as const:incomplete?'search_incomplete' as const:direct.status};
+  return {...direct,...annotations,...(matches.length?{matches}:{}),...(references?.length?{references}:{}),paths,truncated:truncated||direct.paths.length+alternatives.length>20,
+    status:paths.length||matches.length?'connected' as const:incomplete?'search_incomplete' as const:direct.status};
 }
 function findRoutes(graph:SemanticGraph,args:Record<string,any>,requireRelation=args.from===args.to){
   if(Object.keys(args).some(k=>!['from','to','via'].includes(k))||typeof args.from!=='string'||typeof args.to!=='string')throw new Error('routes requires from and to root IDs');

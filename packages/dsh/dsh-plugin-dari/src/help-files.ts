@@ -23,6 +23,7 @@ import faqMultiSeries from './help/faq/multi-series.md';
 import faqNullPredicate from './help/faq/null-predicate.md';
 import faqPeriodPosition from './help/faq/period-position.md';
 import faqRankThenQuery from './help/faq/rank-then-query.md';
+import faqUnionByTrait from './help/faq/union-by-trait.md';
 import faqTimeRange from './help/faq/time-range.md';
 
 export interface Manual {
@@ -54,6 +55,7 @@ const questions = {
   'faq::PERIOD_POSITION': faqPeriodPosition,
   'faq::RANK_THEN_QUERY': faqRankThenQuery,
   'faq::TIME_RANGE': faqTimeRange,
+  'faq::UNION_BY_TRAIT': faqUnionByTrait,
 };
 
 export function isManualId(id: string): boolean {

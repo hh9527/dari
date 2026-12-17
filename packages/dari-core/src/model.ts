@@ -55,7 +55,7 @@ export type QueryOperation =
     {kind:'include_empty'} |
     {kind:'cast_as';target:string;node?:number;traits?:string[];optionalTraits?:string[]} |
     {kind:'pivot';options:PivotOptions} |
-    {kind:'identity_join';relation?:string;marker?:string;keys:{left:string;right:string}[];mode:'semi_join'|'anti_join'|'inner_join'|'left_join'|'expand'|'expand_optional'} |
+    {kind:'identity_join';minCount?:number;relation?:string;marker?:string;keys:{left:string;right:string}[];mode:'semi_join'|'anti_join'|'inner_join'|'left_join'|'expand'|'expand_optional'} |
     {kind:'exists';parent?:number;embedded?:true;relation:RelationSymbol;from:number;to:number;predicate:QueryExprType;minCount?:number} |
     {kind:'connect';relation:RelationSymbol;from:number;to:number;required?:boolean;allowMissing?:boolean} |
     {kind:'group_by';value:QueryExprType} |
@@ -92,6 +92,7 @@ export type UnionSet = {
     subjectKeys?:string[];
     subjectAttributes?:string[];
     referenceKeys?:string[];
+    referenceTarget?:string;
     rowType?:string;
     names:string[];
     datasets:string[];
@@ -215,7 +216,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
         return mark({source:mark(source,intent),steps:intent.steps.map(step=>{
             let body:unknown;
             switch(step.kind){
-                case 'identity_join':body={keys:step.keys,mode:step.mode,...(step.marker?{marker:step.marker}:{}),...(step.relation?{relation:step.relation}:{})};break;
+                case 'identity_join':body={keys:step.keys,...(step.minCount===undefined?{}:{min_count:step.minCount}),mode:step.mode,...(step.marker?{marker:step.marker}:{}),...(step.relation?{relation:step.relation}:{})};break;
                 case 'exists':body={...(step.parent===undefined?{}:{parent:nodes[step.parent].id}),...(step.embedded?{embedded:true}:{}),relation:step.relation.wireSymbol??step.relation.symbol,from:nodes[step.from].id,to:nodes[step.to].id,predicate:expression(step.predicate),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;
                 case 'connect':body={relation:step.relation.wireSymbol??step.relation.symbol,from:nodes[step.from].id,to:nodes[step.to].id,...(step.required?{required:true}:step.allowMissing?{allow_missing:true}:{})};break;
                 case 'filter':body=expression(step.predicate);break;

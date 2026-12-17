@@ -1,6 +1,5 @@
-import type {MemberCapabilities} from '../../dari-core/src/model.ts';
-import {memberDirectory,type DirectoryMember} from './member-directory.ts';
-import {encodePart,type SemanticGraph} from './knowledge-graph.ts';
+import {unionTraits} from './abstract-dataset-unions.ts';
+import {encodePart,type SemanticGraph,type UnionSet} from './knowledge-graph.ts';
 import {knowledgePoints} from './point-knowledge.ts';
 import {semanticId} from './semantic-id.ts';
 import {lexicalQuery,matchLexical,normalizeLexical} from './knowledge-match.ts';
@@ -9,6 +8,41 @@ const record=(v:unknown):v is Record<string,any>=>v!==null&&typeof v==='object'&
 const compare=(a:string,b:string)=>a<b?-1:a>b?1:0;
 const fields=(texts:string[])=>texts.map(text=>({field:'name',text,weight:1}));
 const unique=(texts:string[])=>[...new Set(texts)];
+function extensionFields(dataset:Record<string,unknown>):string[]{
+  const extension=dataset.extension;
+  return record(extension)&&Array.isArray(extension.fields)?extension.fields.filter(name=>typeof name==='string'):[];
+}
+function traitSummary(union:UnionSet){
+  const traits=unionTraits(union).map(t=>'`'+t.symbol+'`');
+  return traits.length?' · Trait '+traits.join('、'):'';
+}
+export function datasetCatalog(graph:SemanticGraph,namespace:string,contracts:Record<string,unknown>){
+  const prefix=namespace+'::';
+  const unions:string[]=[],datasets:string[]=[];
+  const symbol=(id:string)=>{
+    const contract=contracts[id];
+    return record(contract)&&typeof contract.dataset==='string'?contract.dataset:undefined;
+  };
+  for(const union of graph.abstractDatasetUnions?.values()??[]){
+    const name=union.all??union.id;
+    if(!name.startsWith(prefix))continue;
+    const members=union.datasets.map(symbol).filter(Boolean).map(id=>'`'+id+'`');
+    unions.push('- `'+name+'` · '+(union.names.find(n=>/\p{Script=Han}/u.test(n))??union.names[0]??union.rowType)+traitSummary(union)+
+      (members.length?'\n  - '+members.join('、'):''));
+  }
+  for(const [id,dataset] of Object.entries(graph.datasets)){
+    const name=symbol(id);
+    if(!name?.startsWith(prefix))continue;
+    const subset=graph.virtualSubDatasets?.get(id);
+    const parent=subset&&symbol(subset.parent);
+    const fields=extensionFields(dataset);
+    const label=Array.isArray(dataset.names)?dataset.names[0]:undefined;
+    const extension=fields.length?' · Extension `'+fields.join('`、`')+'`':'';
+    datasets.push('- `'+name+'`'+(label?' · '+label:'')+(parent?' · Subset ← `'+parent+'`':'')+extension);
+  }
+  return [unions.length?['### UnionSet',...unions].join('\n'):'',
+    datasets.length?['### Dataset 与 Subset',...datasets.sort()].join('\n'):''].filter(Boolean).join('\n\n');
+}
 type Points=ReturnType<typeof knowledgePoints>;
 type Point=Points extends Map<string,infer P>?P:never;
 type Property={name:string;field:string;dimensions:string[];measures:string[];counters:string[];types:string[]};
@@ -25,7 +59,8 @@ function discoveryIndex(graph:SemanticGraph):DiscoveryIndex {
     if(!Array.isArray(dataset.subjects))continue;
     const datasetId=semanticId('datasets/'+encodePart(name));
     const point=points.get(datasetId);
-    datasets.set(datasetId,unique([...(point?.words??[]),...(typeof dataset.source==='string'?[dataset.source]:[])]));
+    const extension=extensionFields(dataset);
+    datasets.set(datasetId,unique([...(point?.words??[]),...(extension.length?['Extension',...extension]:[]),...(typeof dataset.source==='string'?[dataset.source]:[])]));
     for(const subject of dataset.subjects){
       if(!record(subject)||typeof subject.entity!=='string'||typeof subject.field!=='string')throw new Error('Invalid conceptual subject in '+datasetId);
       const entity=semanticId(subject.entity),subjectField=semanticId(subject.field);
@@ -55,10 +90,11 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   if(typeof args.entity!=='string'||!args.entity.trim()||args.entity.length>200)throw new Error('query entity requires one nonempty term (at most 200 characters)');
   const entity=[args.entity],props=terms(args.member,'member',true),values=terms(args.value,'value',true);
   const phrase=normalizeLexical(args.entity.trim());
-  const exactUnion=(union:{id:string;all?:string;rowType?:string})=>
-    [union.id,union.all,union.rowType].some(name=>name&&normalizeLexical(name)===phrase);
+  const matchesSymbol=(name?:string)=>name!==undefined&&[name,name.split('::').at(-1)!]
+    .some(term=>normalizeLexical(term)===phrase);
   const unions=[...graph.abstractDatasetUnions?.values()??[]];
-  const exact=unions.filter(exactUnion);
+  const exact=unions.filter(union=>[union.id,union.all].some(name=>name&&normalizeLexical(name)===phrase)||
+    matchesSymbol(union.rowType)||unionTraits(union).some(t=>matchesSymbol(t.symbol)));
   const abstractDatasetUnions=(exact.length?exact:unions.filter(union=>
     union.names.some(name=>normalizeLexical(name)===phrase)
   )).map(union=>({...union,datasets:union.datasets.map(id=>'datasets/'+encodePart(id))}));
@@ -145,7 +181,11 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   const datasets=summaryOnly
     ? [...scores.keys()].filter(id=>!unionDatasets.has(id)).sort((a,b)=>scores.get(b)!-scores.get(a)!||compare(a,b))
     : [];
-  return {abstractDatasetUnions,entities:[...matchedEntities].map(([id,matched])=>({id,matched})),datasets,results,unmatched};
+  const extensions=unique([...datasets,...results.map(result=>result.dataset)]).flatMap(dataset=>{
+    const fields=extensionFields(graph.datasets[decodeURIComponent(dataset.slice('datasets/'.length))]);
+    return fields.length?[{dataset,fields}]:[];
+  });
+  return {extensions,abstractDatasetUnions,entities:[...matchedEntities].map(([id,matched])=>({id,matched})),datasets,results,unmatched};
 }
 
 export function discoverConcepts(graph:SemanticGraph,args:Record<string,unknown>){
@@ -156,98 +196,49 @@ export function discoverConcepts(graph:SemanticGraph,args:Record<string,unknown>
   })};
 }
 
-export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof discoverConcepts>;contracts?:Record<string,{dataset?:string;parentType?:string;rowType?:string;symbol?:string;type?:string;variants?:string[];castTargets?:string[];observation?:boolean;capabilities?:MemberCapabilities}>;clocks?:Record<string,string>}){
-  const classificationLines=new Map<string,Set<string>>();
-  const publicMembers=new Map<string,Map<string,DirectoryMember>>();
-  const rowTypes=new Map<string,string>();
-  const typeLabels=new Map<string,string>();
-  for(const contract of Object.values(value.contracts??{})){
-    if(contract.dataset&&contract.rowType)typeLabels.set(contract.dataset,contract.parentType?`Subset(${contract.parentType})`:`Dataset(${contract.rowType})`);
-  }
-  const casts=new Map<string,Set<string>>();
-  const clockLines=new Map<string,string>();
-  const groups=new Map<string,Map<string,Map<string,string>>>();
-  for(const query of value.data.queries)for(const item of query.results){
-    let datasets=groups.get(item.entity);
-    if(!datasets)groups.set(item.entity,datasets=new Map());
-    const dataset=item.entries.map(entry=>value.contracts?.[entry.id]?.dataset).find(Boolean)??item.dataset;
-    let entries=datasets.get(dataset);
-    if(!entries)datasets.set(dataset,entries=new Map());
-    for(const {dimension,variant} of item.classifications){
-      const contract=value.contracts?.[dimension];
-      const symbol=contract?.variants?.find(name=>name.endsWith('::'+variant));
-      if(!contract?.symbol||!symbol)continue;
-      let conditions=classificationLines.get(dataset);
-      if(!conditions)classificationLines.set(dataset,conditions=new Set());
-      conditions.add('- 分类条件：`'+contract.symbol+' == '+symbol+'`');
-    }
-    const clockId=value.clocks?.[item.dataset];
-    const clock=clockId?value.contracts?.[clockId]:undefined;
-    if(clock?.symbol&&clock.type)clockLines.set(dataset,`- 主时间维度：\`${clock.symbol}: ${clock.type}\`，支持窗口筛选`);
-    for(const entry of item.entries){
-      if(entry.id===clockId&&clock?.symbol&&clock.type)continue;
-      const contract=value.contracts?.[entry.id];
-      if(contract?.rowType)rowTypes.set(dataset,contract.rowType);
-      if(contract?.castTargets?.length){
-        const targets=casts.get(dataset)??new Set<string>();
-        for(const target of contract.castTargets)targets.add(target);
-        casts.set(dataset,targets);
-      }
-      const name=contract?.dataset&&contract?.symbol ? contract.symbol : entry.id;
-      if(contract?.dataset&&contract.symbol&&contract.type){
-        let members=publicMembers.get(contract.dataset);
-        if(!members)publicMembers.set(contract.dataset,members=new Map());
-        const capabilities=contract.capabilities;
-        const badges=capabilities?[
-          ...(capabilities.filters.length?['可筛选']:[]),
-          ...(capabilities.groupable?['可分组']:[]),
-          ...(capabilities.orderable?['可排序']:[]),
-        ]:undefined;
-        members.set(name,{label:entry.label,...(contract.observation?{observation:true}:{}),kind:entry.kind as DirectoryMember['kind'],symbol:name,type:contract.type,badges});
-      }else entries.set(entry.kind+' '+name,contract?.type??entry.type);
-    }
-  }
+export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof discoverConcepts>;contracts?:Record<string,{dataset?:string;parentType?:string;rowType?:string;symbol?:string;type?:string;variants?:string[]}>}){
   const lines:string[]=[];
-  const unions=new Map(value.data.queries.flatMap(query=>query.abstractDatasetUnions.map(union=>[union.id,union] as const)));
+  const contracts=value.contracts??{};
+  const queries=value.data.queries;
+  const unions=new Map(queries.flatMap(query=>query.abstractDatasetUnions.map(union=>[union.id,union] as const)));
   for(const union of unions.values()){
-    lines.push('## '+(union.all??union.id)+' · UnionSet'+(union.rowType?'('+union.rowType+')':''),'',
-      ...(union.description?[union.description]:[]),
-      ...(union.relations?.length?['关联筛选 '+union.relations.map(relation=>'`'+relation.symbol+'`').join('、')+'，可用 info 查覆盖范围。']:[]),
-      ...union.datasets.map(id=>'- `'+(value.contracts?.[id]?.dataset??id)+'`'),'');
+    const summary=union.description?.split(/[。\n]/)[0]??union.names[0];
+    const target=union.referenceTarget?' → `'+union.referenceTarget+'`':'';
+    lines.push('- `'+(union.all??union.id)+'` · UnionSet · '+summary+target+traitSummary(union));
   }
-  const detailedDatasets=new Set(value.data.queries.flatMap(query=>query.results.map(result=>result.dataset)));
-  const summaryDatasets=unique(value.data.queries.flatMap(query=>query.datasets))
-    .filter(id=>!detailedDatasets.has(id));
-  if(summaryDatasets.length){
-    lines.push('## 匹配的数据集','');
-    for(const id of summaryDatasets){
-      const contract=value.contracts?.[id];
-      const name=contract?.dataset??id;
-      lines.push('- `'+name+'`'+(typeLabels.has(name)?' · '+typeLabels.get(name):''));
+  const extensions=new Map(queries.flatMap(query=>query.extensions.map(e=>[e.dataset,e.fields] as const)));
+  const hits=new Map<string,Set<string>>();
+  const details=new Set<string>();
+  for(const query of queries)for(const item of query.results){
+    details.add(item.dataset);
+    const dataset=item.entries.map(entry=>contracts[entry.id]?.dataset).find(Boolean)??item.dataset;
+    const names=hits.get(dataset)??new Set<string>();
+    if(extensions.has(item.dataset))names.add('Extension');
+    for(const {dimension,variant} of item.classifications){
+      const contract=contracts[dimension];
+      const symbol=contract?.variants?.find(name=>name.endsWith('::'+variant));
+      if(contract?.symbol&&symbol)names.add('`'+contract.symbol+' == '+symbol+'`');
     }
-    lines.push('');
-  }
-  const summaryEntities=unique(value.data.queries
-    .filter(query=>!query.datasets.length&&!query.results.length&&!query.abstractDatasetUnions.length)
-    .flatMap(query=>query.entities.map(entity=>entity.id))).filter(id=>!groups.has(id));
-  if(summaryEntities.length)lines.push('## 匹配的实体','',...summaryEntities.map(id=>'- `'+id+'`'),'');
-  for(const [entity,datasets] of groups){
-    lines.push('# '+entity,'');
-    for(const [dataset,entries] of datasets){
-      const members=publicMembers.get(dataset);
-      const clockLine=clockLines.get(dataset);
-      const notes=[...(clockLine?[clockLine]:[]),...(classificationLines.get(dataset)??[]),
-        ...[...casts.get(dataset)??[]].map(target=>'- 公共行类型 `'+target+'`，使用 `from_union!` 查询')];
-      if(members?.size){
-        const rowType=rowTypes.get(dataset);
-        if(rowType)lines.push('## `'+dataset+': '+typeLabels.get(dataset)+'`','');
-        lines.push(...memberDirectory(rowType??dataset,[...members.values()],rowType?3:2,true,notes),'');
+    for(const entry of item.entries){
+      const contract=contracts[entry.id];
+      if(!contract?.symbol){
+        names.add('- '+entry.kind+' '+entry.id+': '+entry.type);
+        continue;
       }
-      else lines.push('## '+dataset,'',...notes);
-      for(const [name,type] of [...entries].sort(([a],[b])=>compare(a,b)))lines.push('- '+name+': '+type);
-      lines.push('');
+      const symbol=contract.rowType?contract.rowType+'::'+contract.symbol:contract.symbol;
+      const label=entry.label&&entry.label!==contract.symbol?' '+entry.label.replace(/[\r\n`]/g,' '):'';
+      names.add('`'+symbol+'`'+label);
     }
+    if(names.size)hits.set(dataset,names);
   }
-  if(!groups.size&&!unions.size&&!summaryDatasets.length&&!summaryEntities.length)lines.push('未找到匹配项。');
-  return [{type:'text' as const,text:lines.join('\n').trim()}];
+  for(const [dataset,names] of hits)lines.push('- `'+dataset+'` · '+[...names].join('、'));
+  for(const id of unique(queries.flatMap(query=>query.datasets))){
+    if(details.has(id))continue;
+    const contract=contracts[id];
+    const type=contract?.parentType?'Subset('+contract.parentType+')':contract?.rowType?'Dataset('+contract.rowType+')':'';
+    const fields=extensions.get(id);
+    lines.push('- `'+(contract?.dataset??id)+'`'+(type?' · '+type:'')+(fields?' · Extension `'+fields.join('`、`')+'`':''));
+  }
+  if(!lines.length)lines.push('未找到匹配项。');
+  return [{type:'text' as const,text:lines.join('\n')}];
 }

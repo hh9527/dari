@@ -5,14 +5,6 @@ import {requireTraits,validateTraits} from './union-traits.ts';
 import {Fault,type Node} from './syntax.ts';
 import {findDataset,type ModelCheckPort as ModelPort,type DatasetSymbol,type RelationSymbol} from './model.ts';
 
-function hasProjectedExistence(node:Node):boolean {
- if(node.k==='call')return (node.name==='exists'&&(node.args.length===1||node.args.length===2))||
-  node.args.some(hasProjectedExistence);
- if(node.k==='binary')return hasProjectedExistence(node.left)||hasProjectedExistence(node.right);
- if(node.k==='unary')return hasProjectedExistence(node.value);
- return false;
-}
-
 export function relationForEndpoints(model:ModelPort, relation:RelationSymbol, from:string, to:string):RelationSymbol|undefined {
  if(relation.from===from&&relation.to===to)return relation;
  const inherited=model.inheritedRelations?.find(candidate=>
@@ -126,7 +118,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
  function needsLowering(node:Node):boolean{
   if(node.k==='alias'||(node.name==='connect'&&(node.args?.length===3||
    node.args?.length===2&&publicRelations.has(node.args[0]?.args?.[0]?.path?.[0])))||
-   (node.name==='exists'&&node.args?.length===4)||node.name==='union_all!'||(node.name==='exists'&&publicRelations.has(node.args?.[0]?.path?.[0])))return true;
+   (node.name==='exists'&&[4,5].includes(node.args?.length))||node.name==='union_all!'||(node.name==='exists'&&publicRelations.has(node.args?.[0]?.path?.[0])))return true;
   return Object.values(node).some(value=>[value].flat().some(item=>
    item&&typeof item==='object'&&'k'in item&&needsLowering(item as Node)));
  }
@@ -266,10 +258,24 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   const source=datasets.get(currents.get(name)??name);
   return row?lineage.endpoints(row).map(endpoint=>endpoint.dataset.id):source?[source.id]:[];
  }
- function explicitPeer(call:Node,active:ReadonlySet<string>,root:string|undefined,projected?:RowLineage):Node{
+ // A model predicate can only bind bare nodes. An independent relation
+ // anywhere in the predicate requires its enclosing witness to own a plan.
+ function needsWitnessPlan(node:Node):boolean {
+  if(node.k==='call'){
+   if(node.name==='exists'){
+    if(node.args.length<=2)return true;
+    if(node.args.slice(1,3).some((endpoint:Node)=>derived.has(endpoint.path?.[0])))return true;
+   }
+   return node.args.some(needsWitnessPlan);
+  }
+  if(node.k==='binary')return needsWitnessPlan(node.left)||needsWitnessPlan(node.right);
+  if(node.k==='unary')return needsWitnessPlan(node.value);
+  return false;
+ }
+ function explicitPeer(call:Node,active:ReadonlySet<string>,root:string|undefined,projected?:RowLineage,independent=false):Node{
   const exists=call.name==='exists';
-  if(!model||call.args.length!==(exists?4:3))return call;
-  const [policy,from,to,predicate]=call.args;
+  if(!model||(exists?![4,5].includes(call.args.length):call.args.length!==3))return call;
+  const [policy,from,to,predicate,minCount]=call.args;
   if([from,to].some(node=>node.k!=='ref'||node.path.length!==1))return call;
   const names=[from.path[0],to.path[0]];
   const anchored=names.map(name=>name===root||!projected&&active.has(currents.get(name)??name)||
@@ -277,9 +283,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     lineage.endpoints(projected).some(endpoint=>endpoint.name===currents.get(name))));
   if(anchored[0]===anchored[1])return call;
   const peer=anchored[0]?to:from,anchor=anchored[0]?from:to;
-  // Filter the peer in its own plan when the predicate matches a projected result.
-  const projectedPredicate=exists&&hasProjectedExistence(predicate);
-  if(!projected&&!derived.has(peer.path[0])&&!projectedPredicate)return call;
+  if(!projected&&!derived.has(peer.path[0])&&!independent)return call;
   const symbol=!exists&&policy.k==='call'&&['allow_none','deny_none'].includes(policy.name)&&policy.args.length===1?policy.args[0]:policy;
   if(symbol.k!=='ref'||symbol.path.length!==1)return call;
   const name=symbol.path[0],relation=model.relations?.[name];
@@ -313,7 +317,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    registerPlan(alias,part,true);
    target=ref(alias,at);
   }
-  const match={...call,anchor,args:[concrete,target],wireSymbol:edge?.wireSymbol};
+  const match={...call,anchor,minCount,args:[concrete,target],wireSymbol:edge?.wireSymbol};
   return edge?match:publicMatch(match);
  }
  function chain(start:Node,steps:Node[]){
@@ -409,9 +413,11 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    let derivedFilter=false;
    const binding=wrapped.k==='alias'?wrapped:undefined;
    let step=binding?.value??wrapped;
+   // Boolean siblings share the same row representation, regardless of order.
+   const independent=step.name==='filter'&&step.args.some(needsWitnessPlan);
    const normalize=(node:Node):Node=>{
     if(node.k==='call'&&node.name==='exists'){
-     const call=explicitPeer(node,active,first.path?.[0],projected);
+     const call=explicitPeer(node,active,first.path?.[0],projected,independent);
      if(call.args.length<=2)derivedFilter=true;
      return boundPublicMatch(call);
     }

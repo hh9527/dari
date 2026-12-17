@@ -93,15 +93,10 @@ function findExists(node:Node):Node|undefined{
  }
 }
 
-// Give every lexical binding its own identity before plans are expanded or
-// model nodes are hoisted. Resolve each RHS before publishing its new name.
-export function resolvePlanNames(block:Node,report?:(diagnostic:Diagnostic)=>void):Node{
- if(block.k!=='query'||block.loweredBindings||block.resolvedNames)return block;
- const names=new Map<string,string>();let next=0;
- const bind=(name:string)=>{const id='@local/'+block.at+'/'+next+++'/'+name;names.set(name,id);return id;};
- function expression(n:Node):Node{
-  if(n.k==='ref'){const name=names.get(n.path[0]);return name?{...n,path:[name,...n.path.slice(1)],displayPath:n.displayPath??n.path}:n;}
-  if(n.k==='alias'){const value=expression(n.value);return {...n,value,displayName:n.name,name:bind(n.name)};}
+export const aggregateNames=new Set(['count','count_distinct','count_if','sum','avg','min','max']);
+
+function mapChildren(n:Node,expression:(node:Node)=>Node):Node{
+  if(n.k==='alias')return {...n,value:expression(n.value)};
   if(n.k==='pipeline'){const start=expression(n.start),steps=n.steps.map(expression);return {...n,start,steps};}
   if(n.k==='call'){
    const args=n.args.map(expression);
@@ -112,6 +107,18 @@ export function resolvePlanNames(block:Node,report?:(diagnostic:Diagnostic)=>voi
   if(n.k==='object')return {...n,fields:n.fields.map((f:Node)=>({...f,value:expression(f.value)}))};
   if(n.k==='array')return {...n,items:n.items.map(expression)};
   return n;
+}
+
+// Give every lexical binding its own identity before plans are expanded or
+// model nodes are hoisted. Resolve each RHS before publishing its new name.
+export function resolvePlanNames(block:Node,report?:(diagnostic:Diagnostic)=>void):Node{
+ if(block.k!=='query'||block.loweredBindings||block.resolvedNames)return block;
+ const names=new Map<string,string>();let next=0;
+ const bind=(name:string)=>{const id='@local/'+block.at+'/'+next+++'/'+name;names.set(name,id);return id;};
+ function expression(n:Node):Node{
+  if(n.k==='ref'){const name=names.get(n.path[0]);return name?{...n,path:[name,...n.path.slice(1)],displayPath:n.displayPath??n.path}:n;}
+  if(n.k==='alias'){const value=expression(n.value);return {...n,value,displayName:n.name,name:bind(n.name)};}
+  return mapChildren(n,expression);
  }
  const bindings=block.bindings.map((b:Node)=>{
   const value=expression(b.value);
@@ -214,17 +221,21 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(b.nameAt===undefined)return;
   r.editorBindings=[...r.editorBindings??[],{k:'ref',path:r.row.path,displayPath:[b.displayName??b.name],at:b.nameAt,after:r.steps.length}];
  }
- // A row expression closes over lexical node names. Resolve their column
- // aliases in the consuming plan, where the row scope is known.
- function usesRow(n:Node):boolean{
-  if(n.k==='ref'){
-   const local=locals.get(n.path[0]);
-   return local?.kind==='rowExpression'||(local?.kind==='relation'&&n.path.length>1);
+ // Substitute lexically resolved row expressions before any operator inspects
+ // its operands. Endpoints acquire their row scope only at the consumer.
+ function normalizeRows(value:Node){
+  let needsRow=false;
+  function expand(node:Node):Node{
+   if(node.k==='call'&&aggregateNames.has(node.name))needsRow=true;
+   if(node.k!=='ref')return mapChildren(node,expand);
+   const local=locals.get(node.path[0]);
+   if(local?.kind==='relation')needsRow=true;
+   if(local?.kind!=='rowExpression')return node;
+   if(node.path.length!==1)fail(node,'Expected a scalar row expression');
+   needsRow=true;
+   return local.expression;
   }
-  if(n.k==='binary')return usesRow(n.left)||usesRow(n.right);
-  if(n.k==='unary')return usesRow(n.value);
-  if(n.k==='call')return n.args.some(usesRow);
-  return false;
+  return {value:expand(value),needsRow};
  }
  function rewrite(n:Node,scope:Scope,onMissing?:(reference:Node,local:Relation)=>void):Node{
   const child=(value:Node)=>rewrite(value,scope,onMissing);
@@ -244,10 +255,6 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     return {...n,path:['out',replacement.peerPrefix+n.path[1]],displayPath:n.displayPath??n.path};
    if(replacement)return {...n,path:[...replacement.path,...n.path.slice(1)],displayPath:n.displayPath??n.path};
    const local=locals.get(n.path[0]);
-   if(local?.kind==='rowExpression'){
-    if(n.path.length!==1)fail(n,'Expected a scalar row expression');
-    return child(local.expression);
-   }
    if(local?.kind==='value')return {...n,path:[local.name,...n.path.slice(1)],displayPath:n.displayPath??n.path};
    if(local?.kind==='relation'){
     onMissing?.(n,local);
@@ -708,10 +715,12 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   }
   return relation;
  }
- const result=checkBindings(block,binding=>{
+ const result=checkBindings(block,definition=>{
+  const {value,needsRow}=normalizeRows(definition.value);
+  const binding:Node={...definition,value};
   const {start}=parts(binding.value);
   const plan= binding.value.k==='pipeline'||start.k==='alias'||start.k==='call'&&['from','project','pair','union_all!',...sets].includes(start.name)||start.k==='ref'&&start.path.length===1&&locals.get(start.path[0])?.kind==='relation';
-  if(!plan&&usesRow(binding.value)){
+  if(!plan&&needsRow){
    locals.set(binding.name,{kind:'rowExpression',expression:binding.value});
    return;
   }
@@ -719,7 +728,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const relation=expression(binding.value);
   relation.scope.set(binding.name,relation.row);
   observe(relation,binding);locals.set(binding.name,relation);
- },report,()=>expression({k:'pipeline',start:block.start,steps:block.steps,at:block.at}));
+ },report,()=>expression(normalizeRows({k:'pipeline',start:block.start,steps:block.steps,at:block.at}).value));
  if(result.dataset.schema==='members'||result.row.selection)fail(block,'Return a projected relation with named output fields');
  function finalizeSelections(plan:Node){
   for(const branch of plan.input?.inputs??[])finalizeSelections(branch);

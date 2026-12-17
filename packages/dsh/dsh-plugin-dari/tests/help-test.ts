@@ -21,7 +21,8 @@ assert.equal(canonicalManualId('help::NULL_BOUNDS'), 'syntax::query_remote!');
 assert.equal(canonicalManualId('help/remote-relations'), 'ops::connect');
 assert.match(manuals.get('ops::truncate')!.body, /faq::INTERMEDIATE_QUERY/);
 assert.match(manuals.get('ops::time_bucket')!.body, /HourOfDay/);
-assert.doesNotMatch(skill, /help::|query_local!|每个顶层/);
+assert.match(skill, /help::ic::DATASETS/);
+assert.doesNotMatch(skill.replaceAll('help::ic::DATASETS',''), /help::|query_local!|每个顶层/);
 assert(!manuals.has('ops::join'));
 assert.deepEqual([...manuals.keys()].filter(id=>/^figures::[A-Z]/.test(id)).sort(),
   [...dariHost.components].map(name=>'figures::'+name).sort());
@@ -31,7 +32,7 @@ listed.push(...[...skill.matchAll(/^- .* `(faq::[A-Z_]+)`$/gm)].map(match => mat
 assert.deepEqual(listed.sort(), [...manuals.keys()].filter(id => !id.startsWith('help::')).sort());
 for (const {id, title, body} of manuals.values()) {
   assert(title && body);
-  for (const [target] of body.matchAll(/(?:help|syntax|faq|ops|figures)::[A-Za-z_][A-Za-z_0-9]*!?/g)) {
+  for (const [target] of body.replaceAll('help::ic::DATASETS','').matchAll(/(?:help|syntax|faq|ops|figures)::[A-Za-z_][A-Za-z_0-9]*!?/g)) {
     assert(manuals.has(target), `${id} links to ${target}`);
   }
   assert(body.split('\n').length + 2 <= 100, id);

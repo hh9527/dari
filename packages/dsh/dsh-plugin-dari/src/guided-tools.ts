@@ -1,6 +1,6 @@
 import {encodePart,semanticId} from '@local/dari-model';
 import {ENABLE_KNOWLEDGE_SEARCH} from '@local/dari-model';
-import {discoverConcepts,renderConcepts} from '@local/dari-model';
+import {datasetCatalog,discoverConcepts,renderConcepts} from '@local/dari-model';
 import {renderInfo} from '@local/dari-model';
 import {renderSearch,renderRoutes} from '@local/dari-model';
 import {searchPoints,routesByDatasetSymbol,isRouteInputError} from '@local/dari-model';
@@ -153,7 +153,19 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         const manual=manuals.get(canonicalManualId(id));
         return manual?[{...manual,id}]:[];
       });
-      const helpErrors=manualIds.filter(id=>!manuals.has(canonicalManualId(id))).map(id=>({id,error:'请按 dari-work 目录选择完整的参考或 FAQ 条目 ID。'}));
+      const catalogs=manualIds.filter(id=>/^help::[a-zA-Z_]\w*::DATASETS$/.test(id));
+      if(catalogs.length&&infoContracts){
+        const entry=knowledge.ensureWorkspace(exec);
+        const {knowledge:graph}=await knowledge.ensureIndex(entry);
+        const points=Object.keys(graph.datasets).map(dataset=>({id:dataset,kind:'Dataset',dataset}));
+        const contracts=await infoContracts(points,exec);
+        for(const id of catalogs){
+          const namespace=id.split('::')[1];
+          const body=datasetCatalog(graph,namespace,contracts);
+          if(body)help.push({id,title:namespace+' 数据集目录',body});
+        }
+      }
+      const helpErrors=manualIds.filter(id=>!help.some(item=>item.id===id)).map(id=>({id,error:'请按 dari-work 目录选择完整的参考或 FAQ 条目 ID。'}));
       if(!modelIds.length)return {ok:true,data:{items:[],manuals:help,errors:helpErrors}};
       const {model,data}=await modelInfo(modelIds,exec);
       return {ok:true,model,data:{...data,manuals:help,errors:[...(data.errors??[]),...helpErrors]}};
@@ -164,24 +176,8 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
     if(name==='discover'){
       const data=discoverConcepts(index.knowledge,args);
       const points=new Map<string,{id:string;kind:string;dataset:string;dimension?:string;measure?:string}>();
-      const clocks:Record<string,string>=Object.create(null);
       for(const query of data.queries)for(const result of query.results){
         const dataset=decodeURIComponent(result.dataset.slice('datasets/'.length));
-        const fact=index.knowledge.datasets[dataset];
-        if(typeof fact?.clock==='string'){
-          const clock=result.dataset+'/fields/'+encodePart(fact.clock);
-          const dimensions=Object.entries((fact.dimensions??{}) as Record<string,{
-            field?:string;filterable?:boolean;ops?:string[];input?:{op?:string};
-          }>).filter(([,dimension])=>dimension.field&&semanticId(dimension.field)===clock
-            &&dimension.input?.op==='column'&&dimension.filterable
-            &&dimension.ops?.includes('Ge')&&dimension.ops.includes('Lt'));
-          if(dimensions.length===1){
-            const [dimension]=dimensions[0];
-            const id=result.dataset+'/dimensions/'+encodePart(dimension);
-            clocks[result.dataset]=id;
-            points.set(id,{id,kind:'Dimension',dataset,dimension});
-          }
-        }
         for(const entry of result.entries){
           const [, ,section,id]=entry.id.split('/').map(decodeURIComponent);
           points.set(entry.id,{id:entry.id,kind:section==='dimensions'?'Dimension':'Measure',dataset,
@@ -189,20 +185,19 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         }
       }
       for(const query of data.queries){
-        const datasets=[...query.datasets,...query.abstractDatasetUnions.flatMap(union=>union.datasets)];
-        for(const id of datasets){
+        for(const id of query.datasets){
           points.set(id,{id,kind:'Dataset',dataset:decodeURIComponent(id.slice('datasets/'.length))});
         }
       }
       const contracts=infoContracts&&points.size?await infoContracts([...points.values()],exec):{};
-      return {ok:true,model:entry.modelHash,data,contracts,clocks};
+      return {ok:true,model:entry.modelHash,data,contracts};
     }
     return {ok:true,model:entry.modelHash,data:searchPoints(index.knowledge,args)};
   };
   const fixed: ToolDefinition[] = [
     {
       name: 'dari_kg_discover',
-      description: 'Find Dataset, Dimension, Measure and Value Type using fuzzy entity, member and named value terms. Use only verbatim ASCII English vocabulary returned by dari_vocab. An entity term alone returns a summary. Add member or value terms to find properties. A matching UnionSet lists its members. Dataset results can show row types and virtual subsets. Copy IDs from the results verbatim into dari_kg_info.',
+      description: 'Find Dataset, Subset, Extension, UnionSet, Trait, Dimension, Measure and Value Type using fuzzy entity, member and named value terms. Use published symbols or verbatim ASCII English vocabulary returned by dari_vocab. An entity term alone returns a summary. Add member or value terms to find properties. Read UnionSet members and coverage with info. Dataset results can show row types and virtual subsets. Copy IDs from the results verbatim into dari_kg_info.',
       parameters:{type:'object',properties:{queries:{type:'array',minItems:1,maxItems:12,items:{type:'object',properties:{entity:{type:'string',minLength:1,maxLength:200},member:{type:'array',maxItems:12,items:{type:'string',minLength:1,maxLength:200}},value:{type:'array',maxItems:12,items:{type:'string',minLength:1,maxLength:200}}},required:['entity'],additionalProperties:false}}},required:['queries'],additionalProperties:false},
       output:{schema:OBJECT_OUTPUT,render:renderConcepts},
       async execute(raw,exec){return method('discover',check(raw,['queries']),exec);},
@@ -236,7 +231,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       },
     },
     {
-      name: 'dari_kg_info', description: 'Read 1..64 exact model IDs from knowledge tools and syntax::, ops::, figures:: or faq:: IDs listed in the dari-work skill. Both kinds can be read in one call.',
+      name: 'dari_kg_info', description: 'Read 1..64 exact model IDs from knowledge tools and help::, syntax::, ops::, figures:: or faq:: IDs listed in the dari-work skill. Both kinds can be read in one call.',
       parameters:{type:'object',properties:{ids:{type:'array',minItems:1,maxItems:64,items:{type:'string'}}},required:['ids'],additionalProperties:false},
       output: {schema:OBJECT_OUTPUT,render:renderInfo},
       async execute(raw,exec){return method('info',check(raw,['ids']),exec);},

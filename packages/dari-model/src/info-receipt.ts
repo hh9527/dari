@@ -1,3 +1,4 @@
+import {unionMatchLines} from './abstract-dataset-unions.ts';
 import {matchCount,referenceLines} from './reference-contracts.ts';
 import type {GroupingDimension} from "../../dari-core/src/model.ts";
 import {memberDirectory,memberRole,type DirectoryMember} from './member-directory.ts';
@@ -122,7 +123,9 @@ ${manual.body}`);
         return ['- `'+relation.symbol+'` → `'+(relation.peerSymbol??relation.peer)+'`'+(relation.description?' '+relation.description:''),
           ...Object.entries(labels).flatMap(([status,label])=>{
             const members=relation.coverage.filter(member=>member.status===status);
-            return members.length?['  - '+label+' '+members.map(member=>'`'+(member.symbol??member.dataset)+'`').join('、')]:[];
+            if(!members.length)return [];
+            const scope=members.length===relation.coverage.length?'全部成员':members.map(member=>'`'+(member.symbol??member.dataset)+'`').join('、');
+            return ['  - '+label+' '+scope];
           })];
       });
       if(item.kind==='UnionSetRelation'){
@@ -139,6 +142,8 @@ ${manual.body}`);
         continue;
       }
       const constantsByMember:[string,string][][]=item.facts.datasets.map((id:string)=>item.facts.constants?.[id]??[]);
+      const attributes:Record<string,string[]>=item.facts.attributeSymbols??item.facts.attributes??{};
+      const common=Object.keys(attributes).filter(name=>attributes[name].length===item.facts.datasets.length);
       const coverage=['成员数据集 '+constantsByMember.length+' 个'];
       for(const [name] of constantsByMember[0]??[]){
         const values=constantsByMember.map(fields=>fields.find(([field])=>field===name)?.[1]);
@@ -151,21 +156,23 @@ ${manual.body}`);
           :item.facts.attributes?`使用 \`from_union!(${item.facts.rowType}, ${heading})\` 查询成员。`:'使用成员数据集构造查询。',
         ...(item.facts.description?[item.facts.description]:[]),
         ...(item.facts.otherScopes??[]).map((scope:{id:string;description:string})=>'同类型其他范围 `'+scope.id+'` '+scope.description),
-        ...(item.facts.referenceKeys?.length?['所属对象引用 `'+item.facts.referenceKeys.join(' + ')+'`，同一对象可对应多行。']:[]),
+        ...(item.facts.referenceKeys?.length&&!item.facts.matches?.length?['所属对象引用 `'+item.facts.referenceKeys.join(' + ')+'`，同一对象可对应多行。']:[]),
         ...(item.facts.subjectAttributes?.length?['`group_by(node)` 按主体分组后可直接投影 `'+item.facts.subjectAttributes.join('`、`')+'`。']:[]),
         ...(item.facts.subjectKeys?.length?['`top_per(node, …)` 按采样主体 `'+item.facts.subjectKeys.join(' + ')+'` 分区。']:[]),
         ...(item.facts.identityKeys?.length?['`group_by(node)` 按完整身份 `'+item.facts.identityKeys.join(' + ')+'` 归并。']:[]),
         ...(item.facts.traits??[]).map((t:{symbol:string;member:string;datasets:string[]})=>
           '`+ '+t.symbol+'` 支持 `count(d.'+t.member+')`，实现成员 '+t.datasets.map(id=>
             '`'+(item.facts.datasetSymbols?.[item.facts.datasets.indexOf(id)]??id)+'`').join('、')),
-        coverage.join('，'),
+        ...unionMatchLines(item.facts.matches??[],id=>id),
+        '### 成员覆盖',coverage.join('，'),
         ...item.facts.datasets.map((id:string,index:number)=>{
           const symbol=item.facts.datasetSymbols?.[index]??id;
           const constants=(item.facts.constants?.[id]??[]) as [string,string][];
           return '- `'+symbol+'`'+(constants.length?' · '+constants.map(([name,value])=>'`'+name+' = '+value+'`').join('、'):'');
         }),
-        ...Object.entries(item.facts.attributeSymbols??item.facts.attributes??{}).map(([name,members])=>
-          '- `'+name+'` · '+((members as string[]).length===item.facts.datasets.length?'全部成员':(members as string[]).map(id=>'`'+id+'`').join('、'))),
+        ...(common.length?['全部成员共有 `'+common.join('`、`')+'`']:[]),
+        ...Object.entries(attributes).filter(([name])=>!common.includes(name)).map(([name,members])=>
+          '- `'+name+'` · '+members.map(id=>'`'+id+'`').join('、')),
         ...(relations.length?['','### 关系',...relations]:[])].join('\n'));
       continue;
     }

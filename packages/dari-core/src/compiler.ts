@@ -10,7 +10,7 @@ import {calendarTypes,calendarFunctions} from './calendar.ts';
 import {precision} from './format.ts';
 import {validateTimeFormat,type TimeFormat} from './time-display.ts';
 import {sharedTypes,semantic,timeType} from './shared-types.ts';
-import {displayBinding,type Selection,selectMember,hasPlanBindings,lowerPlanBindings,composeRemotePlans} from './bindings.ts';
+import {aggregateNames,displayBinding,type Selection,selectMember,hasPlanBindings,lowerPlanBindings,composeRemotePlans} from './bindings.ts';
 import {requireTraits,collectionCount} from './union-traits.ts';
 import {lowerNodeBindings,resolvePublicEndpoints,relationForEndpoints,virtualEndpointSuggestion} from './node-bindings.ts';
 import {faultDiagnostic,DiagnosticCollector,DiagnosticFailure,UpstreamTypeUnavailable,modelErrorText} from './diagnostics.ts';
@@ -684,7 +684,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    suggestion:'若要按业务排序选一行，先用 order_by(...) |> top(1)。若要汇总完整输入，可用空键分组和聚合投影。'
   });
  }
- const aggregateNames=new Set(['count','count_distinct','count_if','sum','avg','min','max']);
  function hasAggregate(n:Node):boolean{return n.k==='unary'&&hasAggregate(n.value)||n.k==='call'&&(aggregateNames.has(n.name)||n.args.some(hasAggregate))||n.k==='binary'&&(hasAggregate(n.left)||hasAggregate(n.right));}
  function visitEditorRefs(nodes:Node[],observe:(ref:Node)=>void):void{
   for(const node of nodes){
@@ -1396,6 +1395,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   const existenceSlots=new Map<string,number>();
   let existenceIndex=0;
+  function minimumMatches(value:Node|undefined):number|undefined{
+   if(!value)return;
+   if(value.k!=='literal'||!Number.isSafeInteger(value.value)||value.value<1)
+    err(value,'exists minimum match count requires a positive integer literal');
+   return value.value;
+  }
   const steps:QueryOperation[]=[];
   let invalidPredicate=false;
   for(const original of n.steps){
@@ -1417,7 +1422,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }else if(step.name==='identity_join'){
     const edge=step.edge&&model!.relations?.[step.edge.path[0]];
     if(step.edge&&!edge)err(step.edge,'Unknown published Relation symbol '+step.edge.path[0]);
-    steps.push({kind:'identity_join',keys:step.keys,mode:step.mode,marker:step.marker,relation:step.wireSymbol??edge?.wireSymbol??edge?.symbol});
+    steps.push({kind:'identity_join',minCount:minimumMatches(step.minCount),keys:step.keys,mode:step.mode,marker:step.marker,relation:step.wireSymbol??edge?.wireSymbol??edge?.symbol});
    }else if(step.name==='connect'||step.name==='exists'){
     const [argument,from,to,predicate,minCount]=step.args;
     const policy=step.name==='connect'&&argument?.k==='call'&&['allow_none','deny_none'].includes(argument.name)?argument:undefined;
@@ -1451,11 +1456,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      });
     }
     if(step.name==='exists'){
-     if(minCount&&(minCount.k!=='literal'||!Number.isSafeInteger(minCount.value)||minCount.value<1))
-      err(minCount,'exists minimum match count requires a positive integer literal');
+     const minimum=minimumMatches(minCount);
      if(step.slot)existenceSlots.set(step.slot,existenceIndex);
      existenceIndex++;
-     steps.push({kind:'exists',...(step.parentFrom===undefined?{}:{parent:step.parentFrom?a!:b!}),...(step.slot?{embedded:true}:{}),relation:r??declared!,from:a!,to:b!,predicate:expression(predicate),...(minCount?{minCount:minCount.value}:{})});
+     steps.push({kind:'exists',...(step.parentFrom===undefined?{}:{parent:step.parentFrom?a!:b!}),...(step.slot?{embedded:true}:{}),relation:r??declared!,from:a!,to:b!,predicate:expression(predicate),...(minimum?{minCount:minimum}:{})});
     }
     else {
      const presence=modelPresence(pair?.left??aliases.get(n.start.path[0])!,pair,steps,nodes.length);

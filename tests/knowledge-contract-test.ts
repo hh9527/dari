@@ -57,6 +57,27 @@ assert.match(text,/整机 CPU 利用率/);
 assert.match(text,/板卡 CPU 利用率/);
 assert.match(text,/当前设备台账/);
 
+// Matching key names alone cannot establish a reference.
+const scope=(name:string,dataset:string)=>({
+  id:`demo::${name}::ALL`,rowType:`demo::${name}`,names:[name],
+  datasets:[dataset],members:[{dataset,fields:[['id','id']]}]
+});
+const owner={...scope('Asset','inventory'),identityKeys:['id']};
+const records={...scope('Record','sample'),referenceKeys:['id']};
+const pair={from:owner.id,to:records.id};
+const related={...graph,abstractDatasetUnions:readUnionSets([owner,records],hasDataset)};
+assert.equal(routePoints(related,pair).status,'not_connected');
+const linked={...records,referenceTarget:owner.rowType};
+assert.throws(()=>readUnionSets([linked],hasDataset),/Unresolved target identity/);
+related.abstractDatasetUnions=readUnionSets([linked,owner],hasDataset);
+for(const endpoints of [pair,{from:records.id,to:owner.id}]){
+  const routes=routePoints(related,endpoints);
+  assert.equal(routes.status,'connected');
+  assert.deepEqual(routes.matches,readPoints(related,{ids:[endpoints.from]}).items[0].facts.matches);
+  assert.match(renderRoutes({}, {data:routes})[0].text,/filter\(exists\(b\)\)/);
+}
+assert.equal(routePoints(related,{...pair,via:['datasets/other']}).status,'not_connected');
+
 const ref={datasetId:'inventory',dataset:'demo::INVENTORY',member:'ref_id',discriminator:'category',resolved:'target',
   description:'多个候选时记录未解析',targets:[
     {relation:'demo::REF',dataset:'demo::OTHER',identity:'id',kind:'demo::Kind::A'},
