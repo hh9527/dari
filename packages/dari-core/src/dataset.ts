@@ -54,9 +54,10 @@ export function inferDataset(input:Dataset,operation:Node):Dataset {
  if(input.counts&&!['project','order_by','into_opt','lookup_identity','pivot'].includes(name)){
   if(input.counts==='partition'&&['top','truncate'].includes(name))return input;
   const alternative=input.counts==='page'?'top':'top_per';
-  throw new Fault('Use '+alternative+' when changing the selected rows',operation.at,{
+  throw new Fault('截取后不能执行 '+name+'，该操作可能改变计数对应的行集',operation.at,{
    code:'remote-ranked-filter',end:operation.end,
-   reason:'截取计数描述已选页面。后续操作可能改变计数对应的行集。'
+   reason:'截取计数对应当前页面。',
+   suggestion:'若需要全量输入，将截取移到最终展示分支。仅对入选行继续计算时用 '+alternative+'。见 faq::INTERMEDIATE_QUERY。'
   });
  }
  switch(name){

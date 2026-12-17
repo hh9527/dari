@@ -6,9 +6,14 @@
 
 `data name = expr;` 声明数据节点，`report name = tree! { Report [...] };` 声明报告，唯一交付根写 `answer tree! { Answer [...] };`。顶层 `data` 或纯 `do { let x = ...; x }` 可以准备时间边界和标量。行末注释用 `#`。对象字段用 `:`，展示组件属性用 `=`。`!` 表示专门语法，例如 `query_remote! { ... }`、`from_union!(Type, [Dataset, ...])`。
 
-用 `dari_kg_info` 点读 `T`、`T::字段`、`枚举::成员` 和关系。`from(T::SOURCE)` 读取全集，`from(T::子集名)` 读取 Subset，`from_union!(T, T::ALL)` 读取 UnionSet。行的粒度由来源和关系决定，身份由契约声明。按字段 `group_by({...})` 后每组一行，用 `project` 输出分组键和 `count()`、`avg(列)` 等计算。`group_by(node)` 按身份分组，`group_by({owner:node,kind:d.kind})` 可混合身份与维度。相同显示名称可以对应不同身份。枚举作为排序键时，模型须声明其业务顺序。
+## 从输入到结果
 
-`Option(T)` 表示可空值，`Bool` 筛选条件需明确空值行为。例如 `(条件) |> unwrap_or(False)` 将空值视为不匹配。已证明的远端结果上界为 500 行，普通 Table 和 LineChart 至多 500 行，透视表和其余图表至多 110 行。需要前 N 名时按业务排序后用 `top(N)`。
+- `from(T::SOURCE)` 读取全集，`from(T::子集名)` 读取继承父集成员的子集。`from_union!(T, T::ALL)` 按公共类型读取联合成员。专有条件可先在各分支筛选，再用 `union_all!(T, [a, b])` 对齐。
+- 先确定一行代表什么。`let` 绑定管道结果，`.as!(peer)` 命名节点。`connect` 引入对端，一对多会展开行。只判断是否匹配用 `filter(exists(...))`，保留原粒度。
+- 模型声明实体身份。`group_by(node)` 按身份分组，`group_by({owner:node, kind:d.kind})` 可组合身份和维度。每组一行，`project` 输出键、身份决定的属性和 `count()`、`avg(列)` 等聚合值。明细投影保留完整身份键时可继续按身份匹配。
+- `T::字段` 可查字段类型及允许运算。常量按声明的业务类型构造，枚举写 `Type::Variant`，枚举排序需要模型声明顺序。
+
+`Option(T)` 表示可空值。筛选 `Option(Bool)` 时用 `deny_none(条件)` 排除未知行，或用 `allow_none(条件)` 保留。只供后续远端查询组合的普通表可保留全量。取回结果时检查行数上界，见 `syntax::query_remote!`。
 
 ## 完整分析稿
 

@@ -489,7 +489,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     const metric=fields.find(field=>field.name==='values')?.value;
     const ranking=series?.k==='projection'&&series.path.length===1&&metric?.k==='projection'&&metric.path.length===1
      ?'rank_columns: [desc(window_measure($.'+metric.path[0]+')), asc($.'+series.path[0]+')]'
-     :'rank_columns，见 help::FIGURES_SERIES';
+     :'rank_columns，见 ops::pivot';
     fail(operation,'Remote pivot cannot follow '+limit.name+' in the same query',{
      code:'pivot-after-row-limit',end:operation.end,
      reason:'前面的 '+limit.name+' 限制的是整个结果的行数。按时间桶和序列分组时，每行只代表一个时间桶中的一个序列。',

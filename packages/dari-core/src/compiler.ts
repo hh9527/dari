@@ -382,7 +382,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      reason:'当前连接方向下，一条 '+sourceDataset+' 记录可能匹配多条 '+peerDataset+' 记录。',
      suggestion:[
       reverseHint,
-      '若要按对端查询的结果筛选，分别投影两侧的同类型身份，用 filter(exists(right))。若要保留当前行并补上对端计数，先在对端按身份聚合，再用 connect(allow_none(right))。见 help::REMOTE_RELATIONS。'
+      '若要按对端查询的结果筛选，分别投影两侧的同类型身份，用 filter(exists(right))。若要保留当前行并补上对端计数，先在对端按身份聚合，再用 connect(allow_none(right))。见 faq::JOIN_AFTER_PROJECT。'
      ].filter(Boolean).join(' ')
     });
    }
@@ -410,7 +410,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   if(message==='ordered relation cannot be used in an existence path')return new Fault(message,focus?.start??query.at,{
    stage:'model',code:'ordered-relation-existence',end:focus?.end,
    reason:'此关系按匹配优先级解析目标身份，exists 无法在这条路径上保留该优先级。',
-   suggestion:'从能按此关系匹配至多一行的一侧用 connect 解析身份，再将已投影的两个结果按身份用 filter(exists(right)) 或 filter(!exists(right)) 筛选。见 help::REMOTE_RELATIONS。'
+   suggestion:'从能按此关系匹配至多一行的一侧用 connect 解析身份，再将已投影的两个结果按身份用 filter(exists(right)) 或 filter(!exists(right)) 筛选。见 faq::JOIN_AFTER_PROJECT。'
   });
   if(/^union_all branch \d+ is grouped before union_all$/.test(message))return new Fault(message,focus?.start??query.at,{
    stage:'model',code:'union-grouped-branch',end:focus?.end,
@@ -856,7 +856,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(!namedIdentity&&!qualified&&value.path.length!==(grouped&&!shorthand?3:2)){
     const [,alias,member]=value.path;
     const related=grouped&&shorthand&&value.path.length===3&&!native
-     ?[...determined.values()].find(({ref})=>ref.path[0]!==shorthandRef.path[0]&&
+     ?[...determined.values()].find(({ref})=>ref.path[0]!==identity.ref.path[0]&&
       displayBinding(ref)===alias)
      :undefined;
     const knownMember=related?.dataset.members&&Object.hasOwn(related.dataset.members,member)&&
@@ -1262,7 +1262,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     }
     err(value,'Remote aggregate '+value.name+' requires an explicit group_by before project',{
      code:'remote-aggregate-group-by',end:value.end,
-     suggestion:'按题目口径用 group_by({键: 来源.字段}) 声明分组键，随后在 project 中计算。若需汇总全部匹配行，使用 group_by({})。参见 help::REMOTE_GROUPING'
+     suggestion:'按题目口径用 group_by({键: 来源.字段}) 声明分组键，随后在 project 中计算。若需汇总全部匹配行，使用 group_by({})。参见 ops::group_by'
     });
    }
    // Pure scalar computations can be evaluated before the remote query.
@@ -1652,7 +1652,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }else if((step.name==='top_per'||step.name==='wide_per'||step.name==='truncate_per')){
     if(pair||(!branches&&steps.at(-1)?.kind!=='project'))err(step,'Remote partition ranking requires a projected model result',{
      code:'remote-partition-input',end:step.end,
-     suggestion:pair?undefined:'先用 project 投影分区键、排序键和所需列，再对投影结果调用 '+step.name+'。见 help::REMOTE_RESULTS。'
+     suggestion:pair?undefined:'先用 project 投影分区键、排序键和所需列，再对投影结果调用 '+step.name+'。见 ops::'+step.name+'。'
     });
     const column=(value:Node)=>{
      const expr=expression(value);

@@ -153,7 +153,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         const manual=manuals.get(canonicalManualId(id));
         return manual?[{...manual,id}]:[];
       });
-      const helpErrors=manualIds.filter(id=>!manuals.has(canonicalManualId(id))).map(id=>({id,error:'当前环境没有此分册，请使用 dari-work 列出的分册 ID。'}));
+      const helpErrors=manualIds.filter(id=>!manuals.has(canonicalManualId(id))).map(id=>({id,error:'请按 dari-work 目录选择完整的参考或 FAQ 条目 ID。'}));
       if(!modelIds.length)return {ok:true,data:{items:[],manuals:help,errors:helpErrors}};
       const {model,data}=await modelInfo(modelIds,exec);
       return {ok:true,model,data:{...data,manuals:help,errors:[...(data.errors??[]),...helpErrors]}};
@@ -236,7 +236,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       },
     },
     {
-      name: 'dari_kg_info', description: 'Read 1..64 exact model IDs from knowledge tools and technical manual IDs listed in the dari-work skill. Both kinds can be read in one call.',
+      name: 'dari_kg_info', description: 'Read 1..64 exact model IDs from knowledge tools and syntax::, ops::, figures:: or faq:: IDs listed in the dari-work skill. Both kinds can be read in one call.',
       parameters:{type:'object',properties:{ids:{type:'array',minItems:1,maxItems:64,items:{type:'string'}}},required:['ids'],additionalProperties:false},
       output: {schema:OBJECT_OUTPUT,render:renderInfo},
       async execute(raw,exec){return method('info',check(raw,['ids']),exec);},

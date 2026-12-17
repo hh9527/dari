@@ -239,7 +239,7 @@ ${manual.body}`);
           (isDeepStrictEqual(grainKeys,identityKeys)?'源记录唯一键':keyList(identityKeys))+'。');
         if(facts.clock&&facts.kind==='Event')details.push('时间口径为事件发生时间。');
         const dimensions:readonly GroupingDimension[] = c.dimensions??[];
-        if(dimensions.some(d=>d.temporal))details.push('时间粒度与周期位置见 `help::TIME_DIMENSION`。');
+        if(dimensions.some(d=>d.temporal))details.push('时间粒度与周期位置见 `ops::time_bucket`。');
         if(dimensions.length){
           details.push('', '### 分组维度', '');
           for(const dimension of dimensions){
