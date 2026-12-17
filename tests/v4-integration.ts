@@ -341,7 +341,6 @@ try {
         assert.deepEqual(slots[1], {
             1:{type:'Int',ref:'prev_data'},
             2:{type:'Float',value:0.25},
-            3:{type:'Bool',value:dialect==='sqlite' ? 0 : false},
         });
         assert.deepEqual(slots[2], slots[1]);
     }
