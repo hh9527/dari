@@ -1,6 +1,6 @@
 import {availableParallelism} from 'node:os';
 import {ExecutionPool} from './execution-pool.ts';
-import {PluginWorker} from './plugin-worker.ts';
+import {PluginWorker,logModelAbiTimeout,type ModelToolCall} from './plugin-worker.ts';
 import {readDariSource} from './source-file.ts';
 import {spawn,type ChildProcessWithoutNullStreams} from 'node:child_process';
 import {createInterface} from 'node:readline';
@@ -14,7 +14,7 @@ import {resolveDialect} from './dialect.ts';
 
 
 export function createDariTools(options:{config:PluginConfig['dari'];knowledge:Knowledge;timeContext:TimeContext;attachments?:()=>AttachmentsService|undefined}){
- const workers=new Map<string,{child:ChildProcessWithoutNullStreams;request:(value:unknown)=>Promise<any>}>();
+ const workers=new Map<string,{child:ChildProcessWithoutNullStreams;request:(value:unknown,toolCall?:ModelToolCall)=>Promise<any>}>();
  const contexts=new Map<string,{now:string;epochMillis:number}>();
  let closed=false;
  const c=options.config??{};
@@ -38,23 +38,38 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
    :[service,'--options',settings,...argsDatabase];
   const env=c.service?process.env:{...process.env,DARI_SERVICE:'1'};
   const child=spawn(process.execPath,args,{stdio:['pipe','pipe','pipe'],detached:true,env});
-  let stderr='',sequence=0;const pending=new Map<number,{resolve:(v:any)=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
+  let stderr='',sequence=0;const pending=new Map<number,{resolve:(v:any)=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>;toolCall?:ModelToolCall}>();
   const stop=()=>{if(child.pid)try{process.kill(-child.pid,'SIGTERM');}catch(e){if((e as NodeJS.ErrnoException).code!=='ESRCH')throw e;}};
-  const fail=(error:Error)=>{for(const p of pending.values()){clearTimeout(p.timer);p.reject(error);}pending.clear();workers.delete(workerKey);};
+  const fail=(error:Error)=>{for(const p of pending.values()){clearTimeout(p.timer);p.reject(error);}pending.clear();if(workers.get(workerKey)===w)workers.delete(workerKey);};
   child.stderr.on('data',chunk=>{stderr=(stderr+chunk).slice(-6000);});
   child.stdin.on('error',fail);child.on('error',fail);child.on('exit',code=>fail(Error('DARI service exited '+code+': '+stderr)));
-  createInterface({input:child.stdout}).on('line',line=>{try{const v=JSON.parse(line),p=pending.get(v.id);if(!p)return;pending.delete(v.id);clearTimeout(p.timer);if(v.error)p.reject(Error(v.error));else p.resolve(v.result);}catch(e){fail(e instanceof Error?e:Error(String(e)));stop();}});
-  w={child,request:(value:any)=>new Promise((resolve,reject)=>{const id=++sequence;const timer=setTimeout(()=>{fail(Error('DARI request timed out'));stop();},65000);pending.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({...value,id})+'\n');})};
+  createInterface({input:child.stdout}).on('line',line=>{
+   try{
+    const reply=JSON.parse(line),task=pending.get(reply.id);
+    if(!task)return;
+    pending.delete(reply.id);
+    clearTimeout(task.timer);
+    if(typeof reply.abiTimeout==='string'){
+     const error=Error(reply.error);
+     logModelAbiTimeout(reply.abiTimeout,task.toolCall);
+     task.reject(error);
+     fail(error);
+     stop();
+    }else if(reply.error)task.reject(Error(reply.error));
+    else task.resolve(reply.result);
+   }catch(error){fail(error instanceof Error?error:Error(String(error)));stop();}
+  });
+  w={child,request:(value:any,toolCall)=>new Promise((resolve,reject)=>{const id=++sequence;const timer=setTimeout(()=>{fail(Error('DARI request timed out'));stop();},65000);pending.set(id,{resolve,reject,timer,toolCall});child.stdin.write(JSON.stringify({...value,id})+'\n');})};
   workers.set(workerKey,w);return w;
  }
  const models=new Map<string,PluginWorker>();
- async function modelRequest(entry:ReturnType<Knowledge['ensureWorkspace']>,request:unknown,signal?:AbortSignal){
+ async function modelRequest(entry:ReturnType<Knowledge['ensureWorkspace']>,request:unknown,signal?:AbortSignal,toolCall?:ModelToolCall){
   if(!entry.settings.model)throw Error('DARI requires a model');
   if(dialect==='Uql'){
    if(!c.uqlExecutor)throw Error('UQL dialect requires a UQL executor');
    await loadUqlExecutorFactory(c.uqlExecutor);
   }
-  if(options.config?.service)return worker(entry.settings.dataFile??'',entry.settings.model).request(request);
+  if(options.config?.service)return worker(entry.settings.dataFile??'',entry.settings.model).request(request,toolCall);
   signal?.throwIfAborted();
   if(closed)throw Error('DARI tools disposed');
   const key=JSON.stringify([entry.modelHash,dialect]);
@@ -71,7 +86,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   }
   models.delete(key);
   models.set(key,model);
-  return model.request(request,signal);
+  return model.request(request,signal,toolCall);
  }
  const maxConcurrentExecutions=options.config?.maxConcurrentExecutions??
   (postgresEnv?8:Math.min(4,availableParallelism()));
@@ -81,15 +96,15 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   onClose=>new PluginWorker('',remote,onClose,true));
  const submitQueues=new Map<string,Promise<unknown>>();
  let pendingSubmits=0;
- function submit(env:ReturnType<typeof environment>,request:{source:string;method:string;context:unknown;clientTimeZoneStatus:unknown},signal?:AbortSignal){
-  if(options.config?.service)return worker(env.entry.settings.dataFile??'',env.entry.settings.model).request(request);
+ function submit(env:ReturnType<typeof environment>,request:{source:string;method:string;context:unknown;clientTimeZoneStatus:unknown},signal?:AbortSignal,toolCall?:ModelToolCall){
+  if(options.config?.service)return worker(env.entry.settings.dataFile??'',env.entry.settings.model).request(request,toolCall);
   signal?.throwIfAborted();
   if(closed||pendingSubmits>=maxConcurrentExecutions+32)throw Error('DARI submit queue is unavailable');
   pendingSubmits++;
   const previous=submitQueues.get(env.key);
   const task=(previous?.catch(()=>{})??Promise.resolve()).then(async()=>{
    signal?.throwIfAborted();
-   const proofs=await modelRequest(env.entry,{method:'prepare',source:request.source,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextPhase:'submit'},signal);
+   const proofs=await modelRequest(env.entry,{method:'prepare',source:request.source,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextPhase:'submit'},signal,toolCall);
    signal?.throwIfAborted();
    if(closed)throw Error('DARI tools disposed');
    return execution.request({...request,proofs,model:env.entry.settings.model,database:needsDataFile?env.entry.settings.dataFile:undefined},signal);
@@ -119,9 +134,10 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   async execute(args:{src_path:string},exec:ToolExec){
    if(Object.keys(args).some(k=>k!=='src_path'))throw Error('Only src_path is accepted');
    exec.signal?.throwIfAborted();
+   const toolCall={tool:method==='check'?'dari_check':'dari_submit',args,callId:exec.callId,sessionId:exec.agent?.session?.id};
    if(method==='check'){
     const env=environment(exec,false);
-    const result=await modelRequest(env.entry,{method,source:source(env.entry.root,args.src_path),context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus},exec.signal);
+    const result=await modelRequest(env.entry,{method,source:source(env.entry.root,args.src_path),context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus},exec.signal,toolCall);
     exec.signal?.throwIfAborted();
     return {text:'Succeed\n-------\n'+result.types.map((t:any)=>'- '+t.name+': '+t.type+(typeof t.maxRows==='number'?'（静态上界 '+t.maxRows+' 行）':'')).join('\n')+(result.warnings?'\n\n'+result.warnings:'')};
    }
@@ -129,7 +145,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
    if(!env.entry.settings.dataFile&&needsDataFile)throw Error('DARI requires the workspace dataFile');
    if(env.entry.settings.requireRunApproval)throw Error('DARI execution is unavailable when requireRunApproval is enabled');
    const request={method,tableStatistics:true,source:source(env.entry.root,args.src_path),context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus,contextContractId:'dari-context/v2'};
-   const result=await submit(env,request,exec.signal);
+   const result=await submit(env,request,exec.signal,toolCall);
    exec.signal?.throwIfAborted();
    if(typeof result.dataDocument!=='string'||typeof result.deliveryId!=='string')throw Error('DARI service must provide deliveryId and dataDocument');
    const links=new Map<string,string>(),fileUrls=new Map<string,string>(),artifacts=result.artifacts as Record<string,string>;
@@ -149,8 +165,8 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
   name:'dari_renew_context',description:pathUsage+' Start a fresh context time snapshot for this session. Subsequent dari_submit reads current data with the fresh snapshot.',parameters:pathParameters,output,
   async execute(args:{src_path:string},exec){const env=environment(exec);source(env.entry.root,args.src_path);contexts.delete(env.key);return {text:'Succeed\n-------\nContext renewed'};}
  }];
- return {tools,async infoContracts(points:any[],exec:ToolExec){
+ return {tools,async infoContracts(points:any[],exec:ToolExec,toolCall?:ModelToolCall){
   exec.signal?.throwIfAborted();const entry=options.knowledge.ensureWorkspace(exec);
-  const result=await modelRequest(entry,{method:'inspect',input:points},exec.signal);exec.signal?.throwIfAborted();return result;
+  const result=await modelRequest(entry,{method:'inspect',input:points},exec.signal,toolCall);exec.signal?.throwIfAborted();return result;
  },dispose(){closed=true;for(const model of models.values())model.close();execution.close();for(const {child}of workers.values()){child.stdin.end();const timer=setTimeout(()=>{if(child.pid)try{process.kill(-child.pid,'SIGTERM');}catch{}},2000);timer.unref();child.once('exit',()=>clearTimeout(timer));}workers.clear();contexts.clear();}};
 }

@@ -80,7 +80,7 @@ export async function createIntegration(options:{model?:string;database?:string;
  }};
  const scalar=(name:string):Type=>({kind:'scalar',name});
  const proofCapture: {startProofs():void; resetProofs():void; proofs():ModelProofs}=bridge;
- return {checker,executor,prepare(plan:unknown,parameters:unknown[],total=false):{sql:string;bindings:unknown[];bindingTypes:string[]}{
+ return {checker,executor,modelAbiTimeout:()=>bridge.stats.timeout?.modelAbiOperation,prepare(plan:unknown,parameters:unknown[],total=false):{sql:string;bindings:unknown[];bindingTypes:string[]}{
   const bindingTypes:string[]=[];
   const {sql,bindings}=prepare(plan,parameters,total,bindingTypes);
   return {sql,bindings,bindingTypes};

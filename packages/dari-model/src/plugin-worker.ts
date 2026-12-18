@@ -1,7 +1,14 @@
 import {Worker} from 'node:worker_threads';
 import type {ModelDialect} from './dialect.ts';
 
+export type ModelToolCall = {tool: string; args: unknown; callId?: string; sessionId?: string};
+
+export function logModelAbiTimeout(operation: string, toolCall?: ModelToolCall) {
+    console.error(JSON.stringify({event:'dari.model_abi_timeout', operation, ...toolCall}));
+}
+
 type Task = {
+    toolCall?: ModelToolCall;
     request: unknown;
     resolve: (value: any) => void;
     reject: (error: Error) => void;
@@ -24,9 +31,14 @@ export class PluginWorker {
             execArgv: [],
             workerData: {dariModelWorker: !execution, dariExecutionWorker: execution, model, ...remote}
         });
-        this.thread.on('message', ({result, error}) => {
+        this.thread.on('message', ({result, error, abiTimeout}) => {
             const task = this.active;
             if (!task) return;
+            if (typeof abiTimeout === 'string') {
+                logModelAbiTimeout(abiTimeout, task.toolCall);
+                this.close(Error(error));
+                return;
+            }
             clearTimeout(this.timer);
             this.active = undefined;
             if (task.abort) task.signal?.removeEventListener('abort',task.abort);
@@ -41,11 +53,11 @@ export class PluginWorker {
 
     get idle() { return !this.active && !this.waiting.length; }
 
-    request(request: unknown, signal?: AbortSignal): Promise<any> {
+    request(request: unknown, signal?: AbortSignal, toolCall?: ModelToolCall): Promise<any> {
         signal?.throwIfAborted();
         if (this.closed || this.waiting.length >= 16) throw Error('DARI worker queue is unavailable');
         return new Promise((resolve, reject) => {
-            const task: Task = {request, resolve, reject, signal};
+            const task: Task = {request, resolve, reject, signal, toolCall};
             task.abort = () => {
                 const index = this.waiting.indexOf(task);
                 if (index >= 0) {

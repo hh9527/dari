@@ -20,6 +20,16 @@ type WireDataset={id:string;symbol:string;row_type?:string|null;identity_keys?:s
 type Fragment={sql:string;bindings?:any[]|null};
 type Statement=Fragment&{prefix?:Fragment[]|null};
 type WireTemplate=Statement&{pivot_column_bound?:number|null;pivot_rank?:Statement|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;container:'table'|'option';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(ResultColumn&{logical:string})[];max_rows:number|null;key_columns?:string[]|null};
+export class ModelAbiTimeout extends Error {
+    readonly modelAbiOperation: string;
+    constructor(operation: string) {
+        super('Model ABI request timed out');
+        this.modelAbiOperation=operation;
+    }
+}
+
+type ModelStats = {requests:number;checkMs:number[];contractMs:number;timeout?:ModelAbiTimeout};
+
 export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
     accessSync(artifact);
     const artifactBytes=readFileSync(artifact);
@@ -28,12 +38,18 @@ export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
     const abstractDatasetUnions=metadata?.["ontology.abstract_dataset_unions"];
     const buffer=new SharedArrayBuffer(8+8*1024*1024),state=new Int32Array(buffer,0,2),bytes=new Uint8Array(buffer,8);
     const worker=new Worker(new URL('./model-worker.mjs',import.meta.url),{execArgv:[],workerData:{buffer,artifact:pathResolve(artifact)}});
-    const stats={requests:0,checkMs:[] as number[],contractMs:0};
+    const stats:ModelStats={requests:0,checkMs:[],contractMs:0};
     let closed=false;const exited=new Promise<void>(resolve=>worker.once('exit',()=>resolve()));
     function request(method:string,input:unknown,origins:InputOrigin[]=[]):any{
         if(closed)throw Error('Model bridge is closed');
         Atomics.store(state,0,0);worker.postMessage({method,input,origins});
-        if(Atomics.wait(state,0,0,60000)==='timed-out'){closed=true;void worker.terminate();throw Error('Model ABI request timed out');}
+        if(Atomics.wait(state,0,0,60000)==='timed-out'){
+            const timeout=new ModelAbiTimeout((input as {method?:string}).method??method);
+            stats.timeout=timeout;
+            closed=true;
+            void worker.terminate();
+            throw timeout;
+        }
         const response=JSON.parse(new TextDecoder().decode(bytes.subarray(0,Atomics.load(state,1))));
         stats.requests++;
         if(response.error){if(Array.isArray(response.error))throw new ModelCheckFailure(response.error);throw Error(modelErrorText(response.error));}return response.value;
@@ -48,7 +64,7 @@ type RequestModel = (method:string,input:unknown,origins?:InputOrigin[],digest?:
 export type ModelProofs = ReturnType<Awaited<ReturnType<typeof buildModelBridge>>['proofs']>;
 
 async function buildModelBridge(request:RequestModel,implementationId:string,dialect:ModelDialect,
-    stats={requests:0,checkMs:[] as number[],contractMs:0},close=async()=>{},virtualSubDatasets?:unknown,abstractDatasetUnions?:unknown,relationPaths?:unknown){
+    stats:ModelStats={requests:0,checkMs:[],contractMs:0},close=async()=>{},virtualSubDatasets?:unknown,abstractDatasetUnions?:unknown,relationPaths?:unknown){
     const expansions=new Map<string,UnionBranch[]>();
     let templates:Map<string,WireTemplate>|undefined;
     function scalar(name:string):Type{return sharedTypes[name]??{kind:'scalar',name};}

@@ -9,5 +9,6 @@ export type Integration={
  options?:CheckOptions;
  symbols?:Record<string,SymbolLocation>;
  inspect?(input:unknown):unknown|Promise<unknown>;
+ modelAbiTimeout?():string|undefined;
  close?():void|Promise<void>;
 };

@@ -5,18 +5,23 @@ import {renderInfo} from '@local/dari-model';
 import {renderSearch,renderRoutes} from '@local/dari-model';
 import {searchPoints,routesByDatasetSymbol,isRouteInputError} from '@local/dari-model';
 import { readPoints } from '@local/dari-model';
-import { isRecord, type ToolDefinition, type ToolExec } from '@local/dari-model';
+import { isRecord, type ToolDefinition, type ToolExec, type ModelToolCall } from '@local/dari-model';
 import type { Knowledge } from '@local/dari-model';
 import {canonicalManualId, isManualId, type Manual} from './help-files.ts';
 import { OBJECT_OUTPUT } from '@local/dari-model';
 
+type InfoContracts = (points:any[],exec:ToolExec,call?:ModelToolCall)=>Promise<Record<string,unknown>>;
+
 /** Agent surface: fixed knowledge queries and built-in technical manuals. */
-export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge, manuals: ReadonlyMap<string, Manual>, infoContracts?: (points:any[],exec:ToolExec)=>Promise<Record<string,unknown>>): ToolDefinition[] {
+export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge, manuals: ReadonlyMap<string, Manual>, requestContracts?: InfoContracts): ToolDefinition[] {
   const check = (args: unknown, allowed: string[]): Record<string, unknown> => {
     if (!isRecord(args) || Object.keys(args).some(k => !allowed.includes(k))) throw new Error('Use only the declared tool parameters: ' + allowed.join(', '));
     return args;
   };
-  const modelInfo = async (ids:string[],exec:ToolExec) => {
+  const contractsFor = (tool:string,args:unknown,exec:ToolExec) => requestContracts
+    ? (points:any[]) => requestContracts(points,exec,{tool,args,callId:exec.callId,sessionId:exec.agent?.session?.id})
+    : undefined;
+  const modelInfo = async (ids:string[],exec:ToolExec,infoContracts:ReturnType<typeof contractsFor>) => {
     const entry=knowledge.ensureWorkspace(exec);
     const index=await knowledge.ensureIndex(entry);
     exec.signal?.throwIfAborted();
@@ -35,7 +40,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         const locations=await infoContracts(symbols.map(({id})=>{
           const [symbol,member]=id.split('.');
           return {id,kind:'Symbol',symbol,member};
-        }),exec) as Record<string,{knowledgeId?:string;typeContract?:{kind?:string;label?:string}}>;
+        })) as Record<string,{knowledgeId?:string;typeContract?:{kind?:string;label?:string}}>;
         for(const id of ids){
           const location=locations[id]?.knowledgeId;
           if(location)requests.set(id,publicId(location));
@@ -83,7 +88,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         if (root !== 'datasets' || !member || !['dimensions','measures'].includes(kind)) return [];
         return [{id,dataset,kind:kind==='dimensions'?'Dimension':'Measure',[kind.slice(0,-1)]:member}];
       });
-      const contracts=await infoContracts([...new Map([...relatedPoints,...originPoints,...points].map(point=>[point.id,point])).values()],exec);
+      const contracts=await infoContracts([...new Map([...relatedPoints,...originPoints,...points].map(point=>[point.id,point])).values()]);
       for(const item of data.items){
         if(Object.hasOwn(contracts,item.id))item.dari=contracts[item.id];
         const datasetSymbol=(id:string)=>(contracts[id] as {dataset?:string}|undefined)?.dataset??id;
@@ -143,6 +148,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
   };
   const method = async (name:string,args:Record<string,unknown>,exec:ToolExec) => {
     exec.signal?.throwIfAborted();
+    const infoContracts = contractsFor('dari_kg_'+name,args,exec);
     if(name==='info'){
       if(!Array.isArray(args.ids)||args.ids.length<1||args.ids.length>64||args.ids.some(id=>typeof id!=='string'))
         throw new Error('info accepts ids: 1..64 exact knowledge or manual IDs');
@@ -158,7 +164,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         const entry=knowledge.ensureWorkspace(exec);
         const {knowledge:graph}=await knowledge.ensureIndex(entry);
         const points=Object.keys(graph.datasets).map(dataset=>({id:dataset,kind:'Dataset',dataset}));
-        const contracts=await infoContracts(points,exec);
+        const contracts=await infoContracts(points);
         for(const id of catalogs){
           const namespace=id.split('::')[1];
           const catalog=datasetCatalog(graph,namespace,contracts);
@@ -170,7 +176,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       }
       const helpErrors=manualIds.filter(id=>!help.some(item=>item.id===id)).map(id=>({id,error:'请按 dari-work 目录选择完整的参考或 FAQ 条目 ID。'}));
       if(!modelIds.length)return {ok:true,data:{items:[],manuals:help,errors:helpErrors}};
-      const {model,data}=await modelInfo(modelIds,exec);
+      const {model,data}=await modelInfo(modelIds,exec,infoContracts);
       return {ok:true,model,data:{...data,manuals:help,errors:[...(data.errors??[]),...helpErrors]}};
     }
     const entry=knowledge.ensureWorkspace(exec);
@@ -192,7 +198,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
           points.set(id,{id,kind:'Dataset',dataset:decodeURIComponent(id.slice('datasets/'.length))});
         }
       }
-      const contracts=infoContracts&&points.size?await infoContracts([...points.values()],exec):{};
+      const contracts=infoContracts&&points.size?await infoContracts([...points.values()]):{};
       return {ok:true,model:entry.modelHash,data,contracts};
     }
     return {ok:true,model:entry.modelHash,data:searchPoints(index.knowledge,args)};
@@ -224,7 +230,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         exec.signal?.throwIfAborted();
         try {
           const result = await routesByDatasetSymbol(index.knowledge, raw,
-            infoContracts ? points => infoContracts(points, exec) : undefined);
+            contractsFor('dari_kg_routes',raw,exec));
           return {ok:true, model:entry.modelHash, ...result};
         } catch (error) {
           if (!isRouteInputError(error)) throw error;

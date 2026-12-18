@@ -9,18 +9,24 @@ export async function runService(argv:string[]=process.argv.slice(2),makeIntegra
  const requests=lines[Symbol.asyncIterator]();
  const {flags}=argumentsOf(argv);
  for(const flag of Object.keys(flags))if(!['integration','options','database'].includes(flag))throw Error('Unknown option --'+flag);
- const integration=makeIntegration?await makeIntegration(flags):await loadIntegration(flags.integration,{...(flags.options?JSON.parse(flags.options):{}),...(flags.database?{database:flags.database}:{})});
- const handle=createServiceHandler(integration);
+ let integration: import('./integration.ts').Integration | undefined;
+ let handle: ReturnType<typeof createServiceHandler> | undefined;
  try{
   for await(const line of requests){
    let id:unknown;
    try{
     if(Buffer.byteLength(line)>2*1024*1024)throw Error('Request exceeds 2 MiB');
     const request=JSON.parse(line);id=request.id;
+    integration??=makeIntegration?await makeIntegration(flags):await loadIntegration(flags.integration,{...(flags.options?JSON.parse(flags.options):{}),...(flags.database?{database:flags.database}:{})});
+    handle??=createServiceHandler(integration);
     process.stdout.write(JSON.stringify({id,result:await handle(request)})+'\n');
-   }catch(error){process.stdout.write(JSON.stringify({id,error:error instanceof Error?error.message:String(error)})+'\n');}
+   }catch(error){
+    const abiTimeout=integration?.modelAbiTimeout?.() ?? (error instanceof Error && 'modelAbiOperation' in error && typeof error.modelAbiOperation==='string' ? error.modelAbiOperation : undefined);
+    process.stdout.write(JSON.stringify({id,error:abiTimeout?'Model ABI request timed out':error instanceof Error?error.message:String(error),abiTimeout})+'\n');
+    if(abiTimeout)break;
+   }
   }
- }finally{await integration.close?.();}
+ }finally{await integration?.close?.();}
 }
 
 export function createServiceHandler(integration:import('./integration.ts').Integration){

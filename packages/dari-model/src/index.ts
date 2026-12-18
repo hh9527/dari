@@ -7,7 +7,7 @@ export { createIntegration } from './dari-integration.ts';
 export { readDariSource } from './source-file.ts';
 export { ENABLE_KNOWLEDGE_SEARCH } from './features.ts';
 export { isRecord, isArray } from './util.ts';
-export { openModel } from './telora-model.ts';
+export { openModel, ModelAbiTimeout } from './telora-model.ts';
 export { resolveDialect } from './dialect.ts';
 export type { ModelDialect, RemoteDialect } from './dialect.ts';
 export { loadUqlExecutor } from './uql-executor.ts';
@@ -52,3 +52,5 @@ export * from './report-extract.ts';
 export * from './report-archive.ts';
 export * from './move-entry.ts';
 export * from './remove-file.ts';
+
+export type { ModelToolCall } from './plugin-worker.ts';

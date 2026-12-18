@@ -9,7 +9,7 @@ export { renderMarkdown } from '@local/dari-model';
 
 import { parentPort, workerData } from 'node:worker_threads';
 import { createServiceHandler, runService } from '@local/dari/service';
-import { createIntegration } from '@local/dari-model';
+import { createIntegration, ModelAbiTimeout } from '@local/dari-model';
 import { createKnowledge } from '@local/dari-model';
 import { loadUqlExecutor } from '@local/dari-model';
 import type { ModelDialect } from '@local/dari-model';
@@ -79,15 +79,17 @@ if (process.env.DARI_SERVICE === '1') {
 
 if (parentPort && workerData?.dariModelWorker === true) {
   const port = parentPort;
-  const integration = await createIntegration({
-    model: workerData.model,
-    postgresEnv: workerData.postgresEnv,
-    dialect: workerData.dialect,
-    checkOnly: true,
-  });
-  const handle = createServiceHandler(integration);
+  let integration: Awaited<ReturnType<typeof createIntegration>> | undefined;
+  let handle: ReturnType<typeof createServiceHandler> | undefined;
   port.on('message', async ({id, request}) => {
     try {
+      integration ??= await createIntegration({
+        model: workerData.model,
+        postgresEnv: workerData.postgresEnv,
+        dialect: workerData.dialect,
+        checkOnly: true,
+      });
+      handle ??= createServiceHandler(integration);
       if (request.method !== 'check' && request.method !== 'inspect' && request.method !== 'prepare') throw Error('Invalid model worker method');
       if (request.method === 'prepare') {
         integration.bridge.startProofs();
@@ -101,7 +103,8 @@ if (parentPort && workerData?.dariModelWorker === true) {
         port.postMessage({id, result: await handle(request)});
       }
     } catch (error) {
-      port.postMessage({id, error: error instanceof Error ? error.message : String(error)});
+      const abiTimeout = integration?.modelAbiTimeout() ?? (error instanceof ModelAbiTimeout ? error.modelAbiOperation : undefined);
+      port.postMessage({id, error: abiTimeout ? 'Model ABI request timed out' : error instanceof Error ? error.message : String(error), abiTimeout});
     }
   });
 }
