@@ -221,6 +221,13 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(n.calendarBucketUnit)return calendarBucket(value(n.args[0]),n.calendarBucketUnit,value(n.args[2]));
   if(n.utcBucketUnit)return utcBucket(value(n.args[0]),n.utcBucketUnit);
   if(n.calendarFunction)return calendarFunctions[n.name].run(n.args.map(value));
+  if(n.k==='call'&&n.name==='convert!'){
+   const input=operand(n.args[0]);
+   if(input===null)return null;
+   const output=input*n.conversionFactor;
+   if(!Number.isFinite(output))throw Error('convert! result exceeds the floating-point range');
+   return output;
+  }
   if(n.k==='call'&&['in_subnet','not_in_subnet'].includes(n.name)){
    const a=value(n.args[0]),b=value(n.args[1]);if(a===null||b===null)return null;
    const result=inSubnet(a,b);return result===null?null:n.name==='in_subnet'?!!result:!result;

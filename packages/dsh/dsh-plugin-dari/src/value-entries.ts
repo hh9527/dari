@@ -18,5 +18,6 @@ export const valueEntries = {
   case_when: "`case_when(condition, then_value, else_value)` 按非空 `Bool` 选择同类型的分支。任一分支可空时，结果保留可空性。空条件视为不命中时先用 `unwrap_or(False)`。分支可嵌套，远端可用于行投影、分组键和聚合结果。",
   ratio: "`ratio(numerator, denominator)` 计算商，返回 `Option(Ratio)`，按百分比展示。两项须为兼容的数值，业务类型须允许比率运算。输入为空或分母为零时返回 `None`。",
   growth_rate: "`growth_rate(after, before)` 计算 `(after - before) / before`，返回 `Option(Ratio)`，按百分比展示。两项须为兼容的数值，业务类型须允许增长率运算。输入为空或基线非正时返回 `None`。",
+  "convert!": "`convert!(value, TargetType)` 或 `value.convert!(TargetType)` 显式换算模型允许转换的同量纲数值。目标是模型发布的浮点量，换算倍率由模型确定。`Option(T)` 换算后仍是可空类型，缺测保持为空。换算结果可用于远端筛选、投影及后续分组和排序。",
   difference: "`difference(after, before)` 计算 `after - before`。两项须为兼容的数值，业务类型须允许差值运算。结果保留同一名义类型，普通数值含 `Float` 时返回 `Float`，否则返回 `Int`。空输入返回 `None`。",
 };

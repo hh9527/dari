@@ -40,6 +40,7 @@ export type QueryExprType =
     {kind:'cast_null';dataset:string;member:string} |
     {kind:'subnet';value:QueryExprType;cidr:string;negate:boolean} |
     {kind:'mapped_comparison';node:number;member:MemberSymbol;logical:string;value:string;op:'Eq'|'Ne'} |
+    {kind:'convert';value:QueryExprType;target:string} |
     {kind:'projected_bucket';value:QueryExprType;unit:BucketUnit;timeZone?:QueryExprType} |
     {kind:'fixed_bucket';value:QueryExprType;origin:QueryExprType;width:number;count:number} |
     {kind:'calendar_bucket';node:number;member:MemberSymbol;conversion?:true;unit:BucketUnit;timeZone:QueryExprType} |
@@ -153,7 +154,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
     function mark<T extends object>(wire:T,source:object):T{const entry=sourceOf(source);if(entry)evidence.set(wire,entry);return wire;}
     const constants=new Map<number,unknown>(),parameterTypes=new Map<number,Type>();
     let next=0;
-    function scan(e:QueryExprType){if(e.kind==='projected_bucket'){scan(e.value);if(e.timeZone)scan(e.timeZone);}if(e.kind==='fixed_bucket'){scan(e.value);scan(e.origin);}if(e.kind==='calendar_bucket')scan(e.timeZone);if(e.kind==='subnet')scan(e.value);if(e.kind==='parameter')next=Math.max(next,e.index+1);if(e.kind==='binary'){scan(e.left);scan(e.right);}if(e.kind==='unary')scan(e.value);if(e.kind==='record')Object.values(e.fields).forEach(scan);if(e.kind==='call')e.args.forEach(scan);}
+    function scan(e:QueryExprType){if(e.kind==='projected_bucket'){scan(e.value);if(e.timeZone)scan(e.timeZone);}if(e.kind==='fixed_bucket'){scan(e.value);scan(e.origin);}if(e.kind==='calendar_bucket')scan(e.timeZone);if(e.kind==='subnet'||e.kind==='convert')scan(e.value);if(e.kind==='parameter')next=Math.max(next,e.index+1);if(e.kind==='binary'){scan(e.left);scan(e.right);}if(e.kind==='unary')scan(e.value);if(e.kind==='record')Object.values(e.fields).forEach(scan);if(e.kind==='call')e.args.forEach(scan);}
     function scanIntent(intent:IntentType){
         if(intent.source.kind!=='scan')intent.source.inputs.forEach(scanIntent);
         for(const step of intent.steps){
@@ -178,6 +179,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'cast_null':return {kind:e.kind,dataset:e.dataset,member:e.member};
                 case 'subnet':return {kind:e.kind,value:expression(e.value),cidr:e.cidr,negate:e.negate};
                 case 'mapped_comparison':return {kind:e.kind,value:expression({kind:'member',node:e.node,member:e.member}),logical:e.logical,member:e.value,op:e.op};
+                case 'convert':return {kind:e.kind,value:expression(e.value),target:e.target};
                 case 'calendar_bucket':return {kind:e.kind,value:expression({kind:e.conversion?'to_datetime_utc':'member',node:e.node,member:e.member}),unit:e.unit,timeZone:expression(e.timeZone)};
                 case 'to_datetime_utc':return {kind:e.kind,value:expression({kind:'member',node:e.node,member:e.member})};
                 case 'projected_bucket':{

@@ -70,7 +70,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
     function scalar(name:string):Type{return sharedTypes[name]??{kind:'scalar',name};}
     const types:Record<string,Type>=Object.create(null),businessTypes=new Map<string,Type>(),resolvingMeans=new Set<string>();
     let meanResults:Record<string,{logical:string;storage:string}>;
-    let codecs:Record<string,ValueCodec>,presentations:Record<string,Type["presentation"]>,semantics:Record<string,{identity?:string;semantic?:string}>;
+    let codecs:Record<string,ValueCodec>,presentations:Record<string,Type["presentation"]>,semantics:Record<string,{identity?:string;semantic?:string;conversion_unit?:Type["conversionUnit"]}>;
     function business(logical:string,physical:string):Type{
         const key=logical+'@'+physical;
         if(resolvingMeans.has(key))throw Error('Cyclic model mean result type '+key);
@@ -84,7 +84,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         if(metadata?.identity&&!shared)throw Error('Unknown shared ontology type '+metadata.identity);
         if(shared&&JSON.stringify(shared.codec?.operations)!==JSON.stringify(codec.operations))throw Error('Shared type calculation contract mismatch '+metadata!.identity);
         const type:Type=shared??(primary?{...base,codec}:{kind:'nominal',name:logical,inner:base,codec,semantic:metadata?.semantic??undefined,presentation:presentations?.[key]??undefined});
-        const published={...type,modelLogical:logical};
+        const published={...type,modelLogical:logical,conversionUnit:metadata?.conversion_unit??undefined};
         businessTypes.set(key,published);
         const mean=meanResults?.[key];
         if(mean){resolvingMeans.add(key);try{published.meanResult=business(mean.logical,mean.storage);}finally{resolvingMeans.delete(key);}}

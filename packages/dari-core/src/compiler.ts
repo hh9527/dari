@@ -24,13 +24,13 @@ export const editorFunctions=[
  'from','from_union!','union_all!','project','filter','group_by','order_by','asc','desc',
  'nth','top','truncate','into_opt','connect','exists','pair',
  'distinct','top_per','wide_per','truncate_per','pivot','include_empty',
- 'input','table','count','count_distinct','count_if','sum','avg','min','max','lookup!','unwrap_or','or',
+ 'input','table','count','count_distinct','count_if','sum','avg','min','max','lookup!','convert!','unwrap_or','or',
  'deny_none','allow_none','is_some','is_none','is_empty','map_opt','ratio','growth_rate','difference',
  'round','concat','case_when','contains','not_contains','starts_with','ends_with','in_subnet','not_in_subnet',
  'to_datetime_utc','to_epoch_millis','to_datetime_tz','time_bucket','utc_bucket','calendar_bucket','fixed_bucket',
  ...Object.keys(calendarFunctions)
 ];
-export type Type={kind:string;name?:string;modelLogical?:string;displayName?:string;semantic?:string;presentation?:{multiplier:number;suffix:string;precision?:number};meanResult?:Type;inner?:Type;fields?:Record<string,Type>;input?:Type;output?:Type;codec?:import('./model.ts').ValueCodec};
+export type Type={kind:string;name?:string;modelLogical?:string;displayName?:string;semantic?:string;conversionUnit?:{quantity:string;scale:number};presentation?:{multiplier:number;suffix:string;precision?:number};meanResult?:Type;inner?:Type;fields?:Record<string,Type>;input?:Type;output?:Type;codec?:import('./model.ts').ValueCodec};
 export type Binding={internal?:boolean;type:Type;ast:Node;kind:string;modelPlan?:unknown;pivot?:import('./model.ts').PivotOptions;includeTotal?:boolean;parameters?:Node[];result?:ResultContract};
 export type CheckedReference={at:number;path:string[];type:Type;rootType:Type;symbol?:string};
 export type CheckedTreeNode={at:number;name:string;contract?:ComponentContract;attributes:{at:number;name:string;type?:Type}[]};
@@ -256,7 +256,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      }
      case 'parameter':return expr.type.kind==='option'?[hint(expr)+' 是可空参数']:[];
      case 'binary':return [...nullableReasons(expr.left),...nullableReasons(expr.right)];
-     case 'unary':case 'subnet':return nullableReasons(expr.value);
+     case 'unary':case 'subnet':case 'convert':return nullableReasons(expr.value);
      case 'mapped_comparison':{
       const field=hint(expr),relation=causes.get(expr.node);
       return [
@@ -305,7 +305,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   if(filterFailure&&!/does not match member .+: expected /.test(message)){
    function comparisons(expr:QueryExprType):QueryExprType[]{
     if(expr.kind==='binary'&&['&&','||'].includes(expr.op))return [...comparisons(expr.left),...comparisons(expr.right)];
-    if(expr.kind==='unary')return comparisons(expr.value);
+    if(expr.kind==='unary'||expr.kind==='convert')return comparisons(expr.value);
     if(expr.kind==='call'&&['unwrap_or','not'].includes(expr.name))return comparisons(expr.args[0]);
     return [expr];
    }
@@ -456,6 +456,22 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   return unit.name as import('./model.ts').BucketUnit;
  }
  function assign(n:Node,wanted:Type,env:Record<string,Type>={}){const got=infer(n,env);if(!compatible(wanted,got))err(n,'Expected '+show(wanted)+'; got '+show(got),mismatchDetails(wanted,got));}
+ function conversionTarget(n:Node):Type {
+  const target=n.args[1];
+  const type=target?.k==='ref'&&target.path.length===1?p.types.get(target.path[0]):undefined;
+  if(n.args.length!==2||!type?.modelLogical||!type.conversionUnit||storage(type).type!=='Float')
+   return err(n,'convert! requires a model type that permits conversion to a floating-point quantity');
+  return type;
+ }
+ function checkConversion(n:Node,input:Type,target:Type):Type {
+  const source=present(input), unit=source.conversionUnit;
+  if(!unit||unit.quantity!==target.conversionUnit!.quantity||!['Int','Float'].includes(storage(source).type))
+   return err(n,'Cannot convert '+show(input)+' to '+show(target)+': the model must permit conversion within the same quantity');
+  const factor=unit.scale/target.conversionUnit!.scale;
+  if(!Number.isFinite(factor)||factor<=0)return err(n,'convert! requires a positive finite conversion factor');
+  n.conversionFactor=factor;
+  return input.kind==='option'?optional(target):target;
+ }
  function infer(n:Node,env:Record<string,Type>={}):Type{
   if(n.k==='ref'&&n.path.length===2&&['fetched_count','total_count'].includes(n.path[1])&&
      !Object.hasOwn(env,n.path[0])&&p.bindings.get(n.path[0])?.type.kind==='table'){
@@ -536,6 +552,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    return n.resolvedType=nullable||n.op==='/'?optional(t):t;
   }
   if(n.k==='call'){
+   if(n.name==='convert!'){const target=conversionTarget(n);return checkConversion(n,infer(n.args[0],env),target);}
    if(['time_bucket','utc_bucket','calendar_bucket'].includes(n.name)){
     const zoned=n.name==='calendar_bucket'||n.name==='time_bucket'&&n.args.length===3;
     if(n.args.length!==(zoned?3:2))err(n,n.name+' requires an Instant, a static BucketUnit'+(zoned?' and TimeZone':''));
@@ -1071,7 +1088,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const referencesRow=(v:Node):boolean=>sourceMember(v)||v.k==='call'&&v.args.some(referencesRow)||
     v.k==='binary'&&(referencesRow(v.left)||referencesRow(v.right))||v.k==='unary'&&referencesRow(v.value);
    const scalarRow=(v:Node):boolean=>isBucket(v)||v.k==='binary'||v.k==='unary'||v.k==='call'&&
-    ['or','unwrap_or','case_when','is_some','is_none','ratio','difference','growth_rate'].includes(v.name);
+    ['or','unwrap_or','case_when','is_some','is_none','ratio','difference','growth_rate','convert!'].includes(v.name);
    const needsProjection=(v:Node)=>scalarRow(nullPolicy(v)??v)&&referencesRow(v);
    if(record?.k==='object'&&!n.steps.slice(0,index).some((s:Node)=>['group_by','cast_as'].includes(s.name))&&
       n.start.name!=='pair'&&record.fields.some((f:Node)=>needsProjection(f.value))){
@@ -1215,6 +1232,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }else if(!branches&&(n.start.k!=='ref'||n.start.path.length!==1||!aliases.has(n.start.path[0])))err(n.start,'Model plan requires a bound model node or a lowered pair input');
   function expression(value:Node,allowNotNone=false):QueryExprType {const result=expressionValue(value,allowNotNone);modelLocations.set(result,value);return result;}
   function expressionValue(value:Node,allowNotNone=false):QueryExprType {
+   if(value.k==='call'&&value.name==='convert!'){
+    const target=conversionTarget(value);
+    return {kind:'convert',value:expression(value.args[0]),target:target.modelLogical!};
+   }
    if(value.k==='projection'&&branches&&value.path.length===1&&!value.path[0].endsWith('?'))return {kind:'output',name:value.path[0]};
    if(value.k==='collection_count')return {kind:'collection_count',member:value.member};
    if(value.k==='cast_null')return {kind:'cast_null',dataset:value.dataset,member:value.member};
@@ -1524,6 +1545,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      return expression(value);
     };
     const aggregate=(value:Node):QueryExprType=>{
+     if(value.k==='call'&&value.name==='convert!'){
+      const target=conversionTarget(value);
+      const result:QueryExprType={kind:'convert',value:aggregate(value.args[0]),target:target.modelLogical!};
+      modelLocations.set(result,value);
+      return result;
+     }
      if(value.k==='call'&&['case_when','or','unwrap_or','is_some','is_none','ratio','difference','growth_rate'].includes(value.name)){
       const call:QueryExprType={kind:'call',name:value.name,args:value.args.map(aggregate)};
       modelLocations.set(call,value);
