@@ -2,7 +2,7 @@ import {mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
 import {basename, dirname, join, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
 import {check, DeferredParameter, queryParameters} from '@local/dari-core';
-import {createIntegration, loadWorkspaceConfig, type ModelDialect} from '@local/dari-model';
+import {createIntegration, loadWorkspaceConfig, ModelAbiTimeout, type ModelDialect} from '@local/dari-model';
 
 export const generateUsage = 'dari generate-sql -o directory -f sqlite,uql,postgres [--model model.wasm] [--now instant] [--timezone zone] [--inputs json] (file.dari ... | @list.txt)';
 const dialects: ModelDialect[] = ['Sqlite','Uql','Postgres'];
@@ -98,10 +98,11 @@ export async function generateSql(args:string[]) {
             for (const {file,name} of cases) {
                 const format = dialect.toLowerCase();
                 const target = join(format,name+'.sql');
+                let model: string | undefined;
                 try {
                     if (!file.endsWith('.dari')) throw Error('Expected a .dari file');
                     const source = readFileSync(file,'utf8');
-                    const model = values.model ?? loadWorkspaceConfig(dirname(file)).model;
+                    model = values.model ?? loadWorkspaceConfig(dirname(file)).model;
                     if (!model) throw Error('Specify --model or declare model in dari.json');
                     let integration = integrations.get(model);
                     if (!integration) {
@@ -112,7 +113,16 @@ export async function generateSql(args:string[]) {
                     writeOutput(join(output,target),text);
                     results.push({file,format,target,queries});
                 } catch (error) {
-                    const message = error instanceof Error ? error.message : String(error);
+                    const integration = model === undefined ? undefined : integrations.get(model);
+                    const operation = integration?.modelAbiTimeout() ??
+                        (error instanceof ModelAbiTimeout ? error.modelAbiOperation : undefined);
+                    if (operation !== undefined && model !== undefined && integration) {
+                        integrations.delete(model);
+                        await integration.close();
+                    }
+                    const message = operation === undefined
+                        ? error instanceof Error ? error.message : String(error)
+                        : `Model ABI request timed out (${operation})`;
                     failures++;
                     console.error(`${file} (${format}) ${message}`);
                     results.push({file,format,error:message});

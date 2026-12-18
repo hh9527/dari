@@ -70,7 +70,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             let devices=from_union!(ic::AbstractDevice,ic::AbstractDevice::ALL);
             let chosen=devices |> filter(deny_none(devices.vendor == "Huawei"));
             let hit=a |> filter(exists(ic::DEVICE_HAS_MAIN_ALARM,chosen,a,True));
-            let g=hit |> group_by({device:deny_none({kind:a.resource_kind,id:a.main_device_id})});
+            let g=hit |> group_by({device:deny_none({kind:a.reported_resource_kind,id:a.main_device_id})});
             let result=g |> project({id:g.device.id,kind:g.device.kind,n:count()});
             result |> order_by(desc(result.n)) |> top(5)
         `);
@@ -78,11 +78,11 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         const rematched = composite.replace('result |> order_by','result |> filter(exists(devices)) |> order_by');
         check(rematched,bridge.model);
         check(rematched.replaceAll('g.device.', 'g.'),bridge.model);
-        const repeated = composite.replace('device:deny_none', 'other:deny_none({kind:a.resource_kind,id:a.main_device_id}),device:deny_none');
+        const repeated = composite.replace('device:deny_none', 'other:deny_none({kind:a.reported_resource_kind,id:a.main_device_id}),device:deny_none');
         assert.throws(() => check(repeated.replace('g.device.id','g.id'),bridge.model), /Ambiguous dimension member/);
         check(composite.replace('device:deny_none','device:allow_none'),bridge.model);
         assert.throws(() => check(composite.replace('g.device.id','g.device.other'),bridge.model));
-        assert.throws(() => check(composite.replace('kind:a.resource_kind,',''),bridge.model), /published dimension/);
+        assert.throws(() => check(composite.replace('kind:a.reported_resource_kind,',''),bridge.model), /published dimension/);
         for (const policy of ['allow_none','deny_none']) {
             const publicJoin = query(`
                 let a=from(ic::CurrentAlarm::SOURCE);
