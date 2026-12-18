@@ -949,10 +949,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const refs=parts.map(part=>member(part.value));
    const first=refs[0]?.path[0];
    const dataset=typeof first==='string'?datasets.get(first):undefined;
-   const dimension=dataset?.dimensions?.find(d=>d.keys.length>1&&d.keys.length===parts.length&&
+   const dimension=dataset?.dimensions?.find(d=>d.keys.length===parts.length&&
     d.keys.every(key=>refs.some(ref=>ref&&ref.path[0]===first&&ref.path[1]===key)));
-   if(!dimension||parts.some(part=>part.value.k!=='ref'))return err(record,'Composite group key must match a published dimension',{
-    code:'dimension-key',reason:'复合键须完整使用同一个数据集维度的成员。',
+   if(!dimension||parts.some(part=>part.value.k!=='ref'))return err(record,'Group key record must match a published dimension',{
+    code:'dimension-key',reason:'键对象须完整使用同一个数据集维度的成员。',
     suggestion:'用 info 查看数据集的分组维度和完整键。'
    });
    if(wrapped&&value.args.length!==1)return err(value,value.name+' requires one key record');

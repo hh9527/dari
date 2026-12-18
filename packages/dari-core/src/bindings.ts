@@ -485,8 +485,9 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(operation.name==='not_exists')
    fail(operation,'Use filter(!exists(...)) for a negative existence predicate',{code:'exists-negation',end:operation.end});
   const key=operation.args[0];
-  if(operation.name==='group_by'&&operation.args.length===1&&key?.k==='ref'&&key.path.length===2){
-   const field={k:'field',name:key.path[1],at:key.at,value:key};
+  const groupKey=key?.k==='call'&&['allow_none','deny_none'].includes(key.name)&&key.args.length===1?key.args[0]:key;
+  if(operation.name==='group_by'&&operation.args.length===1&&groupKey?.k==='ref'&&groupKey.path.length===2){
+   const field={k:'field',name:groupKey.path[1],at:key.at,value:key};
    operation={...operation,args:[{k:'object',fields:[field],at:key.at,end:key.end}]};
   }
   if(input.dataset.schema==='members'&&['order_by','count_distinct'].includes(operation.name))input=asColumns(input,operation);
@@ -584,7 +585,6 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const prior=r.steps.at(-1);
   const grouping=operation.name==='group_by'||(operation.name==='project'&&prior?.name==='group_by');
   const selections=new Map<string,Selection>();
-  const groupKey=key?.k==='call'&&['allow_none','deny_none'].includes(key.name)?key.args[0]:key;
   const origin=operation.name==='group_by'
    ?(groupKey?.k==='ref'?r.scope.get(groupKey.path[0]):r.row)?.selection?.origin
    :prior?.groupOrigin;
