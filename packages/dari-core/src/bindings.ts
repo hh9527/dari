@@ -444,10 +444,16 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     const endpoints=args.slice(1,3).map(v=>v.path?.[0]);
     const anchors=endpoints.filter(name=>parent?name===parent:input.scope.has(name));
     if(parent&&anchors.length!==1)fail(node,'Nested exists must bind the enclosing peer',{code:'nested-exists',end:node.end});
-    if(!parent&&endpoints.length===2&&endpoints.every(Boolean)&&anchors.length===0)
+    if(!parent&&endpoints.length===2&&endpoints.every(Boolean)&&anchors.length===0){
+     const previousPeer=args.slice(1,3).find(endpoint=>rows.existsPeers?.has(endpoint.path[0]));
      fail(node,'exists requires an endpoint from the input relation',{code:'exists-endpoints',end:node.end,
-      reason:'两个端点都在当前输入作用域之外。',
-      suggestion:'从关系的一端开始管道，用 let 声明另一端，并按发布的关系方向传入两个端点。'});
+      reason:previousPeer
+       ?`对端 ${displayBinding(previousPeer)} 只在先前 exists 的谓词内可见。该 exists 筛选原输入行，此处的两个端点都不属于当前输入。`
+       :'两个端点都不属于当前输入。exists 需要从当前输入的一端出发匹配对端。',
+      suggestion:previousPeer
+       ?`把这一跳的 exists 放进引入 ${displayBinding(previousPeer)} 的 exists 谓词，并用同一对端作为锚点。若后续管道需要引用该对端，改用 connect 引入绑定，并核对一对多关系是否会展开行。`
+       :'按发布的关系方向传入一个当前输入端点和一个绑定好的对端。沿同一对端继续匹配时，把下一跳 exists 写在谓词内。'});
+    }
     const peer=endpoints.find(name=>name!==anchors[0]);
     if(args[3]&&findExists(args[3])){
      if(!peer||anchors.length!==1)fail(node,'Expected one input and one independent peer');

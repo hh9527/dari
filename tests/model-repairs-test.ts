@@ -207,6 +207,16 @@ const expired=scopeFinding(
  `let filtered=${probe} |> filter(a.name == "A"); filtered |> project({name:b.name})`,
  'exists-peer-scope','b.name');
 assert.match(expired.suggestion!,/connect/);
+const nextHop='exists(demo::Peer, b, c, c.name == "C")';
+const unboundHop=scopeFinding(
+ `${probe} |> filter(${nextHop}) |> project({name:a.name})`,
+ 'exists-endpoints',nextHop);
+assert.match(unboundHop.reason!,/对端 b 只在先前 exists 的谓词内可见.*筛选原输入行/);
+assert.match(unboundHop.suggestion!,/放进引入 b 的 exists 谓词.*connect.*一对多/);
+const unanchored=scopeFinding(
+ `a |> filter(${nextHop}) |> project({name:a.name})`,
+ 'exists-endpoints',nextHop);
+assert.match(unanchored.reason!,/两个端点都不属于当前输入/);
 const aliasQuery=scopeQuery('a |> filter(exists(demo::Peer, a, b, peer.name == "B")) |> project({name:a.name})');
 assert.equal(rejected(aliasQuery,refusal).code,'model-grouping');
 scopeFinding(`let filtered=${probe} |> filter(a.name == "A"); filtered |> project({name:peer.name})`,
