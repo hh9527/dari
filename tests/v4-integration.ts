@@ -45,7 +45,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             assert.deepEqual(statement.bindings, ['Alpha', 'Beta', 'Gamma']);
             assert.deepEqual(statement.sql.match(/\$\d+|\?/g), dialect === 'Postgres' ? ['$1', '$2', '$3'] : ['?', '?', '?']);
             assert.equal(statement.sql.includes('COUNT(*)'), total);
-            const declarations = [...statement.sql.matchAll(/(__rel_[\d_]+) AS \(/g)].map(match => match[1]);
+            const declarations = [...statement.sql.matchAll(/(__rel_[\d_]+) AS (?:MATERIALIZED )?\(/g)].map(match => match[1]);
             assert.ok(declarations.length >= 4);
             assert.equal(new Set(declarations).size, declarations.length);
             const references = [...statement.sql.matchAll(/(?:FROM|JOIN) (__rel_[\d_]+)/g)].map(match => match[1]);

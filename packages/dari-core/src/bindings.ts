@@ -435,7 +435,11 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const mode=connecting?(leftOuter?'left_join':'inner_join'):(negative?'anti_join':'semi_join');
   const columnName=(column:Node,side:Relation)=>{
    const output=rewrite(column,side.scope,undefined,side.row);
-   if(output.path?.[0]!=='out'||output.path.length!==2)fail(column,'Expected one column of the matching input');
+   if(output.path?.[0]!=='out'||output.path.length!==2)fail(column,'Expected one column of the matching input',{
+    code:'exists-column',end:column.end,
+    reason:'值匹配 exists(left.col, right.col) 需要左右两端均为当前作用域内可见的列；右端若是子查询须先 project 所需列，且同一 let 管道内不可引用正在定义的左侧变量名。',
+    suggestion:'请先在右端用 project({...}) 投影匹配列，左端用已绑定的节点名或 $.列名（例如 filter(exists($.res_id, olt_ids.id))），或直接按模型关系写 exists(Relation, peer)。'
+   });
    return output.path[1];
   };
   const keys=byValue?[{left:columnName(op.args[0],left),right:columnName(op.args[1],right)}]:op.bridgeKeys?.map(({left:column,right}:Node)=>({

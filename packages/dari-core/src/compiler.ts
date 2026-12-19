@@ -529,7 +529,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const spelling=(n.displayPath??n.path)[0];
    const visible=[...new Set([...Object.keys(env).filter(name=>!/^r\d+$/.test(name)),...[...p.bindings].filter(([,b])=>!b.internal).map(([name])=>name)])].slice(0,8);
    err(n,'Unknown binding '+spelling+(visible.length?'; available bindings: '+visible.join(', '):''),{
-    code:'unknown-binding',suggestion:'使用当前作用域中通过 let 或 .as! 声明的绑定名。'
+    code:'unknown-binding',suggestion:'使用当前作用域中通过 let 或 .as! 声明的绑定名；同一条 let 管道内引用当前节点请用 $.字段，或先用独立 let 绑定节点再继续管道。'
    });
   }const rootType=t!;for(const key of path){if(t!.kind==='array'&&typeof key==='number'){t=t!.inner!;continue;}if(t!.kind==='table'&&p.bindings.get(name)?.result?.maxRows===1&&typeof key==='number'){
     const exact=p.bindings.get(name)?.result?.minRows===1;
@@ -929,6 +929,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(inside&&v.k==='ref'&&v.path[0]==='out'){
     const source=groupSources.get(v.path.length===3?v.path[1]:'');
     if(source&&[2,3].includes(v.path.length))return {...v,path:[source,v.path.at(-1)]};
+    if(query.implicitGroup&&v.path.length===2&&!names.has(v.path[1]))return v;
     return err(v,'Aggregate input requires an unambiguous source member',{
      code:'aggregate-source',end:v.end,reason:'该分组引用无法确定聚合前的来源列。',
      suggestion:'在聚合参数中用分组前的节点名引用成员。'
@@ -1039,7 +1040,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     d.keys.every(key=>refs.some(ref=>ref&&ref.path[0]===first&&ref.path[1]===key)));
    if(!dimension||parts.some(part=>part.value.k!=='ref'))return err(record,'Group key record must match a published dimension',{
     code:'dimension-key',reason:'键对象须完整使用同一个数据集维度的成员。',
-    suggestion:'用 info 查看数据集的分组维度和完整键。'
+    suggestion:'单列分组可直接写 group_by(allow_none(node.field)) 或 group_by({field: node.field})（不要在 allow_none/deny_none 的单列键对象里改名）；复合维度键请用 info 查看完整键。'
    });
    if(wrapped&&value.args.length!==1)return err(value,value.name+' requires one key record');
    if(dimension.nullable_keys.length&&!wrapped)return err(value,'Nullable dimension '+dimension.name+' requires allow_none or deny_none',{
@@ -1747,7 +1748,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const [target]=step.args;
     if(step.args.length!==1||target.k!=='ref'||target.path.length!==1)err(step,'cast_as requires a published model type symbol');
     const symbol=target.path[0];
-    if(!(model!.castTargets?.has(symbol)??Object.hasOwn(model!.types??{},symbol)))err(target,'Unknown published cast target '+symbol);
+    if(!(model!.castTargets?.has(symbol)??Object.hasOwn(model!.types??{},symbol)))err(target,'Unknown published cast target '+symbol,{
+     code:'unknown-cast-target',end:target.end,
+     reason:symbol+' 不是已发布的公共抽象类型（AbstractDataset），不能作为 union_all! 的对齐目标。',
+     suggestion:'若只是合并同一具体数据集的多个筛选条件，请直接用 filter(cond1 || cond2)；跨多类数据集并集请传入 info 中发布的 AbstractDataset 公共类型（如 ic::AbstractDevice）。'
+    });
     const sources=model!.castTargets?.get(symbol)?.sources;
     const root=aliases.get(n.start.path[0])!;
     const current=step.current?aliases.get(step.current.path[0]):undefined;

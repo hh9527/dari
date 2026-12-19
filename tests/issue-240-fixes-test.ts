@@ -5,6 +5,7 @@ import {analyze,check,resolve,proofTarget,ModelCheckFailure,type ModelPort} from
 import {renderInfo} from '../packages/dari-model/src/info-receipt.ts';
 import {routePoints} from '../packages/dari-model/src/point-navigation.ts';
 import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 import type {SemanticGraph} from '../packages/dari-model/src/knowledge-graph.ts';
 import {valueEntries} from '../packages/dsh/dsh-plugin-dari/src/value-entries.ts';
 
@@ -269,10 +270,75 @@ if(existsSync(wasmUrl)){
      |> order_by(asc($.id)) |> truncate(5)
   }; answer tree! { Answer [Table(data = r)] };`,bridge.model);
   assert.match(grainErr.diagnostics.map(d=>d.message).join('\n'),/请先在明细侧按实体分组聚合，再将聚合结果左连回主表/);
+
+  // 6b. Verify D6-001 peer column aggregation after connect(...).as!(smp) + group_by + avg(smp.col)
+  const d6PeerAvg=`
+   data ctx = context! { now: Context::Now, tz: Context::ClientTz };
+   data window = rolling_range(ctx.now, days(7));
+   data top5 = query_remote! {
+    let olt = from(ic::PonDevice::OLT);
+    let smp = from(ic::PonDeviceKpi::SOURCE);
+    let pairs = olt |> connect(deny_none(ic::PON_DEVICE_HAS_KPI), olt, smp);
+    let inwin = pairs |> filter(in_range(smp.ts, window));
+    let daily = inwin |> group_by({olt: olt.id, day: time_bucket(smp.ts, BucketUnit::Day, ctx.tz)})
+      |> project({olt: $.olt, day: $.day, daily_rate: avg(smp.ne_unreachable_rate)});
+    daily |> order_by(desc($.daily_rate), asc($.olt), asc($.day)) |> top(5)
+   };
+   answer tree! { Answer [Table(data = top5)] };
+  `;
+  const compiledD6=check(d6PeerAvg,bridge.model,{host:dariHost,contextType:{kind:'schema',fields:{epochMillis:{kind:'scalar',name:'Instant'},timeZone:{kind:'option',inner:{kind:'scalar',name:'String'}}}},contextContractId:'ctx'});
+  assert.ok(compiledD6);
  }finally{
   db.close();
   await bridge.close();
  }
+}
+
+// 7. Session b6ed0f97 P1: postfix field access on calls (<expr>.field) + 4 upgraded diagnostics
+{
+ const ctxModel=makePort();
+ const postFieldSrc=`
+  data ctx = context! { now: Context::Now, tz: Context::ClientTz };
+  data s = day_range(date_of(ctx.now, ctx.tz), ctx.tz).start;
+  data e = rolling_range(ctx.now, days(7)).end;
+  answer tree! { Answer [UseValue(ref = s), " -> ", UseValue(ref = e)] };
+ `;
+ const ctxSchema={kind:'schema' as const,fields:{epochMillis:{kind:'scalar' as const,name:'Instant'},timeZone:{kind:'option' as const,inner:{kind:'scalar' as const,name:'String'}}}};
+ const compiledPost=check(postFieldSrc,ctxModel,{host:dariHost,contextType:ctxSchema,contextContractId:'c1'});
+ const nowMs=Date.parse('2026-12-19T12:00:00Z');
+ const outPost=resolve(compiledPost,{},{model:ctxModel,contextContractId:'c1',context:{epochMillis:nowMs,timeZone:'Asia/Shanghai'}});
+ assert.equal(outPost.values.s,Date.parse('2026-12-18T16:00:00Z'));
+ assert.equal(outPost.values.e,nowMs);
+
+ // Unknown postfix macro still rejected cleanly
+ const badMacro=analyze(`data x = rolling_range(Instant("2026-12-19T00:00:00Z"), days(1)).foo!(); answer tree! { Answer [UseValue(ref = x)] };`,ctxModel);
+ assert.match(badMacro.diagnostics[0].message,/Unknown postfix macro foo/);
+
+ // 7a. exists-column suggestion (same-line let self-ref inside exists)
+ const existsColErr=analyze(`data r = query_remote! {
+  let ids = from(demo::Alert) |> project({device_id: $.device_id});
+  let hit = from(demo::Device) |> filter(exists(hit.id, ids.device_id));
+  hit |> project({id: $.id})
+ }; answer tree! { Answer [Table(data = r)] };`,ctxModel);
+ assert.equal(existsColErr.diagnostics[0].code,'exists-column');
+ assert.match(existsColErr.diagnostics[0].suggestion??'',/\$\.列名|project/);
+
+ // 7b. unknown-binding same-line self-ref hint
+ const selfRefErr=analyze(`data r = query_remote! {
+  let k = from(demo::Device) |> filter(k.id == "x");
+  k |> project({id: $.id})
+ }; answer tree! { Answer [Table(data = r)] };`,ctxModel);
+ assert.equal(selfRefErr.diagnostics[0].code,'unknown-binding');
+ assert.match(selfRefErr.diagnostics[0].suggestion??'',/\$\.字段/);
+
+ // 7c. unknown-cast-target suggestion
+ const badCastErr=analyze(`data r = query_remote! {
+  let a = from(demo::Device);
+  let b = from(demo::Device);
+  union_all!(demo::Device, [a, b]) |> project({id: $.id})
+ }; answer tree! { Answer [Table(data = r)] };`,ctxModel);
+ assert.equal(badCastErr.diagnostics[0].code,'unknown-cast-target');
+ assert.match(badCastErr.diagnostics[0].suggestion??'',/filter\(cond1 \|\| cond2\)/);
 }
 
 console.log('Issue #240 Batch 1 + Batch 2 fixes (projected text ops, info receipt, route expansion, local total_count, diagnostics & spans) passed');

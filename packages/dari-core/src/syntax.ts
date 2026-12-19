@@ -44,7 +44,7 @@ export function parse(source:string,findings?:Fault[]):Node[]{
   n.end??=ts[pos-1].at+ts[pos-1].text.length;
   return n;
  }
- function atom():Node{const start=ts[pos].at;let value=primary();while(eat('.')){const macro=take();if(!['as','lookup','convert'].includes(macro.text)||!eat('!'))throw new Fault('Unknown postfix macro '+macro.text,macro.at);need('(');if(macro.text==='as'){const nameAt=ts[pos].at,name=ident();need(')');value={k:'alias',value,name,nameAt,at:macro.at};}else value={k:'call',name:macro.text==='convert'?'convert!':macro.text,args:[value,...list(')',()=>expr())],at:macro.at};}value.sourceStart??=start;value.end??=ts[pos-1].at+ts[pos-1].text.length;return value;}
+ function atom():Node{const start=ts[pos].at;let value=primary();while(eat('.')){const member=take();if(member.kind!=='id')throw new Fault('Expected field or postfix macro name',member.at);if(eat('!')){if(!['as','lookup','convert'].includes(member.text))throw new Fault('Unknown postfix macro '+member.text,member.at);need('(');if(member.text==='as'){const nameAt=ts[pos].at,name=ident();need(')');value={k:'alias',value,name,nameAt,at:member.at};}else value={k:'call',name:member.text==='convert'?'convert!':member.text,args:[value,...list(')',()=>expr())],at:member.at};}else{value={k:'field',base:value,field:member.text,at:member.at};}}value.sourceStart??=start;value.end??=ts[pos-1].at+ts[pos-1].text.length;return value;}
  function primary():Node{const value=primaryValue();value.end??=ts[pos-1].at+ts[pos-1].text.length;return value;}
  function unionArguments():Node[]{
   const symbol=():Node=>{
