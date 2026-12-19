@@ -81,8 +81,10 @@ function newtypeConstructor(target:Type,input:Type):string|undefined {
  if(target.kind==='nominal'&&!target.codec?.variants&&target.inner&&
   !target.displayName?.startsWith('Reference(')&&compatible(target.inner,input))return show(target);
 }
+const sameQuantityFamily=(a:Type,b:Type):boolean=>!!a.conversionUnit&&!!b.conversionUnit&&a.conversionUnit.quantity===b.conversionUnit.quantity;
 const metricsCompatible=(a:Type,b:Type):boolean=>!a.measure||!b.measure||a.measure.metric===b.measure.metric&&a.measure.quant===b.measure.quant;
 function comparableTypes(left:Type,right:Type,op:string,model?:ModelPort):boolean {
+ if(sameQuantityFamily(left,right))return true;
  if(!metricsCompatible(left,right))return false;
  if(op==='=='||op==='!='){
   if(comparesReferenceAndIdentity(left,right)||comparesReferenceAndIdentity(right,left))return true;
@@ -578,7 +580,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(n.op==='*'&&((semantic(a)==='Duration'&&y.name==='Int')||(semantic(b)==='Duration'&&x.name==='Int')))return n.resolvedType=nullable?optional(scalar('Duration')):scalar('Duration');
     if(['+','-','*','/','%'].includes(n.op))return err(n,'Duration permits subtraction, addition, integer scaling (*), and comparison');
    }
-   if(['==','!=','<','>','<=','>='].includes(n.op)){calculation(n,a,'Compare');calculation(n,b,'Compare');if(!comparableTypes(x,y,n.op,model))err(n,'Cannot compare '+show(a)+' and '+show(b),{code:'incompatible-comparison',reason:'比较要求兼容的业务类型',suggestion:comparisonSuggestion(a,b)});const t=scalar('Bool');return nullable?optional(t):t;}
+   if(['==','!=','<','>','<=','>='].includes(n.op)){calculation(n,a,'Compare');calculation(n,b,'Compare');if(!comparableTypes(x,y,n.op,model))err(n,'Cannot compare '+show(a)+' and '+show(b),{code:'incompatible-comparison',reason:'比较要求兼容的业务类型',suggestion:comparisonSuggestion(a,b)});if(sameQuantityFamily(x,y)&&x.conversionUnit!.scale!==y.conversionUnit!.scale)n.rightScale=y.conversionUnit!.scale/x.conversionUnit!.scale;const t=scalar('Bool');return nullable?optional(t):t;}
    if(!numeric(a)||!numeric(b))err(n,'Arithmetic requires numeric types, got '+show(a)+' and '+show(b));
    const operation:Record<string,string>={'+':'Add','-':'Subtract','*':'Multiply','/':'Divide','%':'Remainder'};calculation(n,a,operation[n.op]);calculation(n,b,operation[n.op]);
    if(n.op==='%'){if(x.kind!=='scalar'||y.kind!=='scalar'||x.name!=='Int'||y.name!=='Int')err(n,'Remainder requires Int operands');return n.resolvedType=optional(scalar('Int'));}
@@ -670,8 +672,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(['difference','ratio','growth_rate'].includes(n.name)){
     if(n.args.length!==2)err(n,n.name+' requires two compatible numeric operands');
     const a=infer(n.args[0],env),b=infer(n.args[1],env),x=present(a),y=present(b);
-    if(!numeric(a)||!numeric(b)||!metricsCompatible(x,y)||!same(x,y)&&!(x.kind==='scalar'&&y.kind==='scalar'))err(n,n.name+' requires compatible numeric business types');
+    const ratioFamily=n.name==='ratio'&&sameQuantityFamily(x,y);
+    if(!numeric(a)||!numeric(b)||(!ratioFamily&&(!metricsCompatible(x,y)||!same(x,y)&&!(x.kind==='scalar'&&y.kind==='scalar'))))err(n,n.name+' requires compatible numeric business types');
     const operation=n.name==='difference'?'Difference':n.name==='ratio'?'Ratio':'GrowthRate';calculation(n,a,operation);calculation(n,b,operation);
+    if(ratioFamily&&x.conversionUnit!.scale!==y.conversionUnit!.scale)n.rightScale=y.conversionUnit!.scale/x.conversionUnit!.scale;
     const result=n.name==='difference'?x.kind==='nominal'?(x.measure?x:y):scalar(x.name==='Float'||y.name==='Float'?'Float':'Int'):sharedTypes.Ratio;
     return n.resolvedType=n.name!=='difference'||a.kind==='option'||b.kind==='option'?optional(result):result;
    }
@@ -1562,8 +1566,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const items:Node[]=value.right.items;
     const terms=items.map(item=>{
      if(usesNode(item))err(item,'in list entries must be independent of model rows');
-     const actual=infer(item);
-     if(left.kind==='member'&&(actual.kind==='option'||!same(present(left.member.type),actual)))err(item,'in expects '+show(present(left.member.type))+' values; got '+show(actual),{suggestion:comparisonSuggestion(left.member.type,actual)});
+     const actual=infer(item),expected=left.kind==='member'?present(left.member.type):undefined;
+     if(expected&&(actual.kind==='option'||(!same(expected,actual)&&!sameQuantityFamily(expected,actual))))err(item,'in expects '+show(expected)+' values; got '+show(actual),{suggestion:comparisonSuggestion(left.kind==='member'?left.member.type:expected,actual)});
      return expression({...value,op:'==',right:item});
     });
     const membership=terms.slice(1).reduce<QueryExprType>((left,right)=>({kind:'binary',op:'||',left,right}),terms[0]);
@@ -1584,8 +1588,25 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const otherOperand=(node:Node,peer:QueryExprType)=>{
      const peerType=exprOutputType(peer);
      const target=peerType&&timeType(peerType)?storage(peerType).type:undefined;
-     return comparison&&target&&!usesNode(node)&&['DateTimeUtc','EpochMillis'].includes(target)&&!variant(node)
-      ?scalarParameter(node,target):expression(node);
+     if(comparison&&target&&!usesNode(node)&&['DateTimeUtc','EpochMillis'].includes(target)&&!variant(node))
+      return scalarParameter(node,target);
+     if(comparison&&peerType&&!usesNode(node)&&!variant(node)){
+      const peerBase=present(peerType);
+      if(peerBase.conversionUnit&&peerBase.name&&builtinTypes[peerBase.name]&&storage(builtinTypes[peerBase.name]).type==='Float'){
+       const argType=infer(node);
+       const argBase=present(argType);
+       if(sameQuantityFamily(argBase,peerBase)&&argBase.name!==peerBase.name){
+        const converted:Node={
+         k:'call',name:'convert!',at:node.at,end:node.end,
+         args:[node,{k:'ref',path:[peerBase.name],at:node.at,end:node.end}],
+         conversionFactor:argBase.conversionUnit!.scale/peerBase.conversionUnit!.scale,
+         resolvedType:argType.kind==='option'?optional(builtinTypes[peerBase.name]):builtinTypes[peerBase.name],
+        };
+        return scalarParameter(converted);
+       }
+      }
+     }
+     return expression(node);
     };
     const reverse=comparison&&!usesNode(value.left)&&usesNode(value.right);
     const first=expression(reverse?value.right:value.left);

@@ -185,9 +185,10 @@ const contracts = infoContracts({
 assert.equal((contracts['relations/inh'] as any).symbol, 'ic::NETWORK_DEVICE_HAS_NETWORK_SLOT');
 assert.equal((contracts['ic::MB'] as any).typeContract.typeSymbol, 'MB');
 assert.ok((contracts['ic::MB'] as any).typeContract.convertTargets.includes('TB'));
-assert.equal((contracts['BytesPerSecond'] as any).typeContract.conversionUnit.quantity, 'byte_rate');
+assert.equal((contracts['BytesPerSecond'] as any).typeContract.conversionUnit.quantity, 'data_rate');
+assert.ok((contracts['BytesPerSecond'] as any).typeContract.convertTargets.includes('MegabitsPerSecond'));
 
-const mbDiscovery = discoverConcepts(g, {queries: [{entity: 'MB'}, {entity: 'Quant'}, {entity: 'bit_rate'}, {entity: 'data_rate'}]});
+const mbDiscovery = discoverConcepts(g, {queries: [{entity: 'MB'}, {entity: 'Quant'}, {entity: 'data_size'}, {entity: 'data_rate'}]});
 assert.equal(mbDiscovery.queries[0].unmatched.entity.length, 0);
 assert.equal(mbDiscovery.queries[3].unmatched.entity.length, 0);
 assert.match(renderConcepts({}, {data: mbDiscovery})[0].text, /`MB\(Float\)` · Quant/);
@@ -299,6 +300,77 @@ assert.match(renderInfo({}, {data: {items: [{id: 'ic::MB', kind: 'Type', facts: 
   assert.equal(resolved.values.rows[0].hour, Date.parse('2026-06-15T07:00:00.000Z'));
   assert.match(resolved.answer, /chart_1\.svg/);
   assert.match(String(resolved.artifacts['chart_1.svg'] ?? ''), /<svg/);
+}
+
+// 6. Unified DataSize / DataRate families, same-family comparison, cross-metric comparison & integer literals
+{
+  assert.equal(evalExpr('TB(1) > MB(500000)'), true);
+  assert.equal(evalExpr('MB(1000000) == TB(1)'), true);
+  assert.equal(evalExpr('GiB(1).convert!(Bytes)'), 1073741824);
+  assert.equal(evalExpr('MegabytesPerSecond(1).convert!(MegabitsPerSecond)'), 8);
+  assert.equal(evalExpr('BytesPerSecond(125) == KilobitsPerSecond(1)'), true);
+  assert.equal(evalExpr('Ratio(0.8) == Percent(80)'), true);
+  assert.equal(evalExpr('Percent(98) > Ratio(0.95)'), true);
+  assert.equal(evalExpr('ratio(GB(1), MB(500))'), 2);
+  assert.throws(() => evalExpr('Percent(80) == MB(80)'), /Cannot compare/);
+  assert.throws(() => evalExpr('Percent(50) + Ratio(0.2)'), /does not allow Add/);
+  assert.throws(() => evalExpr('MB(500) + GB(1)'), /unit|compatible|type/i);
+
+  const {sharedTypes} = await import('../packages/dari-core/src/index.ts');
+  const {dariHost} = await import('../packages/dari-model/src/dari-host.ts');
+  let capturedWire: any;
+  let capturedEncoded: any;
+  const mbCap = {...sharedTypes.MB, measure: {metric: 'storage_capacity', quant: 'MB'}};
+  const ratioUsage = {...sharedTypes.Ratio, measure: {metric: 'storage_utilization', quant: 'Ratio'}};
+  const mbitSpeed = {...sharedTypes.MegabitsPerSecond, measure: {metric: 'data_rate', quant: 'MegabitsPerSecond'}};
+  const bitBw = {...sharedTypes.BitsPerSecond, measure: {metric: 'data_rate', quant: 'BitsPerSecond'}};
+  const qtyModel: ModelPort = {
+    contractId: 'qm', implementationId: 'qm',
+    datasets: {
+      'demo::Storage': {
+        id: 'st', symbol: 'demo::Storage', kind: 'dataset',
+        members: {
+          cap: {id: 'cap', symbol: 'cap', owner: 'st', type: mbCap, kind: 'dimension', capabilities: {filterable: true, groupable: true, projectable: true, orderable: true, filters: ['Eq', 'Lt', 'Ge']}},
+          usage: {id: 'usage', symbol: 'usage', owner: 'st', type: ratioUsage, kind: 'dimension', capabilities: {filterable: true, groupable: true, projectable: true, orderable: true, filters: ['Gt']}},
+          speed: {id: 'speed', symbol: 'speed', owner: 'st', type: mbitSpeed, kind: 'dimension', capabilities: {filterable: true, groupable: true, projectable: true, orderable: true, filters: ['Ne']}},
+          bw: {id: 'bw', symbol: 'bw', owner: 'st', type: bitBw, kind: 'dimension', capabilities: {filterable: true, groupable: true, projectable: true, orderable: true, filters: ['Ne']}},
+        },
+      },
+    },
+    check_type(intent, encoded) {
+      capturedWire = encoded.wire;
+      capturedEncoded = encoded;
+      return {
+        container: 'table',
+        element: {kind: 'schema', fields: {cap: mbCap}},
+        maxRows: 10,
+        receipt: proofTarget(intent, 'qm', encoded),
+        plan: 'ok',
+      };
+    },
+    execute() {
+      return {rows: [{cap: 500000}], columns: [{name: 'cap', type: 'Float', nullable: false}], max_rows: 10};
+    },
+  };
+  const qSrc = `
+    data rows = query_remote! {
+      let s = from(demo::Storage);
+      s |> filter(s.cap < TB(1) && s.usage > Percent(80) && s.speed != s.bw && (s.cap in [GB(500), TB(1)]))
+        |> project({cap: s.cap})
+        |> top(10)
+    };
+    answer tree! { Answer [Table(data = rows)] };
+  `;
+  const prog = check(qSrc, qtyModel, {host: dariHost});
+  const steps = capturedWire.source.inputs?.[0]?.steps ?? capturedWire.steps;
+  const params = steps.find((s: any) => s.kind === 'filter').body;
+  // Constant/parameter operands are pre-converted to the column's unit locally before binding:
+  assert.equal(capturedEncoded.parameterTypes.get(0).name, 'MB');
+  assert.equal(capturedEncoded.parameterTypes.get(1).name, 'Ratio');
+  assert.equal(capturedEncoded.parameterTypes.get(2).name, 'MB');
+  assert.equal(capturedEncoded.parameterTypes.get(3).name, 'MB');
+  assert.ok(params);
+  assert.equal(resolve(prog, {}, {model: qtyModel}).values.rows[0].cap, 500000);
 }
 
 console.log('Categories 1-4 core & model fixes passed');

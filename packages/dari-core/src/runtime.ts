@@ -264,7 +264,8 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(n.k==='call'&&p.types.get(n.name)?.kind==='scalar'&&['Instant','LocalDate','TimeZone'].includes(p.types.get(n.name)!.name!))return p.types.get(n.name)!.name==='Instant'?instantFromIso(value(n.args[0])):convert(p.types.get(n.name)!,value(n.args[0]),'parse');
   if(n.k==='call'&&p.host?.functions[n.name])return p.host.functions[n.name].run(n.args.map(value));
   if(n.k==='call'&&['difference','ratio','growth_rate'].includes(n.name)){
-   const a=value(n.args[0]),b=value(n.args[1]);if(a===null||b===null)return null;
+   const a=value(n.args[0]),rawB=value(n.args[1]);if(a===null||rawB===null)return null;
+   const b=n.rightScale!==undefined?rawB*n.rightScale:rawB;
    return n.name==='difference'?a-b:n.name==='ratio'?b===0?null:a/b:b>0?(a-b)/b:null;
   }
   if(n.k==='call'&&['is_some','is_none'].includes(n.name)){const v=value(n.args[0]),some=v!==null&&v!==undefined&&v?.tag!=='None';return n.name==='is_some'?some:!some;}
@@ -293,13 +294,15 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    const result=operand(node);
    return n.instantOperands&&result!==null?epochMillis(result):result;
   };
-  const a=read(n.left),b=read(n.right);
+  const a=read(n.left),rawB=read(n.right);
   if(n.op==='&&'||n.op==='||'){
    const decisive=n.op==='||';
-   if(a===decisive||b===decisive)return decisive;
-   return a===null||b===null?null:!decisive;
+   if(a===decisive||rawB===decisive)return decisive;
+   return a===null||rawB===null?null:!decisive;
   }
-  if(a===null||b===null)return null;switch(n.op){case "+":return a+b;case "-":return a-b;case "*":return a*b;case "/":return b===0?null:a/b;case "%":return b===0?null:a%b;case "==":return a===b;case "!=":return a!==b;case "<":return a<b;case ">":return a>b;case "<=":return a<=b;case ">=":return a>=b;}}if(n.k==='literal')return n.value;if(n.k==='ref'){const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));let v=scope?scope[n.path[0]]:binding(n.path[0]);for(const k of n.path.slice(1))v=v[k];return v;}if(n.k==='object')return Object.fromEntries(n.fields.map((f:Node)=>[f.name,value(f.value)]));if(n.k==='call'&&n.name==='is_empty')return value(n.args[0]).length===0;if(n.k==='call'&&p.types.get(n.name)?.kind==='nominal')return convert(p.types.get(n.name)!,value(n.args[0]),'parse');throw Error('Unsupported runtime expression '+n.k);}
+  if(a===null||rawB===null)return null;
+  const b=n.rightScale!==undefined?rawB*n.rightScale:rawB;
+  switch(n.op){case "+":return a+b;case "-":return a-b;case "*":return a*b;case "/":return b===0?null:a/b;case "%":return b===0?null:a%b;case "==":return a===b;case "!=":return a!==b;case "<":return a<b;case ">":return a>b;case "<=":return a<=b;case ">=":return a>=b;}}if(n.k==='literal')return n.value;if(n.k==='ref'){const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));let v=scope?scope[n.path[0]]:binding(n.path[0]);for(const k of n.path.slice(1))v=v[k];return v;}if(n.k==='object')return Object.fromEntries(n.fields.map((f:Node)=>[f.name,value(f.value)]));if(n.k==='call'&&n.name==='is_empty')return value(n.args[0]).length===0;if(n.k==='call'&&p.types.get(n.name)?.kind==='nominal')return convert(p.types.get(n.name)!,value(n.args[0]),'parse');throw Error('Unsupported runtime expression '+n.k);}
  function binding(name:string):any {
   const saved=scopes;scopes=[];
   try{return globalBinding(name);}catch(error){

@@ -34,8 +34,8 @@ export function unitCatalog(namespace?:string){
     byQuantity.set(key,list);
   }
   const lines:string[]=[
-    '内置量纲类型（Quant）可直接以短名或带命名空间形式使用（如 `MB(1024.0)` 或 `'+(namespace??'ic')+'::MB(1024.0)`）。',
-    '多数 Quant 底层为 `Float`，写常量时请使用浮点字面量（如 `MB(1024.0)`），单位换算使用 `convert!(expr, TargetUnit)`。',
+    '内置量纲类型（Quant）可直接以短名或带命名空间形式使用（如 `MB(1024)`、`TB(1)`、`Percent(98)` 或 `'+(namespace??'ic')+'::MB(1024)`）。',
+    '多数 Quant 底层为 `Float`（同时接受整数或浮点字面量）；同量纲族的不同单位（如 `MB` 与 `TB`、`BytesPerSecond` 与 `MegabitsPerSecond`、`Percent` 与 `Ratio`）可直接比较，显式单位换算使用 `convert!(expr, TargetUnit)`。',
     '',
   ];
   for(const [quantity,list] of [...byQuantity.entries()].sort((a,b)=>compare(a[0],b[0]))){
