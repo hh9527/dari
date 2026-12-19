@@ -148,11 +148,11 @@ const g: SemanticGraph = {
     },
   },
   relations: {
-    disk_tenant: {from_dataset: 'datasets/server_disk', to_dataset: 'datasets/tenant', cardinality: {from: 'Many0', to: 'One0'}},
-    site_tenant: {from_dataset: 'datasets/site', to_dataset: 'datasets/tenant', cardinality: {from: 'Many0', to: 'One0'}},
-    optical_tenant: {from_dataset: 'datasets/optical', to_dataset: 'datasets/tenant', cardinality: {from: 'Many0', to: 'One0'}},
-    disk_device: {from_dataset: 'datasets/server_disk', to_dataset: 'datasets/server_device', cardinality: {from: 'Many0', to: 'One1'}},
-    device_site: {from_dataset: 'datasets/server_device', to_dataset: 'datasets/site', cardinality: {from: 'Many0', to: 'One1'}},
+    disk_tenant: {from_dataset: 'datasets/server_disk', to_dataset: 'datasets/tenant', cardinality: {from: 'Many0', to: 'Optional'}},
+    site_tenant: {from_dataset: 'datasets/site', to_dataset: 'datasets/tenant', cardinality: {from: 'Many0', to: 'Optional'}},
+    optical_tenant: {from_dataset: 'datasets/optical', to_dataset: 'datasets/tenant', cardinality: {from: 'Many0', to: 'Optional'}},
+    disk_device: {from_dataset: 'datasets/server_disk', to_dataset: 'datasets/server_device', cardinality: {from: 'Many0', to: 'One'}},
+    device_site: {from_dataset: 'datasets/server_device', to_dataset: 'datasets/site', cardinality: {from: 'Many0', to: 'Optional'}},
   },
   abstractDatasetUnions: new Map([
     ['ic::AbstractDevice', {

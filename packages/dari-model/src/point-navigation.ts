@@ -59,8 +59,8 @@ export function searchPoints(graph:SemanticGraph,args:Record<string,any>){
 
 type Edge={from:string;to:string;relation:string;cardinality:Record<string,unknown>|null;key:unknown;guard:unknown;from_role?:string;to_role?:string};
 type Path={nodes:string[];edges:Edge[];filters?:{endpoint:'from'|'to';predicate:Subset['predicate']}[]};
-const isManySide=(c:unknown)=>c==='Many0'||c==='Many1';
-const isOneSide=(c:unknown)=>c==='One0'||c==='One1';
+const isManySide=(c:unknown)=>c==='Many0'||c==='Many1'||c==='Many';
+const isOneSide=(c:unknown)=>c==='One'||c==='Optional'||c==='One0'||c==='One1';
 const isTenantNode=(id:string)=>{const name=id.startsWith('datasets/')?decodeURIComponent(id.slice('datasets/'.length)):id;return name==='tenant'||name.endsWith('/tenant');};
 const isNullUnionEdge=(edge:Edge)=>edge.cardinality===null&&!edge.relation.startsWith('relations/');
 const isVFanout=(prev:{edge:Edge;direction:'from'|'to'},curr:{edge:Edge;direction:'from'|'to'})=>{
