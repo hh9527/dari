@@ -1,7 +1,7 @@
 import {readRelationPaths} from './relation-paths.ts';
 import type {UnionBranch,GroupingDimension,IdentityTarget,IdentityLift} from "../../dari-core/src/model.ts";
 import {readUnionSets} from './abstract-dataset-unions.ts';
-import {readBuildInformation} from './service-metadata.ts';
+import {isWasmGcArtifact,readBuildInformation} from './service-metadata.ts';
 import {readSubsets} from './virtual-subdatasets.ts';
 import {modelErrorText,ModelCheckFailure,type InputOrigin} from '@local/dari-core';
 import {DeferredParameter,sharedTypes,show,storage} from '@local/dari-core';
@@ -15,11 +15,12 @@ import type {Type} from '@local/dari-core';
 import {primaryCodecs} from '@local/dari-core/codecs';
 import type {ModelDialect} from './dialect.ts';
 
-type WireMember={id:string;symbol:string;kind:'dimension'|'measure';logical:string;storage:string;nullable:boolean;observation?:boolean;sum_source?:string|null}&Partial<import("../../dari-core/src/model.ts").MemberCapabilities>;
+type WireMeasure={metric:string;quant:string|Record<string,unknown>;calculations?:string[]|null};
+type WireMember={id:string;symbol:string;kind:'dimension'|'measure';logical:string;storage:string;nullable:boolean;observation?:boolean;sum_source?:string|null;measure?:WireMeasure|null}&Partial<import("../../dari-core/src/model.ts").MemberCapabilities>;
 type WireDataset={id:string;symbol:string;row_type?:string|null;identity_keys?:string[]|null;grain_keys?:string[]|null;identity_attributes?:string[]|null;identity_targets?:IdentityTarget[];identity_lifts?:IdentityLift[];dimensions?:GroupingDimension[];members:WireMember[]};
 type Fragment={sql:string;bindings?:any[]|null};
 type Statement=Fragment&{prefix?:Fragment[]|null};
-type WireTemplate=Statement&{pivot_column_bound?:number|null;pivot_rank?:Statement|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;container:'table'|'option';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(ResultColumn&{logical:string})[];max_rows:number|null;key_columns?:string[]|null};
+type WireTemplate=Statement&{pivot_column_bound?:number|null;pivot_rank?:Statement|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;container:'table'|'option';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(ResultColumn&{logical:string;measure?:WireMeasure|null})[];max_rows:number|null;key_columns?:string[]|null};
 export class ModelAbiTimeout extends Error {
     readonly modelAbiOperation: string;
     constructor(operation: string) {
@@ -33,13 +34,38 @@ type ModelStats = {requests:number;checkMs:number[];contractMs:number;timeout?:M
 export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
     accessSync(artifact);
     const artifactBytes=readFileSync(artifact);
+    const wasmGc=isWasmGcArtifact(artifactBytes);
     const metadata=readBuildInformation(artifactBytes);
     const virtualSubDatasets=metadata?.["ontology.virtual_subdatasets"];
     const abstractDatasetUnions=metadata?.["ontology.abstract_dataset_unions"];
     const buffer=new SharedArrayBuffer(8+8*1024*1024),state=new Int32Array(buffer,0,2),bytes=new Uint8Array(buffer,8);
-    const worker=new Worker(new URL('./model-worker.mjs',import.meta.url),{execArgv:[],workerData:{buffer,artifact:pathResolve(artifact)}});
+    const worker=new Worker(new URL('./model-worker.mjs',import.meta.url),{execArgv:[],workerData:{buffer,artifact:pathResolve(artifact),wasmGc}});
     const stats:ModelStats={requests:0,checkMs:[],contractMs:0};
     let closed=false;const exited=new Promise<void>(resolve=>worker.once('exit',()=>resolve()));
+    try{
+        await new Promise<void>((resolve,reject)=>{
+            const cleanup=()=>{
+                worker.off('message',onMessage);
+                worker.off('error',onError);
+                worker.off('exit',onExit);
+            };
+            const onMessage=(message:{ready?:boolean;error?:string})=>{
+                cleanup();
+                if(message?.ready)resolve();
+                else reject(Error(message?.error??'Model worker failed to initialize'));
+            };
+            const onError=(error:Error)=>{cleanup();reject(error);};
+            const onExit=(code:number)=>{cleanup();reject(Error('Model worker exited during initialization with code '+code));};
+            worker.on('message',onMessage);
+            worker.once('error',onError);
+            worker.once('exit',onExit);
+        });
+    }catch(error){
+        closed=true;
+        await worker.terminate();
+        await exited;
+        throw error;
+    }
     function request(method:string,input:unknown,origins:InputOrigin[]=[]):any{
         if(closed)throw Error('Model bridge is closed');
         Atomics.store(state,0,0);worker.postMessage({method,input,origins});
@@ -78,13 +104,14 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         if(previous)return previous;
         const base=scalar(physical);
         const primary=Object.hasOwn(primaryCodecs,logical);
-        const codec=primary?primaryCodecs[physical]:codecs[key];
+        const sharedQuant=Object.hasOwn(sharedTypes,logical)&&sharedTypes[logical].kind==='nominal'?sharedTypes[logical]:undefined;
+        const codec=primary?primaryCodecs[physical]:codecs[key]??sharedQuant?.codec;
         if(!codec)throw Error('Missing model type codec '+key);
-        const metadata=semantics?.[key],shared=metadata?.identity?sharedTypes[metadata.identity]:undefined;
+        const metadata=semantics?.[key],shared=metadata?.identity?sharedTypes[metadata.identity]:sharedQuant;
         if(metadata?.identity&&!shared)throw Error('Unknown shared ontology type '+metadata.identity);
         if(shared&&JSON.stringify(shared.codec?.operations)!==JSON.stringify(codec.operations))throw Error('Shared type calculation contract mismatch '+metadata!.identity);
         const type:Type=shared??(primary?{...base,codec}:{kind:'nominal',name:logical,inner:base,codec,semantic:metadata?.semantic??undefined,presentation:presentations?.[key]??undefined});
-        const published={...type,modelLogical:logical,conversionUnit:metadata?.conversion_unit??undefined};
+        const published={...type,modelLogical:logical,conversionUnit:metadata?.conversion_unit??type.conversionUnit??undefined};
         businessTypes.set(key,published);
         const mean=meanResults?.[key];
         if(mean){resolvingMeans.add(key);try{published.meanResult=business(mean.logical,mean.storage);}finally{resolvingMeans.delete(key);}}
@@ -92,10 +119,16 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
     }
     const started=performance.now();
     let mappings:Record<string,{cases:{name:string;wires:unknown[]}[]}>;
-    let contract:{supports_literal_false?:boolean;cast_targets?:{target:string;source:string;dimensions:{name:string;type_name:string}[];measures:{name:string;type_name:string}[]}[];contract_id:string;abi_version:string;datasets:WireDataset[];relations:Omit<RelationSymbol,'kind'>[];types:{name:string;logical:string;storage:string;preferred?:boolean}[];codec_module:string};
+    let contract:{supports_literal_false?:boolean;cast_targets?:{target:string;source:string;dimensions:{name:string;type_name:string}[];measures:{name:string;type_name:string}[]}[];contract_id:string;abi_version:string;datasets:WireDataset[];relations:Omit<RelationSymbol,'kind'>[];types:{name:string;logical:string;storage:string;preferred?:boolean}[];codec_module:string;virtual_subdatasets?:unknown;abstract_dataset_unions?:unknown;relation_paths?:unknown};
+    let resolvedVirtualSubDatasets=virtualSubDatasets;
+    let resolvedAbstractDatasetUnions=abstractDatasetUnions;
+    let resolvedRelationPaths=relationPaths;
     try{
         contract=request('ontology/model',{method:'contract',input:{}});
         if(contract.abi_version!==MODEL_ABI_VERSION)throw Error('Unsupported model proof ABI '+contract.abi_version);
+        resolvedVirtualSubDatasets=virtualSubDatasets??contract.virtual_subdatasets;
+        resolvedAbstractDatasetUnions=abstractDatasetUnions??contract.abstract_dataset_unions;
+        resolvedRelationPaths=relationPaths??contract.relation_paths;
         // Trusted model build output; .dari text is never executed as JavaScript.
         const generated=await import('data:text/javascript;base64,'+Buffer.from(contract.codec_module).toString('base64'));
         mappings=generated.mappings??{};
@@ -114,15 +147,29 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         }
     }catch(e){await close();throw e;}
     stats.contractMs=performance.now()-started;
+    function withMeasure(type:Type,measure?:WireMeasure|null):Type{
+        if(!measure||typeof measure.quant!=='string'||measure.quant==='Scalar')return type;
+        const shared=Object.hasOwn(sharedTypes,measure.quant)?sharedTypes[measure.quant]:undefined;
+        if(!shared||shared.kind!=='nominal')return type;
+        const inner=type.kind==='scalar'?type:shared.inner!;
+        const operations=Array.isArray(measure.calculations)?measure.calculations:shared.codec?.operations;
+        return {
+            ...shared,
+            inner,
+            codec:operations?Object.freeze({...(inner.codec??shared.codec!),operations}):(inner.codec??shared.codec!),
+            modelLogical:measure.quant,
+            measure:{metric:measure.metric,quant:measure.quant},
+        };
+    }
     const datasets:Record<string,DatasetSymbol>=Object.create(null);
     const datasetIds=new Set(contract.datasets.map(dataset=>dataset.id));
-    const subsets=virtualSubDatasets===undefined?undefined:readSubsets(virtualSubDatasets,id=>datasetIds.has(id));
+    const subsets=resolvedVirtualSubDatasets===undefined?undefined:readSubsets(resolvedVirtualSubDatasets,id=>datasetIds.has(id));
     for(const item of contract.datasets){
         const parent=subsets?.get(item.id)?.parent;
         const members:Record<string,MemberSymbol>=Object.create(null);
         for(const m of item.members){
             if(Object.hasOwn(members,m.symbol))throw Error('Ambiguous published model member '+item.symbol+'.'+m.symbol);
-            const type=business(m.logical,m.storage);
+            const type=withMeasure(business(m.logical,m.storage),m.measure);
             const capabilities=m.filters===undefined?undefined:{projectable:m.projectable!,groupable:m.groupable!,filters:m.filters,orderable:m.orderable!};
             const mapping=mappings[item.id+'/'+m.id]??(parent?mappings[parent+'/'+m.id]:undefined);
             const counts=mapping?.cases.map(entry=>[entry.name,entry.wires.length]);
@@ -148,7 +195,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
     }
     const relations=contract.relations.map(r=>({...r,kind:'relation' as const}));
     const model:ModelCheckPort={
-        ...(abstractDatasetUnions===undefined?{}:{abstractDatasetUnions:readUnionSets(abstractDatasetUnions,id=>datasetIds.has(id))}),
+        ...(resolvedAbstractDatasetUnions===undefined?{}:{abstractDatasetUnions:readUnionSets(resolvedAbstractDatasetUnions,id=>datasetIds.has(id))}),
         ...(subsets?{virtualSubDatasets:subsets}:{}),
         expandUnion(input){
             const key=JSON.stringify(input);
@@ -169,15 +216,15 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             templates?.set(encoded.digest,checked);
             stats.checkMs.push(performance.now()-start);
             const fields:Record<string,Type>=Object.create(null);
-            for(const c of checked.columns){const t=business(c.logical,c.type);fields[c.name]=c.nullable?{kind:'option',inner:t}:t;}
+            for(const c of checked.columns){const t=withMeasure(business(c.logical,c.type),c.measure);fields[c.name]=c.nullable?{kind:'option',inner:t}:t;}
             const keyColumns=checked.key_columns??undefined;
             if(keyColumns&&(new Set(keyColumns).size!==keyColumns.length||keyColumns.some(name=>!Object.hasOwn(fields,name))))throw Error('Invalid model result key');
             return {element:{kind:'schema',fields},container:checked.container,receipt:checked.receipt,hasTotal:typeof checked.total_sql==='string'&&checked.container==='table',maxRows:checked.pivot?.max_rows??checked.max_rows??undefined,keyColumns,pivot:checked.pivot??undefined,pivotColumnBound:checked.pivot_column_bound??undefined,plan:{checked,constants:encoded.constants,parameterTypes:encoded.parameterTypes}};
         }
     };
-    if(relationPaths!==undefined){
+    if(resolvedRelationPaths!==undefined){
         try {
-            for(const path of readRelationPaths(relationPaths)){
+            for(const path of readRelationPaths(resolvedRelationPaths)){
                 const {from,to,symbol,paths}=path;
                 if(model.relations![symbol])throw Error('Duplicate relation '+symbol);
                 for(const [left,right] of paths){
@@ -273,7 +320,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             return {sql,rankSql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined};
     }
     return {model,bind,stats,contract,codecs,codecModuleSource:contract.codec_module,
-        proofs(){return {contract,implementationId,dialect,virtualSubDatasets,abstractDatasetUnions,relationPaths,expansions:[...expansions],templates:[...(templates??[])]};},
+        proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,expansions:[...expansions],templates:[...(templates??[])]};},
         startProofs(){expansions.clear();templates=new Map();},
         resetProofs(){templates=undefined;},
         checkWire(intentJson:string):WireTemplate{return request('ontology/model',{method:'transform',input:{intent:JSON.parse(intentJson),dialect}});},

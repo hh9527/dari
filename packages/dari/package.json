@@ -18,7 +18,7 @@
   "lib"
  ],
  "scripts": {
-  "build": "rm -rf lib && tsdown",
+  "build": "rm -rf lib && tsdown && cp ../dari-model/src/telora-host.wasm lib/telora-host.wasm",
   "typecheck": "tsc -p tsconfig.json --noEmit"
  },
  "devDependencies": {

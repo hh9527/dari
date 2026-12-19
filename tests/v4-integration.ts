@@ -82,7 +82,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         assert.throws(() => check(repeated.replace('g.device.id','g.id'),bridge.model), /Ambiguous dimension member/);
         check(composite.replace('device:deny_none','device:allow_none'),bridge.model);
         assert.throws(() => check(composite.replace('g.device.id','g.device.other'),bridge.model));
-        assert.throws(() => check(composite.replace('kind:a.reported_resource_kind,',''),bridge.model), /published dimension/);
+        assert.throws(() => check(composite.replace('kind:a.reported_resource_kind,id:a.main_device_id','kind:a.reported_resource_kind,csn:a.alarm_csn'),bridge.model), /published dimension/);
         for (const policy of ['allow_none','deny_none']) {
             const publicJoin = query(`
                 let a=from(ic::CurrentAlarm::SOURCE);

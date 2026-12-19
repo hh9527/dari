@@ -30,7 +30,7 @@ export const editorFunctions=[
  'to_datetime_utc','to_epoch_millis','to_datetime_tz','time_bucket','utc_bucket','calendar_bucket','fixed_bucket',
  ...Object.keys(calendarFunctions)
 ];
-export type Type={kind:string;name?:string;modelLogical?:string;displayName?:string;semantic?:string;conversionUnit?:{quantity:string;scale:number};presentation?:{multiplier:number;suffix:string;precision?:number};meanResult?:Type;inner?:Type;fields?:Record<string,Type>;input?:Type;output?:Type;codec?:import('./model.ts').ValueCodec};
+export type Type={kind:string;name?:string;modelLogical?:string;displayName?:string;semantic?:string;conversionUnit?:{quantity:string;scale:number};measure?:{metric:string;quant:string};presentation?:{multiplier:number;suffix:string;precision?:number};meanResult?:Type;inner?:Type;fields?:Record<string,Type>;input?:Type;output?:Type;codec?:import('./model.ts').ValueCodec};
 export type Binding={internal?:boolean;type:Type;ast:Node;kind:string;modelPlan?:unknown;pivot?:import('./model.ts').PivotOptions;includeTotal?:boolean;parameters?:Node[];result?:ResultContract};
 export type CheckedReference={at:number;path:string[];type:Type;rootType:Type;symbol?:string};
 export type CheckedTreeNode={at:number;name:string;contract?:ComponentContract;attributes:{at:number;name:string;type?:Type}[]};
@@ -79,7 +79,9 @@ function newtypeConstructor(target:Type,input:Type):string|undefined {
  if(target.kind==='nominal'&&!target.codec?.variants&&target.inner&&
   !target.displayName?.startsWith('Reference(')&&compatible(target.inner,input))return show(target);
 }
+const metricsCompatible=(a:Type,b:Type):boolean=>!a.measure||!b.measure||a.measure.metric===b.measure.metric&&a.measure.quant===b.measure.quant;
 function comparableTypes(left:Type,right:Type,op:string,model?:ModelPort):boolean {
+ if(!metricsCompatible(left,right))return false;
  if(op==='=='||op==='!='){
   if(comparesReferenceAndIdentity(left,right)||comparesReferenceAndIdentity(right,left))return true;
   const target=(type:Type)=>type.modelLogical?.replace(/^Reference\(([^()]+)\)$/,'$1');
@@ -470,7 +472,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const factor=unit.scale/target.conversionUnit!.scale;
   if(!Number.isFinite(factor)||factor<=0)return err(n,'convert! requires a positive finite conversion factor');
   n.conversionFactor=factor;
-  return input.kind==='option'?optional(target):target;
+  const result=input.kind==='option'?optional(target):target;
+  return source.measure&&target.name?{...result,inner:result.kind==='option'?{...result.inner!,measure:{metric:source.measure.metric,quant:target.name}}:undefined,measure:result.kind==='option'?undefined:{metric:source.measure.metric,quant:target.name}}:result;
  }
  function infer(n:Node,env:Record<string,Type>={}):Type{
   if(n.k==='ref'&&n.path.length===2&&['fetched_count','total_count'].includes(n.path[1])&&
@@ -543,7 +546,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(n.op==='%'){if(x.kind!=='scalar'||y.kind!=='scalar'||x.name!=='Int'||y.name!=='Int')err(n,'Remainder requires Int operands');return n.resolvedType=optional(scalar('Int'));}
    let t:Type;
    if(x.kind==='nominal'||y.kind==='nominal'){
-    if(same(x,y)&&['+','-'].includes(n.op))t=x;
+    if(!metricsCompatible(x,y))return err(n,'Numeric business types require matching metric and unit; got '+show(a)+' '+n.op+' '+show(b));
+    if(same(x,y)&&['+','-'].includes(n.op))t=x.measure?x:y;
     else if(same(x,y)&&n.op==='/')t=scalar('Float');
     else if(x.kind==='nominal'&&y.kind==='scalar'&&['*','/'].includes(n.op))t=x;
     else if(x.kind==='scalar'&&y.kind==='nominal'&&n.op==='*')t=y;
@@ -620,9 +624,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(['difference','ratio','growth_rate'].includes(n.name)){
     if(n.args.length!==2)err(n,n.name+' requires two compatible numeric operands');
     const a=infer(n.args[0],env),b=infer(n.args[1],env),x=present(a),y=present(b);
-    if(!numeric(a)||!numeric(b)||!same(x,y)&&!(x.kind==='scalar'&&y.kind==='scalar'))err(n,n.name+' requires compatible numeric business types');
+    if(!numeric(a)||!numeric(b)||!metricsCompatible(x,y)||!same(x,y)&&!(x.kind==='scalar'&&y.kind==='scalar'))err(n,n.name+' requires compatible numeric business types');
     const operation=n.name==='difference'?'Difference':n.name==='ratio'?'Ratio':'GrowthRate';calculation(n,a,operation);calculation(n,b,operation);
-    const result=n.name==='difference'?x.kind==='nominal'?x:scalar(x.name==='Float'||y.name==='Float'?'Float':'Int'):sharedTypes.Ratio;
+    const result=n.name==='difference'?x.kind==='nominal'?(x.measure?x:y):scalar(x.name==='Float'||y.name==='Float'?'Float':'Int'):sharedTypes.Ratio;
     return n.resolvedType=n.name!=='difference'||a.kind==='option'||b.kind==='option'?optional(result):result;
    }
    if(n.name==='into_opt'&&n.args.length===1){
@@ -648,13 +652,13 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(n.name==='round'){if(n.args.length<1||n.args.length>2)err(n,'round requires a number and optional precision 0..15');const t=infer(n.args[0],env);if(!numeric(t))err(n,'round requires numeric input');calculation(n,t,'Round');if(n.args[1]&&(n.args[1].k!=='literal'||!Number.isInteger(n.args[1].value)||n.args[1].value<0||n.args[1].value>15))err(n,'round precision must be a static integer 0..15');const output=present(t).kind==='nominal'?present(t):scalar('Float');return n.resolvedType=t.kind==='option'?optional(output):output;}
    if(n.name==='deny_none')err(n,'deny_none is only allowed at the outermost level of a project field');
    if(n.name==='concat'){if(!n.args.length)err(n,'concat requires at least one String');const types=n.args.map((a:Node)=>infer(a,env));if(types.some((t:Type)=>present(t).name!=='String'))err(n,'concat requires String arguments');return types.some((t:Type)=>t.kind==='option')?optional(scalar('String')):scalar('String');}
-   if(n.name==='case_when'){if(n.args.length!==3)err(n,'case_when requires condition, then value and else value');bool(n.args[0],infer(n.args[0],env));const a=infer(n.args[1],env),b=infer(n.args[2],env);if(!same(present(a),present(b)))err(n,'case_when branches require the same type');return a.kind==='option'||b.kind==='option'?optional(present(a)):a;}
+   if(n.name==='case_when'){if(n.args.length!==3)err(n,'case_when requires condition, then value and else value');bool(n.args[0],infer(n.args[0],env));const a=infer(n.args[1],env),b=infer(n.args[2],env);if(!same(present(a),present(b))||!metricsCompatible(present(a),present(b)))err(n,'case_when branches require the same type');const base=present(a).measure?a:present(b).measure?b:a;return a.kind==='option'||b.kind==='option'?optional(present(base)):base;}
    if(n.name==='input')err(n,'input() requires an explicitly typed declaration: data request: Params = input();');
    if(n.name==='or'){
     const [left,right]=n.args;
     const first=infer(left,env),fallback=infer(right,env);
     if(first.kind!=='option')err(left,'or requires Option(T); got '+show(first));
-    if(fallback.kind!=='option'||!same(first,fallback))err(right,'or fallback requires '+show(first)+'; got '+show(fallback),{
+    if(fallback.kind!=='option'||!same(first,fallback)||!metricsCompatible(present(first),present(fallback)))err(right,'or fallback requires '+show(first)+'; got '+show(fallback),{
      suggestion:same(present(first),fallback)?'使用 unwrap_or 传入非空默认值。':undefined
     });
     return first;
@@ -662,7 +666,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(n.name==='unwrap_or'){
     if(n.args.length!==2)err(n,'unwrap_or requires a value and a fallback');
     const a=infer(n.args[0],env),b=infer(n.args[1],env);
-    if(a.kind!=='option'||!compatible(a.inner!,b)){
+    if(a.kind!=='option'||!compatible(a.inner!,b)||!metricsCompatible(a.inner!,b)){
      const value=expressionHint(n.args[0]),fallback=expressionHint(n.args[1]);
      const types='第一个参数 '+(value??'（表达式）')+': '+show(a)+'；默认值 '+(fallback??'（表达式）')+': '+show(b);
      err(n,'unwrap_or requires Option(T) and T; got '+show(a)+' and '+show(b),{code:'unwrap_or-types',reason:types+'。'+(a.kind!=='option'?'第一个参数已经是非空值':'默认值必须是与可空值兼容的非空类型'),suggestion:a.kind!=='option'?'仅将此调用替换为 '+(value??'第一个参数')+'；保留其他可空值的兜底':'提供同一业务类型的非空默认值；若需要丢弃空值行，改在投影字段最外层使用 deny_none'});
