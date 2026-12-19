@@ -31,6 +31,28 @@ assert.match(invalid.suggestion!,/保留记录粒度/);
 assert(!invalid.suggestion!.includes('group_by(a)'),'Do not advise repeating an existing grouping');
 
 const dataset=model.datasets['demo::DeviceKpi'];
+const timeDataset={...dataset,members:{...dataset.members,ts:{
+ symbol:'ts',id:'ts',kind:'dimension' as const,owner:dataset.id,type:{kind:'scalar' as const,name:'DateTimeUtc'},
+}}};
+for(const projected of [false,true])for(const unit of ['Hour','Day','Month'])for(const zone of ['TimeZone("UTC")','TimeZone("Asia/Shanghai")','zone']){
+ const source=`data zone=TimeZone("UTC");
+ data result=query_remote! {
+   let a=from(demo::DeviceKpi);
+   ${projected?'let points=a |> project({ts:a.ts});':''}
+   ${projected?'points':'a'} |> project({bucket:time_bucket(${projected?'points':'a'}.ts, BucketUnit::${unit}, ${zone})})
+ };answer tree! {Answer []};`;
+ const stop='checked time-bucket lowering';
+ const checker={...model,datasets:{...model.datasets,[dataset.symbol]:timeDataset},check_type(intent){
+  const step=intent.steps.at(-1);
+  assert(step?.kind==='project'&&step.value.kind==='record');
+  const bucket=step.value.fields.bucket;
+  const fixed=zone==='TimeZone("UTC")'&&unit!=='Month';
+  assert.equal(bucket.kind,'projected_bucket');
+  assert.equal('timeZone' in bucket&&bucket.timeZone!==undefined,!fixed);
+  throw Error(stop);
+ }};
+ assert.match(analyze(source,checker).diagnostics[0].message,new RegExp(stop));
+}
 const identityAggregate='data result=query_remote! {let a=from(demo::DeviceKpi);let g=a |> group_by(a);let rows=g |> project({n:count(),peak:max(a.device_id)});rows |> order_by(desc(rows.n)) |> top(5)};answer tree! {Answer []};';
 assert.equal(analyze(identityAggregate,model).diagnostics[0].code,'identity-aggregate-key');
 let checkedIdentity=false;

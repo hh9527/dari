@@ -1324,9 +1324,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const zoned=value.name==='calendar_bucket'||value.name==='time_bucket'&&value.args.length===3;
     if(value.args.length!==(zoned?3:2))err(value,value.name+' requires an Instant, a static BucketUnit'+(zoned?' and a TimeZone parameter':''));
     const input=expression(value.args[0]),unit=bucketUnit(value.args[1]);
-    const timeZone=zoned?expression(value.args[2]):undefined;
-    if(timeZone&&(timeZone.kind!=='parameter'||timeZone.type.name!=='TimeZone'||timeZone.type.kind==='option'))
+    const zone=zoned?expression(value.args[2]):undefined;
+    if(zone&&(zone.kind!=='parameter'||zone.type.name!=='TimeZone'||zone.type.kind==='option'))
      return err(value.args[2],'calendar_bucket requires a nonnullable TimeZone parameter');
+    const zoneExpression=value.args[2];
+    const literalUtc=value.name==='time_bucket'&&(unit==='Hour'||unit==='Day')&&
+     zoneExpression?.k==='call'&&zoneExpression.name==='TimeZone'&&zoneExpression.args.length===1&&
+     zoneExpression.args[0].k==='literal'&&zoneExpression.args[0].value==='UTC';
+    const timeZone=literalUtc?undefined:zone;
     if(input.kind==='output'||input.kind==='call'&&input.name==='to_datetime_utc')
      return {kind:'projected_bucket',value:input,unit,timeZone};
     if((input.kind!=='member'&&input.kind!=='to_datetime_utc')||input.member.kind!=='dimension'||input.kind==='member'&&present(input.member.type).name!=='DateTimeUtc')return err(value,value.name+' requires a DateTimeUtc dimension or to_datetime_utc(EpochMillis dimension)');
