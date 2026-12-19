@@ -461,7 +461,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
  function conversionTarget(n:Node):Type {
   const target=n.args[1];
   const type=target?.k==='ref'&&target.path.length===1?p.types.get(target.path[0]):undefined;
-  if(n.args.length!==2||!type?.modelLogical||!type.conversionUnit||storage(type).type!=='Float')
+  const isQuant=!!type?.name&&Object.hasOwn(sharedTypes,type.name);
+  if(n.args.length!==2||(!type?.modelLogical&&!isQuant)||!type?.conversionUnit||storage(type).type!=='Float')
    return err(n,'convert! requires a model type that permits conversion to a floating-point quantity');
   return type;
  }
@@ -1238,7 +1239,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   function expressionValue(value:Node,allowNotNone=false):QueryExprType {
    if(value.k==='call'&&value.name==='convert!'){
     const target=conversionTarget(value);
-    return {kind:'convert',value:expression(value.args[0]),target:target.modelLogical!};
+    return {kind:'convert',value:expression(value.args[0]),target:target.modelLogical??target.name!};
    }
    if(value.k==='projection'&&branches&&value.path.length===1&&!value.path[0].endsWith('?'))return {kind:'output',name:value.path[0]};
    if(value.k==='collection_count')return {kind:'collection_count',member:value.member};
@@ -1551,7 +1552,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const aggregate=(value:Node):QueryExprType=>{
      if(value.k==='call'&&value.name==='convert!'){
       const target=conversionTarget(value);
-      const result:QueryExprType={kind:'convert',value:aggregate(value.args[0]),target:target.modelLogical!};
+      const result:QueryExprType={kind:'convert',value:aggregate(value.args[0]),target:target.modelLogical??target.name!};
       modelLocations.set(result,value);
       return result;
      }
