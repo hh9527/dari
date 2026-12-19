@@ -9,7 +9,7 @@
 ## 从输入到结果
 
 - `from(T::SOURCE)` 读取全集，`from(T::子集名)` 读取继承父集成员的子集。`from_union!(T, T::ALL)` 按公共类型读取联合成员。专有条件可先在各分支筛选，再用 `union_all!(T, [a, b])` 对齐。
-- 先确定一行代表什么。`let` 绑定管道结果，`.as!(peer)` 命名节点。`connect` 引入对端，一对多会展开行。只判断是否匹配用 `filter(exists(...))`，保留原粒度。
+- 先确定一行代表什么。`let` 绑定管道结果，`.as!(peer)` 命名节点。`connect` 引入对端，一对多会展开行。只判断是否匹配用 `filter(exists(Relation, ...))` 或 `filter(exists(right))`，保留原粒度。
 - 模型声明实体身份。`group_by(node)` 按身份分组，`group_by({owner:node, kind:d.kind})` 可组合身份和维度。每组一行，`project` 输出键、身份决定的属性和 `count()`、`avg(列)` 等聚合值。明细投影保留完整身份键时可继续按身份匹配。
 - `T::字段` 可查字段类型及允许运算。常量按声明的业务类型构造，枚举写 `Type::Variant`，枚举排序需要模型声明顺序。
 

@@ -115,10 +115,14 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
  }
  block={...block,bindings:block.bindings.map(normalizeSource),start:normalizeSource(block.start),steps:block.steps.map(normalizeSource)};
  const publicRelations=new Set([...model?.abstractDatasetUnions?.values()??[]].flatMap(u=>u.relations?.map(r=>r.symbol)??[]));
+ function isRelationSymbol(arg?:Node):boolean{
+  return arg?.k==='ref'&&arg.path.length===1&&(Boolean(model?.relations?.[arg.path[0]])||publicRelations.has(arg.path[0]));
+ }
  function needsLowering(node:Node):boolean{
   if(node.k==='alias'||(node.name==='connect'&&(node.args?.length===3||
    node.args?.length===2&&publicRelations.has(node.args[0]?.args?.[0]?.path?.[0])))||
-   (node.name==='exists'&&[4,5].includes(node.args?.length))||node.name==='union_all!'||(node.name==='exists'&&publicRelations.has(node.args?.[0]?.path?.[0])))return true;
+   (node.name==='exists'&&([4,5].includes(node.args?.length)||isRelationSymbol(node.args?.[0])))||
+   node.name==='union_all!')return true;
   return Object.values(node).some(value=>[value].flat().some(item=>
    item&&typeof item==='object'&&'k'in item&&needsLowering(item as Node)));
  }
@@ -262,9 +266,29 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
  }
  // A model predicate can only bind bare nodes. An independent relation
  // anywhere in the predicate requires its enclosing witness to own a plan.
+ function isBoundPlanArg(arg?:Node):boolean{
+  if(arg?.k!=='ref'||arg.path.length!==1)return false;
+  const name=arg.path[0];
+  return Boolean(currents.get(name))||derived.has(name)||lineage.rows.has(name)||name.startsWith('@plan/');
+ }
+ function isShortRelationExists(node:Node):boolean{
+  return node.k==='call'&&node.name==='exists'&&node.args.length>=1&&node.args.length<=3&&
+   isRelationSymbol(node.args[0])&&!(node.args.length===2&&isBoundPlanArg(node.args[1]));
+ }
+ function shortExistsParts(node:Node):{relSymbol:Node;predicate:Node;minCount?:Node}{
+  const [relSymbol,second,third]=node.args;
+  if(node.args.length===1)return {relSymbol,predicate:{k:'literal',literal:'Bool',value:true,at:node.at}};
+  if(node.args.length===2){
+   if(second.k==='literal'&&second.literal==='Int')
+    return {relSymbol,predicate:{k:'literal',literal:'Bool',value:true,at:node.at},minCount:second};
+   return {relSymbol,predicate:second};
+  }
+  return {relSymbol,predicate:second,minCount:third};
+ }
  function needsWitnessPlan(node:Node):boolean {
   if(node.k==='call'){
    if(node.name==='exists'){
+    if(isShortRelationExists(node))return needsWitnessPlan(shortExistsParts(node).predicate);
     if(node.args.length<=2)return true;
     if(node.args.slice(1,3).some((endpoint:Node)=>derived.has(endpoint.path?.[0])))return true;
    }
@@ -273,6 +297,79 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   if(node.k==='binary')return needsWitnessPlan(node.left)||needsWitnessPlan(node.right);
   if(node.k==='unary')return needsWitnessPlan(node.value);
   return false;
+ }
+ type ResolvedRelation=
+  {kind:'match';resolvedSymbol:Node;peerDataset:DatasetSymbol;forward:boolean;unionSource?:Node;wireSymbol?:string}|
+  {kind:'mismatch';relation?:RelationSymbol;reason:string;suggestion?:string};
+ function mismatchFault(relSymbol:Node,site:Node,sourceSymbol:string,mismatch:Extract<ResolvedRelation,{kind:'mismatch'}>):Fault{
+  return new Fault(
+   mismatch.relation
+    ?`Relation does not connect the current Dataset ${sourceSymbol}`
+    :`Relation ${relSymbol.path[0]} does not connect the current Dataset ${sourceSymbol}`,
+   mismatch.relation?site.at:relSymbol.at,
+   {code:'relation-endpoint-mismatch',end:mismatch.relation?site.end:relSymbol.end,reason:mismatch.reason,suggestion:mismatch.suggestion}
+  );
+ }
+ function resolveRelationFromDataset(symbol:Node,sourceDataset:DatasetSymbol,site:Node,mode:'connect'|'exists'):ResolvedRelation{
+  const symbolName=symbol.path?.[0];
+  const union=model?.abstractDatasetUnions?.get(sourceDataset.id);
+  const unionRelation=union?.relations?.find(relation=>relation.symbol===symbolName);
+  if(unionRelation){
+   const peer=Object.values(model!.datasets).find(candidate=>candidate.id===unionRelation.peer);
+   if(!peer)return fail(site,'Relation peer must resolve to a published Dataset');
+   return {kind:'match',resolvedSymbol:symbol,peerDataset:peer,forward:true};
+  }
+  let relation=symbol.k==='ref'&&symbol.path.length===1?model?.relations?.[symbolName]:undefined;
+  let resolvedSymbol=symbol;
+  if(!relation&&model&&symbol.k==='ref'&&symbol.path.length===1){
+   const matches=publicEndpoints(model,symbolName,sourceDataset.id);
+   if(matches.length>1)fail(symbol,'Ambiguous relation endpoint; declare both nodes explicitly');
+   if(matches.length){
+    const {candidate,edge,member}=matches[0];
+    if(edge.peer===sourceDataset.id){
+     if(member)fail(symbol,'Ambiguous relation direction; declare both nodes explicitly');
+     const unionSource:Node={k:'call',name:'from',unionSource:true,args:[ref(candidate.id,site.at)],at:site.at};
+     return {kind:'match',resolvedSymbol:symbol,peerDataset:dataset(unionSource),forward:false,unionSource};
+    }
+    if(member?.relation){
+     relation=model.relations?.[member.relation];
+     resolvedSymbol={...symbol,path:[member.relation]};
+    }
+   }
+  }
+  if(!relation&&publicRelations.has(symbolName)){
+   return {
+    kind:'mismatch',
+    reason:mode==='connect'
+     ?'单参数 connect 沿当前节点继续。该公共关系需要从其发布的端点出发。'
+     :'单端简写 exists 沿当前端点继续。该公共关系需要从其发布的端点出发。',
+   };
+  }
+  if(!relation)return fail(site,mode+' requires a published Relation symbol');
+  if(relation.from===relation.to){
+   fail(site,mode==='connect'
+    ?'Self Relation requires connect(Relation, from_node, to_node); declare each endpoint with from(Dataset), in the Relation’s published from/to order'
+    :'Self Relation requires exists(Relation, from_node, to_node, predicate); declare each endpoint with from(Dataset), in the Relation’s published from/to order');
+  }
+  const forwardEdge=relationForEndpoints(model!,relation,sourceDataset.id,relation.to);
+  const reverseEdge=relationForEndpoints(model!,relation,relation.from,sourceDataset.id);
+  if(!forwardEdge&&!reverseEdge){
+   const publishedDatasets=Object.values(model!.datasets);
+   const endpointSymbol=(id:string)=>publishedDatasets.find(candidate=>candidate.id===id)?.symbol??id;
+   return {
+    kind:'mismatch',
+    relation,
+    reason:`关系 ${relation.symbol} 的端点为 ${endpointSymbol(relation.from)} → ${endpointSymbol(relation.to)}。`,
+    suggestion:virtualEndpointSuggestion(model!,relation,sourceDataset)??(mode==='connect'
+     ?'单参数 connect 从管道当前节点继续。若要从当前计划中先前接入的节点分支，请声明所需节点，并按关系发布的端点顺序使用 connect(Relation, from_node, to_node)。'
+     :'单端简写 exists 从当前端点出发。若要从先前的节点分支或手动指定端点，请按关系发布方向使用 exists(Relation, from_node, to_node, predicate)。'),
+   };
+  }
+  const forward=forwardEdge!==undefined;
+  const peerId=forward?relation.to:relation.from;
+  const peers=Object.values(model!.datasets).filter(candidate=>candidate.id===peerId);
+  if(peers.length!==1)fail(site,'Relation peer must resolve to exactly one published Dataset');
+  return {kind:'match',resolvedSymbol,peerDataset:peers[0],forward,wireSymbol:(forwardEdge??reverseEdge)?.wireSymbol};
  }
  function explicitPeer(call:Node,active:ReadonlySet<string>,root:string|undefined,projected?:RowLineage,independent=false):Node{
   const exists=call.name==='exists';
@@ -417,6 +514,68 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     reason:'绑定结果参与连接时，两个端点须唯一匹配已发布的关系。',
    });
   }
+  function rewritePeerPredicate(expr:Node,peerName:string,allowProjection=true):Node{
+   if(allowProjection&&expr.k==='projection'&&expr.path.length===1&&!expr.path[0].endsWith('?')){
+    return {...expr,k:'ref',path:[peerName,expr.path[0]],displayPath:['$',expr.path[0]]};
+   }
+   if(isShortRelationExists(expr))return lowerShortExists(expr,peerName);
+   if(expr.k==='call'&&expr.name==='exists'&&[4,5].includes(expr.args.length)){
+    const peerEndpoint=expr.args.slice(1,3).filter((arg:Node)=>arg.k==='ref'&&arg.path.length===1&&arg.path[0]!==peerName);
+    const peerAnchor=peerEndpoint.length===1?(currents.get(peerEndpoint[0].path[0])??peerEndpoint[0].path[0]):undefined;
+    if(peerAnchor&&datasets.has(peerAnchor)){
+     const args=[...expr.args];
+     args[3]=rewritePeerPredicate(args[3],peerAnchor,false);
+     return {...expr,args};
+    }
+    return expr;
+   }
+   if(expr.k==='binary')return {...expr,left:rewritePeerPredicate(expr.left,peerName,allowProjection),right:rewritePeerPredicate(expr.right,peerName,allowProjection)};
+   if(expr.k==='unary')return {...expr,value:rewritePeerPredicate(expr.value,peerName,allowProjection)};
+   if(expr.k==='call')return {...expr,args:expr.args.map((arg:Node)=>rewritePeerPredicate(arg,peerName,allowProjection))};
+   if(expr.k==='object')return {...expr,fields:expr.fields.map((f:Node)=>({...f,value:rewritePeerPredicate(f.value,peerName,allowProjection)}))};
+   if(expr.k==='array')return {...expr,items:expr.items.map((item:Node)=>rewritePeerPredicate(item,peerName,allowProjection))};
+   return expr;
+  }
+  function lowerShortExists(call:Node,anchorName:string,projectedRow?:RowLineage):Node{
+   const {relSymbol,predicate,minCount}=shortExistsParts(call);
+   if(anchorName){
+    const sourceDataset=datasets.get(anchorName);
+    if(!sourceDataset)return fail(call,'exists requires a current model node before projection');
+    const resolved=resolveRelationFromDataset(relSymbol,sourceDataset,call,'exists');
+    if(resolved.kind==='mismatch')throw mismatchFault(relSymbol,call,sourceDataset.symbol,resolved);
+    const peerName='__node_'+next++;
+    add(peerName,resolved.peerDataset,call.at,undefined,resolved.unionSource);
+    const loweredPred=rewritePeerPredicate(predicate,peerName);
+    const fromRef=ref(resolved.forward?anchorName:peerName,call.at);
+    const toRef=ref(resolved.forward?peerName:anchorName,call.at);
+    return {...call,args:minCount?[resolved.resolvedSymbol,fromRef,toRef,loweredPred,minCount]:[resolved.resolvedSymbol,fromRef,toRef,loweredPred]};
+   }
+   if(projectedRow){
+    const endpoints=lineage.endpoints(projectedRow);
+    const candidates=endpoints.map(endpoint=>({endpoint,resolved:resolveRelationFromDataset(relSymbol,endpoint.dataset,call,'exists')}));
+    const matches=candidates.filter((item):item is {endpoint:Endpoint;resolved:Extract<ResolvedRelation,{kind:'match'}>}=>item.resolved.kind==='match');
+    if(matches.length>1)fail(call,'投影结果保留了多个可用的关系端点，请先投影所需端点的身份。');
+    if(!matches.length){
+     const single=candidates.length===1?candidates[0]:undefined;
+     if(single&&single.resolved.kind==='mismatch')throw mismatchFault(relSymbol,call,single.endpoint.dataset.symbol,single.resolved);
+     fail(call,'无法从投影列确定关系端点。请核对关系及其端点的完整身份键。');
+    }
+    const {resolved}=matches[0];
+    const peerName='__node_'+next++;
+    add(peerName,resolved.peerDataset,call.at,undefined,resolved.unionSource);
+    const loweredPred=rewritePeerPredicate(predicate,peerName);
+    let targetRef:Node=ref(peerName,call.at);
+    if(loweredPred.k!=='literal'||loweredPred.value!==true){
+     const at=predicate.at,alias='@witness/'+next++;
+     const part=chain(ref(peerName,call.at),[{k:'call',name:'filter',args:[loweredPred],at}]);
+     bindings.push({k:'let',name:alias,at,value:{k:'pipeline',start:part.start,steps:part.steps,at}});
+     registerPlan(alias,part,true);
+     targetRef=ref(alias,at);
+    }
+    return {...call,minCount,wireSymbol:resolved.wireSymbol,args:[resolved.resolvedSymbol,targetRef]};
+   }
+   return fail(call,'exists requires a current model node or a projected input with complete endpoint identity');
+  }
   for(const wrapped of steps){
    let derivedFilter=false;
    const binding=wrapped.k==='alias'?wrapped:undefined;
@@ -425,7 +584,18 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    const independent=step.name==='filter'&&step.args.some(needsWitnessPlan);
    const normalize=(node:Node):Node=>{
     if(node.k==='call'&&node.name==='exists'){
-     const call=explicitPeer(node,active,first.path?.[0],projected,independent);
+     let normalized=isShortRelationExists(node)?lowerShortExists(node,current,projected):node;
+     if([4,5].includes(normalized.args.length)&&!isShortRelationExists(node)){
+      const peerEndpoint=normalized.args.slice(1,3).find((endpoint:Node)=>
+       endpoint.k==='ref'&&endpoint.path.length===1&&!active.has(currents.get(endpoint.path[0])??endpoint.path[0])&&endpoint.path[0]!==first.path?.[0]);
+      const peerAnchor=peerEndpoint?(currents.get(peerEndpoint.path[0])??peerEndpoint.path[0]):undefined;
+      if(peerAnchor&&datasets.has(peerAnchor)){
+       const args=[...normalized.args];
+       args[3]=rewritePeerPredicate(args[3],peerAnchor,false);
+       normalized={...normalized,args};
+      }
+     }
+     const call=explicitPeer(normalized,active,first.path?.[0],projected,independent);
      if(call.args.length<=2)derivedFilter=true;
      return boundPublicMatch(call);
     }
@@ -532,73 +702,18 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     continue;
    }
    if(step.args.length!==1)fail(step,'Use connect(Relation).as!(peer), or connect(Relation, from_node, to_node) with declared endpoints');
-   let policy=step.args[0];
+   const policy=step.args[0];
    const symbol=policy.k==='call'&&['allow_none','deny_none'].includes(policy.name)?policy.args[0]:policy;
    if(!symbol)fail(policy,'Missing Relation symbol');
-   const union=model?.abstractDatasetUnions?.get(datasets.get(current)?.id??'');
-   const unionRelation=union?.relations?.find(relation=>relation.symbol===symbol.path?.[0]);
-   if(unionRelation){
-    const dataset=Object.values(model!.datasets).find(candidate=>candidate.id===unionRelation.peer);
-    if(!dataset)return fail(step,'Relation peer must resolve to a published Dataset');
-    const peer=binding?.name??'__node_'+next++;
-    add(peer,dataset,step.at,binding);
-    connectNodes(step,[policy,ref(current,step.at),ref(peer,step.at)]);
-    continue;
-   }
-   let relation=symbol.k==='ref'&&symbol.path.length===1?model?.relations?.[symbol.path[0]]:undefined;
-   if(!relation&&model&&symbol.k==='ref'&&symbol.path.length===1){
-    const currentId=datasets.get(current)?.id;
-    const matches=publicEndpoints(model,symbol.path[0],currentId);
-    if(matches.length>1)fail(symbol,'Ambiguous relation endpoint; declare both nodes explicitly');
-    if(matches.length){
-     const {candidate,edge,member}=matches[0];
-     if(edge.peer===currentId){
-      if(member)fail(symbol,'Ambiguous relation direction; declare both nodes explicitly');
-      const peer=binding?.name??'__node_'+next++;
-      const source={k:'call',name:'from',unionSource:true,args:[ref(candidate.id,step.at)],at:step.at};
-      add(peer,dataset(source),step.at,binding,source);
-      connectNodes(step,[policy,ref(peer,step.at),ref(current,step.at)]);
-      continue;
-     }
-     if(member?.relation){
-      relation=model.relations?.[member.relation];
-      const concrete={...symbol,path:[member.relation]};
-      policy=policy===symbol?concrete:{...policy,args:[concrete,...policy.args.slice(1)]};
-     }
-    }
-   }
-   if(!relation&&publicRelations.has(symbol.path?.[0])){
-    const source=datasets.get(current);
-    throw new Fault('Relation '+symbol.path[0]+' does not connect the current Dataset '+source?.symbol,symbol.at,{
-     code:'relation-endpoint-mismatch',end:symbol.end,
-     reason:'单参数 connect 沿当前节点继续。该公共关系需要从其发布的端点出发。'
-    });
-   }
-   if(!relation)fail(step,'connect requires a published Relation symbol');
    const source=datasets.get(current);
-   if(!source)fail(step,'connect requires a current model node before projection');
-   if(relation!.from===relation!.to)fail(step,'Self Relation requires connect(Relation, from_node, to_node); declare each endpoint with from(Dataset), in the Relation’s published from/to order');
-   const forward=relationForEndpoints(model!,relation!,source!.id,relation!.to)!==undefined;
-   const reverse=relationForEndpoints(model!,relation!,relation!.from,source!.id)!==undefined;
-   if (!forward && !reverse) {
-    const publishedDatasets = Object.values(model!.datasets);
-    const endpointSymbol = (id: string) => publishedDatasets.find(dataset => dataset.id === id)?.symbol ?? id;
-    throw new Fault(
-     `Relation does not connect the current Dataset ${source!.symbol}`,
-     step.at,
-     {
-      code: 'relation-endpoint-mismatch',
-      reason: `关系 ${relation!.symbol} 的端点为 ${endpointSymbol(relation!.from)} → ${endpointSymbol(relation!.to)}。`,
-      suggestion: virtualEndpointSuggestion(model!,relation!,source!)??'单参数 connect 从管道当前节点继续。若要从当前计划中先前接入的节点分支，请声明所需节点，并按关系发布的端点顺序使用 connect(Relation, from_node, to_node)。',
-     },
-    );
-   }
-   const peerId=forward?relation!.to:relation!.from;
-   const peers=Object.values(model!.datasets).filter(d=>d.id===peerId);
-   if(peers.length!==1)fail(step,'Relation peer must resolve to exactly one published Dataset');
-   const peer=binding?.name??'__node_'+next++;add(peer,peers[0],step.at,binding);
-   const from=ref(forward?current:peer,step.at),to=ref(forward?peer:current,step.at);
-   connectNodes(step,[policy,from,to]);
+   if(!source)return fail(step,'connect requires a current model node before projection');
+   const resolved=resolveRelationFromDataset(symbol,source,step,'connect');
+   if(resolved.kind==='mismatch')throw mismatchFault(symbol,step,source.symbol,resolved);
+   const peer=binding?.name??'__node_'+next++;
+   add(peer,resolved.peerDataset,step.at,binding,resolved.unionSource);
+   const nextPolicy=policy===symbol?resolved.resolvedSymbol:{...policy,args:[resolved.resolvedSymbol,...policy.args.slice(1)]};
+   const from=ref(resolved.forward?current:peer,step.at),to=ref(resolved.forward?peer:current,step.at);
+   connectNodes(step,[nextPolicy,from,to]);
   }
   return {start:root,steps:result,current,projected,group,active};
  }

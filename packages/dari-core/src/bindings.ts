@@ -382,9 +382,9 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const peer=byValue?ref(op.args[1].path[0],op.args[1].at):connecting&&!edge?(explicitPolicy?explicitPolicy.args[0]:policy):op.args.at(-1);
   if(peer.k!=='ref'||peer.path.length!==1)fail(peer,'Expected a projected result binding');
   if(!connecting&&!edge&&peer.path[0].includes('::'))
-   fail(peer,'exists requires bound endpoints for a named relation',{code:'exists-endpoints',
-    reason:'单参数 exists 的输入是已绑定的结果集。',
-    suggestion:'使用 filter(exists('+peer.path[0]+', from_node, to_node, predicate))，按关系方向绑定两端并给出对端条件。'});
+   fail(peer,'exists requires a published Relation symbol or bound result',{code:'exists-endpoints',
+    reason:'exists('+peer.path[0]+') 需要已发布的关系符号，或先用 let 绑定结果集。',
+    suggestion:'请检查关系名称是否存在（可用 exists(Relation) 或 exists(Relation, peer_predicate) 简写），或传入已绑定的结果集 exists(right)。'});
   if(connecting&&!explicitPolicy){
    const targetName=(edge??peer).path[0];
    warn?.({
