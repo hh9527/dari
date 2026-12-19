@@ -501,9 +501,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   return source.measure&&target.name?{...result,inner:result.kind==='option'?{...result.inner!,measure:{metric:source.measure.metric,quant:target.name}}:undefined,measure:result.kind==='option'?undefined:{metric:source.measure.metric,quant:target.name}}:result;
  }
  function infer(n:Node,env:Record<string,Type>={}):Type{
-  if(n.k==='ref'&&n.path.length===2&&['fetched_count','total_count'].includes(n.path[1])&&
-     !Object.hasOwn(env,n.path[0])&&p.bindings.get(n.path[0])?.type.kind==='table'){
-   return n.resolvedType=scalar('Int');
+  if(n.k==='ref'&&n.path.length===2&&['fetched_count','total_count'].includes(n.path[1])){
+   const targetType=Object.hasOwn(env,n.path[0])?env[n.path[0]]:p.bindings.get(n.path[0])?.type;
+   if(targetType?.kind==='table')return n.resolvedType=scalar('Int');
   }
   if(n.k==='projection')err(n,'$.field requires an input row context; use it in figure settings or map_opt');
   if(n.k==='context')err(n,'context! must directly initialize a top-level data declaration');
@@ -514,7 +514,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    for(const binding of n.bindings){if(names.has(binding.name))err(binding,'Duplicate local binding '+binding.name);const t=infer(binding.value,local);names.add(binding.name);local[binding.name]=t;p.references.push({at:binding.at,path:[binding.name],type:t,rootType:t});}
    return n.resolvedType=infer(n.result,local);
   }
-  if(n.k==='field'){const base=infer(n.base,env);if(!['schema','range'].includes(base.kind))err(n,'Cannot access '+n.field+' on '+show(base));return base.fields![n.field];}
+  if(n.k==='field'){const base=infer(n.base,env);if(base.kind==='table'&&['fetched_count','total_count'].includes(n.field))return n.resolvedType=scalar('Int');if(!['schema','range'].includes(base.kind))err(n,'Cannot access '+n.field+' on '+show(base));return base.fields![n.field];}
   if(n.k==='literal')return scalar(n.literal);
   if(n.k==='array'){
    if(!n.items.length)err(n,'Cannot infer the element type of an empty array');
@@ -1962,16 +1962,23 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      return expr.name;
     };
     const count=step.args.at(-1);
-    if(step.args.length<3||count.k!=='literal'||!Number.isInteger(count.value)||count.value<1||count.value>MAX_RESULT_ROWS)err(step,'top_per requires partition keys, ordering, and a static count in 1..500');
+    if(step.args.length<3||count.k!=='literal'||!Number.isInteger(count.value)||count.value<1||count.value>MAX_RESULT_ROWS)err(step,step.name+' requires partition keys, ordering, and a static count in 1..500',{
+     code:'partition-signature',end:step.end,
+     reason:'签名格式为 rows |> '+step.name+'(分区, 排序..., 每组行数)。',
+     suggestion:'用法：rows |> '+step.name+'({key: rows.col}, desc(rows.metric), asc(rows.id), 5)。见 ops::'+step.name+'。'
+    });
     const partition=step.args[0];
     const byIdentity=partition.k==='ref'&&partition.path.length===1&&partition.path[0]==='out';
     const keys=byIdentity?(partition.identityScope??[]):settle(fieldsOf(partition),field=>column(field.value));
-    if(!byIdentity&&!keys.length)err(step,'top_per requires at least one partition key');
+    if(!byIdentity&&!keys.length)err(step,step.name+' requires at least one partition key',{
+     code:'partition-keys',end:partition.end,
+     suggestion:'传入模型节点绑定或命名键对象，例如 '+step.name+'({key: rows.col}, desc(rows.metric), asc(rows.id), 5)。'
+    });
     const terms=settle(step.args.slice(1,-1),(term:Node)=>{
      if(term.k!=='call'||!['asc','desc'].includes(term.name)||term.args.length!==1)err(term,step.name+' ordering requires asc/desc terms',{
       code:'partition-order',end:term.end,
       reason:'第一个参数已指定分区，最后一个参数是每组行数，中间只能放排序项。',
-      suggestion:'分区使用一个身份绑定或一组具名列。见 ops::'+step.name+'。'
+      suggestion:'分区使用一个身份绑定（rows）或命名列对象（{key: rows.col}），例如 rows |> '+step.name+'({key: rows.col}, desc(rows.metric), asc(rows.id), 5)。见 ops::'+step.name+'。'
      });
      return {direction:term.name==='desc'?'Desc' as const:'Asc' as const,column:column(term.args[0])};
     });

@@ -4,7 +4,7 @@ export type Diagnostic=FaultDetails&{at:number;message:string;stage:'syntax'|'ty
 export type WarnReporter=(warning:Omit<Diagnostic,'stage'|'severity'>&{stage?:Diagnostic['stage']})=>void;
 const publicName=(text:string|undefined)=>text?.replace(/@local\/(?:\d+\/)+([A-Za-z_][A-Za-z_0-9]*)/g,'$1');
 export function faultDiagnostic(error:Fault,stage:Diagnostic['stage'],asset?:string):Diagnostic {
- return {at:error.at,message:publicName(error.message)!,stage,asset:publicName(asset),...error.details,expression:publicName(error.details.expression),reason:publicName(error.details.reason),suggestion:publicName(error.details.suggestion)};
+ return {at:error.at,message:publicName(error.message)!,stage,...error.details,asset:publicName(error.details.asset??asset),expression:publicName(error.details.expression),reason:publicName(error.details.reason),suggestion:publicName(error.details.suggestion)};
 }
 // Same collection contract as DARI: scoped findings, checkpoints, stable deduplication.
 export class DiagnosticCollector {

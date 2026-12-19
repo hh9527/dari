@@ -3,7 +3,7 @@ import type {WarnReporter} from './diagnostics.ts';
 import {relationForEndpoints} from './node-bindings.ts';
 import {findDataset,type ModelCheckPort,type UnionTest} from './model.ts';
 import type {Type} from './compiler.ts';
-import {Fault,type Node} from './syntax.ts';
+import {Fault,type FaultDetails,type Node} from './syntax.ts';
 
 function projectInputs(visible:Set<string>,reserved=new Set<string>()){
   const inputs=new Map<string,Node>();
@@ -170,7 +170,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
  if(joined)return joined;
  const [source,...selection]=binding.value.args as Node[];
  const union=model.abstractDatasetUnions!.get(source.path[0])!;
- const fail=(node:Node,message:string):never=>{throw new Fault(message,node.at,{code:'abstract-union'});};
+ const fail=(node:Node,message:string,details?:FaultDetails):never=>{throw new Fault(message,node.at,{code:'abstract-union',...details});};
  if(!binding.value.unionSource)fail(source,'Use from_union!('+union.rowType+', '+(union.all??'[Dataset, ...]')+')');
  const touchesUnion=(step:Node)=>['connect','exists'].includes(step.name)&&
   step.args.slice(1,3).some((arg:Node)=>arg.path?.[0]===binding.name);
@@ -179,7 +179,10 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
  // Left joining each member would duplicate unmatched source rows.
  if(incoming){
   const [policy,root]=incoming.args;
-  if(policy.name==='allow_none')fail(policy,'Connecting to '+union.id+' requires deny_none to expand matching rows');
+  if(policy.name==='allow_none')fail(policy,'Connecting to '+union.id+' requires deny_none to expand matching rows',{
+   reason:'对联合集合 '+union.id+' 做左连接（allow_none）会在多个成员分支上重复展开未匹配左行。',
+   suggestion:'请改用 connect(deny_none(...)) 只保留可匹配行；若要统计未归属/未匹配数量，可分别计算主表总数与可归属（deny_none）数量再做差，或用 filter(!exists(...)) 筛选未匹配行。'
+  });
   if(root.path[0]!==binding.name)fail(root,'The first endpoint of this relation must be the union node');
  }
  const reverse=!incoming&&query.start.k==='ref'&&query.start.path[0]!==binding.name;

@@ -19,7 +19,12 @@ import type {ModelExecutionPort} from './model.ts';
 import {storage} from './model.ts';
 import {presentationLimit,MAX_RESULT_ROWS} from './plan.ts';
 import {createHash,randomUUID} from 'node:crypto';
-const display=(v:any):string=>v&&typeof v==='object'&&typeof v.tag==='string'?(Object.hasOwn(v,'value')?v.tag+'('+String(v.value)+')':v.tag):String(v??'无数据');
+const TABLE_COUNTS=Symbol('tableCounts');
+function attachTableCounts<T extends unknown[]>(rows:T,total_count:number):T{
+ Object.defineProperty(rows,TABLE_COUNTS,{value:{fetched_count:rows.length,total_count},enumerable:false,configurable:true});
+ return rows;
+}
+function display(v:any):string{return v&&typeof v==='object'&&typeof v.tag==='string'?(Object.hasOwn(v,'value')?v.tag+'('+String(v.value)+')':v.tag):String(v??'无数据');}
 const html=(v:unknown)=>display(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
 const md=(v:unknown)=>display(v).replaceAll('|','\\|').replaceAll('\n',' ');
 // The POC's report body is Markdown; support its own emitted headings and links.
@@ -155,6 +160,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
     }
    }
    acquisitions.push({binding:name,kind:'remote',parameters,startedAt,elapsedMillis:performance.now()-start,rowCount:packed.length});
+   attachTableCounts(rows,rows.length);
    remoteRows.set(name,rows);return rows;
   }
   if(result.pivot!==undefined)throw Error('Unexpected pivot payload: '+name);
@@ -165,7 +171,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   }
   const fields=wire.fields!;
   for(const row of result.rows)if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==expected.length||Object.keys(row).some(key=>!Object.hasOwn(fields,key)))throw Error('Model result Schema does not match the published fields: '+name);
-  const rows=result.rows.map((row,index)=>decodeRemoteRow(name,wire,row,index+1));
+  const rows=attachTableCounts(result.rows.map((row,index)=>decodeRemoteRow(name,wire,row,index+1)),tableTotals.get(name)??result.rows.length);
   acquisitions.push({binding:name,kind:'remote',parameters,startedAt,elapsedMillis:performance.now()-start,rowCount:rows.length});
   remoteRows.set(name,rows);return rows;
  }
@@ -216,10 +222,16 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
  }
  function validate(t:Type,v:any):boolean {if(t.kind==='option')return v===null||validate(t.inner!,v);if(t.kind==='nominal')return validate(t.inner!,v);if(t.kind==='schema')return v!==null&&typeof v==='object'&&Object.entries(t.fields!).every(([k,t])=>Object.hasOwn(v,k)&&validate(t,v[k]));if(['Int','Instant','Duration','EpochMillis'].includes(t.name??''))return Number.isSafeInteger(v);if(t.name==='Float')return typeof v==='number'&&Number.isFinite(v);if(t.name==='Bool')return typeof v==='boolean';if(t.name==='Rfc3339')return typeof v==='string'&&/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(v)&&Number.isFinite(Date.parse(v));return typeof v==='string';}
  function value(n:Node):any {
-  if(n.k==='field')return value(n.base)[n.field];
-  if(n.k==='ref'&&n.path.length===2&&['fetched_count','total_count'].includes(n.path[1])&&
-     !scopes.some(scope=>Object.hasOwn(scope,n.path[0]))&&p.bindings.get(n.path[0])?.type.kind==='table'){
-   return tableCounts(n.path[0])[n.path[1] as 'fetched_count'|'total_count'];
+  if(n.k==='field'){const target=value(n.base);if(['fetched_count','total_count'].includes(n.field)&&Array.isArray(target))return ((target as any)[TABLE_COUNTS]??{fetched_count:target.length,total_count:target.length})[n.field];return target[n.field];}
+  if(n.k==='ref'&&n.path.length===2&&['fetched_count','total_count'].includes(n.path[1])){
+   const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));
+   if(scope&&Array.isArray(scope[n.path[0]])){
+    const target=scope[n.path[0]];
+    return ((target as any)[TABLE_COUNTS]??{fetched_count:target.length,total_count:target.length})[n.path[1] as 'fetched_count'|'total_count'];
+   }
+   if(!scope&&p.bindings.get(n.path[0])?.type.kind==='table'){
+    return tableCounts(n.path[0])[n.path[1] as 'fetched_count'|'total_count'];
+   }
   }
   if(n.calendarBucketUnit){const res=calendarBucket(value(n.args[0]),n.calendarBucketUnit,value(n.args[2]));return res===null||isCalendarPart(n.calendarBucketUnit)?res:epochMillis(res);}
   if(n.utcBucketUnit){const res=utcBucket(value(n.args[0]),n.utcBucketUnit);return res===null||isCalendarPart(n.utcBucketUnit)?res:epochMillis(res);}
@@ -315,8 +327,8 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
 
  }
  function tableCounts(name:string):{fetched_count:number;total_count:number}{
-  const fetched_count=binding(name).length;
-  return {fetched_count,total_count:tableTotals.get(name)??fetched_count};
+  const rows=binding(name),fetched_count=rows.length;
+  return {fetched_count,total_count:(rows as any)[TABLE_COUNTS]?.total_count??tableTotals.get(name)??fetched_count};
  }
  function globalBinding(name:string):any {
   if(cache.has(name))return cache.get(name);const b=p.bindings.get(name)!;let v:any;
@@ -327,7 +339,8 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   else if(b.kind==='tree'){const previous=dataScope;dataScope=name===p.answer?'answer':'reports/'+name;try{v=render(b.ast.root);}finally{dataScope=previous;}}
   else if(b.kind==='literal_table'){
    if(b.result!.maxRows!>500)throw Error('Materialization requires a proven bound <= 500');
-   v=b.ast.args[0].items.map((row:Node)=>convert(b.type.inner!,value(row),'parse'));
+   const rows=b.ast.args[0].items.map((row:Node)=>convert(b.type.inner!,value(row),'parse'));
+   v=attachTableCounts(rows,rows.length);
   }
   else v=value(b.ast);cache.set(name,v);return v;
  }

@@ -2,7 +2,7 @@ import {datasetKeys,evidenceMembers} from './dataset.ts';
 import {checkBindings,type WarnReporter} from './diagnostics.ts';
 import {rowLineage,type RowLineage} from './row-lineage.ts';
 import {requireTraits,validateTraits} from './union-traits.ts';
-import {Fault,type Node} from './syntax.ts';
+import {Fault,type FaultDetails,type Node} from './syntax.ts';
 import {findDataset,type ModelCheckPort as ModelPort,type DatasetSymbol,type RelationSymbol} from './model.ts';
 
 export function relationForEndpoints(model:ModelPort, relation:RelationSymbol, from:string, to:string):RelationSymbol|undefined {
@@ -127,7 +127,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    item&&typeof item==='object'&&'k'in item&&needsLowering(item as Node)));
  }
  if(!needsLowering(block))return block;
- const fail=(n:Node,message:string):never=>{throw new Fault(message,n.at);};
+ const fail=(n:Node,message:string,details?:FaultDetails):never=>{throw new Fault(message,n.at,details);};
  const names=new Set(block.bindings.map((b:Node)=>b.name)),nodes:Node[]=[],datasets=new Map<string,DatasetSymbol>(),currents=new Map<string,string>();
  let next=0;
  const ref=(name:string,at:number):Node=>({k:'ref',path:[name],at});
@@ -397,7 +397,8 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   }));
   if(matches.length!==1)throw new Fault('Expected one complete endpoint pair in the published direction of '+name,symbol.at,{
    code:'relation-endpoint-mismatch',end:symbol.end,
-   reason:'派生端点必须保留完整身份，且两个端点须按关系声明的顺序传入。'
+   reason:'派生端点（或 union_all! 结果）须保留完整的单表身份并按关系声明方向传入；'+name+' 未能在两端识别出唯一匹配。',
+   suggestion:'请按关系声明方向传入完整身份节点；若一端是 projection 或 union_all! 结果，请先绑定对端查询并改用身份匹配 connect(deny_none(right)) / connect(allow_none(right))，或使用值匹配 filter(exists(left.key, right.key))。'
   });
   const edge=matches[0];
   const concrete=edge?{...symbol,path:[edge.symbol]}:symbol;
@@ -697,7 +698,12 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     continue;
    }
    if(step.args.length===3){
-    if(step.args.slice(1).some((n:Node)=>n.k!=='ref'||n.path.length!==1||!datasets.has(currents.get(n.path[0])??n.path[0])))fail(step,'connect(Relation, from_node, to_node) requires two declared model nodes');
+    if(step.args.slice(1).some((n:Node)=>n.k!=='ref'||n.path.length!==1||!datasets.has(currents.get(n.path[0])??n.path[0])))
+     fail(step,'connect(Relation, from_node, to_node) requires two declared model nodes',{
+      code:'projected-connect-relation',end:step.end,
+      reason:'connect(Relation, from_node, to_node) 只能连接未投影/未合并的原始模型节点；对 union_all! 或 project 后的结果不能按 Relation 符号连接。',
+      suggestion:'若其中一端是 projection 或 union_all! 结果，请改用身份匹配 connect(deny_none(right)) / connect(allow_none(right)) 或值匹配 filter(exists(left.key, right.key))；也可在投影或合并前对原始模型节点执行 connect。'
+     });
     connectNodes(step,step.args,binding);
     continue;
    }

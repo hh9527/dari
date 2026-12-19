@@ -1,7 +1,7 @@
 export type Node = {k:string;at:number;end?:number;sourceStart?:number;[key:string]:any};
 export type Token = {text:string;at:number;kind:string};
 export type ModelLocation={source:string;start:{offset:number;line?:number;column?:number};end:{offset:number;line?:number;column?:number}};
-export type FaultDetails={end?:number;related?:ModelLocation[];code?:string;expression?:string;reason?:string;suggestion?:string;stage?:'syntax'|'type'|'model'|'runtime'};
+export type FaultDetails={end?:number;related?:ModelLocation[];code?:string;asset?:string;expression?:string;reason?:string;suggestion?:string;stage?:'syntax'|'type'|'model'|'runtime'};
 export class Fault extends Error {
  at:number;line?:number;column?:number;details:FaultDetails;
  constructor(message:string,at:number,details:FaultDetails={}){super(message);this.at=at;this.details=details;}

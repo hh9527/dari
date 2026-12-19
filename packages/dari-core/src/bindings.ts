@@ -73,6 +73,15 @@ const ref=(name:string,at:number):Node=>({k:'ref',path:[name],at});
 const call=(name:string,args:Node[],at:number):Node=>({k:'call',name,args,at});
 function fail(n:Node,message:string,details:import('./syntax.ts').FaultDetails={}):never{throw new Fault(message,n.at,details);}
 export const displayBinding=(n:Node)=>String((n.displayPath??n.path)[0]).replace(/^@local\/\d+\/\d+\//,'');
+const visibleBindings=(scope:Scope):string[]=>{
+ const names:string[]=[];
+ for(const key of scope.keys()){
+  if(key==='out'||key.startsWith('__'))continue;
+  const label=key.replace(/^@plan\//,'').replace(/^@local\/\d+\/\d+\//,'');
+  if(label&&!names.includes(label))names.push(label);
+ }
+ return names;
+};
 const parts=(n:Node)=>n.k==='pipeline'?n:{start:n,steps:[],at:n.at};
 const sets=new Set(['union','union_all','intersect','except']);
 
@@ -198,7 +207,7 @@ export function composeRemotePlans(declarations:Node[],warn:(name:string,d:Diagn
    for(const source of dependencies.get(plan)??[])include(source);
    const {start,steps,bindings:locals,at}=plan.value;
    const value=steps.length?{k:'pipeline',start,steps,at:start.at}:start;
-   bindings.push(...locals,{k:'let',name:'@plan/'+plan.name,displayName:plan.name,value,at,nameAt:plan.at});
+   bindings.push(...locals.map((b:Node)=>({...b,planOwner:(b as any).planOwner??plan.name})),{k:'let',name:'@plan/'+plan.name,displayName:plan.name,planOwner:plan.name,value,at,nameAt:plan.at});
   }
   for(const source of dependencies.get(d)!)include(source);
   return {...d,value:{...d.value,bindings:[...structuredClone(bindings),...d.value.bindings]}};
@@ -225,6 +234,10 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  // its operands. Endpoints acquire their row scope only at the consumer.
  function normalizeRows(value:Node){
   let needsRow=false;
+  const withExpansionSite=(node:Node,expandedAt:number,expandedEnd?:number):Node=>{
+   const annotated=mapChildren(node,child=>withExpansionSite(child,expandedAt,expandedEnd));
+   return annotated.expandedAt===undefined?{...annotated,expandedAt,expandedEnd}:annotated;
+  };
   function expand(node:Node):Node{
    if(node.k==='projection')needsRow=true;
    if(node.k==='call'&&aggregateNames.has(node.name))needsRow=true;
@@ -234,7 +247,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    if(local?.kind!=='rowExpression')return node;
    if(node.path.length!==1)fail(node,'Expected a scalar row expression');
    needsRow=true;
-   return local.expression;
+   return withExpansionSite(local.expression,node.at,node.end);
   }
   return {value:expand(value),needsRow};
  }
@@ -270,7 +283,12 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    if(local?.kind==='value')return {...n,path:[local.name,...n.path.slice(1)],displayPath:n.displayPath??n.path};
    if(local?.kind==='relation'){
     onMissing?.(n,local);
-    fail(n,'Relation '+displayBinding(n)+' is not an input of this plan',{code:'relation-scope',end:n.end});
+    const visible=visibleBindings(scope);
+    fail({...n,at:n.expandedAt??n.at},'Relation '+displayBinding(n)+' is not an input of this plan',{
+     code:'relation-scope',end:n.expandedEnd??n.end,
+     reason:'关系绑定 '+displayBinding(n)+' 不在当前管道的作用域内'+(visible.length?'；当前可见的关系绑定：'+visible.join('、'):'')+'。',
+     suggestion:'请使用当前管道已引入的关系绑定（'+(visible.length?visible.join('、')+' 或 ':'')+'$.列名），或先用 connect 引入 '+displayBinding(n)+'。'
+    });
    }
    if(globals.has(n.path[0])){
     let name=captures.get(n.path[0]);if(!name){name=emit(ref(n.path[0],n.at),n.path[0]);captures.set(n.path[0],name);}
@@ -381,6 +399,12 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(edge&&(edge.k!=='ref'||edge.path.length!==1))fail(edge,'Expected a published Relation symbol');
   const peer=byValue?ref(op.args[1].path[0],op.args[1].at):connecting&&!edge?(explicitPolicy?explicitPolicy.args[0]:policy):op.args.at(-1);
   if(peer.k!=='ref'||peer.path.length!==1)fail(peer,'Expected a projected result binding');
+  if(connecting&&!edge&&(peer.path[0].includes('::')||model.relations?.[peer.path[0]]))
+   fail(peer,'Cannot connect model relation '+displayBinding(peer)+' directly on a projected or union_all! result',{
+    code:'projected-connect-relation',end:peer.end,
+    reason:'投影或 union_all! 后的结果已不再是单一原始模型节点，不能直接按模型 Relation 符号连接。',
+    suggestion:'请用 let right = ... 绑定对端查询后改用 connect(deny_none(right)) / connect(allow_none(right)) 做身份匹配，或用 filter(exists(left.id, right.id))；也可在投影或合并前对原始模型节点执行 connect。'
+   });
   if(!connecting&&!edge&&peer.path[0].includes('::'))
    fail(peer,'exists requires a published Relation symbol or bound result',{code:'exists-endpoints',
     reason:'exists('+peer.path[0]+') 需要已发布的关系符号，或先用 let 绑定结果集。',
@@ -530,6 +554,16 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(operation.name==='connect'||operation.name==='filter'){
    const derived=derivedRelation(input,operation);
    if(derived)return derived;
+   if(operation.name==='connect'&&input.dataset.schema==='columns'){
+    const relArg=operation.args[0];
+    const relSym=relArg?.k==='call'&&['allow_none','deny_none'].includes(relArg.name)?relArg.args[0]:relArg;
+    const relLabel=relSym?.k==='ref'?displayBinding(relSym):'relation';
+    fail(operation,'Cannot connect model relation '+relLabel+' directly on a projected or union_all! result',{
+     code:'projected-connect-relation',end:operation.end,
+     reason:'投影或 union_all! 后的结果已不再是单一原始模型节点，不能直接按模型 Relation 符号连接。',
+     suggestion:'请用 let right = ... 绑定对端查询后改用 connect(deny_none(right)) / connect(allow_none(right)) 做身份匹配，或用 filter(exists(left.id, right.id))；也可在投影或合并前对原始模型节点执行 connect。'
+    });
+   }
   }
   if(operation.name==='filter'&&operation.args.length===1&&findExists(operation.args[0]))
    return existenceFilter(input,operation,operation.args[0]);
@@ -641,11 +675,14 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     reason:'exists 只按是否存在匹配筛选输入行，对端绑定仅在谓词内可见。',
     suggestion:'需要对端明细时用 connect 引入对端，并核对一对多关系是否会展开输入行。'
    });
-   if(input.projectedInputs?.has(name))fail(reference,'Relation '+displayBinding(reference)+' is not an input of this plan',{
-    code:'relation-scope',end:reference.end,
-    reason:'投影后的字段属于新的结果，投影前的模型节点已离开当前作用域。',
-    suggestion:'绑定 project 的结果，再用该绑定引用投影列。'
-   });
+   if(input.projectedInputs?.has(name)){
+    const visible=visibleBindings(predicateScope);
+    fail({...reference,at:reference.expandedAt??reference.at},'Relation '+displayBinding(reference)+' is not an input of this plan',{
+     code:'relation-scope',end:reference.expandedEnd??reference.end,
+     reason:'投影后的字段属于新的结果，投影前的模型节点 '+displayBinding(reference)+' 已离开当前作用域'+(visible.length?'；当前可见的关系绑定：'+visible.join('、'):'')+'。',
+     suggestion:'绑定 project 的结果，或使用当前可见绑定（'+(visible.length?visible.join('、')+' 或 ':'')+'$.列名）引用投影列。'
+    });
+   }
   },cursor,aggCursor);
   if(operation.name==='order_by'&&r.stage.projected){
    const projection=r.steps.findLast(step=>step.name==='project');
@@ -776,14 +813,27 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     return {...rebuilt,at:branch.at,end:branch.end};
    };
    const unionFailure=(input:Relation)=>{
-    if(input.stage.grouped||input.input?.kind==='regroup')
+    const hasExistence=(node:Node|undefined):boolean=>!!node&&(
+     node.steps?.some((s:Node)=>s.name==='identity_join'&&['semi_join','anti_join'].includes(s.mode))||
+     node.input?.inputs?.some(hasExistence)
+    );
+    const branchHasExistence=hasExistence({steps:input.steps,input:input.input} as unknown as Node);
+    if(input.stage.grouped)
      return {reason:'该分支已按分组聚合，丢失了源数据集的行粒度身份。',suggestion:'在合并前保留源数据集粒度与筛选，union_all! 合并后再统一 group_by 和 project。'};
     if(input.stage.limit||input.dataset.counts)
      return {reason:'该分支已包含 top / truncate / nth 限行或计数操作，不再处于源身份粒度。',suggestion:'先合并各分支，再对合并后的结果排序和限行。'};
+    if(input.input?.kind==='identity_join'||(input.input?.kind==='regroup'&&branchHasExistence)){
+     if(branchHasExistence)
+      return {
+       reason:'该分支包含跨查询 exists / 身份连接，破坏了源数据集的原始身份粒度，无法直接并入 union_all!。',
+       suggestion:'若过滤条件来自单行标量（如参照设备字段），请先用 into_opt + map_opt 提取标量参数传入各分支；若是集合筛选，可将 filter(exists(...)) 移到 union_all! 合并之后再执行。'
+      };
+     return {reason:'该分支包含多表值连接或扩展后的衍生计划，无法保持源数据集身份粒度。',suggestion:'若只需过滤是否存在关联行，请使用 filter(exists(...)) / filter(!exists(...))；不要在合并前展开或重分组。'};
+    }
+    if(input.input?.kind==='regroup')
+     return {reason:'该分支包含需要重分阶段的子查询，不再处于源数据集的原始身份粒度。',suggestion:'在合并前保留源数据集粒度与筛选，union_all! 合并后再统一后续投影、分组和排序。'};
     if(input.dataset.schema==='columns')
      return {reason:'该分支已经执行 project 投影，不再是原始模型数据集节点。',suggestion:'不要在 union_all! 前投影字段；只在各分支编写筛选或存在性检查，合并后再投影公共字段。'};
-    if(input.input?.kind==='identity_join')
-     return {reason:'该分支包含多表值连接或扩展后的衍生计划，无法保持源数据集身份粒度。',suggestion:'若只需过滤是否存在关联行，请使用 filter(exists(...)) / filter(!exists(...))；不要在合并前展开或重分组。'};
     return {suggestion:'在合并前为各数据集编写筛选，合并后再投影公共字段。'};
    };
    const branches=list.items.map((branch:Node)=>{
@@ -846,18 +896,24 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   return relation;
  }
  const result=checkBindings(block,definition=>{
-  const {value,needsRow}=normalizeRows(definition.value);
-  const binding:Node={...definition,value};
-  const {start}=parts(binding.value);
-  const plan= binding.value.k==='pipeline'||start.k==='alias'||start.k==='call'&&['from','project','pair','union_all!',...sets].includes(start.name)||start.k==='ref'&&start.path.length===1&&locals.get(start.path[0])?.kind==='relation';
-  if(!plan&&needsRow){
-   locals.set(binding.name,{kind:'rowExpression',expression:binding.value});
-   return;
+  try{
+   const {value,needsRow}=normalizeRows(definition.value);
+   const binding:Node={...definition,value};
+   const {start}=parts(binding.value);
+   const plan= binding.value.k==='pipeline'||start.k==='alias'||start.k==='call'&&['from','project','pair','union_all!',...sets].includes(start.name)||start.k==='ref'&&start.path.length===1&&locals.get(start.path[0])?.kind==='relation';
+   if(!plan&&needsRow){
+    locals.set(binding.name,{kind:'rowExpression',expression:binding.value});
+    return;
+   }
+   if(!plan){if(start.k==='call'&&start.name==='group_by')groupStart(start);const name=emit(rewrite(binding.value,new Map()),binding.name);definitions.at(-1)!.editorBinding=binding;locals.set(binding.name,{kind:'value',name});return;}
+   const relation=expression(binding.value);
+   relation.scope.set(binding.name,relation.row);
+   observe(relation,binding);locals.set(binding.name,relation);
+  }catch(error){
+   if(error instanceof Fault&&definition.planOwner&&!error.details.asset)
+    throw new Fault(error.message,error.at,{...error.details,asset:definition.planOwner});
+   throw error;
   }
-  if(!plan){if(start.k==='call'&&start.name==='group_by')groupStart(start);const name=emit(rewrite(binding.value,new Map()),binding.name);definitions.at(-1)!.editorBinding=binding;locals.set(binding.name,{kind:'value',name});return;}
-  const relation=expression(binding.value);
-  relation.scope.set(binding.name,relation.row);
-  observe(relation,binding);locals.set(binding.name,relation);
  },report,()=>expression(normalizeRows({k:'pipeline',start:block.start,steps:block.steps,at:block.at}).value));
  if(result.dataset.schema==='members'||result.row.selection)fail(block,'Return a projected relation with named output fields');
  function finalizeSelections(plan:Node){

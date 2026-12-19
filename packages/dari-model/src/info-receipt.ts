@@ -7,7 +7,9 @@ import type {RenderBlock} from './host.ts';
 import type {readPoints} from './point-knowledge.ts';
 
 function dimensionLabel(dimension: GroupingDimension) {
-  return (dimension.temporal?'time_dimension ':'dimension ')+dimension.name+' ['+dimension.keys.join(', ')+']';
+  const prefix=dimension.temporal?'time_dimension ':'dimension ';
+  if(dimension.keys.length===1&&dimension.keys[0]===dimension.name)return prefix+dimension.name;
+  return prefix+dimension.keys.join(', ')+' (dim: '+dimension.name+')';
 }
 
 function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], heading:string):string[]|undefined {

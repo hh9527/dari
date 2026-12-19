@@ -124,37 +124,35 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>,requireRelation=
   if(Object.keys(args).some(k=>!['from','to','via'].includes(k))||typeof args.from!=='string'||typeof args.to!=='string')throw new Error('routes requires from and to root IDs');
   if(args.via!==undefined&&(!Array.isArray(args.via)||args.via.some((id:unknown)=>typeof id!=='string')))throw new Error('routes via must be an ordered array of Dataset/Entity root IDs');
   const index=knowledgePoints(graph),maxPaths=20;
-  function endpoint(id:string){
+  function endpoint(id:string,expandUnions:boolean){
     const union=graph.abstractDatasetUnions?.get(id);
-    if(union)return [id];
+    if(union){
+      if(!expandUnions)return [id];
+      const expanded=unique(union.datasets.map(ds=>'datasets/'+encodePart(ds)).filter(ds=>index.has(ds)));
+      return expanded.length?expanded:[id];
+    }
 
     knowledgeNode(graph,id);const p=index.get(id);
     if(!p||p.id!==p.root||!['Dataset','Entity'].includes(p.kind))throw new Error('routes endpoints must be Dataset/Entity root IDs: '+id);
     if(p.kind==='Dataset')return [id];
     return unique([...index.values()].filter(v=>v.kind==='Role'&&typeof v.fact.entity==='string'&&semanticId(v.fact.entity)===id).map(v=>v.root));
   }
-  const sources=endpoint(args.from),targets=new Set(endpoint(args.to));
-  const via:string[]=args.via??[],waypoints=via.map(id=>new Set(endpoint(id)));
-  const requested=new Set([args.from,args.to,...via]);
-  function advance(node:string,position:number){
-    while(position<waypoints.length&&waypoints[position].has(node))position++;
-    return position;
-  }
-  const adjacency=new Map<string,{to:string;edge:Edge;direction:'from'|'to'}[]>();
-  function connect(edge:Edge){
+  const via:string[]=args.via??[];
+  const baseAdjacency=new Map<string,{to:string;edge:Edge;direction:'from'|'to'}[]>();
+  function connectIn(targetMap:Map<string,{to:string;edge:Edge;direction:'from'|'to'}[]>,edge:Edge){
     for(const direction of ['to','from'] as const){
       const from=edge[direction==='to'?'from':'to'],to=edge[direction];
       if(from===to&&direction==='from')continue;
-      const list=adjacency.get(from)??[];
+      const list=targetMap.get(from)??[];
       list.push({to,edge,direction});
-      adjacency.set(from,list);
+      targetMap.set(from,list);
     }
   }
   for(const p of index.values())if(p.kind==='Relation'&&p.id===p.root){
     const f=p.fact;if(typeof f.from_dataset!=='string'||typeof f.to_dataset!=='string')continue;
     const from=semanticId(f.from_dataset),to=semanticId(f.to_dataset);if(!index.has(from)||!index.has(to))continue;
     const edge:Edge={from,to,relation:p.id,cardinality:f.cardinality??null,key:f.key??null,guard:f.guard??null,...(f.from_role?{from_role:semanticId(f.from_role)}:{}),...(f.to_role?{to_role:semanticId(f.to_role)}:{})};
-    connect(edge);
+    connectIn(baseAdjacency,edge);
   }
   // Only introduce requested unions: do not create shortcuts between unrelated concrete endpoints.
   for(const from of new Set<string>([args.from,args.to,...via])){
@@ -162,112 +160,128 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>,requireRelation=
     for(const relation of union?.relations??[]){
       const to='datasets/'+encodePart(relation.peer);
       const edge:Edge={from,to,relation:relation.symbol,cardinality:relation.cardinality??null,key:null,guard:null};
-      connect(edge);
+      connectIn(baseAdjacency,edge);
     }
   }
-  for(const list of adjacency.values())list.sort((a,b)=>compare(a.edge.relation,b.edge.relation)||compare(a.to,b.to));
-  const paths:Path[]=[];
-  const result=(status:'connected'|'not_connected'|'search_incomplete')=>({
-    from:args.from as string,to:args.to as string,via,
-    paths:paths.slice(0,maxPaths),truncated:paths.length>maxPaths,status
-  });
+  for(const list of baseAdjacency.values())list.sort((a,b)=>compare(a.edge.relation,b.edge.relation)||compare(a.to,b.to));
 
-  if(requireRelation&&args.from===args.to&&!via.length&&index.get(args.from)?.kind==='Dataset'){
-    const dataset=graph.datasets[decodeURIComponent(args.from.slice('datasets/'.length))];
-    const identitySubjects=(fact:Record<string,unknown>|undefined)=>{
-      if(!Array.isArray(fact?.subjects)||!Array.isArray(fact.grain)||fact.grain.length!==1)return [];
-      const [grain]=fact.grain;
-      return fact.subjects.filter(subject=>typeof subject?.field==='string'&&typeof subject?.entity==='string'&&
-        decodeURIComponent(subject.field.split('/').at(-1)!)===grain).map(subject=>semanticId(subject.entity));
-    };
-    const subjects=new Set(identitySubjects(dataset));
-    const peers=new Set([...index.values()].filter(point=>{
-      if(point.kind!=='Dataset')return false;
-      const peer=graph.datasets[decodeURIComponent(point.id.slice('datasets/'.length))];
-      return identitySubjects(peer).some(subject=>subjects.has(subject));
-    }).map(point=>point.id));
-    peers.add(args.from);
-    const seen=new Set<string>();
-    for(const source of peers)for(const {edge} of adjacency.get(source)??[]){
-      if(!peers.has(edge.from)||!peers.has(edge.to)||seen.has(edge.relation))continue;
-      seen.add(edge.relation);
-      paths.push({nodes:[edge.from,edge.to],edges:[edge]});
+  function search(expandUnions:boolean){
+    const adjacency=baseAdjacency;
+    const sources=endpoint(args.from,expandUnions),targets=new Set(endpoint(args.to,expandUnions));
+    const waypoints=via.map(id=>new Set(endpoint(id,expandUnions)));
+    const requested=new Set([args.from,args.to,...via,...sources,...targets]);
+    function advance(node:string,position:number){
+      while(position<waypoints.length&&waypoints[position].has(node))position++;
+      return position;
     }
-    if(paths.length)return result('connected');
-  }
+    const paths:Path[]=[];
+    const result=(status:'connected'|'not_connected'|'search_incomplete')=>({
+      from:args.from as string,to:args.to as string,via,
+      paths:paths.slice(0,maxPaths),truncated:paths.length>maxPaths,status
+    });
 
-  function distances(destinations:Set<string>){
-    const queue=[...destinations];
-    const distance=new Map(queue.map(node=>[node,0]));
-    for(const node of queue){
-      for(const {to} of adjacency.get(node)??[]){
-        if(distance.has(to))continue;
-        distance.set(to,distance.get(node)!+1);
-        queue.push(to);
+    if(!expandUnions&&requireRelation&&args.from===args.to&&!via.length&&index.get(args.from)?.kind==='Dataset'){
+      const dataset=graph.datasets[decodeURIComponent(args.from.slice('datasets/'.length))];
+      const identitySubjects=(fact:Record<string,unknown>|undefined)=>{
+        if(!Array.isArray(fact?.subjects)||!Array.isArray(fact.grain)||fact.grain.length!==1)return [];
+        const [grain]=fact.grain;
+        return fact.subjects.filter(subject=>typeof subject?.field==='string'&&typeof subject?.entity==='string'&&
+          decodeURIComponent(subject.field.split('/').at(-1)!)===grain).map(subject=>semanticId(subject.entity));
+      };
+      const subjects=new Set(identitySubjects(dataset));
+      const peers=new Set([...index.values()].filter(point=>{
+        if(point.kind!=='Dataset')return false;
+        const peer=graph.datasets[decodeURIComponent(point.id.slice('datasets/'.length))];
+        return identitySubjects(peer).some(subject=>subjects.has(subject));
+      }).map(point=>point.id));
+      peers.add(args.from);
+      const seen=new Set<string>();
+      for(const source of peers)for(const {edge} of adjacency.get(source)??[]){
+        if(!peers.has(edge.from)||!peers.has(edge.to)||seen.has(edge.relation))continue;
+        seen.add(edge.relation);
+        paths.push({nodes:[edge.from,edge.to],edges:[edge]});
       }
+      if(paths.length)return result('connected');
     }
-    return distance;
-  }
 
-  // Distances through the remaining waypoint sets are lower bounds. The
-  // actual path must still obey the visited-node constraint.
-  const destinations=[...waypoints,targets];
-  const remaining=destinations.map(distances);
-  const suffix=destinations.map(()=>0);
-  for(let i=waypoints.length-1;i>=0;i--){
-    let shortest=Infinity;
-    for(const node of waypoints[i])shortest=Math.min(shortest,remaining[i+1].get(node)??Infinity);
-    suffix[i]=shortest+suffix[i+1];
-  }
-  const lowerBound=(node:string,position:number)=>(remaining[position].get(node)??Infinity)+suffix[position];
-  const allowReturn=requireRelation&&args.from===args.to;
-  const starts=sources.map(node=>({node,position:advance(node,0)}));
-  const minDepth=starts.reduce((depth,start)=>Math.min(depth,
-    Math.max(requireRelation?1:0,lowerBound(start.node,start.position))),Infinity);
-  const boundedSearch=requireRelation||via.length>0;
-  const maxDepth=boundedSearch?Math.max(0,adjacency.size-(allowReturn?0:1)):minDepth;
-  let edgeBudget=100_000;
-  for(let depth=minDepth;Number.isFinite(depth)&&depth<=maxDepth;depth++){
-    for(const start of starts){
-      if(lowerBound(start.node,start.position)>depth)continue;
-      const nodes=[start.node],edges:Edge[]=[],steps:{edge:Edge;direction:'from'|'to'}[]=[],visited=new Set(nodes);
-      const stack=[{position:start.position,next:0}];
-      while(stack.length){
-        const frame=stack.at(-1)!;
-        const node=nodes.at(-1)!;
-        const neighbors=adjacency.get(node)??[];
-        if(frame.position===waypoints.length&&targets.has(node)&&(!requireRelation||edges.length>0)){
-          paths.push({nodes:[...nodes],edges:[...edges]});
-          if(paths.length>maxPaths)return result('connected');
-        }else if(edges.length<depth&&frame.next<neighbors.length){
-          if(boundedSearch&&edgeBudget--===0)return result('search_incomplete');
-          const step=neighbors[frame.next++];
-          const position=advance(step.to,frame.position);
-          const closesRoute=allowReturn&&step.to===start.node&&position===waypoints.length;
-          if(visited.has(step.to)&&!closesRoute)continue;
-          const prevStep=steps.at(-1);
-          if(prevStep&&!requested.has(node)&&isTenantNode(node)&&isTenantFanout(prevStep,step))continue;
-          // Traversing the same relation back can reach another row only on its many side.
-          if(step.edge===edges.at(-1)){
-            const cardinality=step.edge.cardinality?.[step.direction];
-            if(cardinality!=='Many0'&&cardinality!=='Many1')continue;
-          }
-          if(lowerBound(step.to,position)>depth-edges.length-1)continue;
-          nodes.push(step.to);
-          edges.push(step.edge);
-          steps.push({edge:step.edge,direction:step.direction});
-          visited.add(step.to);
-          stack.push({position,next:0});
-          continue;
+    function distances(destinations:Set<string>){
+      const queue=[...destinations];
+      const distance=new Map(queue.map(node=>[node,0]));
+      for(const node of queue){
+        for(const {to} of adjacency.get(node)??[]){
+          if(distance.has(to))continue;
+          distance.set(to,distance.get(node)!+1);
+          queue.push(to);
         }
-        stack.pop();
-        const finished=nodes.pop()!;
-        if(finished!==start.node)visited.delete(finished);
-        edges.pop();
-        steps.pop();
       }
+      return distance;
     }
-    if(paths.length)return result('connected');
+
+    // Distances through the remaining waypoint sets are lower bounds. The
+    // actual path must still obey the visited-node constraint.
+    const destinations=[...waypoints,targets];
+    const remaining=destinations.map(distances);
+    const suffix=destinations.map(()=>0);
+    for(let i=waypoints.length-1;i>=0;i--){
+      let shortest=Infinity;
+      for(const node of waypoints[i])shortest=Math.min(shortest,remaining[i+1].get(node)??Infinity);
+      suffix[i]=shortest+suffix[i+1];
+    }
+    const lowerBound=(node:string,position:number)=>(remaining[position].get(node)??Infinity)+suffix[position];
+    const allowReturn=requireRelation&&args.from===args.to;
+    const starts=sources.map(node=>({node,position:advance(node,0)}));
+    const minDepth=starts.reduce((depth,start)=>Math.min(depth,
+      Math.max(requireRelation?1:0,lowerBound(start.node,start.position))),Infinity);
+    const boundedSearch=requireRelation||via.length>0;
+    const maxDepth=boundedSearch?Math.max(0,adjacency.size-(allowReturn?0:1)):minDepth;
+    let edgeBudget=100_000;
+    for(let depth=minDepth;Number.isFinite(depth)&&depth<=maxDepth;depth++){
+      for(const start of starts){
+        if(lowerBound(start.node,start.position)>depth)continue;
+        const nodes=[start.node],edges:Edge[]=[],steps:{edge:Edge;direction:'from'|'to'}[]=[],visited=new Set(nodes);
+        const stack=[{position:start.position,next:0}];
+        while(stack.length){
+          const frame=stack.at(-1)!;
+          const node=nodes.at(-1)!;
+          const neighbors=adjacency.get(node)??[];
+          if(frame.position===waypoints.length&&targets.has(node)&&(!requireRelation||edges.length>0)){
+            paths.push({nodes:[...nodes],edges:[...edges]});
+            if(paths.length>maxPaths)return result('connected');
+          }else if(edges.length<depth&&frame.next<neighbors.length){
+            if(boundedSearch&&edgeBudget--===0)return result('search_incomplete');
+            const step=neighbors[frame.next++];
+            const position=advance(step.to,frame.position);
+            const closesRoute=allowReturn&&step.to===start.node&&position===waypoints.length;
+            if(visited.has(step.to)&&!closesRoute)continue;
+            const prevStep=steps.at(-1);
+            if(prevStep&&!requested.has(node)&&isTenantNode(node)&&isTenantFanout(prevStep,step))continue;
+            // Traversing the same relation back can reach another row only on its many side.
+            if(step.edge===edges.at(-1)){
+              const cardinality=step.edge.cardinality?.[step.direction];
+              if(cardinality!=='Many0'&&cardinality!=='Many1')continue;
+            }
+            if(lowerBound(step.to,position)>depth-edges.length-1)continue;
+            nodes.push(step.to);
+            edges.push(step.edge);
+            steps.push({edge:step.edge,direction:step.direction});
+            visited.add(step.to);
+            stack.push({position,next:0});
+            continue;
+          }
+          stack.pop();
+          const finished=nodes.pop()!;
+          if(finished!==start.node)visited.delete(finished);
+          edges.pop();
+          steps.pop();
+        }
+      }
+      if(paths.length)return result('connected');
+    }
+    return result('not_connected');
   }
-  return result('not_connected');
+
+  const direct=search(false);
+  const hasUnionEndpoint=[args.from,args.to,...via].some(id=>graph.abstractDatasetUnions?.has(id));
+  if(direct.status==='not_connected'&&hasUnionEndpoint)return search(true);
+  return direct;
 }
