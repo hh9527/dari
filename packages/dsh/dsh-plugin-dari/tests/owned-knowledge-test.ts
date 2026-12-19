@@ -60,7 +60,7 @@ for(const path of process.argv.slice(2)){
  }
  assert(actual.links.every(e=>!e.source.includes('#')&&!e.target.includes('#')));
  if(actual.knowledge.datasets.current_alarm){
-  const key=Object.entries(actual.knowledge.types).find(([,t])=>t.name==='icloud_model/typed/current_alarm::AlarmSeverity')![0];
+  const key=Object.entries(actual.knowledge.types).find(([,t])=>t.name==='AlarmSeverity'||t.name==='icloud_model/typed/current_alarm::AlarmSeverity')![0];
   const discovery=searchPoints(actual.knowledge,{q:['critical'],scope:['types/'+key]});
   assert(discovery.results[0].items.length>0);
   const measure=readPoints(actual.knowledge,{ids:['datasets/device_kpi/measures/cpu_usage']}).items[0];assert.equal(measure.facts.unit,'%');assert.equal(measure.facts.statistic,'Mean');

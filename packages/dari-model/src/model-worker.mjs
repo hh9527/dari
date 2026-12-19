@@ -3,9 +3,10 @@ import {readFileSync} from 'node:fs';
 import {encodeLocatedInput} from './located-input.mjs';
 import {TeloraWasm} from './telora-wasm.mjs';
 import {TeloraWasmGc} from './telora-wasm-gc.mjs';
-const state=new Int32Array(workerData.buffer,0,2),bytes=new Uint8Array(workerData.buffer,8);
+const state=workerData.buffer?new Int32Array(workerData.buffer,0,2):null,bytes=workerData.buffer?new Uint8Array(workerData.buffer,8):null;
 let runtime,startupError;
-function finish(response){
+function finish(response,id){
+ if(!state||!bytes){parentPort.postMessage({id,response});return;}
  let data=new TextEncoder().encode(JSON.stringify(response));
  if(data.length>bytes.length)data=new TextEncoder().encode(JSON.stringify({error:'Model ABI response exceeds shared buffer'}));
  bytes.set(data);Atomics.store(state,1,data.length);Atomics.store(state,0,1);Atomics.notify(state,0);
@@ -23,6 +24,6 @@ parentPort.on('message',message=>{
   const response=workerData.wasmGc
    ?runtime.request(message.method,message.input,message.origins??[])
    :runtime.request(encodeLocatedInput({method:message.method,input:message.input},(message.origins??[]).map(o=>({...o,path:['input',...o.path]}))));
-  finish(response.error?{error:response.diagnostics??response}:{value:response.ok});
- }catch(error){finish({error:error.diagnostics??error.message??String(error)});}
+  finish(response.error?{error:response.diagnostics??response}:{value:response.ok},message.id);
+ }catch(error){finish({error:error.diagnostics??error.message??String(error)},message.id);}
 });

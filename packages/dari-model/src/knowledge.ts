@@ -1,4 +1,5 @@
-import { readBuildInformation } from './service-metadata.ts';
+import { isWasmGcArtifact, readBuildInformation } from './service-metadata.ts';
+import { fetchWasmGcKnowledge } from './telora-model.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolveSettings, workspaceRootFor } from './config.ts';
@@ -19,6 +20,7 @@ const INDEX_BY_ARTIFACT = new Map<string, RetrievalIndex>();
 /** 一个工作区的运行环境：设置 + wasm 宿主 + 惰性建立的检索层。
  *  runner 在 ensureWorkspace 返回前一定装配好；取用方按这个约定断言非空。 */
 export interface WorkspaceEntry {
+  wasmGc?: boolean;
   publishedKnowledge?: unknown;
   polymorphicReferences?: unknown;
   abstractDatasetUnions?: unknown;
@@ -90,11 +92,13 @@ export function createKnowledge({ ctx, log, config, skillContent }: {
     const existing = workspaces.get(root);
     if (existing !== undefined && JSON.stringify(existing.settings) === JSON.stringify(settings)) return existing;
     const bytes = readFileSync(settings.model);
+    const wasmGc = isWasmGcArtifact(bytes);
     const metadata = readBuildInformation(bytes);
     const presentationFile = `${settings.model}.knowledge-items.json`;
     const presentationBytes = existsSync(presentationFile) ? readFileSync(presentationFile) : undefined;
-    if (presentationBytes !== undefined && !(metadata !== null && Object.hasOwn(metadata, 'ontology.knowledge'))) throw new Error('External knowledge presentation requires initialization-published knowledge');
+    if (presentationBytes !== undefined && !wasmGc && !(metadata !== null && Object.hasOwn(metadata, 'ontology.knowledge'))) throw new Error('External knowledge presentation requires initialization-published knowledge');
     const entry: WorkspaceEntry = {
+      wasmGc,
       polymorphicReferences: metadata?.["ontology.polymorphic_references"],
       abstractDatasetUnions: metadata?.["ontology.abstract_dataset_unions"],
       virtualSubDatasets: metadata?.["ontology.virtual_subdatasets"],
@@ -104,7 +108,7 @@ export function createKnowledge({ ctx, log, config, skillContent }: {
       root,
       from,
       settings,
-      runner: createRunner(settings, log, bytes),
+      runner: wasmGc ? null : createRunner(settings, log, bytes),
       modelHash: createHash('sha256').update(bytes).digest('hex'),
       index: null, // 检索层：词汇表 + 反向引用索引
     };
@@ -133,6 +137,14 @@ export function createKnowledge({ ctx, log, config, skillContent }: {
       return shared;
     }
     const index = await singleFlight(indexFlights, sha, async () => {
+      if (entry.publishedKnowledge === undefined && entry.wasmGc) {
+        const payload = await fetchWasmGcKnowledge(entry.settings.model);
+        entry.publishedKnowledge = payload.knowledge;
+        entry.polymorphicReferences ??= payload.polymorphic_references;
+        entry.abstractDatasetUnions ??= payload.abstract_dataset_unions;
+        entry.virtualSubDatasets ??= payload.virtual_subdatasets;
+        entry.relationPaths ??= payload.relation_paths;
+      }
       const built = await buildRetrievalIndex(entry, sha, log);
       indexes.set(sha, built);
       return built;

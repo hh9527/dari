@@ -1,3 +1,4 @@
+import {encodePart} from './knowledge-graph.ts';
 import {publicSymbols} from './public-symbols.ts';
 import {unionTraits} from './abstract-dataset-unions.ts';
 import {semanticId} from './semantic-id.ts';
@@ -7,7 +8,7 @@ import type {MemberSymbol,ModelCheckPort} from '@local/dari-core';
 export type InfoPoint={id:string;kind:string;symbol?:string;member?:string;dataset?:string;dimension?:string;measure?:string;relation?:string;type?:string;variant?:string;datasets?:string[];members?:{id:string;kind:string}[]};
 /** Resolve exact knowledge identities against published contracts, never derive symbols from IDs. */
 export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
- const typeId=(name:string|undefined)=>name?.startsWith('types/')?semanticId(name):undefined;
+ const typeId=(name:string|undefined)=>!name?undefined:name.startsWith('types/')?semanticId(name):semanticId('types/'+encodePart(name));
  const datasets=Object.values(model.datasets),relations=Object.values(model.relations??{});
  const typeContract=(type:Type,includeLabels=false):any=>{
   const nullable=type.kind==='option',base=nullable?type.inner!:type;
@@ -15,7 +16,10 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
   const builtin=base.name!==undefined&&Object.hasOwn(sharedTypes,base.name);
   const names=Object.entries(builtin?{}:model.types??{}).filter(([,t])=>t===base).map(([name])=>name).sort((a,b)=>a.length-b.length||a.localeCompare(b));
   const symbol=base.displayName && names.includes(base.displayName)?base.displayName:names[0];
-  return {type:nullable?'Option('+(symbol??show(base))+')':symbol??show(base),...(symbol?{typeSymbol:symbol}:{}),...(base.semantic?{semantic:base.semantic}:{}),...(base.presentation?{presentation:base.presentation}:{}),...(base.codec?.operations?{calculations:base.codec.operations}:{}),...(symbol&&base.codec?.variants?{variants:base.codec.variants.map(name=>symbol+'::'+name)}:{}),
+  const convertTargets=base.conversionUnit?.quantity?Object.values(sharedTypes)
+   .filter((t):t is Type&{name:string}=>t.kind==='nominal'&&typeof t.name==='string'&&t.inner?.kind==='scalar'&&t.inner.name==='Float'&&t.conversionUnit?.quantity===base.conversionUnit!.quantity&&t.name!==base.name)
+   .map(t=>t.name).sort():[];
+  return {type:nullable?'Option('+(symbol??show(base))+')':symbol??show(base),...(symbol?{typeSymbol:symbol}:{}),...(base.semantic?{semantic:base.semantic}:{}),...(base.measure?{measure:base.measure}:{}),...(convertTargets.length?{convertTargets}:{}),...(base.presentation?{presentation:base.presentation}:{}),...(base.codec?.operations?{calculations:base.codec.operations}:{}),...(symbol&&base.codec?.variants?{variants:base.codec.variants.map(name=>symbol+'::'+name)}:{}),
    ...(includeLabels&&symbol&&base.kind==="nominal"&&!base.codec?.variants&&base.inner?.kind==="scalar"?{representation:show(base.inner)}:{}),
    ...(includeLabels&&base.codec?.variantLabels?{variantLabels:base.codec.variantLabels}:{})};
  };

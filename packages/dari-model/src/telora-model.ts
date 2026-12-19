@@ -86,6 +86,66 @@ export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
     }, virtualSubDatasets, abstractDatasetUnions,metadata?.["ontology.relation_paths"]);
 }
 
+export interface WasmGcKnowledgePayload {
+    knowledge: unknown;
+    polymorphic_references?: unknown;
+    abstract_dataset_unions?: unknown;
+    virtual_subdatasets?: unknown;
+    relation_paths?: unknown;
+}
+
+export async function fetchWasmGcKnowledge(artifact:string):Promise<WasmGcKnowledgePayload>{
+    accessSync(artifact);
+    const worker=new Worker(new URL('./model-worker.mjs',import.meta.url),{execArgv:[],workerData:{artifact:pathResolve(artifact),wasmGc:true}});
+    const exited=new Promise<void>(resolve=>worker.once('exit',()=>resolve()));
+    try{
+        await new Promise<void>((resolve,reject)=>{
+            const cleanup=()=>{
+                worker.off('message',onMessage);
+                worker.off('error',onError);
+                worker.off('exit',onExit);
+            };
+            const onMessage=(message:{ready?:boolean;error?:string})=>{
+                cleanup();
+                if(message?.ready)resolve();
+                else reject(Error(message?.error??'Model worker failed to initialize'));
+            };
+            const onError=(error:Error)=>{cleanup();reject(error);};
+            const onExit=(code:number)=>{cleanup();reject(Error('Model worker exited during initialization with code '+code));};
+            worker.on('message',onMessage);
+            worker.once('error',onError);
+            worker.once('exit',onExit);
+        });
+        const response=await new Promise<{value?:WasmGcKnowledgePayload;error?:unknown}>((resolve,reject)=>{
+            const timer=setTimeout(()=>{reject(new ModelAbiTimeout('knowledge'));},60000);
+            const cleanup=()=>{
+                clearTimeout(timer);
+                worker.off('message',onMessage);
+                worker.off('error',onError);
+                worker.off('exit',onExit);
+            };
+            const onMessage=(message:{id?:number;response?:{value?:WasmGcKnowledgePayload;error?:unknown}})=>{
+                if(message?.id!==1||!message.response)return;
+                cleanup();
+                resolve(message.response);
+            };
+            const onError=(error:Error)=>{cleanup();reject(error);};
+            const onExit=(code:number)=>{cleanup();reject(Error('Model worker exited with code '+code));};
+            worker.on('message',onMessage);
+            worker.once('error',onError);
+            worker.once('exit',onExit);
+            worker.postMessage({id:1,method:'ontology/model',input:{method:'knowledge',input:{}}});
+        });
+        if(response.error)throw Error(modelErrorText(response.error));
+        if(!response.value)throw Error('Model knowledge response was empty');
+        return response.value;
+    }finally{
+        worker.postMessage({close:true});
+        await Promise.race([exited,new Promise(resolve=>setTimeout(resolve,1000))]);
+        await worker.terminate();
+    }
+}
+
 type RequestModel = (method:string,input:unknown,origins?:InputOrigin[],digest?:string)=>any;
 export type ModelProofs = ReturnType<Awaited<ReturnType<typeof buildModelBridge>>['proofs']>;
 
