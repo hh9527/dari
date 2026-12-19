@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {createExamRuntime} from '../src/runtime.ts';
+import {apply} from '../src/index.ts';
 import {NextAgentPort} from '../src/nextagent-port.ts';
 import type {PortEvent} from '../src/port.ts';
 
@@ -13,6 +14,7 @@ function fakeNextAgent() {
     sessions: [] as string[],
     requests: [] as {sessionId: string; text: string; idempotencyKey: string}[],
     answers: [] as {sessionId: string; pendingId: string; body: any}[],
+    headers: [] as {path: string; workspace?: string}[],
     anchors: [] as (string | null)[],
     pending: new Map<string, any>(),
     streams: new Map<string, Held[]>(),
@@ -22,6 +24,7 @@ function fakeNextAgent() {
     current: new Map<string, {requestId: string; runId: string}>(),
     /** 请求计数，用于分配 requestId 与 runId */
     counter: 0,
+    holdAcceptance: undefined as undefined | Promise<void>,
     sequence: 0,
     status: new Map<string, string>(),
   };
@@ -30,13 +33,14 @@ function fakeNextAgent() {
     const sequence = (state.events.get(runId)?.length ?? 0) + 1;
     if (eventType === 'USER_INPUT_REQUIRED') state.pending.set(sessionId, payload);
     if (eventType === 'USER_INPUT_RECEIVED') state.pending.delete(sessionId);
-    const envelope = {timelineEventRef: runId + ':' + sequence, eventId: `${runId}-e${sequence}`, sessionId, sequence, eventType, payload, createdAt: Date.now()};
+    const envelope = {...state.current.get(sessionId), timelineEventRef: runId + ':' + sequence, eventId: `${runId}-e${sequence}`, sessionId, sequence, eventType, payload, createdAt: Date.now()};
     (state.events.get(runId) ?? state.events.set(runId, []).get(runId)!).push(envelope);
     for (const held of state.streams.get(sessionId) ?? []) held.respond(envelope);
   };
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const path = url.pathname.replace('/api/v1', '');
+    state.headers.push({path, workspace: req.headers['x-subject-id'] as string | undefined});
     const json = (code: number, body: unknown) => { res.writeHead(code, {'content-type': 'application/json'}); res.end(JSON.stringify(body)); };
     if (req.method === 'GET' && path === '/health') return json(200, {ok: true});
     if (req.method === 'POST' && path === '/sessions') {
@@ -54,13 +58,14 @@ function fakeNextAgent() {
     if (req.method === 'POST' && submit) {
       let body = '';
       req.on('data', chunk => { body += chunk; });
-      req.on('end', () => {
+      req.on('end', async () => {
         const input = JSON.parse(body);
         state.requests.push({sessionId: submit[1], text: input.inputText, idempotencyKey: input.idempotencyKey});
         state.status.set(submit[1], 'running');
         const n = ++state.counter;
         state.current.set(submit[1], {requestId: `r${n}`, runId: `run${n}`});
         push(submit[1], 'REQUEST_ACCEPTED', {status: 'ACCEPTED'});
+        if (state.holdAcceptance) await state.holdAcceptance;
         json(200, {sessionId: submit[1], requestId: `r${n}`, runId: `run${n}`, attempt: 1});
       });
       return;
@@ -103,6 +108,35 @@ function fakeNextAgent() {
     close: () => new Promise(resolve => server.close(resolve))};
 }
 
+// 同一站点按具名连接选择工作区，未指定时沿用服务端默认值。
+{
+  const fake = fakeNextAgent();
+  const url = await fake.listen();
+  const tools = new Map();
+  const cleanup = [];
+  apply({systemPrompt: {section() {}}, tools: {register(tool) { tools.set(tool.name, tool); }}, effect(fn) { cleanup.push(fn()); }});
+  const exec = {agent: {session: {id: 'exam', header: {cwd: process.cwd()}}}};
+  const call = (name, input) => tools.get(name).execute(input, exec);
+  try {
+    const site = {kind: 'nextagent', url};
+    const result = await call('exam_connect', {
+      a: {...site, workspace: 'Workspace_1'}, b: {...site, workspace: 'Workspace_2'}, plain: site,
+      invalid: {...site, workspace: 'Workspace_6'},
+    });
+    assert.match(result.connections[3].error, /workspace/);
+    assert.deepEqual(fake.state.headers.map(h => h.workspace).sort(), ['Workspace_1', 'Workspace_2', undefined]);
+    const created = await call('exam_create_sessions', {one: {connection: 'a'}, two: {connection: 'b'}});
+    assert.deepEqual(created.sessions.map(s => s.workspace), ['Workspace_1', 'Workspace_2']);
+    const listed = await call('exam_list_managed_sessions', {});
+    assert.deepEqual(listed.sessions.map(s => s.workspace), ['Workspace_1', 'Workspace_2']);
+    assert.deepEqual(fake.state.headers.filter(h => h.path === '/sessions').map(h => h.workspace).sort(),
+      ['Workspace_1', 'Workspace_2']);
+  } finally {
+    for (const dispose of cleanup) dispose();
+    await fake.close();
+  }
+}
+
 const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
 
 // ── 事件归一化 ────────────────────────────────────────────────────────────────
@@ -111,7 +145,7 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
   const translate = (port as any).translate.bind(port);
   const raised = translate('s', {eventType: 'USER_INPUT_REQUIRED', payload: {pendingInputId: 'p1', kind: 'QUESTION',
     interaction: {contentType: 'application/vnd.nextagent.form+json', content: {questions: [{prompt: '窗口？', options: [{label: '近 3 天', value: 'v1'}, {label: '近 7 天', value: 'v2'}]}]}}}});
-  assert.deepEqual(raised, [{type: 'question-raised', pendingId: 'p1', questions: [{id: 'q0', text: '窗口？', options: ['近 3 天', '近 7 天'], multiSelect: false}]}]);
+  assert.deepEqual(raised.map(({form, ...event}) => event), [{type: 'question-raised', pendingId: 'p1', questions: [{id: 'q0', text: '窗口？', options: ['近 3 天', '近 7 天'], multiSelect: false}]}]);
   const approval = translate('s', {eventType: 'USER_INPUT_REQUIRED', payload: {pendingInputId: 'p2', kind: 'AUTHORIZATION',
     source: {kind: 'CAPABILITY', capabilityId: 'dari_submit'}, interaction: {content: {capabilityName: 'dari_submit', prompt: '允许提交？'}}}});
   assert.equal(approval[0].type, 'approval-raised');
@@ -126,7 +160,7 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
 {
   const fake = fakeNextAgent();
   const base = await fake.listen();
-  const port = new NextAgentPort({url: base});
+  const port = new NextAgentPort({url: base, workspace: 'Workspace_3'});
   const runtime = createExamRuntime({port, defaultCwd: '/tmp'});
   try {
     const created = await runtime.dispatch('POST', '/new-session', 's1', {});
@@ -187,6 +221,7 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(report.body.rows.length, 1);
     assert.equal(report.body.rows[0].phases[0].tools.dari_kg_discover.calls, 1);
     assert.equal(report.body.rows[0].phases[0].tools.ask_user_question.calls, 1);
+    assert.ok(fake.state.headers.every(h => h.workspace === 'Workspace_3'), JSON.stringify(fake.state.headers));
   } finally {
     runtime.close();
     await fake.close();
@@ -210,6 +245,50 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(events[0].type, 'approval-raised');
     await port.answerApproval(sessionId, 'p9', 'allow');
     assert.deepEqual(fake.state.answers[0].body, {answers: [['approve']], answerKinds: ['OPTION_SELECTION']});
+  } finally {
+    port.close();
+    await fake.close();
+  }
+}
+
+// 同一会话换订阅后续读，服务端若仍重放旧请求，只有当前请求的待办可投递。
+{
+  const fake = fakeNextAgent();
+  const port = new NextAgentPort({url: await fake.listen()});
+  const items: PortEvent[] = [];
+  try {
+    const {sessionId} = await port.createSession();
+    const stop = port.subscribe(sessionId, event => items.push(event));
+    for (let i = 0; i < 40 && !fake.state.streams.get(sessionId)?.length; i++) await tick();
+    await port.sendPrompt(sessionId, 'first', '第一题');
+    const approval = (pendingInputId: string) => ({kind: 'AUTHORIZATION', pendingInputId});
+    fake.push(sessionId, 'USER_INPUT_REQUIRED', approval('old'));
+    for (let i = 0; i < 40 && !items.length; i++) await tick();
+    assert.equal(items.length, 1);
+    stop();
+    await port.sendPrompt(sessionId, 'second', '第二题');
+    port.subscribe(sessionId, event => items.push(event));
+    for (let i = 0; i < 40 && fake.state.anchors.length < 2; i++) await tick();
+    assert.deepEqual(fake.state.anchors, [null, '2']);
+    const socket = fake.state.streams.get(sessionId)!.at(-1)!;
+    for (const ids of [{requestId: 'r1'}, {runId: 'run1'}, {requestId: 'r2', runId: 'run2'}]) {
+      socket.respond({...ids, sessionId, eventType: 'USER_INPUT_REQUIRED',
+        payload: approval(ids.runId === 'run2' ? 'current' : 'old')});
+    }
+    for (let i = 0; i < 40 && items.length < 2; i++) await tick();
+    assert.deepEqual(items.map(item => 'pendingId' in item && item.pendingId), ['old', 'current']);
+
+    // 第三题的真实待办先于 HTTP 回执到达，不能拿第二题的坐标过滤它。
+    const gate = Promise.withResolvers<void>();
+    fake.state.holdAcceptance = gate.promise;
+    const sending = port.sendPrompt(sessionId, 'third', '第三题');
+    for (let i = 0; i < 40 && fake.state.counter !== 3; i++) await tick();
+    fake.push(sessionId, 'USER_INPUT_REQUIRED', approval('early'));
+    await tick();
+    gate.resolve();
+    await sending;
+    for (let i = 0; i < 40 && items.length < 3; i++) await tick();
+    assert.deepEqual(items.map(item => 'pendingId' in item && item.pendingId), ['old', 'current', 'early']);
   } finally {
     port.close();
     await fake.close();

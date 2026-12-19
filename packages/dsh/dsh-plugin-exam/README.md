@@ -12,11 +12,23 @@ exam_connect({ na: { kind: "nextagent", url: "http://127.0.0.1:55937/dataseer" }
 exam_create_sessions({ n1: { connection: "na" } })
 ```
 
-同一个考官会话可以同时接入两类考生，`exam_enqueue_tasks`、`exam_decide` 与 `exam_report` 对它们的用法相同。回执的 `driver` 标明考生框架。NextAgent 连接不接受 `workspace_dir`，会话也不指定工作区：工作区由考生侧 Agent 的隔离模式决定，稿件配置须在部署考生时放在其工作区根。本期只支持 `channel.auth.mode: none` 的 NextAgent 实例。
+同一个考官会话可以同时接入两类考生，`exam_enqueue_tasks`、`exam_decide` 与 `exam_report` 对它们的用法相同。回执的 `driver` 标明考生框架。NextAgent 的目录由服务端管理。连接不接受 `workspace_dir`，会话也不指定工作区：工作区由考生侧 Agent 的隔离模式决定，稿件配置须在部署考生时放在其工作区根。可连接免认证实例或由开发站点代为登录的入口。
+
+DataSeer 开发站点可在 `exam_connect` 指定 `workspace`。同一连接的健康检查、会话操作、SSE 重连和轨迹读取均以 `x-subject-id` 传递该值。省略时由站点选择默认身份。开发站点接受 `Workspace_default` 与 `Workspace_1` 至 `Workspace_5`。在同一站点并行考试时，可分别建立连接。
+
+```js
+exam_connect({
+  a: {kind: "nextagent", url: "http://127.0.0.1:3101/rest/dte/dataseer", workspace: "Workspace_1"},
+  b: {kind: "nextagent", url: "http://127.0.0.1:3101/rest/dte/dataseer", workspace: "Workspace_2"}
+})
+exam_create_sessions({s1: {connection: "a"}, s2: {connection: "b"}})
+```
 
 NextAgent 待办按下列规则映射到考官侧：澄清表单的问题按顺序编号为 `q0`、`q1`，回答时若文本与某个选项标签一致则回投该选项，否则按自由文本回投；`AUTHORIZATION` 与 `CONFIRMATION` 作为审批待办，`HUMAN_HANDOFF` 同样呈现为审批并注明需人工处理。
 
-NextAgent 事件流断线后，考官以最近的持久化时间线事件为游标续读。请求摘要中的活动待办用于恢复澄清表单和审批，同一待办按 ID 合并。
+NextAgent 在同一会话内跨订阅保留持久化时间线游标。待办携带请求号或运行号时，考官按当前派发回执核对归属。请求摘要中的活动待办用于恢复澄清表单和审批，同一待办按 ID 合并。
+
+每个具名考生独立归并事件。请求摘要按发起时的轮次和待办版本采纳；人工答复按本轮的待办 ID 与提交操作确认。其他待办的变化不会作废已提交的答复。澄清的选项映射与当前待办一起保存。
 
 本机端口连接从伞仓的 `.deploy/<port>/dsh/token` 读取登录 URL，`workspace_dir` 默认为 `.deploy/<port>/exam_ws`。直接 URL 连接默认使用考官工作区下的 `.exam-ws`，`ws_rpath` 默认为会话名。同机的回环连接会创建工作区目录。跨机器连接时，路径须在目标机器上可用。会话名在当前考官会话内唯一。创建成功后，插件用该名称设置 DSH 会话标题。若标题设置失败，创建回执仍包含会话 ID，并通过 `title_error` 报告原因。
 

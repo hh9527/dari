@@ -5,6 +5,8 @@ import {randomUUID} from 'node:crypto';
 // pending-inputs/:id/answer 回答待办、runs/:runId/events 分页拉取轨迹。
 // 本期只支持 channel.auth.mode: none，不带凭据。
 
+export const workspaces = ['Workspace_default', 'Workspace_1', 'Workspace_2', 'Workspace_3', 'Workspace_4', 'Workspace_5'];
+
 type Run = {dispatchId: string; requestId: string; runId: string};
 
 /** NextAgent 内置工具以大写开头，报告的阶段规则按 DSH 的小写工具名书写。 */
@@ -16,22 +18,37 @@ const toolName = (id: unknown) => {
 export class NextAgentPort implements CandidatePort {
   private readonly base: string;
   private readonly agentId?: string;
+  private readonly workspace?: string;
   /** 会话 → 按派发顺序保存的请求坐标。dispatchId 是考官生成的派发号，requestId 是 NextAgent 返回的请求号。 */
   private readonly runs = new Map<string, Run[]>();
+  private readonly cursors = new Map<string, number>();
+  private readonly accepting = new Map<string, Promise<void>>();
   private readonly aborts = new Map<string, AbortController>();
-  /** 待办 ID → 原始表单，回答时用它把文本映射回选项 value。 */
-  private readonly forms = new Map<string, any[]>();
   /** 待办 ID → 已投递的答复，形状与 DSH 的 ask_user_question 回执一致，报告据此定位推进下一问的澄清。 */
   private readonly delivered = new Map<string, {id: string; custom: string}[]>();
 
-  constructor(options: {url: string; agentId?: string}) {
+  constructor(options: {url: string; agentId?: string; workspace?: string}) {
+    if (options.workspace !== undefined && !workspaces.includes(options.workspace)) {
+      throw Error('NextAgent workspace 须为 Workspace_default 或 Workspace_1 至 Workspace_5');
+    }
+    this.workspace = options.workspace;
     this.base = options.url.replace(/\/+$/, '');
     this.agentId = options.agentId;
   }
 
   private headers(extra: Record<string, string> = {}) {
     return {'content-type': 'application/json', accept: 'application/json',
+      ...(this.workspace ? {'x-subject-id': this.workspace} : {}),
       ...(this.agentId ? {'x-agent-id': this.agentId} : {}), ...extra};
+  }
+
+  async probe(signal?: AbortSignal) {
+    const timeout = AbortSignal.timeout(5000);
+    const response = await fetch(this.base + '/api/v1/health', {
+      headers: this.headers(), signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    await response.body?.cancel();
+    if (!response.ok) throw Error(`NextAgent 连接验证失败（HTTP ${response.status}）`);
   }
 
   private async call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -51,6 +68,7 @@ export class NextAgentPort implements CandidatePort {
   async createSession() {
     const created = await this.call<{sessionId: string}>('POST', '/sessions', {});
     this.runs.delete(created.sessionId);
+    this.cursors.delete(created.sessionId);
     return {sessionId: created.sessionId, workspace: null};
   }
 
@@ -75,7 +93,10 @@ export class NextAgentPort implements CandidatePort {
   }
 
   async snapshot(sessionId: string): Promise<PortSnapshot> {
-    const {activeRun} = await this.call<{activeRun: {runId: string} | null}>('GET', `/sessions/${sessionId}/active-run`);
+    const {activeRun} = await this.call<{activeRun: {requestId: string; runId: string} | null}>('GET', `/sessions/${sessionId}/active-run`);
+    if (activeRun && activeRun.runId !== this.latestRun(sessionId)?.runId) {
+      this.recordRun(sessionId, {dispatchId: activeRun.requestId, requestId: activeRun.requestId, runId: activeRun.runId});
+    }
     // 游标只用于状态机判断回合是否开始：-1 表示尚未派发。
     return {running: Boolean(activeRun), cursor: 0};
   }
@@ -83,18 +104,23 @@ export class NextAgentPort implements CandidatePort {
   async sendPrompt(sessionId: string, requestId: string, text: string) {
     // NextAgent 的幂等键由调用方给定；重试同一问时沿用同一 requestId。
     // 幂等键用考官给的 requestId；摘要接口只认 NextAgent 自己返回的 requestId。
-    const accepted = await this.call<{requestId: string; runId: string}>('POST', `/sessions/${sessionId}/requests`, {inputText: text, idempotencyKey: requestId});
-    this.recordRun(sessionId, {dispatchId: requestId, requestId: accepted.requestId, runId: accepted.runId});
+    const acceptance = this.call<{requestId: string; runId: string}>('POST', `/sessions/${sessionId}/requests`,
+      {inputText: text, idempotencyKey: requestId}).then(accepted => {
+        this.recordRun(sessionId, {dispatchId: requestId, requestId: accepted.requestId, runId: accepted.runId});
+      });
+    this.accepting.set(sessionId, acceptance);
+    try { await acceptance; } finally { this.accepting.delete(sessionId); }
   }
 
   subscribe(sessionId: string, sink: (event: PortEvent) => void) {
     const controller = new AbortController();
     this.aborts.set(sessionId, controller);
-    let lastSeen = 0;
+
     let stopped = false;
     const open = async () => {
       while (!stopped && !controller.signal.aborted) {
         try {
+          const lastSeen = this.cursors.get(sessionId);
           const query = lastSeen ? `?lastSeenSequence=${encodeURIComponent(lastSeen)}` : '';
           const timeout = AbortSignal.timeout(24 * 60 * 60 * 1000);
           const res = await fetch(`${this.base}/api/v1/sessions/${sessionId}/stream${query}`, {
@@ -116,9 +142,22 @@ export class NextAgentPort implements CandidatePort {
               if (!data) continue;
               let envelope;
               try { envelope = JSON.parse(data); } catch { continue; }
+              if (stopped || controller.signal.aborted) return;
+              if (envelope.sessionId && envelope.sessionId !== sessionId) continue;
+              // 事件可能先于派题回执到达。等待本次请求坐标确定后再判断归属。
+              if (String(envelope.eventType).startsWith('USER_INPUT_')) {
+                const acceptance = this.accepting.get(sessionId);
+                if (acceptance) await acceptance;
+                if (stopped || controller.signal.aborted) return;
+                const run = this.latestRun(sessionId);
+                if (run && ((envelope.requestId && envelope.requestId !== run.requestId) ||
+                    (envelope.runId && envelope.runId !== run.runId))) continue;
+              }
               // 只有持久化时间线事件可作为服务端回放锚点。
               if (typeof envelope.timelineEventRef === 'string' && envelope.timelineEventRef.trim() &&
-                  Number.isSafeInteger(envelope.sequence)) lastSeen = Math.max(lastSeen, envelope.sequence);
+                  Number.isSafeInteger(envelope.sequence)) {
+                this.cursors.set(sessionId, Math.max(this.cursors.get(sessionId) ?? 0, envelope.sequence));
+              }
               for (const event of this.translate(sessionId, envelope)) sink(event);
             }
           }
@@ -151,14 +190,12 @@ export class NextAgentPort implements CandidatePort {
         return [{type: 'approval-raised', pendingId: String(payload.pendingInputId), toolName: 'HUMAN_HANDOFF', reason: '考生请求转交人工处理，无法自动应答'}];
       }
       const raw = payload.interaction?.content?.questions ?? [];
-      this.forms.set(String(payload.pendingInputId), raw);
       const questions: PortQuestion[] = raw.map((q: any, index: number) => ({
         id: `q${index}`, text: String(q.prompt ?? ''), options: (q.options ?? []).map((o: any) => String(o.label ?? o.value)), multiSelect: Boolean(q.multiple),
       }));
-      return questions.length ? [{type: 'question-raised', pendingId: String(payload.pendingInputId), questions}] : [];
+      return questions.length ? [{type: 'question-raised', pendingId: String(payload.pendingInputId), questions, form: raw}] : [];
     }
     if (type === 'USER_INPUT_RECEIVED' || type === 'USER_INPUT_TIMEOUT' || type === 'USER_INPUT_CANCELED') {
-      this.forms.delete(String(payload.pendingInputId));
       return [{type: 'pending-cancelled', pendingId: String(payload.pendingInputId)}];
     }
     return [];
@@ -204,9 +241,9 @@ export class NextAgentPort implements CandidatePort {
     return '';
   }
 
-  async answerQuestion(sessionId: string, pendingId: string, answers: Record<string, string>) {
+  async answerQuestion(sessionId: string, pendingId: string, answers: Record<string, string>, form?: unknown) {
     // 回答时需要原始表单把文本映射回选项 value。
-    const questions = this.forms.get(pendingId) ?? [];
+    const questions = Array.isArray(form) ? form : [];
     const values: string[][] = [];
     const kinds: string[] = [];
     for (const [index, question] of questions.entries()) {
@@ -218,7 +255,7 @@ export class NextAgentPort implements CandidatePort {
     const body = values.length ? {answers: values, answerKinds: kinds} : {answers: Object.values(answers).map(text => [text])};
     await this.call('POST', `/sessions/${sessionId}/pending-inputs/${encodeURIComponent(pendingId)}/answer`, body);
     // 记录考官给出的原始答复，供接收事件生成与 DSH 同形的回执。
-    this.delivered.set(pendingId, Object.entries(answers).map(([id, custom]) => ({id, custom})));
+    this.delivered.set(JSON.stringify([sessionId, pendingId]), Object.entries(answers).map(([id, custom]) => ({id, custom})));
   }
 
   async answerApproval(sessionId: string, pendingId: string, decision: 'allow' | 'reject') {
@@ -299,7 +336,7 @@ export class NextAgentPort implements CandidatePort {
     }
     if (type === 'USER_INPUT_RECEIVED') {
       // 带上已投递的答复：报告用澄清回执里的 answers 定位 advance 推进的下一问。
-      const answers = this.delivered.get(String(payload.pendingInputId)) ?? [];
+      const answers = this.delivered.get(JSON.stringify([sessionId, String(payload.pendingInputId)])) ?? [];
       return {seq, time, type: 'tool/result', data: {callId: String(payload.pendingInputId),
         message: {toolCallId: String(payload.pendingInputId), content: [{type: 'text', text: JSON.stringify({answers})}]}}};
     }
@@ -316,5 +353,6 @@ export class NextAgentPort implements CandidatePort {
   close() {
     for (const controller of this.aborts.values()) controller.abort();
     this.aborts.clear();
+    this.cursors.clear();
   }
 }
