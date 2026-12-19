@@ -1,7 +1,7 @@
 import {columnDataset,datasetKeys,evidenceMembers,inferDataset,joinDataset,sourceDataset,type Dataset} from './dataset.ts';
 import {findDataset,type ModelCheckPort} from './model.ts';
 import {Fault,type Node} from './syntax.ts';
-import {checkBindings,type Diagnostic} from './diagnostics.ts';
+import {checkBindings,type Diagnostic,type WarnReporter} from './diagnostics.ts';
 
 // Resolve lexical relation bindings to a DAG of ordinary typed query plans.
 // This phase resolves names and input dependencies; the compiler/model still owns typing.
@@ -209,7 +209,7 @@ export function hasPlanBindings(n:Node):boolean{
  return n.k==='query'&&!n.loweredBindings;
 }
 
-export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:ReadonlySet<string>,model:ModelCheckPort,report:(error:unknown)=>void,settle:<T,R>(items:T[],work:(item:T)=>R)=>R[],expandGroup:(origin:Node,group:Node,project:Node,selections:Map<string,Selection>)=>Node[]):Node[]{
+export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:ReadonlySet<string>,model:ModelCheckPort,report:(error:unknown)=>void,settle:<T,R>(items:T[],work:(item:T)=>R)=>R[],expandGroup:(origin:Node,group:Node,project:Node,selections:Map<string,Selection>)=>Node[],warn?:WarnReporter):Node[]{
  const block=declaration.value,locals=new Map<string,Local>(),definitions:Node[]=[];
  let aliasIndex=0;const captures=new Map<string,string>();
  const alias=(at:number)=>ref('r'+aliasIndex++,at);
@@ -358,17 +358,27 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(!connecting&&(operation.name!=='filter'||operation.args.length!==1||op?.k!=='call'||op.name!=='exists'))return;
   if(op.args.length<1||op.args.length>2)return;
   const policy=connecting?op.args[0]:undefined;
-  if(connecting&&(policy.k!=='call'||!['allow_none','deny_none'].includes(policy.name)||policy.args.length!==1))
-   fail(op,'Projected connect requires connect(deny_none(right)) or connect(allow_none(right))');
+  const explicitPolicy=connecting&&policy?.k==='call'&&['allow_none','deny_none'].includes(policy.name)&&policy.args.length===1?policy:undefined;
+  if(connecting&&!explicitPolicy&&policy?.k!=='ref')
+   fail(op,'Projected connect requires connect(right), connect(deny_none(right)) or connect(allow_none(right))');
   const byValue=!connecting&&op.args.length===2&&op.args.every((arg:Node)=>arg.k==='ref'&&arg.path.length===2);
-  const edge=!byValue&&op.args.length===2?(connecting?policy.args[0]:op.args[0]):undefined;
+  const edge=!byValue&&op.args.length===2?(connecting?(explicitPolicy?explicitPolicy.args[0]:policy):op.args[0]):undefined;
   if(edge&&(edge.k!=='ref'||edge.path.length!==1))fail(edge,'Expected a published Relation symbol');
-  const peer=byValue?ref(op.args[1].path[0],op.args[1].at):connecting&&!edge?policy.args[0]:op.args.at(-1);
+  const peer=byValue?ref(op.args[1].path[0],op.args[1].at):connecting&&!edge?(explicitPolicy?explicitPolicy.args[0]:policy):op.args.at(-1);
   if(peer.k!=='ref'||peer.path.length!==1)fail(peer,'Expected a projected result binding');
   if(!connecting&&!edge&&peer.path[0].includes('::'))
    fail(peer,'exists requires bound endpoints for a named relation',{code:'exists-endpoints',
     reason:'单参数 exists 的输入是已绑定的结果集。',
     suggestion:'使用 filter(exists('+peer.path[0]+', from_node, to_node, predicate))，按关系方向绑定两端并给出对端条件。'});
+  if(connecting&&!explicitPolicy){
+   const targetName=(edge??peer).path[0];
+   warn?.({
+    at:op.at,end:op.end,code:'optional-connect',expression:targetName,
+    message:'Connection may have no match; defaults to inner_join (deny_none)',
+    reason:'关联 '+targetName+' 可能存在未匹配行，默认按 inner_join（deny_none）排除未匹配行。',
+    suggestion:'若确认排除未匹配行请用 connect(deny_none('+targetName+')) 显式确认；若需保留左行请改用 connect(allow_none('+targetName+'))。'
+   });
+  }
   if(op.anchor&&!left.scope.has(op.anchor.path[0]))
    fail(op.anchor,'Relation endpoint '+displayBinding(op.anchor)+' is not in the input scope');
   const target=useRelation(peer.path[0],peer);
@@ -382,7 +392,8 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   }
   left=asColumns(left,op,reserved,!byValue);
   const right=asColumns(target,peer,reserved);
-  const mode=connecting?(policy.name==='allow_none'?'left_join':'inner_join'):(negative?'anti_join':'semi_join');
+  const leftOuter=explicitPolicy?.name==='allow_none';
+  const mode=connecting?(leftOuter?'left_join':'inner_join'):(negative?'anti_join':'semi_join');
   const columnName=(column:Node,side:Relation)=>{
    const output=rewrite(column,side.scope);
    if(output.path?.[0]!=='out'||output.path.length!==2)fail(column,'Expected one column of the matching input');
@@ -391,7 +402,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const keys=byValue?[{left:columnName(op.args[0],left),right:columnName(op.args[1],right)}]:op.bridgeKeys?.map(({left:column,right}:Node)=>({
    left:column.path[0]==='out'?column.path[1]:left.scope.has(column.path[0])?rewrite(column,left.scope).path[1]:(column.alias??column.path[1]),right
   }))??[];
-  const step={...op,name:'identity_join',keys,mode:connecting&&keys.length?(policy.name==='allow_none'?'expand_optional':'expand'):mode,edge,args:[],peerRow:right.row};
+  const step={...op,name:'identity_join',keys,mode:connecting&&keys.length?(leftOuter?'expand_optional':'expand'):mode,edge,args:[],peerRow:right.row};
   // A derived join publishes one flat row. Preserve qualified references
   // only for columns actually projected by that side of the join.
   const scope=new Map(left.scope);

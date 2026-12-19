@@ -1,6 +1,7 @@
 import {Fault,type FaultDetails,type Node} from './syntax.ts';
 
 export type Diagnostic=FaultDetails&{at:number;message:string;stage:'syntax'|'type'|'model'|'runtime';asset?:string;severity?:'error'|'warning'};
+export type WarnReporter=(warning:Omit<Diagnostic,'stage'|'severity'>&{stage?:Diagnostic['stage']})=>void;
 const publicName=(text:string|undefined)=>text?.replace(/@local\/(?:\d+\/)+([A-Za-z_][A-Za-z_0-9]*)/g,'$1');
 export function faultDiagnostic(error:Fault,stage:Diagnostic['stage'],asset?:string):Diagnostic {
  return {at:error.at,message:publicName(error.message)!,stage,asset:publicName(asset),...error.details,expression:publicName(error.details.expression),reason:publicName(error.details.reason),suggestion:publicName(error.details.suggestion)};

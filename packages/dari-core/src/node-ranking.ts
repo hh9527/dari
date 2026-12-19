@@ -1,10 +1,11 @@
 import {datasetKeys} from './dataset.ts';
+import type {WarnReporter} from './diagnostics.ts';
 import {Fault,type Node} from './syntax.ts';
 import {findDataset,type ModelCheckPort} from './model.ts';
 
 // Materialize the needed members inside the remote plan. The ranking must
 // run before later joins, even when a join filters or multiplies the rows.
-export function lowerNodeRanking(query:Node,model:ModelCheckPort):Node {
+export function lowerNodeRanking(query:Node,model:ModelCheckPort,warn?:WarnReporter):Node {
  if(query.input||query.start.k!=='ref')return query;
  const steps:Node[]=query.steps;
  const index=steps.findIndex(s=>['top_per','truncate_per','project','group_by'].includes(s.name));
@@ -86,7 +87,12 @@ export function lowerNodeRanking(query:Node,model:ModelCheckPort):Node {
    const cardinality=anchor===a?relation?.toCardinality:relation?.fromCardinality;
    const many=cardinality==='Many0'||cardinality==='Many1';
    if((cardinality==='Many0'||cardinality==='Optional')&&rel===symbol)
-    throw new Fault('Connection may have no match; choose allow_none or deny_none',rel.at);
+    warn?.({
+     at:rel.at,end:rel.end,code:'optional-connect',expression:symbol.path?.[0],
+     message:'Connection may have no match; defaults to inner_join (deny_none)',
+     reason:'关系 '+symbol.path?.[0]+' 沿本次方向可能未匹配，当前对端基数为 '+cardinality+'。默认按 inner_join（deny_none）排除未匹配行。',
+     suggestion:'若确认排除未匹配行请用 connect(deny_none('+symbol.path?.[0]+')) 显式确认；若需保留未匹配行请改用 connect(allow_none('+symbol.path?.[0]+'))。'
+    });
    // Build a detail branch at the finer grain. Preserve unmatched ranked
    // rows at the outer join, never by inserting a nullable join key.
    const required={...symbol,k:'call',name:'deny_none',args:[symbol]};

@@ -13,7 +13,7 @@
 - 模型声明实体身份。`group_by(node)` 按身份分组，`group_by({owner:node, kind:d.kind})` 可组合身份和维度。每组一行，`project` 输出键、身份决定的属性和 `count()`、`avg(列)` 等聚合值。明细投影保留完整身份键时可继续按身份匹配。
 - `T::字段` 可查字段类型及允许运算。常量按声明的业务类型构造，枚举写 `Type::Variant`，枚举排序需要模型声明顺序。
 
-`Option(T)` 表示可空值。筛选 `Option(Bool)` 时用 `deny_none(条件)` 排除未知行，或用 `allow_none(条件)` 保留。只供后续远端查询组合的普通表可保留全量。取回结果时检查行数上界，见 `syntax::query_remote!`。
+`Option(T)` 表示可空值。远端查询筛选 `Option(Bool)` 与 `connect` 默认只保留明确成立/匹配的行（`deny_none` 口径）；涉及可空否定或可能未匹配的关联时会给出告警，可用 `deny_none(...)` 显式确认，或改用 `allow_none(...)` 保留未知/未匹配行。只供后续远端查询组合的普通表可保留全量。取回结果时检查行数上界，见 `syntax::query_remote!`。
 
 ## 完整分析稿
 

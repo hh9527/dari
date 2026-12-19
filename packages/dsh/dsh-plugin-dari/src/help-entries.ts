@@ -22,8 +22,8 @@ export const operatorGroups = {
   '可选值': {
     into_opt: "将已证明至多一行的表转为 `Option(Schema)`。按业务排序取首行用 `order_by(...) |> top(1) |> into_opt()`，整表聚合可直接接 `into_opt()`。查询块内外均可写 `rows |> into_opt()`，不会截断多行结果。",
     map_opt: "`map_opt(row, $.field)` 从可选行取字段，返回 `Option(T)`。无行或字段为空时返回 None。逐级选取可写 `$.x?.y`，其中 `x` 可空。",
-    deny_none: "`filter(deny_none(expr))` 排除结果未知的行。用于 connect 时排除未匹配行，用于分组键时在聚合前排空，用于投影时排除空值行并输出非空列。",
-    allow_none: "`filter(allow_none(expr))` 保留结果为 True 或未知的行。用于 connect 时保留未匹配行，用于分组键时保留空组，用于投影时保留空值。",
+    deny_none: "`deny_none(expr)` 显式确认排除未知（None）或未匹配行。查询谓词与 `connect` 默认采用此口径；用于可空否定或可选关联时可消除语义确认告警，用于分组键时在聚合前排空，用于投影时排除空值行并输出非空列。",
+    allow_none: "`allow_none(expr)` 保留结果为未知（True 或 None）或未匹配的主行。用于 `connect` 时做左外连接并保留未匹配行，用于分组键时保留空组，用于投影时保留空值。",
     is_some: "`is_some(value)` 判断可选值是否存在，保留原字段类型。",
     is_none: "`is_none(value)` 判断可选值是否为空。",
     is_empty: "`is_empty(table)` 判断有界结果表是否为空，也可判断已构造的时间区间。",

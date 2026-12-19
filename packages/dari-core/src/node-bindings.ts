@@ -1,5 +1,5 @@
 import {datasetKeys,evidenceMembers} from './dataset.ts';
-import {checkBindings} from './diagnostics.ts';
+import {checkBindings,type WarnReporter} from './diagnostics.ts';
 import {rowLineage,type RowLineage} from './row-lineage.ts';
 import {requireTraits,validateTraits} from './union-traits.ts';
 import {Fault,type Node} from './syntax.ts';
@@ -59,7 +59,7 @@ export function virtualEndpointSuggestion(model:ModelPort,relation:RelationSymbo
 
 // Postfix bindings name nodes, while the expression continues to carry a plan.
 // Lower to the same explicit endpoints consumed by the model proof ABI.
-export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(error:unknown)=>void):Node {
+export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(error:unknown)=>void,warn?:WarnReporter):Node {
  if(block.k!=='query')return block;
  // Names are already lexically unique, including inlined query blocks.
  // Resolve pure aliases once, before both role inference and plan binding.
@@ -305,8 +305,14 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   const edge=matches[0];
   const concrete=edge?{...symbol,path:[edge.symbol]}:symbol;
   if(!exists){
-   if(policy===symbol)fail(policy,'Choose allow_none or deny_none for a derived peer');
-   const join={...call,anchor,args:[{...policy,args:[concrete]},peer],wireSymbol:edge?.wireSymbol};
+   const wrappedPolicy=policy===symbol?{k:'call',name:'deny_none',args:[concrete],at:policy.at,end:policy.end}:{...policy,args:[concrete]};
+   if(policy===symbol)warn?.({
+    at:symbol.at,end:symbol.end,code:'optional-connect',expression:name,
+    message:'Connection may have no match; defaults to inner_join (deny_none)',
+    reason:'通过派生对端进行关系连接 '+name+' 可能存在未匹配行，默认按 inner_join（deny_none）排除未匹配行。',
+    suggestion:'若确认排除未匹配行请用 connect(deny_none('+name+'), ...) 显式确认；若需保留未匹配行请改用 connect(allow_none('+name+'), ...)。'
+   });
+   const join={...call,anchor,args:[wrappedPolicy,peer],wireSymbol:edge?.wireSymbol};
    return edge?join:publicMatch(join,anchor);
   }
   let target=peer;
@@ -455,11 +461,11 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     append(step,binding);
     continue;
    }
-   const targetRef=step.args.length===2?step.args[1]:step.args.length===1?step.args[0]?.args?.[0]:undefined;
+   const targetRef=step.args.length===2?step.args[1]:step.args.length===1?(step.args[0]?.k==='call'&&['allow_none','deny_none'].includes(step.args[0].name)?step.args[0].args?.[0]:step.args[0]):undefined;
    if(targetRef?.k==='ref'&&currents.has(targetRef.path[0])){
     const peer=targetRef.path[0];
     const peerRow=lineage.rows.get(peer)??lineage.sourceRow(currents.get(peer)!);
-    projected=lineage.join(projected??lineage.sourceRow(current),peerRow,step.args.length===1&&step.args[0].name==='deny_none');
+    projected=lineage.join(projected??lineage.sourceRow(current),peerRow,step.args.length===1&&step.args[0]?.name!=='allow_none');
     current='';
     append(step,binding);
     continue;
@@ -490,7 +496,12 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     if(bridges.length){
      const {anchor,peer,cardinality}=bridges[0];
      if(!peer)return fail(step,'Missing published peer Dataset');
-     if(!option&&cardinality!=='One'&&cardinality!=='Many1')return fail(step,'Connection may have no match; choose allow_none or deny_none');
+     if(!option&&cardinality!=='One'&&cardinality!=='Many1')warn?.({
+      at:symbol.at,end:symbol.end,code:'optional-connect',expression:name,
+      message:'Connection may have no match; defaults to inner_join (deny_none)',
+      reason:'关系 '+name+' 沿本次方向可能未匹配，当前对端基数为 '+(cardinality??'Optional')+'。默认按 inner_join（deny_none）排除未匹配行。',
+      suggestion:'若确认排除未匹配行请用 connect(deny_none('+name+')) 显式确认；若需保留未匹配行请改用 connect(allow_none('+name+'))。'
+     });
      const {prefix,result:target,peerColumns,bridgeKeys}=projectedPeer(binding,peer,step,anchor);
      const policy={k:'call',name:option?arg.name:'deny_none',args:[target],at:step.at};
      result.push({...binding,peerPrefix:prefix,peerColumns,value:{...step,args:[policy],bridgeKeys}});
@@ -500,7 +511,12 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     if(!matches.length)fail(step,'无法从投影列确定关系端点。请核对关系及其端点的完整身份键。');
     const [{edge,forward,reverse}]=matches;
     const cardinality=forward?edge.toCardinality:edge.fromCardinality;
-    if(!option&&(cardinality==='Optional'||cardinality==='Many0'))return fail(step,'Connection may have no match; choose allow_none or deny_none');
+    if(!option&&(cardinality==='Optional'||cardinality==='Many0'))warn?.({
+     at:symbol.at,end:symbol.end,code:'optional-connect',expression:name,
+     message:'Connection may have no match; defaults to inner_join (deny_none)',
+     reason:'关系 '+name+' 沿本次方向可能未匹配，当前对端基数为 '+cardinality+'。默认按 inner_join（deny_none）排除未匹配行。',
+     suggestion:'若确认排除未匹配行请用 connect(deny_none('+name+')) 显式确认；若需保留未匹配行请改用 connect(allow_none('+name+'))。'
+    });
     const peer=Object.values(model.datasets).find(d=>d.id===(forward?edge.to:edge.from));
     if(!peer)return fail(step,'Missing published peer Dataset');
     const concrete={...symbol,path:[edge.symbol]};

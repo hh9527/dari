@@ -13,7 +13,7 @@ import {sharedTypes,semantic,timeType} from './shared-types.ts';
 import {aggregateNames,displayBinding,type Selection,selectMember,hasPlanBindings,lowerPlanBindings,composeRemotePlans} from './bindings.ts';
 import {requireTraits,collectionCount} from './union-traits.ts';
 import {lowerNodeBindings,resolvePublicEndpoints,relationForEndpoints,virtualEndpointSuggestion} from './node-bindings.ts';
-import {faultDiagnostic,DiagnosticCollector,DiagnosticFailure,UpstreamTypeUnavailable,modelErrorText} from './diagnostics.ts';
+import {faultDiagnostic,DiagnosticCollector,DiagnosticFailure,UpstreamTypeUnavailable,modelErrorText,type WarnReporter} from './diagnostics.ts';
 import {findDataset,encodeIntent,proofTarget,verifyReceipt,storage,ModelCheckFailure} from './model.ts';
 import type {ModelCheckPort as ModelPort,CheckedIntent,IntentType,QueryExprType,QueryOperation,ScanSource} from './model.ts';
 import {parse,Fault,type FaultDetails,type Node} from './syntax.ts';
@@ -130,6 +130,12 @@ export function analyze(source:string,model?:ModelPort,options:CheckOptions={}):
 function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},diagnostics=new DiagnosticCollector(),partial=false):Program{
  const p:Program={treeNodes:[],references:[],types:new Map(Object.entries(builtinTypes)),bindings:new Map(),answer:'answer',source,warnings:[],model,modelContractId:model?.contractId,modelImplementationId:model?.implementationId,contextType:options.contextType,contextContractId:options.contextContractId,host:options.host};
  const failed=new Set<string>();let asset:string|undefined;
+ const warn:WarnReporter=d=>{
+  const expression=d.expression??(d.end!==undefined?source.slice(d.at,d.end):undefined);
+  const entry:import('./diagnostics.ts').Diagnostic={...d,expression,stage:d.stage??'model',asset,severity:'warning'};
+  if(!p.warnings.some(existing=>existing.at===entry.at&&existing.code===entry.code))p.warnings.push(entry);
+ };
+ const intentNullability=new WeakMap<IntentType,Map<string,boolean>>();
  function probeRemote(intent:IntentType):CheckedIntent|undefined {
   try {
    const encoded=encodeIntent(intent,sourceEvidence,model?.supportsLiteralFalse);
@@ -761,7 +767,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(edge.name!=='connect')continue;
    const [relation,a,b]=edge.args;
    const [from,to]=presence.has(a.path[0])?[a,b]:[b,a];
-   presence.set(to.path[0],relation.name==='allow_none'||(relation.name!=='deny_none'&&!!presence.get(from.path[0])));
+   presence.set(to.path[0],relation.name==='allow_none');
   }
   const names=new Set<string>();
   for(const field of entries){
@@ -1055,7 +1061,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }else stepsInOrder.push(step);
   }
   n=resolvePublicEndpoints({...n,steps:stepsInOrder},model!);
-  n=lowerNodeRanking(n,model!);
+  n=lowerNodeRanking(n,model!,warn);
   n=expandIdentityGroups(n);
   n=lowerAbstractUnion(n,model!,(alias,rootType)=>{
    for(const binding of n.editorBindings??[]){
@@ -1066,7 +1072,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const type=ref.path.length===1?rootType:rootType.fields?.[ref.path[1]];
     if(type)p.references.push({at:ref.at,path:ref.displayPath??ref.path,type,rootType});
    });
-  });
+  },warn);
   if(n.start.name==='union_all!'&&n.input?.kind==='union_all'&&n.steps[0]?.name==='project'){
    const [project,...steps]=n.steps;
    if(project.args.length!==1||project.args[0].k!=='object')
@@ -1221,9 +1227,21 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     ...n.steps.slice(groupIndex+2)
    ]};
   }
-  n=expandRelationPaths(n,model!);
+  n=expandRelationPaths(n,model!,warn);
   const firstBranchReference=p.references.length;
   const branches:IntentType[]|undefined=n.input?settle(n.input.inputs,(branch:Node)=>modelQuery(branch,parameters)):undefined;
+  let currentOutputNulls=new Map<string,boolean>();
+  let preGroupOutputNulls=new Map<string,boolean>();
+  if(branches){
+   if(n.input.kind==='regroup'||n.input.kind==='lookup_identity'){
+    currentOutputNulls=new Map(intentNullability.get(branches[0]));
+   }else if(n.input.kind==='union_all'){
+    const keys=new Set(branches.flatMap(branch=>[...(intentNullability.get(branch)?.keys()??[])]));
+    for(const key of keys){
+     currentOutputNulls.set(key,branches.some(branch=>intentNullability.get(branch)?.get(key)??true));
+    }
+   }
+  }
   // The branch checks a shared input once. Keep editor metadata for every use.
   if(sharedInputReferences.size){
    for(const reference of p.references.slice(firstBranchReference)){
@@ -1248,6 +1266,60 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    pair={left:aliases.get(n.start.args[0].path[0])!,right:aliases.get(n.start.args[1].path[0])!};
    if(pair.left===pair.right)err(n.start,'pair requires two independent model populations');
   }else if(!branches&&(n.start.k!=='ref'||n.start.path.length!==1||!aliases.has(n.start.path[0])))err(n.start,'Model plan requires a bound model node or a lowered pair input');
+  function predicatePolicy(value:Node):Node{
+   const predicate=nullPolicy(value);
+   if(predicate)return {...value,name:'unwrap_or',args:[predicatePolicy(predicate),
+    {k:'literal',literal:'Bool',value:value.name==='allow_none',at:value.at,end:value.end}]};
+   if(value.k==='binary'&&['&&','||'].includes(value.op))
+    return {...value,left:predicatePolicy(value.left),right:predicatePolicy(value.right)};
+   if(value.k==='unary'&&value.op==='!')return {...value,value:predicatePolicy(value.value)};
+   return value;
+  }
+  function isExprNullable(expr:QueryExprType,presence:Map<number,boolean>,outputNulls:Map<string,boolean>):boolean{
+   switch(expr.kind){
+    case 'literal':return expr.value===null;
+    case 'parameter':return expr.type.kind==='option';
+    case 'member':case 'mapped_comparison':case 'utc_bucket':case 'calendar_bucket':case 'to_datetime_utc':
+     return expr.member.type.kind==='option'||!!presence.get(expr.node);
+    case 'subnet':case 'cast_null':case 'fixed_bucket':return true;
+    case 'exists_ref':case 'collection_count':return false;
+    case 'output':return outputNulls.get(expr.name)??false;
+    case 'convert':case 'projected_bucket':case 'unary':return isExprNullable(expr.value,presence,outputNulls);
+    case 'binary':return isExprNullable(expr.left,presence,outputNulls)||isExprNullable(expr.right,presence,outputNulls);
+    case 'call':{
+     if(['is_some','is_none','count','count_if','count_distinct','unwrap_or','deny_none','allow_none'].includes(expr.name))return false;
+     if(['sum','avg','min','max','ratio','growth_rate','or'].includes(expr.name))return true;
+     if(expr.name==='case_when')return expr.args.length>=3&&(isExprNullable(expr.args[1],presence,outputNulls)||isExprNullable(expr.args[2],presence,outputNulls));
+     return expr.args.some(arg=>isExprNullable(arg,presence,outputNulls));
+    }
+    default:return false;
+   }
+  }
+  function warnNullableNegation(expr:QueryExprType,presence:Map<number,boolean>,outputNulls:Map<string,boolean>,fallbackAt:number){
+   if(expr.kind==='call'&&['unwrap_or','deny_none','allow_none'].includes(expr.name))return;
+   if(expr.kind==='binary'&&['&&','||'].includes(expr.op)){
+    warnNullableNegation(expr.left,presence,outputNulls,fallbackAt);
+    warnNullableNegation(expr.right,presence,outputNulls,fallbackAt);
+    return;
+   }
+   const negated=expr.kind==='binary'&&expr.op==='!='||
+    expr.kind==='mapped_comparison'&&expr.op==='Ne'||
+    expr.kind==='unary'&&expr.op==='!'||
+    expr.kind==='subnet'&&expr.negate||
+    expr.kind==='call'&&['not_contains','not_starts_with','not_ends_with'].includes(expr.name);
+   if(negated&&isExprNullable(expr,presence,outputNulls)){
+    const node=modelLocations.get(expr);
+    const at=node?.sourceStart??node?.at??fallbackAt;
+    const end=node?.end;
+    const exprText=end!==undefined?source.slice(at,end):node?expressionHint(node):'condition';
+    warn({
+     at,end,code:'nullable-negation-predicate',expression:exprText,
+     message:'Negated nullable predicate defaults to excluding unknown (None) rows',
+     reason:'可空否定条件 '+exprText+' 可能返回 None，默认按不包含未知（deny_none）处理',
+     suggestion:'若确认排除未知值请用 deny_none('+exprText+') 显式声明；若应包含未知值请改用 allow_none('+exprText+')'
+    });
+   }
+  }
   function expression(value:Node,allowNotNone=false):QueryExprType {const result=expressionValue(value,allowNotNone);modelLocations.set(result,value);return result;}
   function expressionValue(value:Node,allowNotNone=false):QueryExprType {
    if(value.k==='call'&&value.name==='convert!'){
@@ -1414,8 +1486,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(value.k==='unary')return {kind:'unary',op:value.op,value:expression(value.value)};
    if(value.k==='call'&&['difference','ratio','growth_rate','contains','not_contains','starts_with','ends_with','contains_exact','starts_with_exact','ends_with_exact','is_some','is_none','unwrap_or','or'].includes(value.name))return {kind:'call',name:value.name,args:value.args.map(expression)};
    function usesNode(v:Node):boolean{return v.k==='ref'&&(aliases.has(v.path[0])||v.path[0]==='out')||v.k==='call'&&v.args.some(usesNode)||v.k==='binary'&&(usesNode(v.left)||usesNode(v.right))||v.k==='unary'&&usesNode(v.value);}
-   if(value.k==='call'&&value.name==='case_when'&&usesNode(value))
-    return {kind:'call',name:value.name,args:value.args.map(expression)};
+   if(value.k==='call'&&value.name==='case_when'&&usesNode(value)){
+    const cond=expression(predicatePolicy(value.args[0]));
+    warnNullableNegation(cond,modelPresence(pair?.left??aliases.get(n.start.path[0])!,pair,steps,nodes.length),currentOutputNulls,value.args[0].at);
+    return {kind:'call',name:value.name,args:[cond,...value.args.slice(1).map((arg:Node)=>expression(arg))]};
+   }
    if(usesNode(value))err(value,'Computed model expression '+(value.name??value.k)+' cannot be a query parameter; use a published member or a supported remote expression. For display labels, project the source fields and use figure field mappings');
    return scalarParameter(value);
   }
@@ -1441,18 +1516,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    return value.value;
   }
   const steps:QueryOperation[]=[];
+  const currentPresence=()=>branches?new Map<number,boolean>():modelPresence(pair?.left??aliases.get(n.start.path[0])!,pair,steps,nodes.length);
   let invalidPredicate=false;
   for(const original of n.steps){
    const predicateIndex=original.name==='filter'&&original.args.length===1?0:original.name==='exists'?3:-1;
-   function predicatePolicy(value:Node):Node{
-    const predicate=nullPolicy(value);
-    if(predicate)return {...value,name:'unwrap_or',args:[predicatePolicy(predicate),
-     {k:'literal',literal:'Bool',value:value.name==='allow_none',at:value.at,end:value.end}]};
-    if(value.k==='binary'&&['&&','||'].includes(value.op))
-     return {...value,left:predicatePolicy(value.left),right:predicatePolicy(value.right)};
-    if(value.k==='unary'&&value.op==='!')return {...value,value:predicatePolicy(value.value)};
-    return value;
-   }
    const step=predicateIndex<0?original:{...original,args:original.args.map((arg:Node,i:number)=>i===predicateIndex?predicatePolicy(arg):arg)};
    const before=steps.length;
    if(step.name==='include_empty'){
@@ -1461,6 +1528,18 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }else if(step.name==='identity_join'){
     const edge=step.edge&&model!.relations?.[step.edge.path[0]];
     if(step.edge&&!edge)err(step.edge,'Unknown published Relation symbol '+step.edge.path[0]);
+    if(branches?.length===2&&['left_join','expand_optional','inner_join','expand'].includes(step.mode)){
+     const leftNulls=intentNullability.get(branches[0])??new Map<string,boolean>();
+     const rightNulls=intentNullability.get(branches[1])??new Map<string,boolean>();
+     const leftOuter=step.mode==='left_join'||step.mode==='expand_optional';
+     const next=new Map<string,boolean>(leftNulls);
+     for(const [col,isNull] of rightNulls){
+      if(!leftNulls.has(col))next.set(col,isNull||leftOuter);
+     }
+     currentOutputNulls=next;
+    }else if(branches?.length){
+     currentOutputNulls=new Map(intentNullability.get(branches[0]));
+    }
     steps.push({kind:'identity_join',minCount:minimumMatches(step.minCount),keys:step.keys,mode:step.mode,marker:step.marker,relation:step.wireSymbol??edge?.wireSymbol??edge?.symbol,...(step.stripPeers?{stripPeers:true}:{})});
    }else if(step.name==='connect'||step.name==='exists'){
     const [argument,from,to,predicate,minCount]=step.args;
@@ -1498,20 +1577,24 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      const minimum=minimumMatches(minCount);
      if(step.slot)existenceSlots.set(step.slot,existenceIndex);
      existenceIndex++;
-     steps.push({kind:'exists',...(step.parentFrom===undefined?{}:{parent:step.parentFrom?a!:b!}),...(step.slot?{embedded:true}:{}),relation:r??declared!,from:a!,to:b!,predicate:expression(predicate),...(minimum?{minCount:minimum}:{})});
+     const builtPredicate=expression(predicate);
+     warnNullableNegation(builtPredicate,currentPresence(),currentOutputNulls,predicate.at);
+     steps.push({kind:'exists',...(step.parentFrom===undefined?{}:{parent:step.parentFrom?a!:b!}),...(step.slot?{embedded:true}:{}),relation:r??declared!,from:a!,to:b!,predicate:builtPredicate,...(minimum?{minCount:minimum}:{})});
     }
     else {
-     const presence=modelPresence(pair?.left??aliases.get(n.start.path[0])!,pair,steps,nodes.length);
+     const presence=currentPresence();
      const forward=presence.has(a!);
      const cardinality=forward?r!.toCardinality:r!.fromCardinality;
-     if(!policy&&(presence.get(forward?a!:b!)||cardinality==='Optional'||cardinality==='Many0')){
-      err(step,'Connection may have no match; choose allow_none or deny_none',{
-       code:'optional-connect',end:step.end,
-       reason:'关系 '+declared!.symbol+' 沿本次方向可能未匹配，当前对端基数为 '+cardinality+'。',
-       suggestion:'connect(allow_none('+declared!.symbol+')) 保留未匹配行；connect(deny_none('+declared!.symbol+')) 排除未匹配行。'
+     const optionalConnect=presence.get(forward?a!:b!)||cardinality==='Optional'||cardinality==='Many0';
+     if(!policy&&optionalConnect){
+      warn({
+       at:relation.at,end:relation.end,code:'optional-connect',expression:declared!.symbol,
+       message:'Connection may have no match; defaults to inner_join (deny_none)',
+       reason:'关系 '+declared!.symbol+' 沿本次方向可能未匹配，当前对端基数为 '+cardinality+'。默认按 inner_join（deny_none）排除未匹配行。',
+       suggestion:'connect(deny_none('+declared!.symbol+')) 显式确认排除未匹配行；connect(allow_none('+declared!.symbol+')) 保留未匹配行。'
       });
      }
-     steps.push({kind:'connect',relation:r!,from:a!,to:b!,...(policy?.name==='deny_none'?{required:true}:policy?.name==='allow_none'?{allowMissing:true}:{})});
+     steps.push({kind:'connect',relation:r!,from:a!,to:b!,...(policy?.name==='allow_none'?{allowMissing:true}:policy?.name==='deny_none'||optionalConnect?{required:true}:{})});
     }
    }else if(step.name==='cast_as'){
     const [target]=step.args;
@@ -1541,6 +1624,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      requireTraits(traits,member,source.symbol,step.branch??target);
     }
     const keepKeys=Array.isArray(step.keepKeys)?step.keepKeys.map((entry:{name:string;value:Node})=>({name:entry.name,value:expression(entry.value)})):undefined;
+    const castNulls=new Map<string,boolean>();
+    for(const dim of model!.castTargets?.get(symbol)?.dimensions??[]){
+     castNulls.set(dim.name,/^Option\(/.test(dim.type_name));
+    }
+    for(const k of keepKeys??[]){
+     castNulls.set(k.name,isExprNullable(k.value,currentPresence(),currentOutputNulls));
+    }
+    currentOutputNulls=castNulls;
     steps.push({kind:'cast_as',target:symbol,
      traits:traits.filter(term=>!term.optional).map(term=>term.path[0]),
      optionalTraits:traits.filter(term=>term.optional).map(term=>term.path[0]),...(usePeer?{node:current}:{}),...(keepKeys?.length?{keepKeys}:{})});
@@ -1570,7 +1661,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       modelLocations.set(result,value);
       return result;
      }
-     if(value.k==='call'&&['case_when','or','unwrap_or','is_some','is_none','ratio','difference','growth_rate'].includes(value.name)){
+     if(value.k==='call'&&value.name==='case_when'){
+      const cond=aggregate(predicatePolicy(value.args[0]));
+      warnNullableNegation(cond,currentPresence(),currentOutputNulls,value.args[0].at);
+      const call:QueryExprType={kind:'call',name:value.name,args:[cond,...value.args.slice(1).map(aggregate)]};
+      modelLocations.set(call,value);
+      return call;
+     }
+     if(value.k==='call'&&['or','unwrap_or','is_some','is_none','ratio','difference','growth_rate'].includes(value.name)){
       const call:QueryExprType={kind:'call',name:value.name,args:value.args.map(aggregate)};
       modelLocations.set(call,value);
       return call;
@@ -1591,6 +1689,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
        err(value,'Invalid number of arguments to '+value.name);
       const args=value.name==='count_if'?value.args.map(predicatePolicy):value.args;
       const call:QueryExprType={kind:'call',name:value.name,args:args.map(expression)};
+      if(value.name==='count_if')warnNullableNegation(call.args[0],currentPresence(),new Map([...preGroupOutputNulls,...currentOutputNulls]),value.args[0].at);
       modelLocations.set(call,value);
       return call;
      }
@@ -1609,6 +1708,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       fields[name]=required;
      }else fields[name]=inner;
     });
+    if(step.name==='group_by')preGroupOutputNulls=new Map(currentOutputNulls);
+    const nextNulls=new Map<string,boolean>();
+    for(const [name,expr] of Object.entries(fields))nextNulls.set(name,isExprNullable(expr,currentPresence(),currentOutputNulls));
+    currentOutputNulls=nextNulls;
     steps.push({kind:step.name==='group_by'?'group_by':'project',value:{kind:'record',fields}});
    }else if(branches&&step.name==='filter'){
     const [authored]=step.args;
@@ -1627,8 +1730,15 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      if(![1,2].includes(args.length)||args.some(arg=>arg.kind!=='output'))
       err(relative.right,`Use ${relative.right.name}(column) or ${relative.right.name}(column, partition_key) with projected columns`);
      const comparison:QueryExprType={kind:'binary',op:relative.op,left,right:{kind:'call',name:relative.right.name,args}};
-     steps.push({kind:'filter',predicate:policy?{kind:'call',name:policy,args:[comparison]}:comparison});
-    }else steps.push({kind:'filter',predicate:expression(authored)});
+     modelLocations.set(comparison,relative);
+     const built:QueryExprType=policy?{kind:'call',name:policy,args:[comparison]}:comparison;
+     warnNullableNegation(built,currentPresence(),currentOutputNulls,authored.at);
+     steps.push({kind:'filter',predicate:built});
+    }else{
+     const built=expression(authored);
+     warnNullableNegation(built,currentPresence(),currentOutputNulls,authored.at);
+     steps.push({kind:'filter',predicate:built});
+    }
    }else if(['filter','project'].includes(step.name)){
     if(step.args.length!==1)err(step,step.name+' requires one expression');
     let value:QueryExprType;
@@ -1659,8 +1769,16 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       }
      };
      checkNullFilter(value);
+     warnNullableNegation(value,currentPresence(),currentOutputNulls,step.args[0].at);
      steps.push({kind:'filter',predicate:value});
-    }else steps.push({kind:'project',value});
+    }else{
+     if(value.kind==='record'){
+      const nextNulls=new Map<string,boolean>();
+      for(const [name,expr] of Object.entries(value.fields))nextNulls.set(name,isExprNullable(expr,currentPresence(),currentOutputNulls));
+      currentOutputNulls=nextNulls;
+     }
+     steps.push({kind:'project',value});
+    }
    }else if(step.internal&&step.name==='identity_group'){
     const value=step.args[0];
     if(step.args.length!==1||value.k!=='ref'||value.path.length!==1||!aliases.has(value.path[0]))err(step,'group_by requires a bound model node');
@@ -1689,6 +1807,18 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      });
      return {direction:term.name==='desc'?'Desc' as const:'Asc' as const,column:column(term.args[0])};
     });
+    if(step.name==='truncate_per'){
+     currentOutputNulls.set('partition_total_count',false);
+     currentOutputNulls.set('partition_fetched_count',false);
+    }else if(step.name==='wide_per'){
+     const wideNulls=new Map<string,boolean>();
+     for(const k of keys)wideNulls.set(k,currentOutputNulls.get(k)??false);
+     for(const [col,isNull] of currentOutputNulls){
+      if(keys.includes(col))continue;
+      for(let i=1;i<=count.value;i++)wideNulls.set(`${col}_${i}`,isNull||count.value>1);
+     }
+     currentOutputNulls=wideNulls;
+    }
     steps.push({kind:step.name==='wide_per'?'wide_per':'top_per',keys,terms,...(byIdentity?{byIdentity:true}:{}),count:count.value,countRows:step.name==='truncate_per'});
    }else if(step.name==='order_by'){
     if(!step.args.length)err(step,'order_by requires an ordering');
@@ -1763,7 +1893,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      err(step,'Use lookup_identity(result.id, result.domain, "label_column")');
     const id=expression(identity),kind=expression(domain);
     if(id.kind!=='output'||kind.kind!=='output')err(step,'lookup_identity requires projected identity and domain columns');
-    if(id.kind==='output'&&kind.kind==='output')steps.push({kind:'lookup_identity',identity:id.name,domain:kind.name,label:label.value});
+    if(id.kind==='output'&&kind.kind==='output'){currentOutputNulls.set(label.value,true);steps.push({kind:'lookup_identity',identity:id.name,domain:kind.name,label:label.value});}
    }else if(step.name==='distinct'&&branches){
     steps.push({kind:'distinct'});
    }else if(step.name==='count_distinct'){
@@ -1804,6 +1934,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    return result;
   })};
   modelLocations.set(intent,n);
+  intentNullability.set(intent,currentOutputNulls);
   return intent;
  }
  function constant(n:Node|undefined,fields?:Record<string,Type>,path='option'):any{
@@ -2130,10 +2261,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const d=declarations[declarationIndex];
   asset=d.owner?d.owner+(d.label?' / '+d.label:''):d.name;
   if(d.k==='declaration'&&d.value.k==='query'){
-   try{if(!model)err(d.value,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'远端结果类型尚未由模型证明；独立本地节点仍会继续检查',suggestion:'配置实现 ModelCheckPort 的集成模块后完成远端证明'});d.value=lowerNodeBindings(d.value,model,finding);}catch(error){finding(error);failed.add(d.name);continue;}
+   try{if(!model)err(d.value,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'远端结果类型尚未由模型证明；独立本地节点仍会继续检查',suggestion:'配置实现 ModelCheckPort 的集成模块后完成远端证明'});d.value=lowerNodeBindings(d.value,model,finding,warn);}catch(error){finding(error);failed.add(d.name);continue;}
   }
   if(d.k==='declaration'&&hasPlanBindings(d.value)){
-   try{const expanded=lowerPlanBindings(d,()=>`@block/${localId++}`,new Set(p.bindings.keys()),model!,finding,settle,expandSelectedGroup);declarations.splice(declarationIndex,1,...expanded);declarationIndex--;}
+   try{const expanded=lowerPlanBindings(d,()=>`@block/${localId++}`,new Set(p.bindings.keys()),model!,finding,settle,expandSelectedGroup,warn);declarations.splice(declarationIndex,1,...expanded);declarationIndex--;}
    catch(error){finding(error);failed.add(d.name);}
    continue;
   }

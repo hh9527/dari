@@ -1,4 +1,5 @@
 import {collectionCount,selectMembers} from './union-traits.ts';
+import type {WarnReporter} from './diagnostics.ts';
 import {relationForEndpoints} from './node-bindings.ts';
 import {findDataset,type ModelCheckPort,type UnionTest} from './model.ts';
 import type {Type} from './compiler.ts';
@@ -64,7 +65,7 @@ function joinThroughBridge(query:Node,model:ModelCheckPort,unions:Node[]):Node|u
  const byBridge=new Map<string,Node[]>();
  for(const edge of connections){
   const [policy,endpoint,peer]=edge.args;
-  if(policy.name!=='deny_none'||!unions.some(b=>b.name===endpoint.path[0]))continue;
+  if(policy.name==='allow_none'||!unions.some(b=>b.name===endpoint.path[0]))continue;
   const name=peer.path[0];
   if(!byBridge.has(name))byBridge.set(name,[]);
   byBridge.get(name)!.push(edge);
@@ -153,14 +154,15 @@ function selectUniquePeer(query:Node,edge:Node,alias:string):Node|undefined {
  if(!predicates.length)predicates.push({k:'literal',literal:'Bool',value:true,at:edge.at});
  const predicate=predicates.reduce((left,right)=>({k:'binary',left,right,op:'&&',at:left.at,end:right.end}));
  const [policy,from,to]=edge.args;
+ const rel=policy.k==='call'?policy.args[0]:policy;
  const slot='selection_'+edge.at;
 
- steps.splice(index,0,{...edge,name:'exists',slot,args:[policy.args[0],from,to,predicate]},
+ steps.splice(index,0,{...edge,name:'exists',slot,args:[rel,from,to,predicate]},
   {k:'call',name:'filter',at:edge.at,args:[{k:'exists_ref',slot,at:edge.at}]});
  return {...query,start:to,steps};
 }
 
-export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alias:string,type:Type)=>void):Node {
+export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alias:string,type:Type)=>void,warn?:WarnReporter):Node {
  const unions=query.bindings.filter((entry:Node)=>model.abstractDatasetUnions?.get(entry.value.args?.[0]?.path?.[0])?.members);
  const binding=unions[0];
  if(!binding)return query;
@@ -177,7 +179,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
  // Left joining each member would duplicate unmatched source rows.
  if(incoming){
   const [policy,root]=incoming.args;
-  if(policy.name!=='deny_none')fail(policy,'Connecting to '+union.id+' requires deny_none to expand matching rows');
+  if(policy.name==='allow_none')fail(policy,'Connecting to '+union.id+' requires deny_none to expand matching rows');
   if(root.path[0]!==binding.name)fail(root,'The first endpoint of this relation must be the union node');
  }
  const reverse=!incoming&&query.start.k==='ref'&&query.start.path[0]!==binding.name;
@@ -202,12 +204,24 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   });
  });
  if(!disjoint)fail(source.scope??source,'集合成员的身份范围重叠或无法证明互斥，请选择父集或互斥的子集');
- if(connection?.args[0]?.name==='deny_none'&&connection.args[1].path[0]===binding.name){
-  const edge=union.relations?.find(r=>r.symbol===connection.args[0].args[0].path[0]);
+ if(connection?.args[0]?.name!=='allow_none'&&connection?.args[1]?.path?.[0]===binding.name){
+  const relArg=connection.args[0];
+  const relSymbol=relArg.k==='call'?relArg.args[0]:relArg;
+  const edge=union.relations?.find(r=>r.symbol===relSymbol?.path?.[0]);
   if(['Optional','One'].includes(edge?.cardinality?.from??'')&&query.steps.every((step:Node)=>
     step===connection||!['connect','exists','pair'].includes(step.name))){
    const selection=selectUniquePeer(query,connection,binding.name);
-   if(selection)return lowerAbstractUnion(selection,model,observe);
+   if(selection){
+    if(relArg===relSymbol&&['Optional','Many0'].includes(edge?.cardinality?.to??'')){
+     warn?.({
+      at:relSymbol.at,end:relSymbol.end,code:'optional-connect',expression:relSymbol.path?.[0],
+      message:'Connection may have no match; defaults to inner_join (deny_none)',
+      reason:'关系 '+relSymbol.path?.[0]+' 沿本次方向可能未匹配，默认按 inner_join（deny_none）排除未匹配行。',
+      suggestion:'若确认排除未匹配行请用 connect(deny_none('+relSymbol.path?.[0]+')) 显式确认；若需保留未匹配行请改用 connect(allow_none('+relSymbol.path?.[0]+'))。'
+     });
+    }
+    return lowerAbstractUnion(selection,model,observe,warn);
+   }
   }
  }
  const mappings=selected.map(member=>new Map(member.fields));
@@ -263,7 +277,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   const fields=[...inputs].map(([name,value])=>({k:'field',name,value,at:value.at}));
   if(!fields.length)fail(projection,'A calculated union projection requires a source column');
   const sourceProject={...projection,args:[{...projection.args[0],fields}]};
-  return lowerAbstractUnion({...query,steps:[...query.steps.slice(0,projectionIndex),sourceProject,result,...query.steps.slice(projectionIndex+1)]},model,observe);
+  return lowerAbstractUnion({...query,steps:[...query.steps.slice(0,projectionIndex),sourceProject,result,...query.steps.slice(projectionIndex+1)]},model,observe,warn);
  }
  const filters:Node[]=query.steps.slice(0,projectionIndex);
  const tail:Node[]=query.steps.slice(projectionIndex+1);
@@ -280,13 +294,13 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
  const deferred:Node[]=[];
  const tests:UnionTest[]=[],nodes:Node[]=[];
  const indices=new Map<Node,number>();
- function bindTest(node:Node):number{
+ function bindTest(node:Node,nullAsFalse=false):number{
   const test:UnionTest={op:'opaque',field:'',choices:[],lhs:-1,rhs:-1};
   const {left,right,op}=node;
   if(node.k==='binary'&&(op==='&&'||op==='||')){
    test.op=op;
-   test.lhs=bindTest(left);
-   test.rhs=bindTest(right);
+   test.lhs=bindTest(left,nullAsFalse);
+   test.rhs=bindTest(right,nullAsFalse);
   }else if(node.k==='binary'&&left.k==='ref'&&left.path.length===2&&left.path[0]===binding.name){
    const field=fieldsByName[left.path[1]];
    const type=(field?.kind==='option'?field.inner:field)?.name;
@@ -299,19 +313,22 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    }))Object.assign(test,{op,field:left.path[1],choices:choices.map((choice:Node)=>choice.path[0])});
   }
   if(node.k==='call'){
-   const [value]=node.args.map(bindTest);
+   const innerNullAsFalse=node.name==='deny_none'?true:node.name==='allow_none'?false:
+    (node.name==='unwrap_or'&&node.args[1]?.k==='literal'&&typeof node.args[1].value==='boolean')?!node.args[1].value:nullAsFalse;
+   const [value]=node.args.map((arg:Node,i:number)=>bindTest(arg,i===0?innerNullAsFalse:false));
    const fallback=node.args[1];
    if(node.name==='deny_none'||(node.name==='unwrap_or'&&fallback?.k==='literal'&&fallback.value===false)){
     const inner=tests[value];
     if(inner?.op==='in'||inner?.op==='==')Object.assign(test,{...inner,op:'reject_missing'});
    }
   }
-  if(node.k==='unary')bindTest(node.value);
+  if(node.k==='unary')bindTest(node.value,node.op==='!'?!nullAsFalse:false);
+  if(nullAsFalse&&(test.op==='=='||test.op==='in'))test.op='reject_missing';
   indices.set(node,tests.length);
   nodes.push(node);
   return tests.push(test)-1;
  }
- const roots=reverse?[]:filters.filter(s=>s.name==='filter').flatMap(s=>s.args.map(bindTest));
+ const roots=reverse?[]:filters.filter(s=>s.name==='filter').flatMap(s=>s.args.map((arg:Node)=>bindTest(arg,true)));
  const edgeSteps=filters.filter(touchesUnion);
  const concreteEdges=filters.filter(step=>!touchesUnion(step)&&(step.name==='connect'||step.name==='exists'));
  const bindingByName=new Map<string,Node>(query.bindings.map((node:Node)=>[node.name,node]));
@@ -344,22 +361,36 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
   }
   // At a predicate boundary the caller explicitly chooses a truth value for
   // NULL. Push that choice through the three-valued Boolean operators.
-  function specialize(node:Node,missing?:boolean):Node {
+  function specialize(node:Node,missing?:boolean,explicitPolicy=false):Node {
    const bool=(value:boolean)=>({k:'literal',literal:'Bool',value,at:node.at,end:node.end});
    const absent=(arg:Node)=>arg?.k==='ref'&&arg.path[0]===binding.name&&arg.path.length===2&&
     fieldsByName[arg.path[1]]?.kind==='option'&&!mapping.has(arg.path[1]);
+   const hasAbsent=(arg:Node):boolean=>absent(arg)||
+    (arg?.k==='binary'&&(hasAbsent(arg.left)||hasAbsent(arg.right)))||
+    (arg?.k==='unary'&&hasAbsent(arg.value))||
+    (arg?.k==='call'&&!['is_some','is_none','unwrap_or','deny_none','allow_none'].includes(arg.name)&&(arg.args??[]).some(hasAbsent));
+   const warnNegated=(target:Node)=>!explicitPolicy&&warn?.({
+    at:target.sourceStart??target.at,end:target.end,code:'nullable-negation-predicate',
+    message:'Negated nullable predicate defaults to excluding unknown (None) rows',
+    reason:'联合集合部分成员缺少该字段或值为 None，否定条件默认按不包含未知（deny_none）处理',
+    suggestion:'若确认排除未知值请用 deny_none(...) 显式声明；若应包含未知值请改用 allow_none(...)'
+   });
    if(node.k==='call'){
     const [value,fallback]=node.args;
     if(['is_some','is_none'].includes(node.name)&&absent(value))return bool(node.name==='is_none');
     if(['deny_none','allow_none'].includes(node.name)||node.name==='unwrap_or'&&fallback?.literal==='Bool'){
-     const simplified=specialize(value,node.name==='allow_none'||fallback?.value===true);
+     const simplified=specialize(value,node.name==='allow_none'||fallback?.value===true,true);
      if(simplified.literal==='Bool')return simplified;
      return {...node,args:[simplified,...node.args.slice(1)]};
     }
-    if(missing!==undefined&&['contains','not_contains','starts_with','ends_with','contains_exact','starts_with_exact','ends_with_exact','in_subnet','not_in_subnet'].includes(node.name)&&absent(value))return bool(missing);
+    if(missing!==undefined&&['contains','not_contains','starts_with','ends_with','contains_exact','starts_with_exact','ends_with_exact','in_subnet','not_in_subnet'].includes(node.name)&&absent(value)){
+     if(['not_contains','not_starts_with','not_ends_with','not_in_subnet'].includes(node.name))warnNegated(node);
+     return bool(missing);
+    }
    }
    if(node.k==='unary'&&node.op==='!'){
-    const value=specialize(node.value,missing===undefined?undefined:!missing);
+    if(hasAbsent(node.value))warnNegated(node);
+    const value=specialize(node.value,missing===undefined?undefined:!missing,explicitPolicy);
     return value.literal==='Bool'?bool(!value.value):{...node,value};
    }
    if(node.k!=='binary')return node;
@@ -388,10 +419,13 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
       if(values.length)return {...node,op:'in',right:{k:'array',items:values,at:node.right.at}};
      }
     }
-    if(missing!==undefined&&['==','!=','<','>','<=','>=','in'].includes(node.op)&&(absent(node.left)||absent(node.right)))return bool(missing);
+    if(missing!==undefined&&['==','!=','<','>','<=','>=','in'].includes(node.op)&&(absent(node.left)||absent(node.right))){
+     if(node.op==='!=')warnNegated(node);
+     return bool(missing);
+    }
     return node;
    }
-   const left=specialize(node.left,missing),right=specialize(node.right,missing);
+   const left=specialize(node.left,missing,explicitPolicy),right=specialize(node.right,missing,explicitPolicy);
    const neutral=node.op==='&&';
    if(left.literal==='Bool')return left.value===neutral?right:left;
    if(right.literal==='Bool')return right.value===neutral?left:right;
@@ -471,7 +505,12 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    suggestion:'用 dari_kg_info 查看 '+union.id+' 的关系覆盖范围。题意允许缩小范围时，在 from 中显式选择已有映射的成员。'
   });
   if(step.name==='connect'&&!policy&&survivors.some(({member})=>mappings.get(member.dataset)?.absent))
-   fail(symbol,'Connection may have no match; choose allow_none or deny_none for '+relation.symbol);
+   warn?.({
+    at:symbol.at,end:symbol.end,code:'optional-connect',expression:relation.symbol,
+    message:'Connection may have no match; defaults to inner_join (deny_none)',
+    reason:'所选联合集合部分成员未定义关系 '+relation.symbol+'，默认 connect 会排除无匹配成员及未匹配行。',
+    suggestion:'若确认排除未匹配行请用 connect(deny_none('+relation.symbol+')) 显式确认；若需保留未匹配行请改用 connect(allow_none('+relation.symbol+'))。'
+   });
   return {step,relation,peerBinding,mappings,symbol,policy};
  });
  if(reverse){
@@ -490,7 +529,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
    const alternatives=survivors.flatMap<Node>(({member,dataset,lowerPredicate,fold,branchFilters,specialize})=>{
     const entry=match.mappings.get(member.dataset)!;
     if(entry.absent)return [];
-    const condition=specialize(fold(predicate));
+    const condition=specialize(fold(predicate),false);
     if(condition.k==='literal'&&condition.value===false)return [];
     const name=binding.name+'_peer_'+bindings.length;
     bindings.push({...binding,name,value:{...binding.value,unionSource:false,args:[{...source,path:[dataset.symbol]}]}});
@@ -525,7 +564,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
     {k:'literal',literal:'Bool',value:false,at:step.at,end:step.end});
    return alternatives;
   });
-  return lowerAbstractUnion({...query,bindings,steps},model,observe);
+  return lowerAbstractUnion({...query,bindings,steps},model,observe,warn);
  }
  const connectedPeers=new Set(relations.filter(({step})=>step.name==='connect').map(({peerBinding})=>peerBinding.name));
  for(const step of concreteEdges){
