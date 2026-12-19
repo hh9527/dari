@@ -30,11 +30,11 @@ export function parse(source:string,findings?:Fault[]):Node[]{
    }
    if(min!==0||!is('|>')||ts[pos+2]?.text!=='(')break;
    const next=ts[pos+1]?.text;
-   if(!['unwrap_or','or'].includes(next)&&(plan||n.k!=='ref'||next!=='into_opt'))break;
+   if(!['unwrap_or','or'].includes(next)&&(plan||n.k!=='ref'||!['into_opt','into_one'].includes(next)))break;
    take();const operator=take();need('(');
    const args=list(')',()=>expr());
-   if(operator.text==='into_opt'){
-    if(args.length)throw new Fault('into_opt accepts no arguments',operator.at);
+   if(['into_opt','into_one'].includes(operator.text)){
+    if(args.length)throw new Fault(operator.text+' accepts no arguments',operator.at);
     n={k:'call',name:operator.text,args:[n],at:operator.at,sourceStart:n.sourceStart??n.at};
     continue;
    }

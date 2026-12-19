@@ -8,7 +8,7 @@ export type Dataset = {
  // An already aligned row survives selection, but not an authored projection.
  alignedType?:string;
  columns?:ReadonlySet<string>;
- container:'table'|'option'|'pivot';
+ container:'table'|'option'|'one'|'scalar'|'pivot';
  counts?:'page'|'partition';
 };
 
@@ -49,9 +49,9 @@ export function joinDataset(left:Dataset,right:Dataset):Dataset {
 }
 
 export function inferDataset(input:Dataset,operation:Node):Dataset {
- if(input.container!=='table')throw new Fault(input.container==='pivot'?'pivot is terminal':'into_opt must end the query',operation.at);
+ if(input.container!=='table')throw new Fault(input.container==='pivot'?'pivot is terminal':input.container==='scalar'?'count and count_distinct return Int directly and must end the query':input.container==='one'?'into_one must end the query':'into_opt must end the query',operation.at);
  const name=operation.name;
- if(input.counts&&!['project','order_by','into_opt','lookup_identity','pivot'].includes(name)){
+ if(input.counts&&!['project','order_by','into_opt','into_one','lookup_identity','pivot'].includes(name)){
   if(input.counts==='partition'&&['top','truncate'].includes(name))return input;
   const alternative=input.counts==='page'?'top':'top_per';
   throw new Fault('截取后不能执行 '+name+'，该操作可能改变计数对应的行集',operation.at,{
@@ -73,11 +73,13 @@ export function inferDataset(input:Dataset,operation:Node):Dataset {
   }
   case 'connect':case 'group_by':return {...input,alignedType:undefined};
   case 'cast_as':case 'wide_per':return columnDataset;
-  case 'count_distinct':return {...columnDataset,columns:new Set(['count'])};
+  case 'count_distinct':return {...columnDataset,columns:new Set(['count']),container:'scalar'};
   case 'truncate':return {...input,counts:'page'};
   case 'truncate_per':return {...input,counts:'partition'};
   case 'pivot':return {...input,container:'pivot'};
   case 'into_opt':return {...input,container:'option'};
+  case 'into_one':return {...input,container:'one'};
+  case 'into_scalar':return {...input,container:'scalar'};
   default:return input;
  }
 }

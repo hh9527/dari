@@ -34,7 +34,7 @@ function advanceStage(stage:Stage,operation:Node,expands=false):Stage {
 }
 function requiresInput(stage:Stage,hasInput:boolean,operation:Node):boolean {
  const name=operation.name;
- if(name==='into_opt')return false;
+ if(['into_opt','into_one','into_scalar'].includes(name))return false;
  // Counted selection is rendered with its output projection so both results
  // use the same counted input. Other closed plans compose as ordinary inputs.
  if(stage.closed)return stage.limit?.name!=='truncate'||name!=='project'||!hasInput;
@@ -185,7 +185,7 @@ export function composeRemotePlans(declarations:Node[],warn:(name:string,d:Diagn
   });
   if(inputs.size)dependencies.set(declaration,inputs);
   if(!query||duplicate||declaration.declarationKind!=='data'||declaration.annotation)continue;
-  if(!['into_opt','pivot'].includes(value.steps.at(-1)?.name))plans.set(name,declaration);
+  if(!['into_opt','into_one','count','count_distinct','pivot'].includes(value.steps.at(-1)?.name))plans.set(name,declaration);
  }
  const outputs=declarations.filter(d=>!consumed.has(d)||materialized.has(d));
  return outputs.map(d=>{
@@ -506,6 +506,14 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   return filtered;
  }
  function apply(input:Relation,operation:Node):Relation{
+  if(operation.name==='count'){
+   inferDataset(input.dataset,operation);
+   if(operation.args.length>1)fail(operation,'count accepts at most one column argument');
+   if(input.steps.at(-1)?.name==='group_by')fail(operation,'group_by must be followed by project');
+   const grouped=apply(input,{k:'call',name:'group_by',args:[{k:'object',fields:[],at:operation.at,end:operation.end}],at:operation.at,end:operation.end});
+   const projected=apply(grouped,{k:'call',name:'project',args:[{k:'object',fields:[{k:'field',name:'count',at:operation.at,value:operation}],at:operation.at,end:operation.end}],at:operation.at,end:operation.end});
+   return apply(projected,{k:'call',name:'into_scalar',args:[],at:operation.at,end:operation.end,scalarKind:'count'});
+  }
   if(operation.name==='exists'&&!operation.slot)
    fail(operation,'Use filter(exists(...)) for an existence predicate',{code:'exists-expression',end:operation.end});
   if(operation.name==='not_exists')

@@ -246,6 +246,11 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    if(!Array.isArray(rows)||rows.length>1)throw Error('into_opt requires at most one row');
    return rows.length?{tag:'Some',value:rows[0]}:{tag:'None'};
   }
+  if(n.k==='call'&&n.name==='into_one'){
+   const rows=value(n.args[0]);
+   if(!Array.isArray(rows)||rows.length!==1)throw Error('into_one requires exact single-row result');
+   return rows[0];
+  }
   if(n.k==='call'&&n.name==='map_opt'){
    const row=value(n.args[0]),projection=n.args[1],contract=projection.checkedType;
    if(contract?.kind!=='projection'||!same(contract.output,projectionType(contract.input,projection.path)))throw Error('Optional projection does not match its checked contract');
@@ -310,7 +315,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(cache.has(name))return cache.get(name);const b=p.bindings.get(name)!;let v:any;
   if(offline && b.kind==='model')throw new DeferredParameter([name]);
   if(offline && b.ast.k==='call' && b.ast.name==='input' && !Object.hasOwn(inputs,name))throw new DeferredParameter([name]);
-  if(b.kind==='model'){v=remote(name);if(b.type.kind==='option')v=v.length?{tag:'Some',value:v[0]}:{tag:'None'};}
+  if(b.kind==='model'){v=remote(name);if(b.type.kind==='option')v=v.length?{tag:'Some',value:v[0]}:{tag:'None'};else if(b.type.kind==='schema'){if(v.length!==1)throw Error('Model transform contradicts published exact single-row contract: '+name);v=v[0];}else if(b.type.kind==='scalar'){if(v.length!==1||typeof v[0]?.count!=='number')throw Error('Model transform contradicts published scalar count contract: '+name);v=v[0].count;}}
   else if(b.ast.k==='call'&&b.ast.name==='input'){try{v=convert(b.type,inputs[name],'parse');}catch(e){throw Error('Invalid input '+name+': '+(e as Error).message);}}
   else if(b.kind==='tree'){const previous=dataScope;dataScope=name===p.answer?'answer':'reports/'+name;try{v=render(b.ast.root);}finally{dataScope=previous;}}
   else if(b.kind==='literal_table'){

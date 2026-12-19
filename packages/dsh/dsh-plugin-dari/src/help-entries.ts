@@ -5,8 +5,8 @@ export const operatorGroups = {
   '数据集与关系': relationEntries,
   '投影、筛选、排名与标量': valueEntries,
   '分组与聚合': {
-    count: "`count()` 统计输入行，`count(列)` 统计非空值，返回 Int。保留零条匹配见 `faq::KEEP_ZERO`。联合集合属性的计数见 `ops::from_union!`。",
-    count_distinct: "`count_distinct(列)` 在聚合投影中按组统计不同非空值。远端末尾 `rows |> count_distinct(rows.key)` 返回一行 `{count: Int}`。见 `faq::DEDUPLICATE`。",
+    count: "`count()` 统计输入行，`count(列)` 统计非空值，在 `project({...})` 内返回 Int；也可作为查询管道末尾算子（`rows |> count()` 或 `rows |> count($.col)`）直接返回 `Int`（不经过 `Option(Schema)`）。保留零条匹配见 `faq::KEEP_ZERO`。联合集合属性的计数见 `ops::from_union!`。",
+    count_distinct: "`count_distinct(列)` 在聚合投影中按组统计不同非空值。作为查询管道末尾算子 `rows |> count_distinct(rows.key)`（或 `|> count_distinct($.key)`）直接返回 `Int`。见 `faq::DEDUPLICATE`。",
     count_if: "`count_if(条件)` 统计条件为真的行，返回 Int。可空条件可用 `条件 |> unwrap_or(False)` 排除未知行。",
     sum: "`sum(列)` 求和，输入业务类型须允许 `Sum`。",
     avg: "`avg(列)` 对非空输入求算术平均，类型须允许 Mean。投影后可用 `avg(rows.value, rows.key)` 作分区筛选阈值，见 `faq::FILTER_BY_AGGREGATE`。",
@@ -20,7 +20,8 @@ export const operatorGroups = {
     first_last_decline: "在 `pivot` 的 `rank_columns` 中写 `desc(first_last_decline($.value))`，按首个有效值减末个有效值的正降幅排名。",
   },
   '可选值': {
-    into_opt: "将已证明至多一行的表转为 `Option(Schema)`。按业务排序取首行用 `order_by(...) |> top(1) |> into_opt()`，整表聚合可直接接 `into_opt()`。查询块内外均可写 `rows |> into_opt()`，不会截断多行结果。",
+    into_opt: "将已证明至多一行的表（`0..=1`）转为 `Option(Schema)`。按业务排序取首行用 `order_by(...) |> top(1) |> into_opt()`；若查询已证明恒为 1 行（如无 HAVING 的全表汇总），建议改用 `into_one()` 直接解包。查询块内外均可写 `rows |> into_opt()`，不会截断多行结果。",
+    into_one: "将已证明恒为一行的表（`1..=1`，如无 HAVING / `deny_none(avg)` 的 `group_by({}) |> project({...})`）直接解包为非空 `Schema`，之后可直接通过 `row.字段` 读取各列而无需 `map_opt` + `unwrap_or(0)`。对 `top(1)`、含 HAVING `filter` 或 `deny_none(avg(...))` 等可能返回 0 行的查询会拒绝并提示改用 `into_opt()`。单值全表计数可直接写 `|> count()` 或 `|> count_distinct($.id)` 得 `Int`。",
     map_opt: "`map_opt(row, $.field)` 从可选行取字段，返回 `Option(T)`。无行或字段为空时返回 None。逐级选取可写 `$.x?.y`，其中 `x` 可空。",
     deny_none: "`deny_none(expr)` 显式确认排除未知（None）或未匹配行。查询谓词与 `connect` 默认采用此口径；用于可空否定或可选关联时可消除语义确认告警，用于分组键时在聚合前排空，用于投影时排除空值行并输出非空列。",
     allow_none: "`allow_none(expr)` 保留结果为未知（True 或 None）或未匹配的主行。用于 `connect` 时做左外连接并保留未匹配行，用于分组键时保留空组，用于投影时保留空值。",
