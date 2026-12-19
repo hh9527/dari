@@ -39,3 +39,11 @@ assert.match(seriesResult.dataDocument,/设备乙 \/ 端口一/);
 assert.deepEqual(seriesResult.values.points.map((row:{port:string})=>row.port),['a','b']);
 assert.throws(()=>check(seriesSource.replace('"device","iface"','"device","missing"'),undefined,{host:dariHost}),/has no column missing/);
 assert.throws(()=>check(seriesSource.replaceAll('iface:"端口一"','iface:1'),undefined,{host:dariHost}),/column iface requires nonnullable String; got Int/);
+
+const line = (labels: string) => `data rows=table([{bucket:1,cpu:23}]);
+answer tree! {Answer [LineChart(data=rows,spec={x:$.bucket,value:$.cpu,${labels}})]};`;
+assert.throws(()=>check(line('labels:{bucket:"时间",cpu:"CPU"}'),undefined,{host:dariHost}),
+  /spec.labels is only supported on Table.*spec.x_label or spec.value_label.*True or False/u);
+assert.throws(()=>check(line('style:{labels:{bucket:"时间",cpu:"CPU"}}'),undefined,{host:dariHost}),
+  /spec.style.labels 必须是 true 或 false/u);
+assert.doesNotThrow(()=>check(line('x_label:"时间",value_label:"CPU",style:{labels:True}'),undefined,{host:dariHost}));
