@@ -1,6 +1,6 @@
 data rows = query_remote! {
     let a = from(ic::device_kpi);
-    let grouped = a |> project({week: utc_bucket(a.device_kpi_ts_raw, CalendarUnit::Week), cpu: a.cpu_usage});
+    let grouped = a |> project({week: time_bucket(a.device_kpi_ts_raw, CalendarUnit::Week), cpu: a.cpu_usage});
     grouped |> order_by(asc(grouped.week)) |> truncate(5)
 };
 answer tree! {Answer [Table(data=rows)]};

@@ -1,4 +1,4 @@
-import {formatTime,temporal,type TimeFormat} from './time-display.ts';
+import {formatDuration,formatTime,temporal,timeSemantic,type TimeFormat} from './time-display.ts';
 import type {Type} from './compiler.ts';
 export function precision(value:unknown):number|undefined {
  if(value===undefined)return;
@@ -8,6 +8,7 @@ export function precision(value:unknown):number|undefined {
 export function formatValue(type:Type|undefined,value:unknown,override?:number,timeFormat?:TimeFormat):unknown {
  if(value===null||value===undefined)return value;
  if(type?.kind==='option')return formatValue(type.inner,value,override,timeFormat);
+ if(timeSemantic(type)==='Duration'&&typeof value==='number')return formatDuration(value);
  if(temporal(type))return formatTime(type,value,timeFormat);
  if(typeof value!=='number')return value;
  let base=type,policy=type?.presentation;

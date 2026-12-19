@@ -60,19 +60,19 @@ assert.match(chartHover(chart.indexOf('spec=')).contents.value,/Schema/);
 
 // Native types and host enums come from the checker catalogue, including members.
 const timeHost:any={contractId:'time-hover',components:[],functions:{},reportStyle:'',types:{TimeUnit:{kind:'nominal',name:'TimeUnit',inner:{kind:'scalar',name:'String'},codec:{variants:['Day','Week']}}}};
-const timeServer=new LanguageServer({options:{host:timeHost,contextType:{kind:'schema',fields:{epochMillis:{kind:'scalar',name:'EpochMillis'},timeZone:{kind:'option',inner:{kind:'scalar',name:'String'}}}}}});
+const timeServer=new LanguageServer({options:{host:timeHost,contextType:{kind:'schema',fields:{epochMillis:{kind:'scalar',name:'Instant'},timeZone:{kind:'option',inner:{kind:'scalar',name:'String'}}}}}});
 const time='data ctx=context! {now:Context::Now,tz:Context::ClientTz};data unit=TimeUnit::Day;data dates=calendar_period(LocalDate("2026-02-01"),CalendarUnit::Week);answer tree! {Answer []};';
 timeServer.handle('textDocument/didOpen',{textDocument:{uri,text:time,version:1}});
 const timeHover=(word:string,offset=0)=>timeServer.handle('textDocument/hover',{textDocument:{uri},position:positionAt(time,time.indexOf(word)+offset)}) as any;
 assert.match(timeHover('TimeUnit::Day').contents.value,/TimeUnit::Day[\s\S]*type _ = TimeUnit/);
 assert.match(timeHover('TimeUnit::Day',10).contents.value,/TimeUnit::Day[\s\S]*type _ = TimeUnit/);
-assert.match(timeHover('Context::Now').contents.value,/Context::Now.*EpochMillis/);
+assert.match(timeHover('Context::Now').contents.value,/Context::Now.*Instant/);
 assert.match(timeHover('Context::ClientTz').contents.value,/TimeZone/);
 assert.match(timeHover('CalendarUnit::Week').contents.value,/CalendarUnit::Week[\s\S]*type _ = CalendarUnit/);
 assert.match(timeHover('LocalDate(').contents.value,/type LocalDate/);
 const completions=(timeServer.handle('textDocument/completion',{textDocument:{uri},position:positionAt(time,time.indexOf('TimeUnit::Day'))}) as any).items;
 for(const name of ['TimeUnit','TimeUnit::Day','Context','Context::Now','CalendarUnit::Week','DateStyle::Date','DateOverflow::Clamp'])assert(completions.some((item:any)=>item.label===name),name);
-for(const [word,pattern]of [['TimeUnit',/type TimeUnit/],['Context',/Context::Now.*EpochMillis/],['DateStyle',/type DateStyle/],['Weekday',/type Weekday/],['TimeUnit::Missing',null]] as const){
+for(const [word,pattern]of [['TimeUnit',/type TimeUnit/],['Context',/Context::Now.*Instant/],['DateStyle',/type DateStyle/],['Weekday',/type Weekday/],['TimeUnit::Missing',null]] as const){
  const source='data value='+word+';answer tree! {Answer []};';timeServer.handle('textDocument/didOpen',{textDocument:{uri,text:source,version:2}});const hover=timeServer.handle('textDocument/hover',{textDocument:{uri},position:positionAt(source,source.indexOf(word))}) as any;
  if(pattern)assert.match(hover.contents.value,pattern);else assert.equal(hover,null);
 }

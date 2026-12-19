@@ -17,16 +17,14 @@
 
 ## 完整分析稿
 
-下例用演示模型统计最近七天各分类的事件数。`occurred_at` 为 `DateTimeUtc`，先转换窗口端点。结果中的 `$.category` 形式既可以在 `query_remote!` 管道中直接指代当前游标节点或上一步投影列，也可以用于表格列、图表轴和 `map_opt(row, $.field)`。
+下例用演示模型统计最近七天各分类的事件数。`occurred_at` 为 `Instant`，直接构造滚动时间窗并通过 `in_range` 下推过滤。结果中的 `$.category` 形式既可以在 `query_remote!` 管道中直接指代当前游标节点或上一步投影列，也可以用于表格列、图表轴和 `map_opt(row, $.field)`。
 
 ```dari
 data ctx = context! { now: Context::Now };
-data start_at = to_datetime_utc(ctx.now - 604800000);
-data end_at = to_datetime_utc(ctx.now);
+data window = rolling_range(ctx.now, days(7));
 data events = query_remote! {
     let e = from(demo::Event::SOURCE);
-    let matching = e |> filter(e.occurred_at >= start_at)
-                     |> filter(e.occurred_at < end_at);
+    let matching = e |> filter(in_range(e.occurred_at, window));
     let grouped = matching |> group_by({category: e.category});
     let ranked = grouped |> project({category: grouped.category, n: count()});
     ranked |> order_by(desc(ranked.n)) |> top(5)

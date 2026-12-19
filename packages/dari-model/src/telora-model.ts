@@ -4,7 +4,7 @@ import {readUnionSets} from './abstract-dataset-unions.ts';
 import {isWasmGcArtifact,readBuildInformation} from './service-metadata.ts';
 import {readSubsets} from './virtual-subdatasets.ts';
 import {modelErrorText,ModelCheckFailure,type InputOrigin} from '@local/dari-core';
-import {DeferredParameter,sharedTypes,show,storage} from '@local/dari-core';
+import {DeferredParameter,instantWireCodec,sharedTypes,show,storage} from '@local/dari-core';
 import {Worker} from 'node:worker_threads';
 import {accessSync,readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -162,8 +162,14 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         if(resolvingMeans.has(key))throw Error('Cyclic model mean result type '+key);
         const previous=businessTypes.get(key);
         if(previous)return previous;
-        const base=scalar(physical);
         const primary=Object.hasOwn(primaryCodecs,logical);
+        if(['EpochMillis','DateTimeUtc','DateTimeTz'].includes(logical)||(primary&&['EpochMillis','DateTimeUtc'].includes(physical))){
+            const wire=physical==='EpochMillis'?'EpochMillis':physical==='DateTimeUtc'?'DateTimeUtc':logical==='DateTimeTz'?'String':'DateTimeUtc';
+            const published:Type={...sharedTypes.Instant,wireStorage:wire,codec:instantWireCodec(physical==='EpochMillis'?'EpochMillis':'DateTimeUtc'),modelLogical:logical};
+            businessTypes.set(key,published);
+            return published;
+        }
+        const base=scalar(physical);
         const sharedQuant=Object.hasOwn(sharedTypes,logical)&&sharedTypes[logical].kind==='nominal'?sharedTypes[logical]:undefined;
         const codec=primary?primaryCodecs[physical]:codecs[key]??sharedQuant?.codec;
         if(!codec)throw Error('Missing model type codec '+key);
@@ -245,6 +251,10 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         else castTargets.set(target,{
             sources:[source],
             dimensions:dimensions.map(dimension=>{
+                const storageFor=(name:string)=>name==='EpochMillis'?'EpochMillis':name==='DateTimeUtc'?'DateTimeUtc':name==='DateTimeTz'?'String':undefined;
+                if(['EpochMillis','DateTimeUtc','DateTimeTz'].includes(dimension.type_name))return {...dimension,type_name:'Instant',wire_storage:storageFor(dimension.type_name)};
+                const opt=/^Option\((EpochMillis|DateTimeUtc|DateTimeTz)\)$/.exec(dimension.type_name);
+                if(opt)return {...dimension,type_name:'Option(Instant)',wire_storage:storageFor(opt[1])};
                 const logical='types/'+encodeURIComponent(dimension.type_name);
                 const symbol=target.slice(0,target.lastIndexOf('::')+2)+dimension.type_name.split('::').at(-1);
                 const type=types[symbol];
@@ -335,8 +345,8 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
                 if(value===undefined)throw Error('Missing model binding');
                 let type=parameterTypes.get(index);
                 const epoch=token.startsWith(':__dari_epoch_');
-                if(epoch && (!type || storage(type).type!=='DateTimeUtc'))throw Error('Expected a DateTimeUtc binding');
-                const epochType:Type={kind:'scalar',name:'EpochMillis'};
+                if(epoch && (!type || (storage(type).type!=='DateTimeUtc' && type.name!=='Instant')))throw Error('Expected an Instant binding');
+                const epochType:Type={...sharedTypes.Instant,wireStorage:'EpochMillis',codec:instantWireCodec('EpochMillis')};
                 if(value instanceof DeferredParameter){
                     append(value,epoch?epochType:type);
                     positions.set(token,bindings.length);
@@ -363,8 +373,8 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
                 const nativeBoolean = (dialect === 'Postgres' || positional) &&
                     typeof unwrapped === 'boolean' && type?.name === 'Bool';
                 if(epoch){
-                    const millis=encoded===null?null:Date.parse(String(encoded));
-                    if(millis!==null&&!Number.isSafeInteger(millis))throw Error('Invalid DateTimeUtc binding');
+                    const millis=encoded===null?null:typeof encoded==='number'?encoded:Date.parse(String(encoded));
+                    if(millis!==null&&!Number.isSafeInteger(millis))throw Error('Invalid Instant binding');
                     append(millis,epochType);
                 }else append(nativeBoolean ? unwrapped : encoded,type);
                 positions.set(token,bindings.length);

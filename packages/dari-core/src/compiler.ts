@@ -10,6 +10,7 @@ import {calendarTypes,calendarFunctions} from './calendar.ts';
 import {precision} from './format.ts';
 import {validateTimeFormat,type TimeFormat} from './time-display.ts';
 import {sharedTypes,semantic,timeType} from './shared-types.ts';
+import {instantWireCodec,scaleDuration} from './time-values.ts';
 import {aggregateNames,displayBinding,type Selection,selectMember,hasPlanBindings,lowerPlanBindings,composeRemotePlans} from './bindings.ts';
 import {requireTraits,collectionCount} from './union-traits.ts';
 import {lowerNodeBindings,resolvePublicEndpoints,relationForEndpoints,virtualEndpointSuggestion} from './node-bindings.ts';
@@ -27,20 +28,21 @@ export const editorFunctions=[
  'input','table','count','count_distinct','count_if','sum','avg','min','max','lookup!','convert!','unwrap_or','or',
  'deny_none','allow_none','is_some','is_none','is_empty','map_opt','ratio','growth_rate','difference',
  'round','concat','case_when','contains','not_contains','starts_with','ends_with','contains_exact','starts_with_exact','ends_with_exact','in_subnet','not_in_subnet',
- 'to_datetime_utc','to_epoch_millis','to_datetime_tz','time_bucket','utc_bucket','calendar_bucket','fixed_bucket',
+ 'instant_from_epoch_millis','milliseconds','seconds','minutes','hours','days',
+ 'time_bucket','fixed_bucket','time_window',
  ...Object.keys(calendarFunctions)
 ];
-export type Type={kind:string;name?:string;modelLogical?:string;displayName?:string;semantic?:string;conversionUnit?:{quantity:string;scale:number};measure?:{metric:string;quant:string};presentation?:{multiplier:number;suffix:string;precision?:number};meanResult?:Type;inner?:Type;fields?:Record<string,Type>;input?:Type;output?:Type;codec?:import('./model.ts').ValueCodec};
+export type Type={kind:string;name?:string;modelLogical?:string;wireStorage?:string;displayName?:string;semantic?:string;conversionUnit?:{quantity:string;scale:number};measure?:{metric:string;quant:string};presentation?:{multiplier:number;suffix:string;precision?:number};meanResult?:Type;inner?:Type;fields?:Record<string,Type>;input?:Type;output?:Type;codec?:import('./model.ts').ValueCodec};
 export type Binding={internal?:boolean;type:Type;ast:Node;kind:string;modelPlan?:unknown;pivot?:import('./model.ts').PivotOptions;includeTotal?:boolean;parameters?:Node[];result?:ResultContract};
 export type CheckedReference={at:number;path:string[];type:Type;rootType:Type;symbol?:string};
 export type CheckedTreeNode={at:number;name:string;contract?:ComponentContract;attributes:{at:number;name:string;type?:Type}[]};
 export type Program={treeNodes:CheckedTreeNode[];references:CheckedReference[];types:Map<string,Type>;bindings:Map<string,Binding>;answer:string;source:string;warnings:import('./diagnostics.ts').Diagnostic[];model?:ModelPort;modelContractId?:string;modelImplementationId?:string;contextType?:Type;contextContractId?:string;host?:HostPort};
-const scalar=(name:string):Type=>sharedTypes[name==='Rfc3339'?'DateTimeUtc':name]??{kind:'scalar',name,codec:primaryCodecs[name]};
+const scalar=(name:string):Type=>sharedTypes[name]??{kind:'scalar',name,codec:primaryCodecs[name]};
 export const builtinTypes:Readonly<Record<string,Type>>=Object.freeze(Object.fromEntries([
- ...['Int','Float','String','Bool','Rfc3339',...Object.keys(sharedTypes)].map(n=>[n,scalar(n)] as const),...Object.entries(calendarTypes)
+ ...['Int','Float','String','Bool',...Object.keys(sharedTypes)].map(n=>[n,scalar(n)] as const),...Object.entries(calendarTypes)
 ]));
 export const contextSelectors:Readonly<Record<string,{key:string;type:Type;description:string}>>=Object.freeze({
- 'Context::Now':{key:'epochMillis',type:scalar('EpochMillis'),description:'同次执行缓存的当前时刻，返回 EpochMillis'},
+ 'Context::Now':{key:'epochMillis',type:scalar('Instant'),description:'同次执行缓存的当前时刻，返回 Instant'},
  'Context::ClientTz':{key:'timeZone',type:scalar('TimeZone'),description:'客户端地区时区，返回 TimeZone；缺失或无效时拒绝执行'}
 });
 export const optional=(t:Type):Type=>t.kind==='option'?t:{kind:'option',inner:t};
@@ -136,6 +138,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   if(!p.warnings.some(existing=>existing.at===entry.at&&existing.code===entry.code))p.warnings.push(entry);
  };
  const intentNullability=new WeakMap<IntentType,Map<string,boolean>>();
+ const intentColumnTypes=new WeakMap<IntentType,Map<string,Type>>();
  function probeRemote(intent:IntentType):CheckedIntent|undefined {
   try {
    const encoded=encodeIntent(intent,sourceEvidence,model?.supportsLiteralFalse);
@@ -460,6 +463,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   if(n.name==='struct'){const inner=type(n.inner);if(inner.kind!=='scalar')err(n,'newtype requires scalar storage');return{kind:'nominal',inner};}
   if(n.inner)err(n,'Unsupported type constructor '+n.name);
   if(failed.has(n.name))throw new UpstreamTypeUnavailable();
+  if(['EpochMillis','DateTimeUtc','DateTimeTz','Rfc3339'].includes(n.name))err(n,n.name+' has been unified into Instant; write Instant instead',{code:'time-semantics'});
   const t=p.types.get(n.name);if(!t)err(n,'Unknown type '+n.name);return t!;
  }
  function variant(n:Node):{type:Type;name:string}|undefined{
@@ -508,6 +512,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    for(const binding of n.bindings){if(names.has(binding.name))err(binding,'Duplicate local binding '+binding.name);const t=infer(binding.value,local);names.add(binding.name);local[binding.name]=t;p.references.push({at:binding.at,path:[binding.name],type:t,rootType:t});}
    return n.resolvedType=infer(n.result,local);
   }
+  if(n.k==='field'){const base=infer(n.base,env);if(!['schema','range'].includes(base.kind))err(n,'Cannot access '+n.field+' on '+show(base));return base.fields![n.field];}
   if(n.k==='literal')return scalar(n.literal);
   if(n.k==='array'){
    if(!n.items.length)err(n,'Cannot infer the element type of an empty array');
@@ -536,7 +541,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(n.op==='!'){
     if(!same(present(type),scalar('Bool')))err(n.value,'! requires Bool or Option(Bool); got '+show(type),{code:'boolean-operand'});
    }else{
-    if(!numeric(type))err(n,'Unary minus requires numeric type');
+    if(semantic(type)==='Duration')return type;
+    if(!numeric(type))err(n,'Unary minus requires numeric type or Duration');
     calculation(n,type,'Negate');
    }
    return type;
@@ -550,18 +556,29 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     });
     return nullable?optional(scalar('Bool')):scalar('Bool');
    }
-   if(timeType(a)&&timeType(b)&&['==','!=','<','>','<=','>=','-'].includes(n.op)){
+   if(timeType(a)&&timeType(b)&&['==','!=','<','>','<=','>='].includes(n.op)){
     n.instantOperands=true;
-    const result=scalar(n.op==='-'?'Int':'Bool');
-    return n.resolvedType=nullable?optional(result):result;
+    return n.resolvedType=nullable?optional(scalar('Bool')):scalar('Bool');
+   }
+   if(timeType(a)&&timeType(b)&&n.op==='-'){
+    n.instantOperands=true;
+    return n.resolvedType=nullable?optional(scalar('Duration')):scalar('Duration');
+   }
+   if(timeType(a)||timeType(b)){
+    const left=timeType(a),right=timeType(b);
+    if(left&&semantic(y)==='Duration'&&['+','-'].includes(n.op)||right&&semantic(x)==='Duration'&&n.op==='+')return n.resolvedType=nullable?optional(scalar('Instant')):scalar('Instant');
+    if((left&&y.name==='Int'&&['+','-'].includes(n.op))||(right&&x.name==='Int'&&n.op==='+')){
+     return err(n,'Instant arithmetic requires Duration (e.g. days(7), hours(24), minutes(30), seconds(60)), not bare Int',{code:'time-semantics',reason:'时刻偏移必须使用带明确时间单位的 Duration，不能直接使用无单位整数毫秒',suggestion:'使用 days(n)、hours(n)、minutes(n)、seconds(n) 或 milliseconds(n)；若要构造最近一段时间的滚动窗口，推荐 rolling_range(ctx.now, days(7))'});
+    }
+   }
+   if(semantic(a)==='Duration'||semantic(b)==='Duration'){
+    const bothDuration=semantic(a)==='Duration'&&semantic(b)==='Duration';
+    if(bothDuration&&['==','!=','<','>','<=','>='].includes(n.op))return n.resolvedType=nullable?optional(scalar('Bool')):scalar('Bool');
+    if(bothDuration&&['+','-'].includes(n.op))return n.resolvedType=nullable?optional(scalar('Duration')):scalar('Duration');
+    if(n.op==='*'&&((semantic(a)==='Duration'&&y.name==='Int')||(semantic(b)==='Duration'&&x.name==='Int')))return n.resolvedType=nullable?optional(scalar('Duration')):scalar('Duration');
+    if(['+','-','*','/','%'].includes(n.op))return err(n,'Duration permits subtraction, addition, integer scaling (*), and comparison');
    }
    if(['==','!=','<','>','<=','>='].includes(n.op)){calculation(n,a,'Compare');calculation(n,b,'Compare');if(!comparableTypes(x,y,n.op,model))err(n,'Cannot compare '+show(a)+' and '+show(b),{code:'incompatible-comparison',reason:'比较要求兼容的业务类型',suggestion:comparisonSuggestion(a,b)});const t=scalar('Bool');return nullable?optional(t):t;}
-   if(semantic(a)==='EpochMillis'||semantic(b)==='EpochMillis'){
-    const left=semantic(a)==='EpochMillis',right=semantic(b)==='EpochMillis';
-    const result=left&&y.name==='Int'&&['+','-'].includes(n.op)||right&&x.name==='Int'&&n.op==='+'?scalar('EpochMillis'):undefined;
-    if(!result)return err(n,'EpochMillis permits instant subtraction or integer millisecond offsets');
-    return n.resolvedType=nullable?optional(result):result;
-   }
    if(!numeric(a)||!numeric(b))err(n,'Arithmetic requires numeric types, got '+show(a)+' and '+show(b));
    const operation:Record<string,string>={'+':'Add','-':'Subtract','*':'Multiply','/':'Divide','%':'Remainder'};calculation(n,a,operation[n.op]);calculation(n,b,operation[n.op]);
    if(n.op==='%'){if(x.kind!=='scalar'||y.kind!=='scalar'||x.name!=='Int'||y.name!=='Int')err(n,'Remainder requires Int operands');return n.resolvedType=optional(scalar('Int'));}
@@ -578,37 +595,44 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   if(n.k==='call'){
    if(n.name==='convert!'){const target=conversionTarget(n);return checkConversion(n,infer(n.args[0],env),target);}
-   if(['time_bucket','utc_bucket','calendar_bucket'].includes(n.name)){
-    const zoned=n.name==='calendar_bucket'||n.name==='time_bucket'&&n.args.length===3;
-    if(n.args.length!==(zoned?3:2))err(n,n.name+' requires an Instant, a static BucketUnit'+(zoned?' and TimeZone':''));
+   if(n.name==='time_bucket'){
+    const zoned=n.args.length===3;
+    if(n.args.length<2||n.args.length>3)err(n,'time_bucket requires an Instant, a static BucketUnit, and an optional TimeZone');
     const input=infer(n.args[0],env),unit=bucketUnit(n.args[1]);
-    if(!timeType(input))err(n.args[0],n.name+' requires an Instant (EpochMillis, DateTimeUtc or DateTimeTz)');
-    if(zoned){const zone=infer(n.args[2],env);if(zone.kind==='option'||zone.name!=='TimeZone')err(n.args[2],'calendar_bucket requires a nonnullable TimeZone; obtain it from context! or construct TimeZone explicitly');n.calendarBucketUnit=unit;}else n.utcBucketUnit=unit;
-    const result=scalar(isCalendarPart(unit)?'Int':'DateTimeUtc');
+    if(!timeType(input))err(n.args[0],'time_bucket requires an Instant');
+    if(zoned){const zone=infer(n.args[2],env);if(zone.kind==='option'||zone.name!=='TimeZone')err(n.args[2],'time_bucket requires a nonnullable TimeZone; obtain it from context! or construct TimeZone explicitly');n.calendarBucketUnit=unit;}else n.utcBucketUnit=unit;
+    const result=scalar(isCalendarPart(unit)?'Int':'Instant');
     return n.resolvedType=input.kind==='option'?optional(result):result;
+   }
+   if(['utc_bucket','calendar_bucket'].includes(n.name)){
+    err(n,n.name+' has been removed; use time_bucket(ts, unit) for UTC or time_bucket(ts, unit, zone) for a calendar timezone',{code:'time-semantics'});
    }
    if(Object.hasOwn(calendarFunctions,n.name)&&!(['is_empty','contains'].includes(n.name)&&n.args[0]&&infer(n.args[0],env).kind!=='range')){
     const args=settle(n.args,(a:Node)=>infer(a,env));
-    try{const t=calendarFunctions[n.name].check(args);n.calendarFunction=true;return n.resolvedType=t;}catch(error){return err(n,(error as Error).message,{code:'calendar-type',reason:'日历运算要求显式区分日期、瞬时值、时区和区间',suggestion:'按算子要求准备非空的业务类型；用 CalendarUnit/Weekday/DateOverflow 的枚举成员表达规则，不使用单位字符串或隐式默认时区'});}
+    try{const t=calendarFunctions[n.name].check(args);n.calendarFunction=true;return n.resolvedType=t;}catch(error){return err(n,(error as Error).message,{code:'calendar-type',reason:'日历运算要求显式区分日期、瞬时值、时长、时区和区间',suggestion:'按算子要求准备非空的业务类型；用 CalendarUnit/Weekday/DateOverflow 的枚举成员表达规则'});}
+   }
+   if(n.name==='instant_from_epoch_millis'){
+    if(n.args.length!==1)err(n,'instant_from_epoch_millis requires one Int millisecond instant');
+    const input=infer(n.args[0],env);
+    if(input.kind!=='scalar'||input.name!=='Int')err(n.args[0],'instant_from_epoch_millis requires nonnullable Int');
+    return n.resolvedType=scalar('Instant');
+   }
+   if(['milliseconds','seconds','minutes','hours','days'].includes(n.name)){
+    if(n.args.length!==1)err(n,n.name+' requires one Int count');
+    const input=infer(n.args[0],env);
+    if(input.kind!=='scalar'||input.name!=='Int')err(n.args[0],n.name+' requires nonnullable Int');
+    return n.resolvedType=scalar('Duration');
    }
    if(['to_epoch_millis','to_datetime_utc','to_datetime_tz'].includes(n.name)){
-    const arity=n.name==='to_datetime_tz'?2:1;
-    if(n.args.length!==arity)err(n,n.name+' requires an instant'+(arity===2?' and an IANA time zone':''));
-    const source=infer(n.args[0],env);
-    if(!timeType(source)){
-     const message='Time conversion requires EpochMillis, DateTimeUtc or DateTimeTz; got '+show(source);
-     if(present(source).name==='LocalDate'){
-      err(n,message,{
-       code:'time-semantics',
-       reason:'LocalDate 只表示日历日期。确定日期边界对应的时刻需要业务时区。',
-       suggestion:'在顶层 data 或 do 中，用 date_range(start_date, end_date) 构造半开日期区间，单个自然日也可用 calendar_period(date, CalendarUnit::Day)。用 at_zone(dates, zone) 按查询口径指定的时区得到 TimeRange。若口径明确为 UTC，可用 TimeZone("UTC")。区间的 .start 和 .end 已是 EpochMillis。例如 at_zone(calendar_period(date, CalendarUnit::Day), ctx.tz).start。若日期可空，请先处理空值。'
-      });
-     }
-     err(n,message,{code:'time-semantics',reason:'Int 或 String 的存储表示没有自动赋予时间语义',suggestion:'先核对来源的时间编码和单位；确为毫秒整数时用 EpochMillis 构造，确为 ISO 时间字符串时用 DateTimeUtc 构造，再显式转换；不要猜测秒与毫秒'});
+    const source=n.args.length>=1?infer(n.args[0],env):undefined;
+    if(source&&present(source).name==='LocalDate'){
+     err(n,n.name+' has been removed; LocalDate needs a TimeZone to determine an Instant boundary',{
+      code:'time-semantics',
+      reason:'LocalDate 只表示日历日期。确定日期边界对应的时刻需要业务时区。',
+      suggestion:'使用 day_range(date, ctx.tz) 直接构造当地自然日 TimeRange，或用 at_time(date, "06:30", ctx.tz) 构造日内时刻'
+     });
     }
-    let nullable=source.kind==='option';
-    if(arity===2){const zone=infer(n.args[1],env);if(semantic(present(zone))!=='TimeZone')err(n,'Time zone requires TimeZone; use ctx.tz from context! or TimeZone("Asia/Shanghai")');nullable ||= zone.kind==='option';}
-    const output=scalar(n.name==='to_epoch_millis'?'EpochMillis':n.name==='to_datetime_utc'?'DateTimeUtc':'DateTimeTz');return n.resolvedType=nullable?optional(output):output;
+    err(n,n.name+' has been removed; Instant unifies time encodings automatically (use Instant("...") or instant_from_epoch_millis(ms) to parse literals)',{code:'time-semantics'});
    }
    if(p.host?.functions[n.name]){
     try{return n.resolvedType=p.host.functions[n.name].check(settle(n.args,(a:Node)=>infer(a,env)),n.args.map((a:Node)=>{try{return constant(a);}catch{return undefined;}}));}catch(e){return err(n,(e as Error).message);}
@@ -709,7 +733,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }
    if(n.name==='is_empty'){if(n.args.length!==1||infer(n.args[0],env).kind!=='table')err(n,'is_empty requires a table');return scalar('Bool');}
    const t=p.types.get(n.name);
-   if(t?.kind==='scalar'&&['EpochMillis','DateTimeUtc','DateTimeTz','LocalDate','TimeZone'].includes(semantic(t)??'')){if(n.args.length!==1)err(n,'Time constructor requires one encoded value');const input=infer(n.args[0],env);if(input.kind!=='scalar'||input.name!==(semantic(t)==='EpochMillis'?'Int':'String'))err(n,'Time constructor requires its encoded Int/String representation; use to_* for time conversions');return n.resolvedType=t;}
+   if(t?.kind==='scalar'&&semantic(t)==='Duration')err(n,'Construct Duration using milliseconds(n), seconds(n), minutes(n), hours(n), or days(n)');
+   if(t?.kind==='scalar'&&['Instant','LocalDate','TimeZone'].includes(semantic(t)??'')){
+    if(n.args.length!==1)err(n,'Time constructor requires one String value');
+    const input=infer(n.args[0],env);
+    if(semantic(t)==='Instant'&&input.kind==='scalar'&&input.name==='Int')err(n,'Instant("...") requires an ISO-8601 string with an explicit UTC offset; use instant_from_epoch_millis(ms) for integer milliseconds',{code:'time-semantics'});
+    if(input.kind!=='scalar'||input.name!=='String')err(n,'Time constructor requires a String representation');
+    return n.resolvedType=t;
+   }
    if(t?.kind==='nominal'&&n.args.length===1){
     if(t.codec?.variants)err(n,'Use a static enum variant: '+n.name+'::Variant');
     else assign(n.args[0],t.inner!,env);return t;
@@ -1139,7 +1170,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const referencesRow=(v:Node):boolean=>sourceMember(v)||v.k==='call'&&v.args.some(referencesRow)||
     v.k==='binary'&&(referencesRow(v.left)||referencesRow(v.right))||v.k==='unary'&&referencesRow(v.value);
    const scalarRow=(v:Node):boolean=>isBucket(v)||v.k==='binary'||v.k==='unary'||v.k==='call'&&
-    ['or','unwrap_or','case_when','is_some','is_none','ratio','difference','growth_rate','convert!'].includes(v.name);
+    ['or','unwrap_or','case_when','is_some','is_none','in_range','ratio','difference','growth_rate','convert!'].includes(v.name);
    const needsProjection=(v:Node)=>scalarRow(nullPolicy(v)??v)&&referencesRow(v);
    if(record?.k==='object'&&!n.steps.slice(0,index).some((s:Node)=>['group_by','cast_as'].includes(s.name))&&
       n.start.name!=='pair'&&record.fields.some((f:Node)=>needsProjection(f.value))){
@@ -1259,14 +1290,17 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const branches:IntentType[]|undefined=n.input?settle(n.input.inputs,(branch:Node)=>modelQuery(branch,parameters)):undefined;
   let currentOutputNulls=new Map<string,boolean>();
   let preGroupOutputNulls=new Map<string,boolean>();
+  let currentOutputTypes=new Map<string,Type>();
   if(branches){
    if(n.input.kind==='regroup'||n.input.kind==='lookup_identity'){
     currentOutputNulls=new Map(intentNullability.get(branches[0]));
+    currentOutputTypes=new Map(intentColumnTypes.get(branches[0]));
    }else if(n.input.kind==='union_all'){
     const keys=new Set(branches.flatMap(branch=>[...(intentNullability.get(branch)?.keys()??[])]));
     for(const key of keys){
      currentOutputNulls.set(key,branches.some(branch=>intentNullability.get(branch)?.get(key)??true));
     }
+    for(const [k,t] of intentColumnTypes.get(branches[0])??[])currentOutputTypes.set(k,t);
    }
   }
   // The branch checks a shared input once. Keep editor metadata for every use.
@@ -1347,6 +1381,23 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     });
    }
   }
+  function exprOutputType(expr:QueryExprType):Type|undefined{
+   switch(expr.kind){
+    case 'member':return expr.member.type;
+    case 'output':return currentOutputTypes.get(expr.name);
+    case 'literal':case 'parameter':return expr.type;
+    case 'unary':return exprOutputType(expr.value);
+    case 'utc_bucket':case 'calendar_bucket':case 'projected_bucket':
+     return isCalendarPart(expr.unit)?scalar('Int'):{...sharedTypes.Instant,wireStorage:'DateTimeUtc',codec:instantWireCodec('DateTimeUtc')};
+    case 'fixed_bucket':
+     return optional({...sharedTypes.Instant,wireStorage:'DateTimeUtc',codec:instantWireCodec('DateTimeUtc')});
+    case 'call':
+     if(['deny_none','allow_none','unwrap_or','or'].includes(expr.name))return exprOutputType(expr.args[0]);
+     if(expr.name==='case_when')return exprOutputType(expr.args[1]);
+     return undefined;
+    default:return undefined;
+   }
+  }
   function expression(value:Node,allowNotNone=false):QueryExprType {const result=expressionValue(value,allowNotNone);modelLocations.set(result,value);return result;}
   function expressionValue(value:Node,allowNotNone=false):QueryExprType {
    if(value.k==='call'&&value.name==='convert!'){
@@ -1371,7 +1422,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    // Pure scalar computations can be evaluated before the remote query.
    if((value.k==='binary'&&['+','-','*','/','%'].includes(value.op)||
        value.k==='unary'&&value.op==='-'||
-       value.k==='call'&&['to_datetime_utc','time_bucket','utc_bucket','calendar_bucket'].includes(value.name))&&!usesNode(value)){
+       value.k==='call'&&['time_bucket','instant_from_epoch_millis','Instant','at_time','rolling_range','day_range','time_window','time_windows','date_of','shift_date'].includes(value.name))&&!usesNode(value)){
     return scalarParameter(value);
    }
    if(value.k==='exists_ref'){
@@ -1415,39 +1466,77 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      return err(address,'Remote subnet filters require a direct IPv4 dimension');
     return {kind:'subnet',value:input,cidr:subnet.value,negate:value.name==='not_in_subnet'};
    }
-   if(value.k==='call'&&value.name==='to_datetime_utc'){
-    if(value.args.length!==1)err(value,'to_datetime_utc requires one EpochMillis or DateTimeUtc dimension');
-    const input=expression(value.args[0]);
-    if(input.kind==='output')return {kind:'call',name:value.name,args:[input]};
-    if(input.kind!=='member'||input.member.kind!=='dimension'||!['EpochMillis','DateTimeUtc'].includes(present(input.member.type).semantic??present(input.member.type).name??''))return err(value,'Model to_datetime_utc requires a direct EpochMillis or DateTimeUtc dimension');
-    return {kind:'to_datetime_utc',node:input.node,member:input.member};
+   if(value.k==='call'&&value.name==='in_range'){
+    if(value.args.length!==2)err(value,'in_range requires a column expression and a TimeRange or DateRange');
+    const [lhsNode,rhsNode]=value.args;
+    if(usesNode(rhsNode))err(rhsNode,'in_range range must be independent of remote query rows');
+    const rhsType=infer(rhsNode);
+    if(rhsType.kind!=='range'||!['TimeRange','DateRange'].includes(rhsType.name!))
+     err(rhsNode,'in_range second argument requires TimeRange or DateRange; got '+show(rhsType));
+    const left=expression(lhsNode);
+    const lhsType=exprOutputType(left);
+    if(lhsType){
+     const expected=rhsType.name==='DateRange'?'LocalDate':'Instant';
+     const actual=semantic(present(lhsType))??present(lhsType).name;
+     if(actual!==expected)err(lhsNode,'in_range requires '+expected+' for '+rhsType.name+'; got '+show(lhsType));
+    }
+    const targetStorage=lhsType&&timeType(lhsType)?storage(lhsType).type:undefined;
+    const startNode:Node={k:'field',base:rhsNode,field:'start',at:rhsNode.at,end:rhsNode.end};
+    const endNode:Node={k:'field',base:rhsNode,field:'end',at:rhsNode.at,end:rhsNode.end};
+    const ge:QueryExprType={kind:'binary',op:'>=',left,right:scalarParameter(startNode,targetStorage)};
+    const lt:QueryExprType={kind:'binary',op:'<',left,right:scalarParameter(endNode,targetStorage)};
+    modelLocations.set(ge,value);
+    modelLocations.set(lt,value);
+    return {kind:'binary',op:'&&',left:ge,right:lt};
+   }
+   if(value.k==='call'&&['to_datetime_utc','to_epoch_millis','to_datetime_tz'].includes(value.name)){
+    err(value,value.name+' has been removed; Instant unifies time encodings automatically',{code:'time-semantics'});
+   }
+   if(value.k==='call'&&['utc_bucket','calendar_bucket'].includes(value.name)){
+    err(value,value.name+' has been removed; use time_bucket(ts, unit) for UTC or time_bucket(ts, unit, zone) for a calendar timezone',{code:'time-semantics'});
    }
    if(value.k==='call'&&value.name==='fixed_bucket'){
-    if(value.args.length!==4)err(value,'fixed_bucket requires a timestamp, origin, width in milliseconds and bucket count');
-    const [timestamp,start,width,count]=value.args;
-    for(const size of [width,count]){
-     if(size.k!=='literal'||size.literal!=='Int'||!Number.isSafeInteger(size.value)||size.value<=0)
-      err(size,'fixed_bucket requires positive integer literals for width and count');
+    if(value.args.length!==4)err(value,'fixed_bucket requires an Instant, origin, width Duration and bucket count');
+    const [timestamp,start,widthNode,count]=value.args;
+    if(usesNode(widthNode))err(widthNode,'fixed_bucket width must be a constant Duration');
+    const widthType=infer(widthNode);
+    let widthMs:number;
+    if(semantic(widthType)==='Duration'&&widthType.kind!=='option'){
+     const evaluated=constant(widthNode);
+     if(typeof evaluated!=='number'||!Number.isSafeInteger(evaluated)||evaluated<=0)err(widthNode,'fixed_bucket requires a positive constant Duration');
+     widthMs=evaluated;
+    }else if(widthNode.k==='literal'&&widthNode.literal==='Int'&&Number.isSafeInteger(widthNode.value)&&widthNode.value>0){
+     widthMs=widthNode.value;
+    }else{
+     return err(widthNode,'fixed_bucket width requires a positive constant Duration (e.g. hours(1), minutes(5))');
     }
-    if(!Number.isSafeInteger(width.value*count.value))err(count,'fixed_bucket window exceeds the exact millisecond range');
+    if(count.k!=='literal'||count.literal!=='Int'||!Number.isSafeInteger(count.value)||count.value<=0)
+     err(count,'fixed_bucket requires a positive integer literal bucket count');
+    if(!Number.isSafeInteger(widthMs*count.value))err(count,'fixed_bucket window exceeds the exact millisecond range');
     const origin=scalarParameter(start,'DateTimeUtc');
-    if(origin.kind!=='parameter'||origin.type.kind==='option'||origin.type.name!=='DateTimeUtc')
-     err(start,'fixed_bucket requires a nonnullable DateTimeUtc origin');
-    const bucket:QueryExprType={kind:'fixed_bucket',value:expression(timestamp),origin,width:width.value,count:count.value};
+    if(origin.kind!=='parameter'||origin.type.kind==='option'||!timeType(origin.type))
+     err(start,'fixed_bucket requires a nonnullable Instant origin');
+    const input=expression(timestamp),tsType=exprOutputType(input);
+    if(tsType&&!timeType(tsType))err(timestamp,'fixed_bucket requires an Instant column');
+    const bucket:QueryExprType={kind:'fixed_bucket',value:input,origin,width:widthMs,count:count.value};
     modelLocations.set(bucket,value);
     return bucket;
    }
-   if(value.k==='call'&&['time_bucket','utc_bucket','calendar_bucket'].includes(value.name)){
-    const zoned=value.name==='calendar_bucket'||value.name==='time_bucket'&&value.args.length===3;
-    if(value.args.length!==(zoned?3:2))err(value,value.name+' requires an Instant, a static BucketUnit'+(zoned?' and a TimeZone parameter':''));
+   if(value.k==='call'&&value.name==='time_bucket'){
+    const zoned=value.args.length===3;
+    if(value.args.length<2||value.args.length>3)err(value,'time_bucket requires an Instant, a static BucketUnit'+(zoned?' and a TimeZone parameter':''));
     const input=expression(value.args[0]),unit=bucketUnit(value.args[1]);
     const timeZone=zoned?expression(value.args[2]):undefined;
     if(timeZone&&(timeZone.kind!=='parameter'||timeZone.type.name!=='TimeZone'||timeZone.type.kind==='option'))
-     return err(value.args[2],'calendar_bucket requires a nonnullable TimeZone parameter');
-    if(input.kind==='output'||input.kind==='call'&&input.name==='to_datetime_utc')
+     return err(value.args[2],'time_bucket requires a nonnullable TimeZone parameter');
+    if(input.kind==='output'){
+     const outType=currentOutputTypes.get(input.name);
+     if(outType&&!timeType(outType))return err(value.args[0],'time_bucket requires an Instant column');
      return {kind:'projected_bucket',value:input,unit,timeZone};
-    if((input.kind!=='member'&&input.kind!=='to_datetime_utc')||input.member.kind!=='dimension'||input.kind==='member'&&present(input.member.type).name!=='DateTimeUtc')return err(value,value.name+' requires a DateTimeUtc dimension or to_datetime_utc(EpochMillis dimension)');
-    const base={node:input.node,member:input.member,...(input.kind==='to_datetime_utc'?{conversion:true as const}:{}),unit};
+    }
+    if(input.kind!=='member'||input.member.kind!=='dimension'||!timeType(input.member.type))return err(value.args[0],'time_bucket requires an Instant column');
+    const conversion=storage(input.member.type).type==='EpochMillis';
+    const base={node:input.node,member:input.member,...(conversion?{conversion:true as const}:{}),unit};
     if(timeZone)return {kind:'calendar_bucket',...base,timeZone};
     return {kind:'utc_bucket',...base};
    }
@@ -1493,7 +1582,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     }
     const comparison=['==','!=','<','>','<=','>='].includes(value.op);
     const otherOperand=(node:Node,peer:QueryExprType)=>{
-     const target=peer.kind==='member'?semantic(peer.member.type):undefined;
+     const peerType=exprOutputType(peer);
+     const target=peerType&&timeType(peerType)?storage(peerType).type:undefined;
      return comparison&&target&&!usesNode(node)&&['DateTimeUtc','EpochMillis'].includes(target)&&!variant(node)
       ?scalarParameter(node,target):expression(node);
     };
@@ -1501,7 +1591,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const first=expression(reverse?value.right:value.left);
     const left=reverse?otherOperand(value.left,first):first;
     const right=reverse?first:otherOperand(value.right,first);
-    const exprType=(e:QueryExprType):Type|undefined=>e.kind==='member'?present(e.member.type):e.kind==='parameter'||e.kind==='literal'?present(e.type):e.kind==='unary'&&e.op==='-'?exprType(e.value):undefined;
+    const exprType=(e:QueryExprType):Type|undefined=>{const direct=exprOutputType(e);return direct?present(direct):e.kind==='unary'&&e.op==='-'?exprType(e.value):undefined;};
     const a=exprType(left),b=exprType(right);
     if(a&&b&&['==','!=','<','>','<=','>='].includes(value.op)&&!comparableTypes(a,b,value.op,model)){
      err(value,'Cannot compare '+show(a)+' and '+show(b),{
@@ -1523,12 +1613,13 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   function scalarParameter(value:Node,target?:string):QueryExprType {
    let inferred=infer(value);
-   if(target&&timeType(inferred)&&semantic(inferred)!==target){
-    value={k:'call',name:target==='EpochMillis'?'to_epoch_millis':'to_datetime_utc',args:[value],at:value.at,end:value.end};
-    inferred=infer(value);
+   if(target&&timeType(inferred)&&(target==='EpochMillis'||target==='DateTimeUtc')){
+    const baseType=present(inferred);
+    const wrapped={...baseType,wireStorage:target,codec:instantWireCodec(target),modelLogical:target};
+    inferred=inferred.kind==='option'?optional(wrapped):wrapped;
    }
    const base=present(inferred);
-   const published=base.name&&sharedTypes[base.name]&&Object.values(model!.types??{}).find(t=>t.modelLogical&&same(t,base));
+   const published=!timeType(base)&&base.name&&sharedTypes[base.name]&&Object.values(model!.types??{}).find(t=>t.modelLogical&&same(t,base));
    const t=published?(inferred.kind==='option'?optional(published):published):inferred;
    if(!['scalar','nominal'].includes(present(t).kind))err(value,'Query parameters must be logical scalars');
    const literalFalse=value.k==='literal'&&value.value===false;
@@ -1558,14 +1649,22 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(branches?.length===2&&['left_join','expand_optional','inner_join','expand'].includes(step.mode)){
      const leftNulls=intentNullability.get(branches[0])??new Map<string,boolean>();
      const rightNulls=intentNullability.get(branches[1])??new Map<string,boolean>();
+     const leftTypes=intentColumnTypes.get(branches[0])??new Map<string,Type>();
+     const rightTypes=intentColumnTypes.get(branches[1])??new Map<string,Type>();
      const leftOuter=step.mode==='left_join'||step.mode==='expand_optional';
      const next=new Map<string,boolean>(leftNulls);
+     const nextTypes=new Map<string,Type>(leftTypes);
      for(const [col,isNull] of rightNulls){
       if(!leftNulls.has(col))next.set(col,isNull||leftOuter);
      }
+     for(const [col,t] of rightTypes){
+      if(!nextTypes.has(col))nextTypes.set(col,t);
+     }
      currentOutputNulls=next;
+     currentOutputTypes=nextTypes;
     }else if(branches?.length){
      currentOutputNulls=new Map(intentNullability.get(branches[0]));
+     currentOutputTypes=new Map(intentColumnTypes.get(branches[0]));
     }
     steps.push({kind:'identity_join',minCount:minimumMatches(step.minCount),keys:step.keys,mode:step.mode,marker:step.marker,relation:step.wireSymbol??edge?.wireSymbol??edge?.symbol,...(step.stripPeers?{stripPeers:true}:{})});
    }else if(step.name==='connect'||step.name==='exists'){
@@ -1652,13 +1751,22 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     }
     const keepKeys=Array.isArray(step.keepKeys)?step.keepKeys.map((entry:{name:string;value:Node})=>({name:entry.name,value:expression(entry.value)})):undefined;
     const castNulls=new Map<string,boolean>();
+    const castTypes=new Map<string,Type>();
     for(const dim of model!.castTargets?.get(symbol)?.dimensions??[]){
      castNulls.set(dim.name,/^Option\(/.test(dim.type_name));
+     const baseName=dim.type_name.replace(/^Option\((.*)\)$/,'$1');
+     const t=baseName==='Instant'&&dim.wire_storage
+      ?{...sharedTypes.Instant,wireStorage:dim.wire_storage,codec:instantWireCodec(dim.wire_storage==='EpochMillis'?'EpochMillis':'DateTimeUtc')}
+      :model!.types?.[baseName]??sharedTypes[baseName];
+     if(t)castTypes.set(dim.name,/^Option\(/.test(dim.type_name)?optional(t):t);
     }
     for(const k of keepKeys??[]){
      castNulls.set(k.name,isExprNullable(k.value,currentPresence(),currentOutputNulls));
+     const t=exprOutputType(k.value);
+     if(t)castTypes.set(k.name,t);
     }
     currentOutputNulls=castNulls;
+    currentOutputTypes=castTypes;
     steps.push({kind:'cast_as',target:symbol,
      traits:traits.filter(term=>!term.optional).map(term=>term.path[0]),
      optionalTraits:traits.filter(term=>term.optional).map(term=>term.path[0]),...(usePeer?{node:current}:{}),...(keepKeys?.length?{keepKeys}:{})});
@@ -1737,8 +1845,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     });
     if(step.name==='group_by')preGroupOutputNulls=new Map(currentOutputNulls);
     const nextNulls=new Map<string,boolean>();
-    for(const [name,expr] of Object.entries(fields))nextNulls.set(name,isExprNullable(expr,currentPresence(),currentOutputNulls));
+    const nextTypes=new Map<string,Type>();
+    for(const [name,expr] of Object.entries(fields)){
+     nextNulls.set(name,isExprNullable(expr,currentPresence(),currentOutputNulls));
+     const t=exprOutputType(expr);
+     if(t)nextTypes.set(name,t);
+    }
     currentOutputNulls=nextNulls;
+    currentOutputTypes=nextTypes;
     steps.push({kind:step.name==='group_by'?'group_by':'project',value:{kind:'record',fields}});
    }else if(branches&&step.name==='filter'){
     const [authored]=step.args;
@@ -1801,8 +1915,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     }else{
      if(value.kind==='record'){
       const nextNulls=new Map<string,boolean>();
-      for(const [name,expr] of Object.entries(value.fields))nextNulls.set(name,isExprNullable(expr,currentPresence(),currentOutputNulls));
+      const nextTypes=new Map<string,Type>();
+      for(const [name,expr] of Object.entries(value.fields)){
+       nextNulls.set(name,isExprNullable(expr,currentPresence(),currentOutputNulls));
+       const t=exprOutputType(expr);
+       if(t)nextTypes.set(name,t);
+      }
       currentOutputNulls=nextNulls;
+      currentOutputTypes=nextTypes;
      }
      steps.push({kind:'project',value});
     }
@@ -1962,12 +2082,19 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   })};
   modelLocations.set(intent,n);
   intentNullability.set(intent,currentOutputNulls);
+  intentColumnTypes.set(intent,currentOutputTypes);
   return intent;
  }
  function constant(n:Node|undefined,fields?:Record<string,Type>,path='option'):any{
   if(!n)return err({k:'literal',at:0},'Expected a previously declared static option');
   if(n.k==='literal')return n.value;
   if(n.k==='unary'&&n.op==='-')return -constant(n.value,fields,path);
+  if(n.k==='binary'&&['+','-','*'].includes(n.op)){const a=constant(n.left,fields,path),b=constant(n.right,fields,path);if(typeof a==='number'&&typeof b==='number')return n.op==='+'?a+b:n.op==='-'?a-b:a*b;}
+  if(n.k==='call'&&['milliseconds','seconds','minutes','hours','days'].includes(n.name)&&n.args.length===1){
+   const count=constant(n.args[0],fields,path);
+   const factors:Record<string,number>={milliseconds:1,seconds:1000,minutes:60000,hours:3600000,days:86400000};
+   return scaleDuration(count,factors[n.name],n.name);
+  }
   // Builtins may probe staticness of dynamic arguments; only presentation options publish findings.
   if(n.k==='object'){const evaluate=(f:Node)=>[f.name,constant(f.value,fields,path+'.'+f.name)];return Object.fromEntries(fields?settle(n.fields,evaluate):n.fields.map(evaluate));}
   if(n.k==='array'){const evaluate=({item,index}:{item:Node;index:number})=>constant(item,fields,path+'['+index+']'),items=n.items.map((item:Node,index:number)=>({item,index}));return fields?settle(items,evaluate):items.map(evaluate);}
@@ -2370,7 +2497,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      if(member.kind!=='member'&&member.kind!=='utc_bucket'&&member.kind!=='calendar_bucket'&&member.kind!=='to_datetime_utc'){
       schemaIssues.push('unsupported projection expression for '+name);return;
      }
-     const base=member.kind==='utc_bucket'||member.kind==='calendar_bucket'||member.kind==='to_datetime_utc'?(member.member.type.kind==='option'?optional(scalar('DateTimeUtc')):scalar('DateTimeUtc')):member.member.type;
+     const base=member.kind==='utc_bucket'||member.kind==='calendar_bucket'||member.kind==='to_datetime_utc'?(member.member.type.kind==='option'?optional(scalar('Instant')):scalar('Instant')):member.member.type;
      const expected=nonnull?present(base):member.member.kind==='dimension'&&presence.get(member.node)?optional(base):base;
      if(!same(actualType,expected))schemaIssues.push(name+': expected '+show(expected)+', got '+show(actualType));
     });

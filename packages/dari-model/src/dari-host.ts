@@ -1,5 +1,5 @@
 import {CHART_ROW_ID,toLabel} from './chart/shared.ts';
-import type {ComponentContract} from '@local/dari-core';
+import {createTimeRange,sharedTypes,type ComponentContract} from '@local/dari-core';
 import {temporal,timeSemantic,formatTime,embeddedTimeZone,validateTimeFormat,type TimeFormat} from './time-display.ts';
 import {formatValue,precision,type Type} from './display-values.ts';
 import {COMPONENT_KINDS,componentSpec} from './chart/components.ts';
@@ -10,14 +10,12 @@ import {embedFigureCsv,csv} from './chart/svg-data.ts';
 import {tableMarkdown} from './view/table.ts';
 import {renderMarkdown} from './chart/markdown.ts';
 import {cleanChartSvg,REPORT_STYLE} from './chart/report.ts';
-import {Temporal} from '@js-temporal/polyfill';
 import {TIME_WINDOW_UNITS,timeWindows,timeWindowOptions} from './time-windows.ts';
 // Structural ABI: the language package owns its types; the presentation host only reads them.
 const scalar=(name:string):Type=>({kind:'scalar',name});
 const schema=(fields:Record<string,Type>):Type=>({kind:'schema',fields});
 const storage=(type:Type):string=>type.kind==='option'||type.kind==='nominal'?storage(type.inner!):type.name!;
 const presentation=(type:Type):{multiplier:number;suffix:string;precision?:number}|undefined=>type.presentation??(type.inner?presentation(type.inner):undefined);
-const boundary=schema({epoch_millis:scalar('EpochMillis'),date_time_utc:scalar('DateTimeUtc'),rfc3339:scalar('String')});
 function closedEnum(name:string,variants:string[]){const parse=(value:unknown)=>{if(typeof value!=='string'||!variants.includes(value))throw Error('Invalid '+name+' variant');return value;};return {kind:'nominal',name,inner:scalar('String'),codec:{variants,parse,encode:parse,decode:parse}};}
 const stackVariants=['None','Total','Percent'];
 const stackType=closedEnum('Stack',stackVariants);
@@ -34,10 +32,6 @@ function enumOption(value:any,name:string,variants:string[],checking:boolean):st
 function windowOptions(value:any,checking:boolean){
  if(!value||typeof value!=='object')throw Error('time_windows requires {unit,count,mode}');
  return timeWindowOptions({...value,unit:enumOption(value.unit,'TimeUnit',timeUnits,checking),mode:enumOption(value.mode,'WindowMode',windowModes,checking)});
-}
-function bucketOptions(value:any,checking:boolean){
- if(!value||Object.keys(value).some(k=>!['unit','time_zone'].includes(k))||typeof value.time_zone!=='string'||/^[+-]/.test(value.time_zone))throw Error('time_bucket requires static {unit:TimeUnit,time_zone:IANA String}');
- const unit=enumOption(value.unit,'TimeUnit',timeUnits,checking);new Intl.DateTimeFormat('en',{timeZone:value.time_zone});return {unit,timeZone:value.time_zone};
 }
 
 // Public DARI names are independent of the chart renderer's JS vocabulary.
@@ -61,10 +55,10 @@ function presentationSpec(raw:Record<string,unknown>,name:string,fields:Record<s
  let axisType:unknown;
  if(name==='LineChart'||name==='AreaChart'){
   const type=fields[String(raw.x)],role=timeSemantic(type),numeric=['Int','Float'].includes(storage(type??scalar('String')));
-  const mode=raw.x_axis===undefined?(['EpochMillis','DateTimeUtc','DateTimeTz'].includes(role??'')?'time':numeric?'value':'category'):enumOption(raw.x_axis,'Axis',['Time','Category','Value'],true);
-  if(mode==='time'&&!['EpochMillis','DateTimeUtc','DateTimeTz'].includes(role??''))throw Error('Axis::Time requires EpochMillis, DateTimeUtc or DateTimeTz; a String encoding is not a time type');
+  const mode=raw.x_axis===undefined?(role==='Instant'?'time':numeric?'value':'category'):enumOption(raw.x_axis,'Axis',['Time','Category','Value'],true);
+  if(mode==='time'&&role!=='Instant')throw Error('Axis::Time requires Instant; a LocalDate or String encoding is not a time axis');
   if(mode==='value'&&!numeric)throw Error('Axis::Value requires a numeric x field');
-  axisType=mode==='time'?(role==='DateTimeUtc'?'Rfc3339':role):mode==='value'?storage(type!):'String';
+  axisType=mode==='time'?'EpochMillis':mode==='value'?storage(type!):'String';
   delete raw.x_axis;
  }else if(raw.x_axis!==undefined)throw Error('x_axis belongs to LineChart or AreaChart');
  if(!barNames.has(name)&&(raw.orientation!==undefined||raw.category!==undefined||raw.mode!==undefined||raw.metrics!==undefined))throw Error('orientation/category/mode/metrics belong to bar chart contracts; use the component mappings in dari_kg_info syntax::spec');
@@ -122,7 +116,7 @@ export function formatTimeChart(option:any,fields:Record<string,Type>,spec:any,r
  const supplied=formats[spec.x]??{},zones=new Set(rows.map(row=>embeddedTimeZone(row[spec.x])).filter(Boolean));
  if(!supplied.time_zone&&zones.size>1)throw Error('Mixed DateTimeTz axis zones require an explicit formats.'+spec.x+'.time_zone');
  const format:TimeFormat={...supplied,time_zone:supplied.time_zone??[...zones][0]??'UTC'};
- const show=(v:unknown)=>String(formatTime(scalar('EpochMillis'),v,format)??'');
+ const show=(v:unknown)=>String(formatTime(scalar('Instant'),v,format)??'');
  option.useUTC=true;
  const axes=Array.isArray(option.xAxis)?option.xAxis:[option.xAxis];
  for(const axis of axes)if(axis?.type==='time'){axis.axisLabel={...axis.axisLabel,formatter:show};axis.axisPointer={...axis.axisPointer,label:{...axis.axisPointer?.label,formatter:(p:any)=>show(p.value)}};}
@@ -246,40 +240,22 @@ const host={
   return {kind:'chart' as const,dataText,content:embedFigureCsv(renderEchartsSvg(option,CHART_WIDTH,height),{rows,spec:{component:name,...raw,precision:precision(raw.precision),default_precision:2,presentation:Object.fromEntries(Object.entries(fields).flatMap(([key,type])=>{const policy=presentation(type);return policy?[[key,policy]]:[];}))},...(nodes?{nodeRows:nodes}:{})}),title:parsed.spec.title??name};
  },
  functions:{
-  time_bucket:{
-   check(args:Type[],constants:unknown[]):Type{
-    let t=args[0];const nullable=t?.kind==='option';let role:string|undefined;
-    while(t){role??=t.semantic??(['EpochMillis','DateTimeUtc','DateTimeTz'].includes(t.name??'')?t.name:undefined);t=t.inner!;}
-    role??=args[0]?.name;
-    if(args.length!==2||!['EpochMillis','DateTimeUtc','DateTimeTz'].includes(role??''))throw Error('time_bucket requires an instant and static {unit,time_zone}');
-    bucketOptions(constants[1],true);
-    const result={...scalar('DateTimeUtc'),semantic:'DateTimeUtc'};return nullable?{kind:'option',inner:result}:result;
-   },
-   run(args:unknown[]){
-    if(args[0]===null)return null;
-    const o=bucketOptions(args[1],false);
-    const instant=typeof args[0]==='number'?Temporal.Instant.fromEpochMilliseconds(args[0]):Temporal.Instant.from(String(args[0]).split('[')[0]);
-    let z=instant.toZonedDateTimeISO(o.timeZone);
-    if(o.unit==='minute')z=z.with({second:0,millisecond:0,microsecond:0,nanosecond:0});
-    else if(o.unit==='hour')z=z.with({minute:0,second:0,millisecond:0,microsecond:0,nanosecond:0});
-    else {
-     let d=z.toPlainDate();
-     if(o.unit==='week')d=d.subtract({days:d.dayOfWeek-1});
-     if(o.unit==='month')d=d.with({day:1});
-     if(o.unit==='quarter')d=d.with({month:Math.floor((d.month-1)/3)*3+1,day:1});
-     if(o.unit==='year')d=d.with({month:1,day:1});
-     z=d.toZonedDateTime(o.timeZone);
-    }
-    return z.toInstant().toString({fractionalSecondDigits:3});
-   }
-  },
   time_windows:{
    check(args:Type[],constants:unknown[]):Type{
-    if(args.length!==2||args[0].kind!=='schema'||args[0].fields?.epoch_millis?.name!=='EpochMillis'||args[0].fields?.time_zone?.name!=='TimeZone')throw Error('time_windows requires {epoch_millis: EpochMillis, time_zone: TimeZone} and static {unit,count,mode}');
-    windowOptions(constants[1],true);
-    return {kind:'array',inner:schema({label:scalar('String'),zone:scalar('String'),start:boundary,end:boundary})};
+    const timeRange:Type={kind:'range',name:'TimeRange',fields:{start:sharedTypes.Instant,end:sharedTypes.Instant}};
+    if(args.length!==3||args[0].kind==='option'||timeSemantic(args[0])!=='Instant'||args[1].kind==='option'||args[1].name!=='TimeZone')throw Error('time_windows requires (Instant, TimeZone, {unit, count, mode})');
+    windowOptions(constants[2],true);
+    return {kind:'array',inner:schema({label:scalar('String'),zone:scalar('String'),start:sharedTypes.Instant,end:sharedTypes.Instant,range:timeRange})};
    },
-   run(args:unknown[]){const ctx=args[0] as {epoch_millis:number;time_zone:string|null};if(!ctx.time_zone)throw Error('time_windows requires context.time_zone; clarify the calendar timezone');return timeWindows({utc:{epochMillis:ctx.epoch_millis},tz:{client:{id:ctx.time_zone}}},windowOptions(args[1],false)).map(w=>({...w,start:{epoch_millis:w.start.epochMillis,date_time_utc:w.start.dateTimeUtc,rfc3339:w.start.rfc3339},end:{epoch_millis:w.end.epochMillis,date_time_utc:w.end.dateTimeUtc,rfc3339:w.end.rfc3339}}));}
+   run(args:unknown[]){const ms=args[0] as number,zone=args[1] as string|null;if(!zone)throw Error('time_windows requires a nonnullable TimeZone');return timeWindows({utc:{epochMillis:ms},tz:{client:{id:zone}}},windowOptions(args[2],false)).map(w=>({label:w.label,zone:w.zone,start:w.start.epochMillis,end:w.end.epochMillis,range:createTimeRange(w.start.epochMillis,w.end.epochMillis)}));}
+  },
+  time_window:{
+   check(args:Type[],constants:unknown[]):Type{
+    if(args.length!==3||args[0].kind==='option'||timeSemantic(args[0])!=='Instant'||args[1].kind==='option'||args[1].name!=='TimeZone')throw Error('time_window requires (Instant, TimeZone, {unit, count, mode})');
+    windowOptions(constants[2],true);
+    return {kind:'range',name:'TimeRange',fields:{start:sharedTypes.Instant,end:sharedTypes.Instant}};
+   },
+   run(args:unknown[]){const ms=args[0] as number,zone=args[1] as string|null;if(!zone)throw Error('time_window requires a nonnullable TimeZone');const windows=timeWindows({utc:{epochMillis:ms},tz:{client:{id:zone}}},windowOptions(args[2],false));return createTimeRange(windows[0].start.epochMillis,windows[windows.length-1].end.epochMillis);}
   }
  }
 };

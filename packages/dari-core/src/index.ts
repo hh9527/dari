@@ -23,7 +23,8 @@ export {SourceOffsets,canonicalIntent} from './source.ts';
 export type {SourceSpan,InputOrigin,SourceEvidence} from './source.ts';
 export type {ModelLocation} from './syntax.ts';
 
-export {registerCalendarFunctions} from './calendar.ts';
+export {registerCalendarFunctions,createTimeRange} from './calendar.ts';
+export {instantWireCodec,epochMillis,dateTimeUtc} from './time-values.ts';
 
 export {registerSqliteRegexp} from './database.ts';
 

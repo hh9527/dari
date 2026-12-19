@@ -67,7 +67,7 @@ function membership(op: 'semi_join' | 'anti_join') {
 
 const grouped = `data rows = query_remote! {
     let a = from(ic::NetworkDeviceKpi::SOURCE);
-    let g = a |> group_by({day: utc_bucket(a.device_kpi_ts_raw, CalendarUnit::Day)});
+    let g = a |> group_by({day: time_bucket(a.device_kpi_ts_raw, CalendarUnit::Day)});
     let grouped = g |> project({day: g.day, cpu: avg(a.device_cpu_sample)});
     grouped |> order_by(asc(grouped.day)) |> truncate(5)
 }; answer tree! {Answer [Table(data=rows)]};`;
@@ -130,7 +130,7 @@ try {
         [grouped, /2026-02-02 00:00:00 .*50%/],
         [paired, /共 1 条[\s\S]*20% \| 30%/],
         [grouped.replace('avg(a.device_cpu_sample)', 'max(a.device_cpu_sample)'), /60%/],
-        [grouped.replace('utc_bucket(a.device_kpi_ts_raw, CalendarUnit::Day)', 'calendar_bucket(a.device_kpi_ts_raw, CalendarUnit::Day, TimeZone("America/New_York"))'), /2026-01-31 05:00:00 .*20%/],
+        [grouped.replace('time_bucket(a.device_kpi_ts_raw, CalendarUnit::Day)', 'time_bucket(a.device_kpi_ts_raw, CalendarUnit::Day, TimeZone("America/New_York"))'), /2026-01-31 05:00:00 .*20%/],
     ] as const) {
         const output = integrations.map(integration => {
             const program = check(draft, integration.checker, integration.options);

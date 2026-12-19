@@ -1,5 +1,6 @@
 import type {Type} from './compiler.ts';
-import {dateTimeUtc,epochMillis,timeZone,parseDateTimeTz} from './time-values.ts';
+import {dateTimeUtc,epochMillis,timeZone} from './time-values.ts';
+import {semantic} from './shared-types.ts';
 import type {ValueCodec} from './model.ts';
 const DAY=86400000;
 export function localDate(value:unknown):string{
@@ -25,7 +26,7 @@ export const calendarTypes:Record<string,Type>={
 };
 const rangeType=(name:string,endpoint:Type):Type=>({kind:'range',name,fields:{start:endpoint,end:endpoint}});
 export const dateRangeType=rangeType('DateRange',scalar('LocalDate'));
-export const timeRangeType=rangeType('TimeRange',scalar('EpochMillis'));
+export const timeRangeType=rangeType('TimeRange',scalar('Instant'));
 Object.assign(calendarTypes,{DateRange:dateRangeType,TimeRange:timeRangeType});
 const rangeBrand=Symbol('dari.time-range');
 type Range={start:string|number;end:string|number;[rangeBrand]:string};
@@ -33,6 +34,7 @@ function range(start:string|number,end:string|number,name:string):Range{
  if(start>end)throw Error(name+' requires start <= end');
  return Object.freeze({start,end,[rangeBrand]:name});
 }
+export function createTimeRange(start:unknown,end:unknown):{start:number;end:number}{return range(epochMillis(start),epochMillis(end),'TimeRange') as unknown as {start:number;end:number};}
 function trusted(value:any):Range{if(!value||!['DateRange','TimeRange'].includes(value[rangeBrand]))throw Error('Expected a constructed DateRange or TimeRange');return value;}
 const weekdays=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
 const formatters=new Map<string,Intl.DateTimeFormat>();
@@ -101,15 +103,14 @@ function atTime(date:unknown,clock:unknown,zone:unknown):number{
 export const calendarFunctions:Record<string,{check(args:Type[]):Type;run(args:any[]):any}>={};
 function define(name:string,required:string[],optional:string[],output:Type,run:(args:any[])=>any){
  calendarFunctions[name]={check(args){if(args.length<required.length||args.length>required.length+optional.length)throw Error(name+' requires '+required.join(', ')+(optional.length?' [, '+optional.join(', ')+']':''));
-  args.forEach((t,i)=>{const expected=[...required,...optional][i],actual=t.semantic??t.name;if(t.kind==='option'||!(expected==='Instant'?['EpochMillis','DateTimeUtc','DateTimeTz'].includes(actual??''):actual===expected))throw Error(name+' argument '+(i+1)+' requires '+expected+'; got '+(t.name??t.kind));});return output;},run};
+  args.forEach((t,i)=>{const expected=[...required,...optional][i],actual=semantic(t)??t.name;if(t.kind==='option'||actual!==expected)throw Error(name+' argument '+(i+1)+' requires '+expected+'; got '+(t.name??t.kind));});return output;},run};
 }
 calendarFunctions.date_of={
  check(args){
-  if(args.length===1&&args[0].kind!=='option'&&(args[0].semantic??args[0].name)==='DateTimeTz')return scalar('LocalDate');
-  if(args.length===2&&args[0].kind!=='option'&&['EpochMillis','DateTimeUtc','DateTimeTz'].includes(args[0].semantic??args[0].name??'')&&args[1].kind!=='option'&&(args[1].semantic??args[1].name)==='TimeZone')return scalar('LocalDate');
-  throw Error('date_of requires a nonnullable instant and TimeZone, or one nonnullable DateTimeTz using its own zone');
+  if(args.length===2&&args[0].kind!=='option'&&semantic(args[0])==='Instant'&&args[1].kind!=='option'&&semantic(args[1])==='TimeZone')return scalar('LocalDate');
+  throw Error('date_of requires a nonnullable Instant and TimeZone');
  },
- run([instant,zone]){return dateOf(instant,zone??/\[([^\]]+)\]$/.exec(parseDateTimeTz(instant))![1]);}
+ run([instant,zone]){return dateOf(instant,zone);}
 };
 define('calendar_floor',['LocalDate','CalendarUnit'],['Weekday'],scalar('LocalDate'),([date,unit,weekday])=>floor(date,unit,weekday));
 define('calendar_ceil',['LocalDate','CalendarUnit'],['Weekday'],scalar('LocalDate'),([date,unit,weekday])=>{const start=floor(date,unit,weekday);return start===date?start:shift(start,unit,1);});
@@ -118,8 +119,21 @@ define('shift_date',['LocalDate','CalendarUnit','Int'],['DateOverflow'],scalar('
 define('shift_dates',['DateRange','CalendarUnit','Int'],['DateOverflow'],dateRangeType,([value,unit,count,overflow])=>{const r=trusted(value);return range(shift(r.start,unit,count,overflow),shift(r.end,unit,count,overflow),'DateRange');});
 define('date_range',['LocalDate','LocalDate'],[],dateRangeType,([a,b])=>range(localDate(a),localDate(b),'DateRange'));
 define('time_range',['Instant','Instant'],[],timeRangeType,([a,b])=>range(epochMillis(a),epochMillis(b),'TimeRange'));
+define('rolling_range',['Instant','Duration'],[],timeRangeType,([end,duration])=>{if(duration<0)throw Error('rolling_range requires a non-negative Duration');return range(end-duration,end,'TimeRange');});
+define('day_range',['LocalDate','TimeZone'],[],timeRangeType,([date,zone])=>range(dayStart(date,zone),dayStart(shift(date,'Day',1),zone),'TimeRange'));
 define('at_zone',['DateRange','TimeZone'],[],timeRangeType,([value,zone])=>{const r=trusted(value);return range(dayStart(r.start,zone),dayStart(r.end,zone),'TimeRange');});
-define('at_time',['LocalDate','String','TimeZone'],[],scalar('EpochMillis'),([date,clock,zone])=>atTime(date,clock,zone));
+define('at_time',['LocalDate','String','TimeZone'],[],scalar('Instant'),([date,clock,zone])=>atTime(date,clock,zone));
+calendarFunctions.in_range={
+ check(args){
+  if(args.length!==2)throw Error('in_range requires an Instant or LocalDate and a matching TimeRange or DateRange');
+  const v=args[0],r=args[1],nullable=v.kind==='option',base=nullable?v.inner!:v;
+  if(r.kind!=='range'||!['TimeRange','DateRange'].includes(r.name!))throw Error('in_range second argument requires TimeRange or DateRange');
+  const expected=r.fields!.start.name,actual=semantic(base)??base.name;
+  if(actual!==expected)throw Error('in_range requires matching '+expected+' for '+r.name+'; got '+actual);
+  const bool=scalar('Bool');return nullable?{kind:'option',inner:bool}:bool;
+ },
+ run([value,rangeValue]){const r=trusted(rangeValue);return value===null||value===undefined?null:r.start<=value&&value<r.end;}
+};
 for(const name of ['intersection','overlaps','contains','is_empty'])calendarFunctions[name]={
  check(args){const a=args[0];if(a?.kind!=='range'||args.length!==(name==='is_empty'?1:2))throw Error(name+' requires constructed ranges'+(name==='contains'?' and an endpoint':''));
   if(name!=='is_empty'){const b=args[1],expected=name==='contains'?a.fields!.start.name:a.name;if(b.kind==='option'||b.name!==expected)throw Error(name+' requires matching '+expected);}

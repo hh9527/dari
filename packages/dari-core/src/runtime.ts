@@ -5,9 +5,10 @@ function readProjection(row:any,path:readonly string[]):any {
  return value;
 }
 import {calendarFunctions,utcBucket,calendarBucket} from './calendar.ts';
+import {isCalendarPart} from './calendar.ts';
 import {formatValue} from './format.ts';
 import type {TimeFormat} from './time-display.ts';
-import {timeFunctions,epochMillis} from './time-values.ts';
+import {epochMillis,instantFromIso,instantFromEpochMillis,scaleDuration} from './time-values.ts';
 import {timeType,sharedTypes} from './shared-types.ts';
 import {inSubnet} from './ipv4.ts';
 import {same,show,projectionType,type Program,type Type} from './compiler.ts';
@@ -84,6 +85,7 @@ function parameterSources(p:Program,node:Node,inputs:Record<string,unknown>){
    visit(n.result,scope);
    return;
   }
+  if(n.k==='field'){visit(n.base,locals);return;}
   for(const child of n.args??n.items??[])visit(child,locals);
   for(const field of n.fields??[])visit(field.value,locals);
   if(n.k==='binary'){visit(n.left,locals);visit(n.right,locals);}
@@ -212,14 +214,15 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(mode==='decode'&&t.name==='Bool'&&(v===0||v===1))v=Boolean(v);
   if(!validate(t,v))throw Error('Value violates '+(t.name??t.kind));return v;
  }
- function validate(t:Type,v:any):boolean {if(t.kind==='option')return v===null||validate(t.inner!,v);if(t.kind==='nominal')return validate(t.inner!,v);if(t.kind==='schema')return v!==null&&typeof v==='object'&&Object.entries(t.fields!).every(([k,t])=>Object.hasOwn(v,k)&&validate(t,v[k]));if(t.name==='Int'||t.name==='EpochMillis')return Number.isSafeInteger(v);if(t.name==='Float')return typeof v==='number'&&Number.isFinite(v);if(t.name==='Bool')return typeof v==='boolean';if(t.name==='Rfc3339')return typeof v==='string'&&/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(v)&&Number.isFinite(Date.parse(v));return typeof v==='string';}
+ function validate(t:Type,v:any):boolean {if(t.kind==='option')return v===null||validate(t.inner!,v);if(t.kind==='nominal')return validate(t.inner!,v);if(t.kind==='schema')return v!==null&&typeof v==='object'&&Object.entries(t.fields!).every(([k,t])=>Object.hasOwn(v,k)&&validate(t,v[k]));if(['Int','Instant','Duration','EpochMillis'].includes(t.name??''))return Number.isSafeInteger(v);if(t.name==='Float')return typeof v==='number'&&Number.isFinite(v);if(t.name==='Bool')return typeof v==='boolean';if(t.name==='Rfc3339')return typeof v==='string'&&/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(v)&&Number.isFinite(Date.parse(v));return typeof v==='string';}
  function value(n:Node):any {
+  if(n.k==='field')return value(n.base)[n.field];
   if(n.k==='ref'&&n.path.length===2&&['fetched_count','total_count'].includes(n.path[1])&&
      !scopes.some(scope=>Object.hasOwn(scope,n.path[0]))&&p.bindings.get(n.path[0])?.type.kind==='table'){
    return tableCounts(n.path[0])[n.path[1] as 'fetched_count'|'total_count'];
   }
-  if(n.calendarBucketUnit)return calendarBucket(value(n.args[0]),n.calendarBucketUnit,value(n.args[2]));
-  if(n.utcBucketUnit)return utcBucket(value(n.args[0]),n.utcBucketUnit);
+  if(n.calendarBucketUnit){const res=calendarBucket(value(n.args[0]),n.calendarBucketUnit,value(n.args[2]));return res===null||isCalendarPart(n.calendarBucketUnit)?res:epochMillis(res);}
+  if(n.utcBucketUnit){const res=utcBucket(value(n.args[0]),n.utcBucketUnit);return res===null||isCalendarPart(n.utcBucketUnit)?res:epochMillis(res);}
   if(n.calendarFunction)return calendarFunctions[n.name].run(n.args.map(value));
   if(n.k==='call'&&n.name==='convert!'){
    const input=operand(n.args[0]);
@@ -256,8 +259,9 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    if(contract?.kind!=='projection'||!same(contract.output,projectionType(contract.input,projection.path)))throw Error('Optional projection does not match its checked contract');
    if(row===null||row?.tag==='None')return null;return readProjection(row?.tag==='Some'?row.value:row,projection.path);
   }
-  if(n.k==='call'&&Object.hasOwn(timeFunctions,n.name)){const args=n.args.map(value);return args.some((v:any)=>v===null)?null:(timeFunctions[n.name as keyof typeof timeFunctions] as (...args:any[])=>any)(...args);}
-  if(n.k==='call'&&p.types.get(n.name)?.kind==='scalar'&&['EpochMillis','DateTimeUtc','DateTimeTz','LocalDate','TimeZone'].includes(p.types.get(n.name)!.name!))return convert(p.types.get(n.name)!,value(n.args[0]),'parse');
+  if(n.k==='call'&&n.name==='instant_from_epoch_millis')return instantFromEpochMillis(value(n.args[0]));
+  if(n.k==='call'&&['milliseconds','seconds','minutes','hours','days'].includes(n.name)){const factors:Record<string,number>={milliseconds:1,seconds:1000,minutes:60000,hours:3600000,days:86400000};return scaleDuration(value(n.args[0]),factors[n.name],n.name);}
+  if(n.k==='call'&&p.types.get(n.name)?.kind==='scalar'&&['Instant','LocalDate','TimeZone'].includes(p.types.get(n.name)!.name!))return p.types.get(n.name)!.name==='Instant'?instantFromIso(value(n.args[0])):convert(p.types.get(n.name)!,value(n.args[0]),'parse');
   if(n.k==='call'&&p.host?.functions[n.name])return p.host.functions[n.name].run(n.args.map(value));
   if(n.k==='call'&&['difference','ratio','growth_rate'].includes(n.name)){
    const a=value(n.args[0]),b=value(n.args[1]);if(a===null||b===null)return null;

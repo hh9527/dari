@@ -72,13 +72,21 @@ try {
     for (const mode of ['Complete','Current','Rolling']) {
       const source = `
         data windows = time_windows(
-          {epoch_millis: EpochMillis(1792381263456), time_zone: TimeZone("Asia/Shanghai")},
+          instant_from_epoch_millis(1792381263456),
+          TimeZone("Asia/Shanghai"),
           {unit: TimeUnit::${unit}, count: 2, mode: WindowMode::${mode}}
         );
-        data end = windows[1].end.rfc3339;
-        answer tree! { Answer [UseValue(ref = end)] };
+        data end = windows[1].end;
+        data span = time_window(
+          instant_from_epoch_millis(1792381263456),
+          TimeZone("Asia/Shanghai"),
+          {unit: TimeUnit::${unit}, count: 2, mode: WindowMode::${mode}}
+        );
+        data same_end = end == span.end;
+        answer tree! { Answer [UseValue(ref = end), UseValue(ref = same_end)] };
       `;
-      resolve(check(source,undefined,{host:dariHost}));
+      const resolved = resolve(check(source,undefined,{host:dariHost}));
+      assert.equal(resolved.values.same_end, true);
     }
   }
 } finally {

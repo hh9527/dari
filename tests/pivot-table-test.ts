@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {analyze, check, resolve, proofTarget, type ModelPort} from '../packages/dari-core/src/index.ts';
+import {analyze, check, resolve, proofTarget, instantWireCodec, sharedTypes, type ModelPort} from '../packages/dari-core/src/index.ts';
 import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 
 const type = {kind:'scalar',name:'Int'};
@@ -123,7 +123,7 @@ try{
  assert.throws(()=>check(source.replace('max_columns:12','max_columns:13'),model,{host:dariHost}),/at most 12 data columns/);
  assert.throws(()=>check(source.replace('max_rows:48','max_rows:111'),model,{host:dariHost}),/<= 110/);
 
- const day={kind:'scalar',name:'DateTimeUtc'};
+ const day={...sharedTypes.Instant,wireStorage:'DateTimeUtc',codec:instantWireCodec('DateTimeUtc')};
  const dateModel:ModelPort={
   ...model,
   datasets:{Sample:{...model.datasets.Sample,members:{...model.datasets.Sample.members,

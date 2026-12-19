@@ -104,8 +104,8 @@ export function createManuals(): ReadonlyMap<string, Manual> {
     const body = lines.map(line => line.replace(/^(#{2,5})(?= )/, '$1#')).join('\n').trim();
     add(id, heading.replace(/^# /, ''), body);
   }
-  add('syntax::context!', '查询上下文', '`data ctx = context! { now: Context::Now, tz: Context::ClientTz };` 固定同次查询快照。字段名可自定，按需声明。Now 为 EpochMillis，ClientTz 为 TimeZone，缺失或无效时报错。');
-  add('syntax::do', '标量表达式块', '`data end_at = do { let t = ctx.now; to_datetime_utc(t) };` 在块内按顺序绑定局部值，最后一个表达式给出结果。');
+  add('syntax::context!', '查询上下文', '`data ctx = context! { now: Context::Now, tz: Context::ClientTz };` 固定同次查询快照。字段名可自定，按需声明。Now 为 Instant，ClientTz 为 TimeZone，缺失或无效时报错。');
+  add('syntax::do', '标量表达式块', '`data window = do { let y = shift_date(date_of(ctx.now, ctx.tz), CalendarUnit::Day, -1); day_range(y, ctx.tz) };` 在块内按顺序绑定局部值，最后一个表达式给出结果。');
   const groups = Object.entries(operatorGroups).map(([title, entries]) => {
     for (const [name, body] of Object.entries(entries)) add('ops::' + name, name, body);
     return '- ' + title + ' · `ops::{' + Object.keys(entries).join(', ') + '}`';

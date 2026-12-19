@@ -1,5 +1,5 @@
 import {localDate} from './calendar.ts';
-import {dateTimeUtc,epochMillis,parseDateTimeTz} from './time-values.ts';
+import {dateTimeUtc,durationMillis,epochMillis,parseDateTimeTz} from './time-values.ts';
 import type {ValueCodec} from './model.ts';
 
 const make=(valid:(value:unknown)=>boolean,bool=false):ValueCodec=>{
@@ -19,6 +19,8 @@ const integer=make(Number.isSafeInteger);
 export const primaryCodecs:Readonly<Record<string,ValueCodec>>=Object.freeze({
     TimeZone:make(value=>{if(typeof value!=='string'||!value||/^[+-]/.test(value))return false;try{new Intl.DateTimeFormat('en',{timeZone:value});return true;}catch{return false;}}),
     LocalDate:Object.freeze({parse:localDate,encode:localDate,decode:localDate,operations:['Compare']}),
+    Instant:Object.freeze({parse:epochMillis,encode:dateTimeUtc,decode:epochMillis,operations:['Compare']}),
+    Duration:Object.freeze({parse:durationMillis,encode:durationMillis,decode:durationMillis,operations:['Compare','Add','Subtract']}),
     Int:integer,
     EpochMillis:Object.freeze({parse:instant,encode:instant,decode:instant}),
     Float:make(value=>typeof value==='number'&&Number.isFinite(value)),

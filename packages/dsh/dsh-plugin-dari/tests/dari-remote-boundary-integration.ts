@@ -11,7 +11,7 @@ const integration=process.argv[5]?resolve(process.argv[5]):fileURLToPath(new URL
 const root=mkdtempSync(join(tmpdir(),'remote-boundary-'));
 const source=`data remote=query_remote! {
  from(ic::device_kpi).as!(a)
- |> project({day:calendar_bucket(a.device_kpi_ts_raw,CalendarUnit::Day,TimeZone("America/New_York")),cpu:a.cpu_usage}).as!(r)
+ |> project({day:time_bucket(a.device_kpi_ts_raw,CalendarUnit::Day,TimeZone("America/New_York")),cpu:a.cpu_usage}).as!(r)
  |> order_by(desc(r.day)) |> truncate(2)
 };
 answer tree! {Answer [Table(data=remote),Table(data=remote)]};`;

@@ -113,7 +113,7 @@ export type ModelCheckPort = {
     identityLifts?:readonly IdentityLift[];
     castTargets?:ReadonlyMap<string, {
         sources:string[];
-        dimensions:{name:string;type_name:string}[];
+        dimensions:{name:string;type_name:string;wire_storage?:string}[];
         measures:{name:string;type_name:string}[];
     }>;
     datasets:Record<string,DatasetSymbol>;
@@ -144,7 +144,7 @@ export function storage(t:Type):{type:string;nullable:boolean}{
     while(base.kind==='nominal')base=base.inner!;
     if(base.kind!=='scalar')throw Error('Model transport columns require logical scalars');
     const name=base.name!;
-    const type=name==='Rfc3339'?'DateTimeUtc':['TimeZone','LocalDate'].includes(name)?'String':name;
+    const type=base.wireStorage??(name==='Instant'?'DateTimeUtc':name==='Duration'?'Int':name==='Rfc3339'?'DateTimeUtc':['TimeZone','LocalDate'].includes(name)?'String':name);
     return {type,nullable};
 }
 

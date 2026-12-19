@@ -57,7 +57,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             let k=from(ic::NetworkDeviceKpi::SOURCE);
             let ids=k |> project({id:k.device_kpi_res_id}) |> distinct();
             let selected=k |> filter(exists(ids));
-            let g=selected |> group_by({device:k,hour:utc_bucket(k.device_kpi_ts_raw,BucketUnit::Hour)});
+            let g=selected |> group_by({device:k,hour:time_bucket(k.device_kpi_ts_raw,BucketUnit::Hour)});
             let result=g |> project({id:g.device.device_kpi_res_id,hour:g.hour,cpu:avg(g.device.device_cpu_sample)});
             result |> filter(exists(ids)) |> order_by(asc(result.id)) |> top(5)
         `);

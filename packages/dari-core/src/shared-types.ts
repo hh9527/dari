@@ -35,7 +35,7 @@ export const sharedTypes:Readonly<Record<string,Type>>=Object.freeze({
  Dbm:quant('Dbm','Float',levelOps,'dBm','power_level',1),
  DegreesCelsius:quant('DegreesCelsius','Float',levelOps,'°C','temperature',1),
  Watts:quant('Watts','Float',linearOps,'W','power',1),
- LocalDate:scalar('LocalDate'),TimeZone:scalar('TimeZone'),EpochMillis:scalar('EpochMillis'),DateTimeUtc:scalar('DateTimeUtc'),DateTimeTz:scalar('DateTimeTz')
+ LocalDate:scalar('LocalDate'),TimeZone:scalar('TimeZone'),Instant:scalar('Instant'),Duration:scalar('Duration')
 });
-export const semantic=(type:Type):string|undefined=>type.semantic??(type.kind==='option'||type.kind==='nominal'?semantic(type.inner!):type.name==='Rfc3339'?'DateTimeUtc':sharedTypes[type.name??'']?.semantic);
-export const timeType=(type:Type)=>['EpochMillis','DateTimeUtc','DateTimeTz'].includes(semantic(type)??'');
+export const semantic=(type:Type):string|undefined=>type.semantic??(type.kind==='option'||type.kind==='nominal'?semantic(type.inner!):['Rfc3339','EpochMillis','DateTimeUtc','DateTimeTz'].includes(type.name??'')?'Instant':sharedTypes[type.name??'']?.semantic);
+export const timeType=(type:Type)=>semantic(type)==='Instant';

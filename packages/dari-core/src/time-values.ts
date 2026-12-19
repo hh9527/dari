@@ -1,14 +1,14 @@
 /** Shared instant semantics. Encodings retain milliseconds; no wall clock is read. */
-export const TIME_TYPES=new Set(['EpochMillis','DateTimeUtc','DateTimeTz']);
+export const TIME_TYPES=new Set(['Instant']);
 export function epochMillis(value:unknown):number {
  if(typeof value==='number'){
-  if(!Number.isSafeInteger(value)||!Number.isFinite(new Date(value).getTime()))throw new TypeError('EpochMillis requires a valid integer instant');
+  if(!Number.isSafeInteger(value)||!Number.isFinite(new Date(value).getTime()))throw new TypeError('Instant requires a valid integer millisecond instant');
   return value;
  }
- if(typeof value!=='string')throw new TypeError('Time conversion requires an instant');
+ if(typeof value!=='string')throw new TypeError('Instant conversion requires an integer instant or ISO-8601 string');
  if(value.endsWith(']'))return epochMillis(parseDateTimeTz(value).split('[')[0]);
  const text=value;
- if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.test(text))throw new TypeError('DateTimeUtc requires ISO time with an explicit offset and millisecond precision');
+ if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.test(text))throw new TypeError('Instant requires ISO-8601 time with an explicit UTC offset and millisecond precision');
  const match=/^(\d{4})-(\d\d)-(\d\d)/.exec(text)!;
  const calendar=new Date(0);calendar.setUTCFullYear(Number(match[1]),Number(match[2])-1,Number(match[3]));
  if(calendar.getUTCFullYear()!==Number(match[1])||calendar.getUTCMonth()!==Number(match[2])-1||calendar.getUTCDate()!==Number(match[3]))throw new TypeError('Invalid calendar date');
@@ -17,7 +17,33 @@ export function epochMillis(value:unknown):number {
  const offset=/[+-](\d\d):(\d\d)$/.exec(text);if(offset&&(Number(offset[1])>23||Number(offset[2])>59))throw new TypeError('Invalid UTC offset');
  const ms=Date.parse(text);if(!Number.isFinite(ms))throw new TypeError('Invalid time instant');return ms;
 }
+export function instantFromIso(value:unknown):number{
+ if(typeof value!=='string')throw new TypeError('Instant("...") requires an ISO-8601 string with an explicit UTC offset; for epoch milliseconds use instant_from_epoch_millis(ms)');
+ return epochMillis(value);
+}
+export function instantFromEpochMillis(value:unknown):number{
+ if(typeof value!=='number'||!Number.isSafeInteger(value)||!Number.isFinite(new Date(value).getTime()))throw new TypeError('instant_from_epoch_millis requires a valid integer millisecond instant');
+ return value;
+}
+export function durationMillis(value:unknown):number{
+ if(typeof value!=='number'||!Number.isSafeInteger(value))throw new TypeError('Duration requires a safe integer number of milliseconds');
+ return value;
+}
+export function scaleDuration(value:unknown,factor:number,unitName:string):number{
+ if(typeof value!=='number'||!Number.isSafeInteger(value))throw new TypeError(`${unitName} requires an integer count`);
+ const ms=value*factor;
+ if(!Number.isSafeInteger(ms))throw new RangeError(`${unitName}(${value}) exceeds safe millisecond range`);
+ return ms;
+}
 export function dateTimeUtc(value:unknown):string{return new Date(epochMillis(value)).toISOString();}
+export function instantWireCodec(physical:'EpochMillis'|'DateTimeUtc'){
+ return Object.freeze({
+  parse:epochMillis,
+  decode:epochMillis,
+  encode:physical==='EpochMillis'?epochMillis:dateTimeUtc,
+  operations:Object.freeze(['Compare'])
+ });
+}
 export function timeZone(value:unknown):string{
  if(typeof value!=='string'||!value||/^[+-]/.test(value))throw new TypeError('Expected an IANA time zone');
  return new Intl.DateTimeFormat('en',{timeZone:value}).resolvedOptions().timeZone;
@@ -37,4 +63,3 @@ export function parseDateTimeTz(value:unknown):string{
  if(epochMillis(canonical.split('[')[0])!==epochMillis(match[1])||canonical.slice(0,canonical.indexOf('[')).slice(-6)!==match[1].slice(-6))throw new TypeError('DateTimeTz offset does not match its IANA zone');
  return canonical;
 }
-export const timeFunctions={to_epoch_millis:(value:unknown)=>epochMillis(value),to_datetime_utc:(value:unknown)=>dateTimeUtc(value),to_datetime_tz:(value:unknown,zone:unknown)=>dateTimeTz(value,zone)};

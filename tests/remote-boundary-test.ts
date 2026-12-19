@@ -5,10 +5,10 @@ import {check,type Type} from '../packages/dari-core/src/compiler.ts';
 import {resolve} from '../packages/dari-core/src/runtime.ts';
 import {proofTarget,storage,type ModelPort,type DatasetSymbol,type ResultColumn} from '../packages/dari-core/src/model.ts';
 import type {SqlRow} from '../packages/dari-core/src/database.ts';
-import {sharedTypes} from '../packages/dari-core/src/shared-types.ts';
+import {sharedTypes,instantWireCodec} from '../packages/dari-core/src/index.ts';
 const scalar=(name:string):Type=>({kind:'scalar',name});
 const phase:Type={kind:'nominal',name:'demo::Phase',inner:scalar('Int'),codec:{variants:['Up','Down'],parse(v){if(v!=='Up'&&v!=='Down')throw Error('Invalid Phase');return v;},encode(v){return v==='Up'?10:v==='Down'?20:assert.fail('Invalid Phase');},decode(v){return v===10?'Up':v===20?'Down':assert.fail('Invalid phase wire');}}};
-const fields={id:scalar('String'),rate:sharedTypes.Ratio,phase,active:scalar('Bool'),clock:sharedTypes.DateTimeUtc,epoch:sharedTypes.EpochMillis,n:{kind:'option',inner:scalar('Int')} as Type};
+const fields={id:scalar('String'),rate:sharedTypes.Ratio,phase,active:scalar('Bool'),clock:{...sharedTypes.Instant,wireStorage:'DateTimeUtc',codec:instantWireCodec('DateTimeUtc')},epoch:{...sharedTypes.Instant,wireStorage:'EpochMillis',codec:instantWireCodec('EpochMillis')},n:{kind:'option',inner:scalar('Int')} as Type};
 const dataset:DatasetSymbol={kind:'dataset',id:'device',symbol:'demo::Device',members:Object.fromEntries(Object.entries(fields).map(([name,type])=>[name,{kind:'dimension',id:name,symbol:name,owner:'device',type}]))};
 const sample=(id:string,n:number|null=1):SqlRow=>({id,rate:0.12,phase:10,active:1,clock:'2026-11-16T00:00:00.000Z',epoch:1794787200000,n});
 function fixture(rows:SqlRow[]){
@@ -56,7 +56,7 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
 {
  const f=fixture([sample('Z',null),sample('A'),sample('M')]);
 
-  const direct=f.run(remote(3)+answer('Table(data=raw)'));assert.equal(f.trace.calls,1);assert.deepEqual(direct.values.raw[0],{id:'Z',rate:0.12,phase:'Up',active:true,clock:'2026-11-16T00:00:00.000Z',epoch:1794787200000,n:null});
+  const direct=f.run(remote(3)+answer('Table(data=raw)'));assert.equal(f.trace.calls,1);assert.deepEqual(direct.values.raw[0],{id:'Z',rate:0.12,phase:'Up',active:true,clock:Date.parse('2026-11-16T00:00:00.000Z'),epoch:1794787200000,n:null});
   const before=f.trace.calls;f.run(remote(500)+answer('"unused"'));assert.equal(f.trace.calls,before);
 }
 {
@@ -72,7 +72,7 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
   const invalid={...f.model,execute(...args:Parameters<typeof f.model.execute>){
    const result=f.model.execute(...args);result.rows[0].epoch='wrong';return result;
   }};
-  assert.throws(()=>resolve(check(source,invalid),{},{model:invalid}),/EpochMillis/);
+  assert.throws(()=>resolve(check(source,invalid),{},{model:invalid}),/Instant/);
   const single=remote(1,'id:a.id').replace('top(1)','top(1) |> into_opt()')+answer('if let Some(row)=raw [UseValue(ref=row.id)] else ["empty"]');assert.match(f.run(single).answer,/a/);
 }
 {

@@ -22,7 +22,7 @@ try{
  const wire=structuredClone(recorded.wire),index=wire.steps.findIndex((s:any)=>s.kind==='project');wire.steps[index].body.fields[0].value.member='not_published';
  assert.throws(()=>host.checkWire(canonicalIntent(wire)),(e:unknown)=>e instanceof ModelCheckFailure&&e.diagnostics.some(d=>/unknown published model member/.test(d.message)));
  const time='# 😀\r\ndata q=query_remote! {let a=from(ic::current_alarm);let r=a |> filter(a.alarm_occur_utc_raw >= "2026-11-01T00:00:00Z") |> project({total:a.alarm_count});r |> order_by(desc(r.total)) |> truncate(1)};answer tree! {Answer []};';
- const d=analyze(time,host.model).diagnostics[0];assert.equal(d.at,time.indexOf('"2026-'));assert.equal(d.end,d.at+'"2026-11-01T00:00:00Z"'.length);assert.match(d.message,/expects EpochMillis/);
+ const d=analyze(time,host.model).diagnostics[0];assert.equal(d.at,time.indexOf('"2026-'));assert.equal(d.end,d.at+'"2026-11-01T00:00:00Z"'.length);assert.match(d.message,/Cannot compare Instant and String/);
  check(good,host.model);assert.equal(original.member,'cpu_usage');
  // Exercise the actual Guest import/codec path, independent key/value spans and recovery.
  const runtime=new TeloraWasm(readFileSync(artifact)),input={method:'ontology/model',input:{method:'transform',input:{intent:recorded.wire}}};

@@ -4,34 +4,28 @@
 
 ```dari
 data ctx = context! { now: Context::Now };
-data windows = time_windows(
-    {epoch_millis: ctx.now, time_zone: TimeZone("UTC")},
+data window = time_window(
+    ctx.now,
+    TimeZone("UTC"),
     {unit: TimeUnit::Hour, count: 24, mode: WindowMode::Complete}
 );
-data start_at = windows[0].start.date_time_utc;
-data end_at = windows[23].end.date_time_utc;
 ```
 
-对 `DateTimeUtc` 采样字段使用半开区间 `ts >= start_at && ts < end_at`。若模型的采样字段为 `EpochMillis`，端点选 `.epoch_millis`。按小时分组见 `ops::time_bucket`。
+对 `Instant` 采样字段直接用 `in_range(ts, window)` 做半开区间 `[window.start, window.end)` 筛选。按小时分组写 `time_bucket(ts, BucketUnit::Hour)`（或传入地区时区 `time_bucket(ts, BucketUnit::Day, ctx.tz)`）。
 
-滚动 7×24 小时是一个区间，可用 `time_range(ctx.now - 604800000, ctx.now)`。若已明确选用 `time_windows` 的多个连续窗口，整个范围取首项的 `.start` 和末项的 `.end`。单项索引只取一个窗口。
+滚动 7×24 小时直接用 `rolling_range(ctx.now, days(7))`。若需逐个访问多个分段窗口（取每个窗口的 `.label`、`.start`、`.end`、`.range`），使用 `time_windows(ctx.now, zone, {unit, count, mode})`。
 
-昨天按客户端当地日取值时，使用 `at_zone(calendar_period(shift_date(date_of(ctx.now, ctx.tz), CalendarUnit::Day, -1), CalendarUnit::Day), ctx.tz)`。`date_range(d, d)` 是空的半开区间。
+昨天按客户端当地日取值时，使用 `day_range(shift_date(date_of(ctx.now, ctx.tz), CalendarUnit::Day, -1), ctx.tz)`。
 
 ## 日历区间
 
-在顶层 data 或纯 do 中准备日历区间，向远端查询传递标量端点：
+在顶层 `data` 或纯 `do` 中准备 `TimeRange`，在 `query_remote!` 中用 `in_range` 过滤：
 
 ```dari
 data ctx = context! { now: Context::Now, tz: Context::ClientTz };
-data window = do {
-    let today = date_of(ctx.now, ctx.tz);
-    let dates = calendar_period(today, CalendarUnit::Day);
-    let day = at_zone(dates, ctx.tz);
-    time_range(day.start, ctx.now)
-};
+data today_window = time_range(day_range(date_of(ctx.now, ctx.tz), ctx.tz).start, ctx.now);
 ```
 
-这里的“今天截至查询时刻”取当地零点到 `ctx.now`。完整自然日的结束端点 `day.end` 是次日零点。
+这里的“今天截至查询时刻”取当地零点到 `ctx.now`。完整自然日的区间直接用 `day_range(today, ctx.tz)`。
 
-跨日时按当地日历计算边界，夏令时可能使一天长于或短于 24 小时。构造日内墙钟时刻边界（如当地每日 06:30 至 14:30）使用 `at_time(day, "06:30", ctx.tz)` 和 `at_time(day, "14:30", ctx.tz)`，直接返回对应 `EpochMillis`。见 `ops::time_windows`、`ops::at_zone`、`ops::at_time`。
+跨日时按当地日历计算边界，夏令时可能使一天长于或短于 24 小时。构造日内墙钟时刻边界（如当地每日 06:30 至 14:30）使用 `at_time(day, "06:30", ctx.tz)` 和 `at_time(day, "14:30", ctx.tz)`，直接返回对应 `Instant`。见 `ops::time_window`、`ops::rolling_range`、`ops::day_range`、`ops::in_range`、`ops::at_time`。

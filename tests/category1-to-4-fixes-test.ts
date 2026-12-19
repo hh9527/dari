@@ -11,17 +11,17 @@ const evalExpr = (expr: string) =>
 
 // 1. at_time: HH:MM, HH:MM:SS, DST transition, invalid time rejection
 assert.equal(
-  evalExpr('to_datetime_utc(at_time(LocalDate("2026-07-01"), "06:30", TimeZone("Asia/Shanghai")))'),
-  '2026-06-30T22:30:00.000Z',
+  evalExpr('at_time(LocalDate("2026-07-01"), "06:30", TimeZone("Asia/Shanghai"))'),
+  Date.parse('2026-06-30T22:30:00.000Z'),
 );
 assert.equal(
-  evalExpr('to_datetime_utc(at_time(LocalDate("2026-07-01"), "06:30:15", TimeZone("Asia/Shanghai")))'),
-  '2026-06-30T22:30:15.000Z',
+  evalExpr('at_time(LocalDate("2026-07-01"), "06:30:15", TimeZone("Asia/Shanghai"))'),
+  Date.parse('2026-06-30T22:30:15.000Z'),
 );
 // America/New_York springs forward on 2026-03-08 (UTC-5 -> UTC-4 at 02:00 local).
 assert.equal(
-  evalExpr('to_datetime_utc(at_time(LocalDate("2026-03-08"), "06:30", TimeZone("America/New_York")))'),
-  '2026-03-08T10:30:00.000Z',
+  evalExpr('at_time(LocalDate("2026-03-08"), "06:30", TimeZone("America/New_York"))'),
+  Date.parse('2026-03-08T10:30:00.000Z'),
 );
 assert.equal(
   evalExpr('at_time(LocalDate("2026-03-08"), "14:30", TimeZone("America/New_York")) - at_time(LocalDate("2026-03-08"), "06:30", TimeZone("America/New_York"))'),
@@ -195,5 +195,110 @@ assert.match(renderConcepts({}, {data: mbDiscovery})[0].text, /`BytesPerSecond\(
 assert.match(renderConcepts({}, {data: mbDiscovery})[0].text, /storage_port\/measures\/speed/);
 assert.match(unitCatalog('ic'), /MegabitsPerSecond/);
 assert.match(renderInfo({}, {data: {items: [{id: 'ic::MB', kind: 'Type', facts: {}, dari: (contracts['ic::MB'] as any).typeContract}]}})[0].text, /convert!/);
+
+// 5. Unified Instant / Duration / TimeRange / remote in_range & auto conversion
+{
+  const durationExpr = evalExpr('days(2) + hours(3) - minutes(30)');
+  assert.equal(durationExpr, (2 * 86400 + 3 * 3600 - 30 * 60) * 1000);
+  const durHtml = resolve(check(`
+    data d1 = days(7);
+    data d2 = minutes(90);
+    data d0 = milliseconds(0);
+    data ts = Instant("2026-06-15T07:13:44Z");
+    answer tree! { Answer [p [UseValue(ref = d1), " | ", UseValue(ref = d2), " | ", UseValue(ref = d0), " | ", UseValue(ref = ts)]] };
+  `)).answer.replaceAll('*', '').replaceAll('\\', '');
+  assert.match(durHtml, /7d \| 1h 30m \| 0ms \| 2026-06-15 07:13:44 \+00:00 \[UTC\]/);
+
+  assert.throws(() => check(`data x = Instant(1781507624); answer tree! { Answer [] };`), /instant_from_epoch_millis/);
+  assert.throws(() => check(`data x = instant_from_epoch_millis(0) - 60000; answer tree! { Answer [] };`), /Duration/);
+  assert.throws(() => check(`data x = to_epoch_millis(Instant("2026-01-01T00:00:00Z")); answer tree! { Answer [] };`), /has been removed/);
+  assert.throws(() => check(`data x: EpochMillis = 1; answer tree! { Answer [] };`), /unified into Instant/);
+
+  // Remote query lowering: Instant in_range on EpochMillis & DateTimeUtc & Option(Instant), time_bucket conversion, fixed_bucket(Duration)
+  const {instantWireCodec, sharedTypes} = await import('../packages/dari-core/src/index.ts');
+  const {dariHost} = await import('../packages/dari-model/src/dari-host.ts');
+  const epochT = {...sharedTypes.Instant, wireStorage: 'EpochMillis', codec: instantWireCodec('EpochMillis')};
+  const utcT = {...sharedTypes.Instant, wireStorage: 'DateTimeUtc', codec: instantWireCodec('DateTimeUtc')};
+  const optEpochT = {kind: 'option', inner: epochT};
+  let lastIntent: any;
+  const timeModel: ModelPort = {
+    contractId: 'tm', implementationId: 'tm',
+    types: {EpochMillis: epochT, DateTimeUtc: utcT},
+    datasets: {
+      'demo::Kpi': {
+        id: 'kpi', symbol: 'demo::Kpi', kind: 'dataset',
+        members: {
+          ts_epoch: {id: 'ts_epoch', symbol: 'ts_epoch', owner: 'kpi', type: epochT, kind: 'dimension', capabilities: {filterable: true, groupable: true, projectable: true, orderable: true, filters: ['Ge', 'Lt', 'Eq']}},
+          ts_utc: {id: 'ts_utc', symbol: 'ts_utc', owner: 'kpi', type: utcT, kind: 'dimension', capabilities: {filterable: true, groupable: true, projectable: true, orderable: true, filters: ['Ge', 'Lt', 'Eq']}},
+          ts_opt: {id: 'ts_opt', symbol: 'ts_opt', owner: 'kpi', type: optEpochT, kind: 'dimension', capabilities: {filterable: true, groupable: false, projectable: true, orderable: false, filters: ['Ge', 'Lt']}},
+          n: {id: 'n', symbol: 'n', owner: 'kpi', type: intT, kind: 'measure'},
+        },
+      },
+    },
+    check_type(intent, encoded) {
+      lastIntent = encoded.wire;
+      return {
+        container: 'table',
+        element: {kind: 'schema', fields: {hour: utcT, n: intT}},
+        maxRows: 24,
+        receipt: proofTarget(intent, 'tm', encoded),
+        plan: 'ok',
+      };
+    },
+    execute() {
+      return {
+        rows: [{hour: '2026-06-15T07:00:00.000Z', n: 3}],
+        columns: [{name: 'hour', type: 'DateTimeUtc', nullable: false}, {name: 'n', type: 'Int', nullable: false}],
+        max_rows: 24,
+      };
+    },
+  };
+  const remoteSrc = `
+    data ctx = context! { now: Context::Now, tz: Context::ClientTz };
+    data win = rolling_range(ctx.now, days(7));
+    data rows = query_remote! {
+      let k = from(demo::Kpi);
+      let scoped = k |> filter(in_range(k.ts_epoch, win))
+                     |> filter(in_range(k.ts_utc, time_window(ctx.now, TimeZone("UTC"), {unit: TimeUnit::Hour, count: 24, mode: WindowMode::Complete})))
+                     |> filter(deny_none(in_range(k.ts_opt, win)));
+      let g = scoped |> group_by({hour: time_bucket(k.ts_epoch, BucketUnit::Hour)});
+      let out = g |> project({hour: g.hour, n: count()});
+      out |> order_by(asc(out.hour)) |> top(24)
+    };
+    answer tree! { Answer [LineChart(data = rows, spec = {x: $.hour, value: $.n})] };
+  `;
+  const prog = check(remoteSrc, timeModel, {
+    host: dariHost,
+    contextType: {kind: 'schema', fields: {epochMillis: sharedTypes.Instant, timeZone: {kind: 'option', inner: strT}}},
+  });
+  const innerSteps = lastIntent.source.inputs[0].steps;
+  const filterSteps = innerSteps.filter((s: any) => s.kind === 'filter');
+  assert.equal(filterSteps.length, 3);
+  // First two filter steps bound Instant parameters with EpochMillis and DateTimeUtc matching target column storage:
+  assert.equal(filterSteps[0].body.left.right.input_type, 'EpochMillis');
+  assert.equal(filterSteps[1].body.left.right.input_type, 'DateTimeUtc');
+  // Regroup query lowers group_by(time_bucket(...)) to utc_bucket on projected EpochMillis column:
+  const groupStep = lastIntent.steps.find((s: any) => s.kind === 'group_by');
+  assert.equal(groupStep?.body?.fields?.[0]?.value?.kind, 'utc_bucket');
+  assert.equal(groupStep?.body?.fields?.[0]?.value?.unit, 'Hour');
+  // Projected time_bucket on EpochMillis column lowers to utc_bucket for telora instant_utc conversion:
+  check(`
+    data rows = query_remote! {
+      let k = from(demo::Kpi);
+      k |> project({hour: time_bucket(k.ts_epoch, BucketUnit::Hour)}) |> top(24)
+    };
+    answer tree! { Answer [Table(data = rows)] };
+  `, timeModel, {host: dariHost});
+  const projStep = lastIntent.steps.find((s: any) => s.kind === 'project');
+  assert.equal(projStep?.body?.fields?.[0]?.value?.kind, 'utc_bucket');
+  assert.equal(projStep?.body?.fields?.[0]?.value?.unit, 'Hour');
+  const resolved = resolve(prog, {}, {
+    model: timeModel,
+    context: {epochMillis: Date.parse('2026-06-15T08:00:00Z'), timeZone: 'Asia/Shanghai'},
+  });
+  assert.equal(resolved.values.rows[0].hour, Date.parse('2026-06-15T07:00:00.000Z'));
+  assert.match(resolved.answer, /chart_1\.svg/);
+  assert.match(String(resolved.artifacts['chart_1.svg'] ?? ''), /<svg/);
+}
 
 console.log('Categories 1-4 core & model fixes passed');

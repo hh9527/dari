@@ -15,14 +15,15 @@ data second = do {
     let next = shift_dates(week, CalendarUnit::Week, 1);
     at_zone(intersection(next, february), ctx.tz)
 };
-data first_start = to_datetime_tz(first.start, ctx.tz);
-data first_end = to_datetime_tz(first.end, ctx.tz);
-data second_start = to_datetime_tz(second.start, ctx.tz);
-data second_end = to_datetime_tz(second.end, ctx.tz);
+data first_start = first.start;
+data first_end = first.end;
+data second_start = second.start;
+data second_end = second.end;
+data tz_fmt = { time_zone: ctx.tz };
 answer tree! { Answer [
     h1 ["二月前两个自然周"],
-    p ["第一周起点：", UseValue(ref = first_start)],
-    p ["第一周结束边界（不含）：", UseValue(ref = first_end)],
-    p ["第二周起点：", UseValue(ref = second_start)],
-    p ["第二周结束边界（不含）：", UseValue(ref = second_end)]
+    p ["第一周起点：", UseValue(ref = first_start, format = tz_fmt)],
+    p ["第一周结束边界（不含）：", UseValue(ref = first_end, format = tz_fmt)],
+    p ["第二周起点：", UseValue(ref = second_start, format = tz_fmt)],
+    p ["第二周结束边界（不含）：", UseValue(ref = second_end, format = tz_fmt)]
 ] };

@@ -4,7 +4,7 @@ import {check} from '../packages/dari-core/src/compiler.ts';
 import {resolve} from './support.ts';
 import {sharedTypes} from '../packages/dari-core/src/shared-types.ts';
 const db=new DatabaseSync(':memory:');
-const contextType={kind:'schema',fields:{epochMillis:sharedTypes.EpochMillis,timeZone:{kind:'option',inner:{kind:'scalar',name:'String'}}}};
+const contextType={kind:'schema',fields:{epochMillis:sharedTypes.Instant,timeZone:{kind:'option',inner:{kind:'scalar',name:'String'}}}};
 const source=`data ctx = context! { now: Context::Now, tz: Context::ClientTz };
 data again = context! { instant: Context::Now };
 data result = do {
