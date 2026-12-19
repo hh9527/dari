@@ -268,7 +268,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         identityLifts:contract.datasets.flatMap(dataset=>dataset.identity_lifts??[]),
         implementationId,
         datasets,types,castTargets,
-        relations:Object.fromEntries(relations.filter(r=>!r.inherited_from).map(r=>[r.symbol,r])),
+        relations:Object.fromEntries(relations.filter(r=>!r.inherited_from||r.symbol.includes('::')).map(r=>[r.symbol,r])),
         inheritedRelations:relations.filter(r=>r.inherited_from),
         check_type(intent:IntentType,encoded:EncodedIntent){
             const start=performance.now();

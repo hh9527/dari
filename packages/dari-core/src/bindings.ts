@@ -389,7 +389,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    return output.path[1];
   };
   const keys=byValue?[{left:columnName(op.args[0],left),right:columnName(op.args[1],right)}]:op.bridgeKeys?.map(({left:column,right}:Node)=>({
-   left:column.path[0]==='out'?column.path[1]:rewrite(column,left.scope).path[1],right
+   left:column.path[0]==='out'?column.path[1]:left.scope.has(column.path[0])?rewrite(column,left.scope).path[1]:(column.alias??column.path[1]),right
   }))??[];
   const step={...op,name:'identity_join',keys,mode:connecting&&keys.length?(policy.name==='allow_none'?'expand_optional':'expand'):mode,edge,args:[],peerRow:right.row};
   // A derived join publishes one flat row. Preserve qualified references
@@ -666,6 +666,88 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    if(start.args.length!==2||target.k!=='ref'||target.path.length!==1||
       list.k!=='array'||list.items.length<2)
     fail(start,'Use union_all!(Type, [branch_a, branch_b, ...]) in query_remote!');
+   const tryAlignExistenceBranch=(input:Relation,branch:Node,target:Node):Node|undefined=>{
+    if(input.input?.kind!=='identity_join'||input.stage.limit||input.stage.closed||input.stage.grouped||input.stage.expanded||input.dataset.counts)return;
+    const frames:{node:Node;steps:Node[]}[]=[];
+    let cur:Node=ast(input);
+    while(cur.input?.kind==='identity_join'){
+     if(!cur.steps.every((s:Node)=>s.name==='filter'||(s.name==='project'&&s.args?.[0]?.retainColumns)||(s.name==='identity_join'&&(s.mode==='semi_join'||s.mode==='anti_join'))))return;
+     frames.push({node:cur,steps:cur.steps});
+     cur=cur.input.inputs[0];
+    }
+    if(cur.input||cur.start?.k!=='ref'||!cur.bindings?.length)return;
+    const tail=cur.steps.at(-1);
+    if(tail?.name!=='project'||tail.args?.[0]?.k!=='object'||!Array.isArray(tail.args[0].fields))return;
+    if(!cur.steps.slice(0,-1).every((s:Node)=>['filter','exists','connect'].includes(s.name)))return;
+    const colToMember=new Map<string,{nodeId:string;member:string;at:number}>();
+    for(const f of tail.args[0].fields){
+     if(f.k!=='field'||f.value?.k!=='ref'||f.value.path?.length!==2||f.value.path[0]==='out')return;
+     colToMember.set(f.name,{nodeId:f.value.path[0],member:f.value.path[1],at:f.at});
+    }
+    const neededCols:string[]=[];
+    const need=(col:string)=>{if(!neededCols.includes(col))neededCols.push(col);};
+    let needsIdentityKeys=false;
+    for(const {steps:fSteps} of frames){
+     for(const s of fSteps){
+      if(s.name!=='identity_join')continue;
+      if(s.keys?.length){
+       for(const k of s.keys){if(!colToMember.has(k.left))return;need(k.left);}
+      }else if(s.edge)needsIdentityKeys=true;
+     }
+    }
+    if(needsIdentityKeys){
+     const nodeKeys=new Map<string,Set<string>>();
+     for(const b of cur.bindings){
+      const dsSym=b.value?.args?.[0]?.path?.[0];
+      const ds=dsSym?findDataset(model,dsSym):undefined;
+      if(ds?.identityKeys?.length)nodeKeys.set(b.name,new Set(ds.identityKeys));
+     }
+     for(const [col,info] of colToMember){
+      if(nodeKeys.get(info.nodeId)?.has(info.member))need(col);
+     }
+    }
+    const peerNames=new Map<string,string>();
+    const keepKeys=neededCols.map((col,idx)=>{
+     const peerName='dari_cast_peer_'+idx;
+     peerNames.set(col,peerName);
+     const info=colToMember.get(col)!;
+     return {name:peerName,value:{k:'ref',path:[info.nodeId,info.member],at:info.at}};
+    });
+    const cast={...call('cast_as',[target],branch.at),end:branch.end,unionAlignment:true,branch,keepKeys};
+    let rebuilt:Node={...cur,steps:[...cur.steps.slice(0,-1),cast]};
+    const castSpec=model.castTargets?.get(target.path[0]);
+    const alignedCols=castSpec?new Set([...castSpec.dimensions.map(d=>d.name),...castSpec.measures.map(m=>m.name)]):undefined;
+    for(let i=frames.length-1;i>=0;i--){
+     const frame=frames[i],outermost=i===0;
+     const hasRetainProject=frame.steps.some((s:Node)=>s.name==='project'&&s.args?.[0]?.retainColumns);
+     if(outermost&&hasRetainProject&&!alignedCols)return;
+     const lastJoinIndex=frame.steps.findLastIndex((s:Node)=>s.name==='identity_join'&&!s.marker);
+     const steps=frame.steps.map((s:Node,idx:number)=>{
+      if(s.name==='identity_join'){
+       const remapped=s.keys?.map((k:{left:string;right:string})=>({...k,left:peerNames.get(k.left)??k.left}))??[];
+       const stripPeers=outermost&&!hasRetainProject&&idx===lastJoinIndex;
+       return {...s,keys:remapped,...(stripPeers?{stripPeers:true}:{})};
+      }
+      if(s.name==='project'&&s.args?.[0]?.retainColumns){
+       return outermost?{...s,args:[{...s.args[0],retainColumns:alignedCols}]}:s;
+      }
+      return s;
+     });
+     rebuilt={...frame.node,input:{...frame.node.input,inputs:[rebuilt,frame.node.input.inputs[1]]},steps};
+    }
+    return {...rebuilt,at:branch.at,end:branch.end};
+   };
+   const unionFailure=(input:Relation)=>{
+    if(input.stage.grouped||input.input?.kind==='regroup')
+     return {reason:'该分支已按分组聚合，丢失了源数据集的行粒度身份。',suggestion:'在合并前保留源数据集粒度与筛选，union_all! 合并后再统一 group_by 和 project。'};
+    if(input.stage.limit||input.dataset.counts)
+     return {reason:'该分支已包含 top / truncate / nth 限行或计数操作，不再处于源身份粒度。',suggestion:'先合并各分支，再对合并后的结果排序和限行。'};
+    if(input.dataset.schema==='columns')
+     return {reason:'该分支已经执行 project 投影，不再是原始模型数据集节点。',suggestion:'不要在 union_all! 前投影字段；只在各分支编写筛选或存在性检查，合并后再投影公共字段。'};
+    if(input.input?.kind==='identity_join')
+     return {reason:'该分支包含多表值连接或扩展后的衍生计划，无法保持源数据集身份粒度。',suggestion:'若只需过滤是否存在关联行，请使用 filter(exists(...)) / filter(!exists(...))；不要在合并前展开或重分组。'};
+    return {suggestion:'在合并前为各数据集编写筛选，合并后再投影公共字段。'};
+   };
    const branches=list.items.map((branch:Node)=>{
     if(branch.k!=='ref'||branch.path.length!==1)fail(branch,'Bind the query branch with let before passing it to union_all!');
     const input=useRelation(branch.path[0],branch);
@@ -673,10 +755,14 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
      const aligned=asColumns(input,branch);
      return {...ast(aligned),alignedSelection:aligned.row.selection,at:branch.at,end:branch.end};
     }
+    if(input.input?.kind==='identity_join'){
+     const aligned=tryAlignExistenceBranch(input,branch,target);
+     if(aligned)return aligned;
+    }
     if(input.input||input.dataset.schema==='columns'||input.start.k!=='ref')
      fail(branch,'union_all! requires a remote Dataset branch at its source identity grain',{
       code:'union-alignment',end:branch.end,
-      suggestion:'在合并前为各数据集编写筛选，合并后再投影公共字段。'
+      ...unionFailure(input)
      });
     const cast={...call('cast_as',[target],branch.at),end:branch.end,unionAlignment:true,branch,current:input.row};
     const plan=ast(apply(input,cast));

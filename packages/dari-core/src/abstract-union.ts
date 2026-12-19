@@ -356,7 +356,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
      if(simplified.literal==='Bool')return simplified;
      return {...node,args:[simplified,...node.args.slice(1)]};
     }
-    if(missing!==undefined&&['contains','not_contains','starts_with','ends_with','in_subnet','not_in_subnet'].includes(node.name)&&absent(value))return bool(missing);
+    if(missing!==undefined&&['contains','not_contains','starts_with','ends_with','contains_exact','starts_with_exact','ends_with_exact','in_subnet','not_in_subnet'].includes(node.name)&&absent(value))return bool(missing);
    }
    if(node.k==='unary'&&node.op==='!'){
     const value=specialize(node.value,missing===undefined?undefined:!missing);

@@ -148,7 +148,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
     for(const cell of row.cells){
      if(!Array.isArray(cell)||cell.length!==2||cell[0]==null||seen.has(cell[0]))throw Error('Invalid or duplicate pivot column: '+name);
      seen.add(cell[0]);keys.add(cell[0]);
-     if(keys.size>max_columns)throw Error('Pivot columns exceed max_columns ('+max_columns+')');
+     if(keys.size>max_columns)throw Error('Pivot columns exceed max_columns ('+max_columns+'), got '+keys.size+': add rank_columns, filter series keys, or increase max_columns in pivot(...)');
      rows.push(decodeRemoteRow(name,b.result!.element,{[index]:row.index,[columns]:cell[0],[values]:cell[1]},rows.length+1));
     }
    }
@@ -232,8 +232,11 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    const a=value(n.args[0]),b=value(n.args[1]);if(a===null||b===null)return null;
    const result=inSubnet(a,b);return result===null?null:n.name==='in_subnet'?!!result:!result;
   }
-  if(n.k==='call'&&['contains','not_contains','starts_with','ends_with'].includes(n.name)){
+  if(n.k==='call'&&['contains','not_contains','starts_with','ends_with','contains_exact','starts_with_exact','ends_with_exact'].includes(n.name)){
    const a=value(n.args[0]),b=value(n.args[1]);if(a===null||b===null)return null;
+   if(n.name==='contains_exact')return a.includes(b);
+   if(n.name==='starts_with_exact')return a.startsWith(b);
+   if(n.name==='ends_with_exact')return a.endsWith(b);
    // Match SQLite lower(): only ASCII letters are case folded.
    const lower=(s:string)=>s.replace(/[A-Z]/g,c=>c.toLowerCase()),x=lower(a),y=lower(b);
    return n.name==='contains'?x.includes(y):n.name==='not_contains'?!x.includes(y):n.name==='starts_with'?x.startsWith(y):x.endsWith(y);
@@ -382,12 +385,17 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(value.tag==='None')return null;
   return value;
  }
- function pivotLabels(rows:SqlRow[],column:string,index:string):Map<string,string>{
+ function mappedLabel(mapping:{entries:[unknown,string][];fallback?:string}|undefined,rawValue:unknown):string|undefined{
+  if(!mapping)return undefined;
+  const identity=rawValue&&typeof rawValue==='object'&&'tag' in rawValue?display(rawValue):rawValue;
+  return mapping.entries.find(([k])=>k===identity)?.[1]??mapping.fallback;
+ }
+ function pivotLabels(rows:SqlRow[],column:string,index:string,labelMapping?:{entries:[unknown,string][];fallback?:string}):Map<string,string>{
   const labels=new Map<string,string>(),used=new Set([index]);
   for(const row of rows){
    const key=JSON.stringify(row[column]);
    if(labels.has(key))continue;
-   const label=display(row[column]);
+   const label=mappedLabel(labelMapping,row[column])??display(row[column]);
    let unique=label;
    for(let suffix=2;used.has(unique);suffix++)unique=label+' ('+suffix+')';
    labels.set(key,unique);used.add(unique);
@@ -441,7 +449,8 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    const rows:SqlRow[]=binding(ref('data'));
    const spec=presentationSpec(n);
    const fields=input.result!.element.fields!;
-   const keys=pivotLabels(rows,columns,index);
+   const indexMapping=spec.value_labels?.[index],columnMapping=spec.value_labels?.[columns];
+   const keys=pivotLabels(rows,columns,index,columnMapping);
    const byIndex=new Map<string,{axis:unknown;cells:Map<string,unknown>}>();
    for(const row of rows){
     const key=JSON.stringify(row[index]);
@@ -455,13 +464,14 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    const dataKeys=[...keys.keys()];
    const headers=[index,...keys.values()];
    const indexFormat=spec.formats?.[index];
+   const formatAxis=(axis:unknown)=>mappedLabel(indexMapping,axis)??presented(fields[index],axis,undefined,indexFormat);
    const displayRows=[...byIndex.values()].map(({axis,cells})=>[
-    presented(fields[index],axis,undefined,indexFormat),
+    formatAxis(axis),
     ...dataKeys.map(key=>presented(fields[values],cells.get(key)))
    ]);
    const policy=(fields[values].kind==='option'?fields[values].inner:fields[values])?.presentation;
    const csvRows=[...byIndex.values()].map(({axis,cells})=>[
-    presented(fields[index],axis,undefined,indexFormat),
+    formatAxis(axis),
     ...dataKeys.map(key=>{
      const v=pivotCell(cells.get(key));
      return policy&&typeof v==='number'?Number((v*policy.multiplier).toPrecision(12)):v;

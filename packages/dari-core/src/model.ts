@@ -54,9 +54,9 @@ export type QueryExprType =
 export type PivotOptions = {index:string;columns:string;values:string;max_rows:number;max_columns:number;rank_columns?:'SumDescKeyAsc'|'WindowMeasureDescKeyAsc'|'FirstLastDeclineDescKeyAsc'};
 export type QueryOperation =
     {kind:'include_empty'} |
-    {kind:'cast_as';target:string;node?:number;traits?:string[];optionalTraits?:string[]} |
+    {kind:'cast_as';target:string;node?:number;traits?:string[];optionalTraits?:string[];keepKeys?:{name:string;value:QueryExprType}[]} |
     {kind:'pivot';options:PivotOptions} |
-    {kind:'identity_join';minCount?:number;relation?:string;marker?:string;keys:{left:string;right:string}[];mode:'semi_join'|'anti_join'|'inner_join'|'left_join'|'expand'|'expand_optional'} |
+    {kind:'identity_join';minCount?:number;relation?:string;marker?:string;keys:{left:string;right:string}[];mode:'semi_join'|'anti_join'|'inner_join'|'left_join'|'expand'|'expand_optional';stripPeers?:boolean} |
     {kind:'exists';parent?:number;embedded?:true;relation:RelationSymbol;from:number;to:number;predicate:QueryExprType;minCount?:number} |
     {kind:'connect';relation:RelationSymbol;from:number;to:number;required?:boolean;allowMissing?:boolean} |
     {kind:'group_by';value:QueryExprType} |
@@ -164,6 +164,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'group_by':
                 case 'project': scan(step.value); break;
                 case 'order_by': step.terms.forEach(term=>scan(term.value)); break;
+                case 'cast_as': step.keepKeys?.forEach(entry=>scan(entry.value)); break;
             }
         }
     }
@@ -218,7 +219,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
         return mark({source:mark(source,intent),steps:intent.steps.map(step=>{
             let body:unknown;
             switch(step.kind){
-                case 'identity_join':body={keys:step.keys,...(step.minCount===undefined?{}:{min_count:step.minCount}),mode:step.mode,...(step.marker?{marker:step.marker}:{}),...(step.relation?{relation:step.relation}:{})};break;
+                case 'identity_join':body={keys:step.keys,...(step.minCount===undefined?{}:{min_count:step.minCount}),mode:step.mode,...(step.marker?{marker:step.marker}:{}),...(step.relation?{relation:step.relation}:{}),...(step.stripPeers?{strip_peers:true}:{})};break;
                 case 'exists':body={...(step.parent===undefined?{}:{parent:nodes[step.parent].id}),...(step.embedded?{embedded:true}:{}),relation:step.relation.wireSymbol??step.relation.symbol,from:nodes[step.from].id,to:nodes[step.to].id,predicate:expression(step.predicate),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;
                 case 'connect':body={relation:step.relation.wireSymbol??step.relation.symbol,from:nodes[step.from].id,to:nodes[step.to].id,...(step.required?{required:true}:step.allowMissing?{allow_missing:true}:{})};break;
                 case 'filter':body=expression(step.predicate);break;
@@ -227,7 +228,8 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'wide_per':case 'top_per':body={keys:step.keys,...(step.byIdentity?{by_identity:true}:{}),terms:step.terms,count:step.count,...(step.countRows?{count_rows:true}:{})};break;
                 case 'order_by':body={terms:step.terms.map(t=>({direction:t.direction,value:expression(t.value)}))};break;
                 case 'cast_as':body={target:step.target,...(step.traits?.length?{traits:step.traits}:{}),
-                    ...(step.optionalTraits?.length?{optional_traits:step.optionalTraits}:{}),...(step.node===undefined?{}:{node:nodes[step.node].id})};break;
+                    ...(step.optionalTraits?.length?{optional_traits:step.optionalTraits}:{}),...(step.node===undefined?{}:{node:nodes[step.node].id}),
+                    ...(step.keepKeys?.length?{keep_keys:step.keepKeys.map(entry=>({name:entry.name,value:expression(entry.value)}))}:{})};break;
                 case 'group_by_identity':body={node:nodes[step.node].id};break;
                 case 'nth':case 'take':body={count:step.count};break;
                 case 'count_distinct':body={column:step.column};break;

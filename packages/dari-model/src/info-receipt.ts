@@ -83,6 +83,8 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
     }else lines.push('# Value type '+name);
     const unit=(typeof facts.unit==='string'?facts.unit:facts.unit?.symbol)??c.presentation?.suffix;
     if(typeof unit==='string'&&unit)lines.push('# unit = '+singleLine(unit));
+    if(typeof c.conversionUnit?.quantity==='string'&&c.conversionUnit.quantity)lines.push('# quantity = '+singleLine(c.conversionUnit.quantity));
+    if(Array.isArray(c.convertTargets)&&c.convertTargets.length)lines.push('# 可换算单位 convert!(..., Target): '+c.convertTargets.map(singleLine).join(', '));
   }else if(item.kind==='Value'){
     lines.push('# '+name+': '+c.type);
   }else return;
@@ -299,7 +301,8 @@ ${manual.body}`);
         else details.push('统计符合模型预设条件的记录数。');
       }
       if(item.kind==='Type'&&c.representation&&c.typeSymbol){
-        details.push('底层类型 `'+c.representation+'`。用 `'+c.typeSymbol+'(value)` 构造常量，value 须为该类型的值。');
+        const hint=c.representation==='Float'?'（整数请写成 `100.0` 等浮点字面量）':'';
+        details.push('底层类型 `'+c.representation+'`。用 `'+c.typeSymbol+'(value)` 构造常量，value 须为该类型的值'+hint+'。');
       }
       const body=item.kind==='Type'&&declaration.some(line=>line.startsWith('type '))
         ?['```telora',...declaration,'```']

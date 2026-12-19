@@ -34,4 +34,4 @@ data window = do {
 
 这里的“今天截至查询时刻”取当地零点到 `ctx.now`。完整自然日的结束端点 `day.end` 是次日零点。
 
-跨日时按当地日历计算边界，夏令时可能使一天长于或短于 24 小时。见 `ops::time_windows`、`ops::at_zone`。
+跨日时按当地日历计算边界，夏令时可能使一天长于或短于 24 小时。构造日内墙钟时刻边界（如当地每日 06:30 至 14:30）使用 `at_time(day, "06:30", ctx.tz)` 和 `at_time(day, "14:30", ctx.tz)`，直接返回对应 `EpochMillis`。见 `ops::time_windows`、`ops::at_zone`、`ops::at_time`。

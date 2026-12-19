@@ -7,7 +7,7 @@ export function semanticId(ref: string): string {
 export function internalRef(id: string): string {
   const parts = id.split('/');
   if ((parts.length !== 2 && parts.length !== 4) || !graphRoots.includes(parts[0] as any) || id.includes('#')) {
-    throw new Error('Invalid knowledge node ID: ' + id + '; use datasets/name or datasets/name/dimensions/name (copy IDs from search)');
+    throw new Error('Invalid knowledge node ID: ' + id + '; 请使用公开符号（如 ic::Dataset::SOURCE、ops::...、faq::...、help::UNITS 或内置量纲名如 MB/BytesPerSecond），或从 discover/search 结果复制 ID');
   }
   const ref = parts.slice(0, 2).join('/') + (parts.length === 4 ? '#' + parts.slice(2).join('/') : '');
   try { refPath(ref); } catch { throw new Error('Noncanonical knowledge node ID: ' + id + '; copy the encoded ID from search'); } // Decode exactly once.

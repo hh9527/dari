@@ -1,7 +1,7 @@
 import {Fault,type FaultDetails,type Node} from './syntax.ts';
 
 export type Diagnostic=FaultDetails&{at:number;message:string;stage:'syntax'|'type'|'model'|'runtime';asset?:string;severity?:'error'|'warning'};
-const publicName=(text:string|undefined)=>text?.replace(/@local\/\d+\/([A-Za-z_][A-Za-z_0-9]*)/g,'$1');
+const publicName=(text:string|undefined)=>text?.replace(/@local\/(?:\d+\/)+([A-Za-z_][A-Za-z_0-9]*)/g,'$1');
 export function faultDiagnostic(error:Fault,stage:Diagnostic['stage'],asset?:string):Diagnostic {
  return {at:error.at,message:publicName(error.message)!,stage,asset:publicName(asset),...error.details,expression:publicName(error.details.expression),reason:publicName(error.details.reason),suggestion:publicName(error.details.suggestion)};
 }
@@ -20,7 +20,8 @@ export function repairSuggestion(message:string):string|undefined {
  if(/Unknown binding out/.test(message))return '首次 project 使用输入别名；结果显式绑定，例如 let output = project({value:a.value}); output |> order_by(asc(output.value))';
  if(/Predicate requires Bool; got Option\(Bool\)/.test(message))return '条件可能为空；若空值按不满足处理，使用 (condition) |> unwrap_or(False)';
  if(/case_when requires/.test(message))return 'case_when(condition, thenValue, elseValue) 恰好接受三个参数；多个分支嵌套在 elseValue 中，标签查表也可用 lookup';
- if(/Unknown built-in from|Expected ;, got \|>/.test(message))return '核对数据流水线是否在查询块内。若流水线操作模型数据集，把这一段放在 query_remote! 内';
+ if(/Unknown built-in from/.test(message))return '核对数据流水线是否在查询块内。若流水线操作模型数据集，把这一段放在 query_remote! 内';
+ if(/Expected ;, got \|>/.test(message))return '顶层管道前须有完整的表达式，并确认所在块内支持管道运算符；若流水线操作模型数据集，请放在 query_remote! 内';
  if(/Set inputs must/.test(message))return '按列出的输入、字段和类型差异修正；统一字段业务类型及可空性，保留需要的指标，不靠删除输入来绕过错误';
  if(/Unknown (?:binding|declaration|type)/.test(message))return '核对名称与大小写，并将定义放在使用它的声明之前';
  if(/Unknown (?:figure )?attribute/.test(message))return '核对组件支持的属性；图表配置写在 spec = {...} 中';

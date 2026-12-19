@@ -9,7 +9,7 @@
 
 ## 知识定位
 
-- 用 `dari_kg_info` 点读 `help::ic::DATASETS` 查看模型目录。用 `dari_kg_discover` 按公开的联合类型、Trait 或 `dari_vocab` 词表原词定位候选项
+- 用 `dari_kg_info` 点读 `help::ic::DATASETS` 查看模型数据集目录（同理可查 `TYPES`、`RELATIONS`、`UNITS` 子目录）。用 `dari_kg_discover` 按公开的联合类型、Trait、量纲/指标名或 `dari_vocab` 词表原词定位候选项
 - `dari_kg_info` 查公开符号的定义和能力。成员用 `Dataset::member`，业务类型用其公开路径
 - `dari_kg_routes` 用公开 Dataset 或抽象联合符号（含 `::ALL`）双向查关系，例如 `ic::CurrentAlarm::SOURCE`。核对关系基数、目标实体身份和度量的聚合粒度
 

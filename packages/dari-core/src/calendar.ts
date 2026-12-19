@@ -74,10 +74,34 @@ function dayStart(date:unknown,zone:unknown):number{
  if(dateOf(low,zone)!==target)throw Error('Local date '+target+' does not exist in '+zone);
  return low;
 }
+function parseClockTime(raw:unknown):{hour:number;minute:number;second:number;nextDay:boolean}{
+ if(typeof raw!=='string'||!/^\d{2}:\d{2}(?::\d{2})?$/.test(raw))
+  throw Error('at_time requires "HH:MM" or "HH:MM:SS"');
+ const [h,m,s=0]=raw.split(':').map(Number);
+ if(h===24&&m===0&&s===0)return {hour:0,minute:0,second:0,nextDay:true};
+ if(h>23||m>59||s>59)throw Error('Invalid local time '+raw);
+ return {hour:h,minute:m,second:s,nextDay:false};
+}
+function atTime(date:unknown,clock:unknown,zone:unknown):number{
+ const base=localDate(date);
+ const {hour,minute,second,nextDay}=parseClockTime(clock);
+ const civil=nextDay?shift(base,'Day',1):base;
+ const id=canonicalZone(zone);
+ const nominal=dateMillis(civil)+((hour*60+minute)*60+second)*1000;
+ const offsets=new Set<number>();
+ for(let delta=-48;delta<=48;delta+=6)offsets.add(offsetAt(nominal+delta*3600000,id));
+ const candidates=[...offsets].map(offset=>nominal-offset);
+ const exact=candidates.filter(ms=>ms+offsetAt(ms,id)===nominal);
+ // Repeated fall-back local times choose the first occurrence (matching dayStart);
+ // spring-forward gap times advance by the pre-transition offset into valid local time.
+ const instant=exact.length?Math.min(...exact):Math.max(...candidates);
+ if(dateOf(instant,id)!==civil)throw Error('Local date '+civil+' does not exist in '+zone);
+ return instant;
+}
 export const calendarFunctions:Record<string,{check(args:Type[]):Type;run(args:any[]):any}>={};
 function define(name:string,required:string[],optional:string[],output:Type,run:(args:any[])=>any){
  calendarFunctions[name]={check(args){if(args.length<required.length||args.length>required.length+optional.length)throw Error(name+' requires '+required.join(', ')+(optional.length?' [, '+optional.join(', ')+']':''));
-  args.forEach((t,i)=>{const expected=[...required,...optional][i];if(t.kind==='option'||!(expected==='Instant'?['EpochMillis','DateTimeUtc','DateTimeTz'].includes(t.semantic??t.name??''):t.name===expected))throw Error(name+' argument '+(i+1)+' requires '+expected+'; got '+(t.name??t.kind));});return output;},run};
+  args.forEach((t,i)=>{const expected=[...required,...optional][i],actual=t.semantic??t.name;if(t.kind==='option'||!(expected==='Instant'?['EpochMillis','DateTimeUtc','DateTimeTz'].includes(actual??''):actual===expected))throw Error(name+' argument '+(i+1)+' requires '+expected+'; got '+(t.name??t.kind));});return output;},run};
 }
 calendarFunctions.date_of={
  check(args){
@@ -95,6 +119,7 @@ define('shift_dates',['DateRange','CalendarUnit','Int'],['DateOverflow'],dateRan
 define('date_range',['LocalDate','LocalDate'],[],dateRangeType,([a,b])=>range(localDate(a),localDate(b),'DateRange'));
 define('time_range',['Instant','Instant'],[],timeRangeType,([a,b])=>range(epochMillis(a),epochMillis(b),'TimeRange'));
 define('at_zone',['DateRange','TimeZone'],[],timeRangeType,([value,zone])=>{const r=trusted(value);return range(dayStart(r.start,zone),dayStart(r.end,zone),'TimeRange');});
+define('at_time',['LocalDate','String','TimeZone'],[],scalar('EpochMillis'),([date,clock,zone])=>atTime(date,clock,zone));
 for(const name of ['intersection','overlaps','contains','is_empty'])calendarFunctions[name]={
  check(args){const a=args[0];if(a?.kind!=='range'||args.length!==(name==='is_empty'?1:2))throw Error(name+' requires constructed ranges'+(name==='contains'?' and an endpoint':''));
   if(name!=='is_empty'){const b=args[1],expected=name==='contains'?a.fields!.start.name:a.name;if(b.kind==='option'||b.name!==expected)throw Error(name+' requires matching '+expected);}

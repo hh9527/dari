@@ -3,6 +3,99 @@ import {encodePart,type SemanticGraph,type UnionSet} from './knowledge-graph.ts'
 import {knowledgePoints} from './point-knowledge.ts';
 import {semanticId} from './semantic-id.ts';
 import {lexicalQuery,matchLexical,normalizeLexical} from './knowledge-match.ts';
+import {sharedTypes,show,type Type} from '@local/dari-core';
+
+type QuantUnitSummary={name:string;representation:string;quantity?:string;suffix?:string;convertibleTo:string[];calculations:readonly string[]};
+function quantUnitsList():QuantUnitSummary[]{
+  const types=Object.values(sharedTypes).filter((t):t is Type&{name:string}=>
+    t.kind==='nominal'&&typeof t.name==='string'&&(!!t.conversionUnit||['Percent'].includes(t.name)));
+  return types.map(t=>{
+    const quantity=t.conversionUnit?.quantity;
+    const convertibleTo=quantity
+      ?types.filter(other=>other.conversionUnit?.quantity===quantity&&other.name!==t.name&&other.inner?.name===t.inner?.name).map(other=>other.name).sort()
+      :[];
+    return {
+      name:t.name,
+      representation:t.inner?show(t.inner):'Float',
+      ...(quantity?{quantity}:{}),
+      ...(t.presentation?.suffix?{suffix:t.presentation.suffix}:{}),
+      convertibleTo,
+      calculations:t.codec?.operations??[],
+    };
+  }).sort((a,b)=>compare(a.quantity??'~',b.quantity??'~')||compare(a.name,b.name));
+}
+export function unitCatalog(namespace?:string){
+  const units=quantUnitsList();
+  const byQuantity=new Map<string,QuantUnitSummary[]>();
+  for(const u of units){
+    const key=u.quantity??'dimensionless';
+    const list=byQuantity.get(key)??[];
+    list.push(u);
+    byQuantity.set(key,list);
+  }
+  const lines:string[]=[
+    '内置量纲类型（Quant）可直接以短名或带命名空间形式使用（如 `MB(1024.0)` 或 `'+(namespace??'ic')+'::MB(1024.0)`）。',
+    '多数 Quant 底层为 `Float`，写常量时请使用浮点字面量（如 `MB(1024.0)`），单位换算使用 `convert!(expr, TargetUnit)`。',
+    '',
+  ];
+  for(const [quantity,list] of [...byQuantity.entries()].sort((a,b)=>compare(a[0],b[0]))){
+    lines.push('### '+quantity);
+    for(const u of list){
+      const extra=[
+        u.suffix?'suffix `'+u.suffix+'`':'',
+        u.convertibleTo.length?'可换算 `'+u.convertibleTo.join('`、`')+'`':'',
+        u.calculations.length?'支持 '+u.calculations.join(', '):'',
+      ].filter(Boolean).join(' · ');
+      lines.push('- `'+u.name+'('+u.representation+')`'+(extra?' · '+extra:''));
+    }
+    lines.push('');
+  }
+  return lines.join('\n').trim();
+}
+export function typeCatalog(graph:SemanticGraph,namespace:string,contracts:Record<string,any>){
+  const prefix=namespace+'::';
+  const enums:string[]=[],values:string[]=[];
+  for(const id of Object.keys(graph.types)){
+    const key='types/'+encodePart(id);
+    const c=contracts[key];
+    const symbol=record(c)?(typeof c.typeSymbol==='string'?c.typeSymbol:typeof c.type==='string'?c.type:undefined):undefined;
+    if(!symbol?.startsWith(prefix))continue;
+    if(Array.isArray(c?.variants)&&c.variants.length){
+      const sample=c.variants.slice(0,5).map((v:string)=>v.split('::').at(-1)!).join(', ');
+      enums.push('- `'+symbol+'` · Enum ('+c.variants.length+': '+sample+(c.variants.length>5?', ...':'')+')');
+    }else if(c?.cast){
+      values.push('- `'+symbol+'` · AbstractDataset');
+    }else{
+      const repr=typeof c?.representation==='string'?'('+c.representation+')':'';
+      values.push('- `'+symbol+repr+'` · ValueType');
+    }
+  }
+  return [
+    '内置量纲单位详见 `help::UNITS`（或 `help::'+namespace+'::UNITS`）。',
+    enums.length?['### 枚举类型',...enums.sort()].join('\n'):'',
+    values.length?['### 抽象与值类型',...values.sort()].join('\n'):'',
+  ].filter(Boolean).join('\n\n');
+}
+export function relationCatalog(graph:SemanticGraph,namespace:string,contracts:Record<string,any>){
+  const prefix=namespace+'::';
+  const items=new Map<string,string>();
+  for(const id of Object.keys(graph.relations)){
+    const key='relations/'+encodePart(id);
+    const c=contracts[key];
+    if(!record(c)||typeof c.symbol!=='string'||!c.symbol.startsWith(prefix))continue;
+    const endpoints=c.from&&c.to?' · `'+c.from+'` → `'+c.to+'`':'';
+    const card=c.fromCardinality&&c.toCardinality?' ('+c.fromCardinality+'→'+c.toCardinality+')':'';
+    if(!items.has(c.symbol))items.set(c.symbol,'- `'+c.symbol+'`'+endpoints+card);
+  }
+  for(const union of graph.abstractDatasetUnions?.values()??[]){
+    for(const r of union.relations??[]){
+      if(!r.symbol.startsWith(prefix)||items.has(r.symbol))continue;
+      const peer=(contracts['datasets/'+encodePart(r.peer)] as {dataset?:string}|undefined)?.dataset??r.peer;
+      items.set(r.symbol,'- `'+r.symbol+'` · `'+(union.all??union.id)+'` → `'+peer+'`');
+    }
+  }
+  return items.size?['### 公开关系列表',...[...items.keys()].sort().map(k=>items.get(k)!)].join('\n'):'';
+}
 
 const record=(v:unknown):v is Record<string,any>=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const compare=(a:string,b:string)=>a<b?-1:a>b?1:0;
@@ -144,12 +237,59 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
       if(!classificationMatches.length&&!abstractDatasetUnions.length)unmatched.entity.push(q);
     }
   }
+  const allUnits=quantUnitsList();
+  const quantityAlias:Record<string,string>={bit_rate:'data_rate',byte_rate:'data_rate',data_size_dec:'data_size',data_size_bin:'data_size'};
+  const unitQuery=/[\p{L}\p{N}]/u.test(args.entity)?lexicalQuery(args.entity):undefined;
+  const unitQueryMatched=phrase==='quant'?allUnits:unitQuery?allUnits.filter(u=>{
+    const hit=matchLexical(unitQuery,[
+      {field:'name',text:u.name,weight:4},
+      ...(u.quantity?[{field:'quantity',text:u.quantity,weight:3}]:[]),
+      ...(u.quantity&&quantityAlias[u.quantity]?[{field:'quantity',text:quantityAlias[u.quantity],weight:2}]:[]),
+      ...(u.suffix?[{field:'suffix',text:u.suffix,weight:2}]:[]),
+    ]);
+    return hit.score>0;
+  }):[];
+  const metricMatchedCandidates:Candidate[]=[];
+  if(unitQuery&&!matchedEntities.size&&!classificationMatches.length&&!abstractDatasetUnions.length){
+    for(const p of index.properties){
+      const memberRefs=[...p.property.dimensions,...p.property.measures];
+      const matchesSemantic=memberRefs.some(ref=>{
+        const fact=index.points.get(ref)?.fact;
+        if(!fact)return false;
+        const sem=[fact.metric,fact.quant,fact.quant_name,fact.unit,fact.type]
+          .filter((s):s is string=>typeof s==='string'&&!!s.trim())
+          .flatMap(s=>[s,s.split('/').at(-1)!]);
+        return sem.length>0&&matchLexical(unitQuery,fields(sem)).score>0;
+      });
+      if(!matchesSemantic)continue;
+      metricMatchedCandidates.push(p);
+      scores.set(p.dataset,Math.max(1,scores.get(p.dataset)??0));
+      scopes.add(scopeKey(p.entity,p.dataset));
+      matchedEntities.set(p.entity,[{q:args.entity,score:1}]);
+    }
+  }
+  const unitNamesInMetricHits=new Set<string>();
+  for(const p of metricMatchedCandidates){
+    for(const ref of [...p.property.dimensions,...p.property.measures]){
+      const fact=index.points.get(ref)?.fact;
+      for(const s of [fact?.quant,fact?.quant_name,fact?.unit,fact?.type]){
+        if(typeof s==='string')unitNamesInMetricHits.add(s.split('/').at(-1)!);
+      }
+    }
+  }
+  const quantUnits=unique([...unitQueryMatched.map(u=>u.name),...allUnits.filter(u=>unitNamesInMetricHits.has(u.name)).map(u=>u.name)])
+    .map(name=>allUnits.find(u=>u.name===name)!);
+  if(quantUnits.length||metricMatchedCandidates.length){
+    const idx=unmatched.entity.indexOf(args.entity);
+    if(idx!==-1)unmatched.entity.splice(idx,1);
+  }
   const unionDatasets=new Set(abstractDatasetUnions.flatMap(union=>union.datasets));
   const candidates=index.properties.filter(p=>unionDatasets.has(p.dataset)||
     scopes.has(scopeKey(p.entity,p.dataset)));
   const selected=new Map<Candidate,{props:string[];values:{q:string;id:string;type:string;facts:Record<string,any>}[]}>();
   const select=(p:Candidate)=>{let match=selected.get(p);if(!match)selected.set(p,match={props:[],values:[]});return match;};
   if(!summaryOnly)for(const {candidate} of classificationMatches)select(candidate);
+  if(summaryOnly)for(const candidate of metricMatchedCandidates)select(candidate);
   for(const q of props){
     if(!/[\p{L}\p{N}]/u.test(q)){unmatched.member.push(q);continue;}
     const query=lexicalQuery(q);
@@ -185,7 +325,7 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
     const fields=extensionFields(graph.datasets[decodeURIComponent(dataset.slice('datasets/'.length))]);
     return fields.length?[{dataset,fields}]:[];
   });
-  return {extensions,abstractDatasetUnions,entities:[...matchedEntities].map(([id,matched])=>({id,matched})),datasets,results,unmatched};
+  return {extensions,abstractDatasetUnions,entities:[...matchedEntities].map(([id,matched])=>({id,matched})),datasets,results,unmatched,...(quantUnits.length?{quantUnits}:{})};
 }
 
 export function discoverConcepts(graph:SemanticGraph,args:Record<string,unknown>){
@@ -200,6 +340,18 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
   const lines:string[]=[];
   const contracts=value.contracts??{};
   const queries=value.data.queries;
+  const seenUnits=new Set<string>();
+  for(const query of queries)for(const unit of (query as any).quantUnits??[] as QuantUnitSummary[]){
+    if(seenUnits.has(unit.name))continue;
+    seenUnits.add(unit.name);
+    const meta=[
+      'Quant',
+      unit.quantity?'量 `'+unit.quantity+'`':'',
+      unit.suffix?'单位 `'+unit.suffix+'`':'',
+      unit.convertibleTo.length?'可换算 `'+unit.convertibleTo.join('`、`')+'`':'',
+    ].filter(Boolean).join(' · ');
+    lines.push('- `'+unit.name+'('+unit.representation+')` · '+meta+'（详情 `dari_kg_info({ids:["'+unit.name+'","help::UNITS"]})`）');
+  }
   const unions=new Map(queries.flatMap(query=>query.abstractDatasetUnions.map(union=>[union.id,union] as const)));
   for(const union of unions.values()){
     const summary=union.description?.split(/[。\n]/)[0]??union.names[0];

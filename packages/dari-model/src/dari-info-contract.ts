@@ -39,6 +39,20 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
    const cast=model.castTargets?.get(point.symbol);
    const scopes=[...model.abstractDatasetUnions?.values()??[]].filter(item=>item.rowType===point.symbol);
    const union=scopes.find(item=>item.all);
+   const short=point.symbol.split('::').at(-1)!;
+   const shared=!point.member&&!type&&!cast
+    ?(Object.hasOwn(sharedTypes,point.symbol)?sharedTypes[point.symbol]:Object.hasOwn(sharedTypes,short)?sharedTypes[short]:undefined)
+    :undefined;
+   if(shared){
+    const baseContract=typeContract(shared,true);
+    const convertTargets=shared.conversionUnit?.quantity?Object.values(sharedTypes)
+     .filter((t):t is Type&{name:string}=>t.kind==='nominal'&&typeof t.name==='string'&&t.inner?.kind==='scalar'&&t.inner.name==='Float'&&t.conversionUnit?.quantity===shared.conversionUnit!.quantity&&t.name!==shared.name)
+     .map(t=>t.name).sort():[];
+    return [point.id,{typeContract:{...baseContract,type:shared.name??show(shared),typeSymbol:shared.name??show(shared),
+     ...(shared.conversionUnit?{conversionUnit:shared.conversionUnit}:{}),
+     ...(convertTargets.length?{convertTargets}:{}),
+     ...(shared.inner?{representation:show(shared.inner)}:{})}}];
+   }
    const knowledgeId=type&&typeId(type.name);
    const memberList=union?{symbol:union.all,source:union.id,identityKeys:union.identityKeys??[],traits:unionTraits(union).map(t=>t.symbol),scopes:scopes.filter(item=>!item.all).map(item=>item.id),members:union.datasets.map(id=>datasets.find(d=>d.id===id)?.symbol??id)}:undefined;
    return [point.id,{...(knowledgeId?{knowledgeId}:{}),...(!point.member&&cast?{typeContract:{type:point.symbol,cast,...(memberList?{memberList}:{})}}:!point.member&&type?{typeContract:typeContract(type,true)}:{})}];
@@ -46,8 +60,9 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
   const dataset=datasets.find(d=>d.id===point.dataset);
   let value:unknown;
   if(point.relation){
-   const relation=relations.find(r=>r.id===point.relation);
+   const relation=relations.find(r=>r.id===point.relation)??model.inheritedRelations?.find(r=>r.id===point.relation);
    if(relation)value={...relation,
+    symbol:relation.symbol.includes('::')?relation.symbol:(relation.inherited_from??relation.symbol),
     from:datasets.find(d=>d.id===relation.from)?.symbol??relation.from,
     to:datasets.find(d=>d.id===relation.to)?.symbol??relation.to};
   }

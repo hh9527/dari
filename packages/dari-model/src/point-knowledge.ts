@@ -21,8 +21,11 @@ export function knowledgePoints(graph:SemanticGraph):Map<string,Point> {
       .filter((s):s is string=>typeof s==='string'&&!!s.trim());
     const doc=item?.doc?.trim()||[fact.description,fact.doc].find(s=>typeof s==='string'&&s.trim())||'';
     const canonical=(Array.isArray(fact.canonical_values)?fact.canonical_values:[]).flatMap((v:any)=>typeof v==='string'?[v]:[v.id,v.label].filter((s:any)=>typeof s==='string'));
+    const semanticHints=[fact.metric,fact.quant,fact.quant_name,fact.unit,fact.type]
+      .filter((s):s is string=>typeof s==='string'&&!!s.trim())
+      .flatMap(s=>[s,s.split('/').at(-1)!]);
     const id=semanticId(ref),root=id.split('/').slice(0,2).join('/');
-    index!.set(id,{id,root,kind:kinds[path.at(-2)!],fact,names,doc,words:[path.at(-1)!,...names,doc,...canonical].map(normalize).filter(Boolean)});
+    index!.set(id,{id,root,kind:kinds[path.at(-2)!],fact,names,doc,words:[path.at(-1)!,...names,doc,...canonical,...semanticHints].map(normalize).filter(Boolean)});
   };
   for(const category of graphRoots){
     if(category==='tools')continue;

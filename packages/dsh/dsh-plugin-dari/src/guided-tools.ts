@@ -1,6 +1,7 @@
 import {encodePart,semanticId} from '@local/dari-model';
 import {ENABLE_KNOWLEDGE_SEARCH} from '@local/dari-model';
-import {datasetCatalog,discoverConcepts,renderConcepts} from '@local/dari-model';
+import {datasetCatalog,unitCatalog,typeCatalog,relationCatalog,discoverConcepts,renderConcepts} from '@local/dari-model';
+import {lexicalQuery,matchLexical} from '@local/dari-model';
 import {renderInfo} from '@local/dari-model';
 import {renderSearch,renderRoutes} from '@local/dari-model';
 import {searchPoints,routesByDatasetSymbol,isRouteInputError} from '@local/dari-model';
@@ -29,7 +30,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
     const requests=new Map<string,string>();
     const publishedTypes=new Map<string,{kind?:string;label?:string}>();
     if(infoContracts){
-      const symbols=data.errors?.filter(error=>error.id.includes('::')&&!error.id.includes('/')&&error.id.split('.').length<=2&&!error.id.endsWith('.'))??[];
+      const symbols=data.errors?.filter(error=>(error.id.includes('::')||/^[A-Za-z_][A-Za-z0-9_]*$/.test(error.id))&&!error.id.includes('/')&&error.id.split('.').length<=2&&!error.id.endsWith('.'))??[];
       if(symbols.length){
         const publicTypes=new Map(Array.from(index.canonicalTypeIds??[],([id,canonical])=>['types/'+encodePart(canonical),id]));
         const publicId=(id:string)=>{
@@ -141,7 +142,20 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
     data.errors=ids.flatMap(id=>{
       const error=errors.get(requests.get(id)??id);
       if(!error||publishedTypes.has(id))return [];
-      return id.includes('::')?[{id,error:'未找到公开符号 '+id+'，请从 discover 或 info 复制完整符号。'}]:[{...error,id}];
+      const short=id.split('::').at(-1)?.split('.').at(-1)??id;
+      const query=lexicalQuery(short.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' '));
+      const pool=[
+        ...Object.keys(index.knowledge.datasets).map(k=>({name:k,label:'Dataset '+k})),
+        ...Object.keys(index.knowledge.types).map(k=>({name:k,label:k})),
+        ...Object.keys(index.knowledge.relations).map(k=>({name:k,label:k})),
+        ...[...index.knowledge.abstractDatasetUnions?.keys()??[]].map(k=>({name:k,label:k})),
+      ];
+      const candidates=pool.map(item=>({item,score:matchLexical(query,[{field:'name',text:item.name.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' '),weight:2}]).score}))
+        .filter(h=>h.score>0).sort((a,b)=>b.score-a.score).slice(0,3).map(h=>h.item.label);
+      const hint=candidates.length?' 相近候选：'+candidates.join('、')+'。':'';
+      return (id.includes('::')||/^[A-Za-z_][A-Z][A-Za-z0-9_]*$/.test(id))
+        ?[{id,error:'未找到公开符号 '+id+'，请从 discover 或 info 复制完整符号。'+hint+'可用 help::ic::DATASETS / TYPES / RELATIONS / UNITS 查看目录。'}]
+        :[{...error,id}];
     });
     if(!data.errors.length)delete data.errors;
     return {model:entry.modelHash,data};
@@ -160,10 +174,27 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         return manual?[{...manual,id}]:[];
       });
       const catalogs=manualIds.filter(id=>/^help::[a-zA-Z_]\w*::DATASETS$/.test(id));
-      if(catalogs.length&&infoContracts){
+      const typeCatalogs=manualIds.filter(id=>/^help::[a-zA-Z_]\w*::TYPES$/.test(id));
+      const relationCatalogs=manualIds.filter(id=>/^help::[a-zA-Z_]\w*::RELATIONS$/.test(id));
+      const unitCatalogs=manualIds.filter(id=>id==='help::UNITS'||/^help::[a-zA-Z_]\w*::UNITS$/.test(id));
+      for(const id of unitCatalogs){
+        const parts=id.split('::');
+        const namespace=parts.length===3?parts[1]:undefined;
+        help.push({id,title:(namespace?namespace+' ':'内置')+'量纲与单位目录',body:unitCatalog(namespace)});
+      }
+      if((catalogs.length||typeCatalogs.length||relationCatalogs.length)&&infoContracts){
         const entry=knowledge.ensureWorkspace(exec);
-        const {knowledge:graph}=await knowledge.ensureIndex(entry);
-        const points=Object.keys(graph.datasets).map(dataset=>({id:dataset,kind:'Dataset',dataset}));
+        const {knowledge:graph,canonicalTypeIds}=await knowledge.ensureIndex(entry);
+        const points:any[]=[
+          ...Object.keys(graph.datasets).map(dataset=>({id:semanticId('datasets/'+encodePart(dataset)),kind:'Dataset',dataset})),
+          ...(catalogs.length?Object.keys(graph.datasets).map(dataset=>({id:dataset,kind:'Dataset',dataset})):[]),
+          ...(typeCatalogs.length?Object.keys(graph.types).map(t=>{
+            const key=semanticId('types/'+encodePart(t));
+            const canonical=canonicalTypeIds?.get(key);
+            return {id:key,kind:'Type',type:canonical?'types/'+encodePart(canonical):key};
+          }):[]),
+          ...(relationCatalogs.length?Object.keys(graph.relations).map(relation=>({id:semanticId('relations/'+encodePart(relation)),kind:'Relation',relation})):[]),
+        ];
         const contracts=await infoContracts(points);
         for(const id of catalogs){
           const namespace=id.split('::')[1];
@@ -173,8 +204,24 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
           const body=guide?`${guide.title} 参见 \`${guide.id}\`。\n\n${catalog}`:catalog;
           help.push({id,title:namespace+' 数据集目录',body});
         }
+        for(const id of typeCatalogs){
+          const namespace=id.split('::')[1];
+          const catalog=typeCatalog(graph,namespace,contracts);
+          if(catalog)help.push({id,title:namespace+' 业务类型目录',body:catalog});
+        }
+        for(const id of relationCatalogs){
+          const namespace=id.split('::')[1];
+          const catalog=relationCatalog(graph,namespace,contracts);
+          if(catalog)help.push({id,title:namespace+' 关系目录',body:catalog});
+        }
       }
-      const helpErrors=manualIds.filter(id=>!help.some(item=>item.id===id)).map(id=>({id,error:'请按 dari-work 目录选择完整的参考或 FAQ 条目 ID。'}));
+      const helpErrors=manualIds.filter(id=>!help.some(item=>item.id===id)).map(id=>{
+        if(id.startsWith('ops::')&&/^[A-Z0-9_]+$/.test(id.slice(5))){
+          const target=id.slice(5);
+          return {id,error:'`'+id+'` 不是内置算子 ID（ops:: 为小写算子名，如 ops::connect）；模型关系/枚举请改查 `ic::'+target+'` 或查看 `help::ic::RELATIONS` / `help::ic::TYPES`。'};
+        }
+        return {id,error:'请按 dari-work 目录选择完整的参考或 FAQ 条目 ID（模型目录可用 `help::ic::DATASETS`、`help::ic::TYPES`、`help::ic::RELATIONS`、`help::UNITS`）。'};
+      });
       if(!modelIds.length)return {ok:true,data:{items:[],manuals:help,errors:helpErrors}};
       const {model,data}=await modelInfo(modelIds,exec,infoContracts);
       return {ok:true,model,data:{...data,manuals:help,errors:[...(data.errors??[]),...helpErrors]}};

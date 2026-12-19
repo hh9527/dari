@@ -171,11 +171,11 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   datasets.set(binding.name,peer);
   const index=next++,source='@peer/'+index,result='@projected_peer/'+index;
   const prefix='peer_'+index+'_';
-  function addSource(name:string,d:DatasetSymbol){
+  function addSource(name:string,d:DatasetSymbol,peerBinding?:Node){
    const union=model?.abstractDatasetUnions?.has(d.id);
-   add(name,d,step.at,undefined,union?{k:'call',name:'from',args:[ref(d.id,step.at)],unionSource:true,at:step.at}:undefined);
+   add(name,d,step.at,peerBinding?{...peerBinding,displayName:peerBinding.displayName??peerBinding.name}:undefined,union?{k:'call',name:'from',args:[ref(d.id,step.at)],unionSource:true,at:step.at}:undefined);
   }
-  addSource(source,peer);
+  addSource(source,peer,binding);
   const fields:Node[]=[];
   const steps:Node[]=[];
   let start=source;
@@ -194,8 +194,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     const right='anchor_'+index+'_'+key;
     fields.push({k:'field',name:right,at:step.at,value:{k:'ref',path:[start,key],at:step.at}});
     const alias=anchor.keys.get(key);
-    const path=alias?['out',alias]:[anchor.name,key];
-    bridgeKeys.push({left:{k:'ref',path,at:step.at},right});
+    bridgeKeys.push({left:{k:'ref',path:[anchor.name,key],...(alias?{alias}:{}),at:step.at},right});
    }
   }
   pendingPeers.push(()=>{
@@ -233,7 +232,10 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   });
   const anchorRow=lineage.rows.get(anchor.path[0]);
   const endpoint=anchorRow&&lineage.endpoints(anchorRow).find(item=>item.dataset.id===datasets.get(peer)?.id);
-  const bridgeKeys=keys.map(key=>({left:{k:'ref',path:[anchor.path[0],endpoint?.keys.get(key)??key],at},right:key}));
+  const bridgeKeys=keys.map(key=>{
+   const alias=endpoint?.keys.get(key);
+   return {left:{k:'ref',path:[anchor.path[0],key],...(alias?{alias}:{}),at},right:key};
+  });
   return {...call,args:[{...arg,args:[ref(name,at)]}],bridgeKeys,witness:{role,prefix}};
  }
  // A filtered or projected endpoint denotes its entire plan. Resolve the
