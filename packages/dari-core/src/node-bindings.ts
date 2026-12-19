@@ -445,9 +445,9 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
      projected=lineage.sourceRow(current);
      current='';
     }
-    if(step.name==='group_by'&&step.args[0])group=lineage.grouping(step.args[0]);
+    if(step.name==='group_by'&&step.args[0])group=lineage.grouping(step.args[0],current,projected,group);
     if(step.name==='project'){
-     projected=lineage.project(step.args[0]);
+     projected=lineage.project(step.args[0],current,projected,group);
      current='';group=undefined;
     }
     append(lowered,binding);

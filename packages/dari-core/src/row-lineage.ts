@@ -15,8 +15,16 @@ export function rowLineage(datasets:ReadonlyMap<string,DatasetSymbol>,sources:Re
  const rows=new Map<string,RowLineage>();
  const groups=new Map<string,Columns>();
 
- function origin(value:Node):Origin|undefined {
-  if(value.k==='call'&&['allow_none','deny_none'].includes(value.name))return value.args[0]&&origin(value.args[0]);
+ function origin(value:Node,current?:string,projected?:RowLineage,activeGroup?:Columns):Origin|undefined {
+  if(value.k==='call'&&['allow_none','deny_none'].includes(value.name))return value.args[0]&&origin(value.args[0],current,projected,activeGroup);
+  if(value.k==='projection'&&value.path.length===1&&!value.path[0].endsWith('?')){
+   const col=value.path[0];
+   if(activeGroup)return activeGroup.get(col);
+   if(projected)return projected.columns.has(col)?projected.columns.get(col):peerOrigin(projected,col)??undefined;
+   const source=current&&(sources.get(current)??current);
+   if(source&&datasets.has(source))return {source,member:col};
+   return;
+  }
   if(value.k!=='ref'||value.path.length<2)return;
   const [name,...path]=value.path;
   const group=groups.get(name);
@@ -55,17 +63,19 @@ export function rowLineage(datasets:ReadonlyMap<string,DatasetSymbol>,sources:Re
   return {columns,peers:[...left.peers,...right.peers]};
  }
 
- function grouping(arg:Node):Columns {
+ function grouping(arg:Node,current?:string,projected?:RowLineage,parentGroup?:Columns):Columns {
   const columns:Columns=new Map();
   function add(name:string,value:Node):void{
    if(value.k==='call'&&['deny_none','allow_none'].includes(value.name)&&value.args.length===1)return add(name,value.args[0]);
    if(value.k==='object'){
     for(const field of value.fields)add(name?name+'.'+field.name:field.name,field.value);
+   }else if(value.k==='projection'&&value.path.length===1&&!value.path[0].endsWith('?')){
+    columns.set(name||value.path[0],origin(value,current,projected,parentGroup));
    }else if(value.k==='ref'&&value.path.length===1){
     const source=sources.get(value.path[0])??value.path[0];
-    const projected=rows.get(value.path[0]);
-    if(projected){
-     for(const [key,column] of projected.columns)columns.set(name?name+'.'+key:key,column);
+    const row=rows.get(value.path[0]);
+    if(row){
+     for(const [key,column] of row.columns)columns.set(name?name+'.'+key:key,column);
      return;
     }
     const keys=datasets.get(source)?.identityKeys??[];
@@ -73,7 +83,7 @@ export function rowLineage(datasets:ReadonlyMap<string,DatasetSymbol>,sources:Re
     for(const member of keys){
      columns.set(name?name+'.'+member:member,{source,member});
     }
-   }else columns.set(name,origin(value));
+   }else columns.set(name,origin(value,current,projected,parentGroup));
   }
   add('',arg);
   // A unique flat spelling denotes the same component as the nested key.
@@ -91,9 +101,9 @@ export function rowLineage(datasets:ReadonlyMap<string,DatasetSymbol>,sources:Re
   return columns;
  }
 
- function project(record:Node):RowLineage {
+ function project(record:Node,current?:string,projected?:RowLineage,group?:Columns):RowLineage {
   const columns:Columns=new Map();
-  for(const field of record?.fields??[])columns.set(field.name,origin(field.value));
+  for(const field of record?.fields??[])columns.set(field.name,origin(field.value,current,projected,group));
   return {columns,peers:[]};
  }
 

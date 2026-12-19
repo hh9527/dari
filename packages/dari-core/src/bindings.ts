@@ -66,7 +66,7 @@ export function selectMember(selection:Selection,value:Node):string{
 type Relation={
  kind:'relation';bindings:Node[];start:Node;steps:Node[];stage:Stage;
  dataset:Dataset;input?:PlanInput;editorBindings?:Node[];scope:Scope;orderingScope?:Scope;
- existsPeers?:ReadonlySet<string>;projectedInputs?:ReadonlySet<string>;row:Node;key:object;
+ existsPeers?:ReadonlySet<string>;projectedInputs?:ReadonlySet<string>;row:Node;preGroupRow?:Node;key:object;
 };
 type Local=Relation|{kind:'value';name:string}|{kind:'rowExpression';expression:Node};
 const ref=(name:string,at:number):Node=>({k:'ref',path:[name],at});
@@ -226,6 +226,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  function normalizeRows(value:Node){
   let needsRow=false;
   function expand(node:Node):Node{
+   if(node.k==='projection')needsRow=true;
    if(node.k==='call'&&aggregateNames.has(node.name))needsRow=true;
    if(node.k!=='ref')return mapChildren(node,expand);
    const local=locals.get(node.path[0]);
@@ -237,8 +238,19 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   }
   return {value:expand(value),needsRow};
  }
- function rewrite(n:Node,scope:Scope,onMissing?:(reference:Node,local:Relation)=>void):Node{
-  const child=(value:Node)=>rewrite(value,scope,onMissing);
+ function rewrite(n:Node,scope:Scope,onMissing?:(reference:Node,local:Relation)=>void,cursor?:Node,aggCursor?:Node):Node{
+  const child=(value:Node)=>rewrite(value,scope,onMissing,cursor,aggCursor);
+  if(n.k==='projection'&&cursor&&n.path.length===1&&!n.path[0].endsWith('?')){
+   const member=n.path[0];
+   if(cursor.selection){
+    const name=cursor.explicit?.has(member)?member:selectMember(cursor.selection,{...n,k:'ref',path:['$',member],displayPath:['$',member]});
+    return {...n,k:'ref',path:['out',name],displayPath:['$',member]};
+   }
+   if(cursor.columns&&!cursor.peerPrefix&&!cursor.columns.has(member))
+    fail(n,'Expected a column projected by current row: $.'+member,{end:n.end});
+   if(cursor.peerPrefix)return {...n,k:'ref',path:['out',cursor.peerPrefix+member],displayPath:['$',member]};
+   return {...n,k:'ref',path:[...cursor.path,member],displayPath:['$',member]};
+  }
   if(n.k==='ref'){
    if(n.internalMarker)return n;
    const replacement=scope.get(n.path[0]);
@@ -267,7 +279,10 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    if(n.path[0]==='out')fail(n,'Unknown binding out; bind a project result with let and use that name');
    return n;
   }
-  if(n.k==='call')return {...n,args:n.args.map(child)};
+  if(n.k==='call'){
+   if(aggCursor&&aggregateNames.has(n.name))return {...n,args:n.args.map((arg:Node)=>rewrite(arg,scope,onMissing,aggCursor))};
+   return {...n,args:n.args.map(child)};
+  }
   if(n.k==='binary')return {...n,left:child(n.left),right:child(n.right)};
   if(n.k==='unary')return {...n,value:child(n.value)};
   if(n.k==='object')return {...n,fields:settle(n.fields,(f:Node)=>({...f,value:child(f.value)}))};
@@ -361,7 +376,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const explicitPolicy=connecting&&policy?.k==='call'&&['allow_none','deny_none'].includes(policy.name)&&policy.args.length===1?policy:undefined;
   if(connecting&&!explicitPolicy&&policy?.k!=='ref')
    fail(op,'Projected connect requires connect(right), connect(deny_none(right)) or connect(allow_none(right))');
-  const byValue=!connecting&&op.args.length===2&&op.args.every((arg:Node)=>arg.k==='ref'&&arg.path.length===2);
+  const byValue=!connecting&&op.args.length===2&&(op.args[0]?.k==='ref'&&op.args[0].path.length===2||op.args[0]?.k==='projection'&&op.args[0].path.length===1&&!op.args[0].path[0].endsWith('?'))&&op.args[1]?.k==='ref'&&op.args[1].path.length===2;
   const edge=!byValue&&op.args.length===2?(connecting?(explicitPolicy?explicitPolicy.args[0]:policy):op.args[0]):undefined;
   if(edge&&(edge.k!=='ref'||edge.path.length!==1))fail(edge,'Expected a published Relation symbol');
   const peer=byValue?ref(op.args[1].path[0],op.args[1].at):connecting&&!edge?(explicitPolicy?explicitPolicy.args[0]:policy):op.args.at(-1);
@@ -395,7 +410,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const leftOuter=explicitPolicy?.name==='allow_none';
   const mode=connecting?(leftOuter?'left_join':'inner_join'):(negative?'anti_join':'semi_join');
   const columnName=(column:Node,side:Relation)=>{
-   const output=rewrite(column,side.scope);
+   const output=rewrite(column,side.scope,undefined,side.row);
    if(output.path?.[0]!=='out'||output.path.length!==2)fail(column,'Expected one column of the matching input');
    return output.path[1];
   };
@@ -497,8 +512,9 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    fail(operation,'Use filter(!exists(...)) for a negative existence predicate',{code:'exists-negation',end:operation.end});
   const key=operation.args[0];
   const groupKey=key?.k==='call'&&['allow_none','deny_none'].includes(key.name)&&key.args.length===1?key.args[0]:key;
-  if(operation.name==='group_by'&&operation.args.length===1&&groupKey?.k==='ref'&&groupKey.path.length===2){
-   const field={k:'field',name:groupKey.path[1],at:key.at,value:key};
+  if(operation.name==='group_by'&&operation.args.length===1&&(groupKey?.k==='ref'&&groupKey.path.length===2||groupKey?.k==='projection'&&groupKey.path.length===1&&!groupKey.path[0].endsWith('?'))){
+   const fieldName=groupKey.k==='projection'?groupKey.path[0]:groupKey.path[1];
+   const field={k:'field',name:fieldName,at:key.at,value:key};
    operation={...operation,args:[{k:'object',fields:[field],at:key.at,end:key.end}]};
   }
   if(input.dataset.schema==='members'&&['order_by','count_distinct'].includes(operation.name))input=asColumns(input,operation);
@@ -540,7 +556,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(operation.name==='lookup_identity'){
    if(r.dataset.schema==='members')
     fail(operation,'lookup_identity requires a projected remote result');
-   const step=rewrite(operation,r.scope);
+   const step=rewrite(operation,r.scope,undefined,r.row);
    // A keyed label lookup preserves rows. Keep counted selection on the final
    // relation so the count and its parameters use the same input as the page.
    const counted=r.steps.at(-1)?.name==='truncate'&&r.steps.at(-2)?.name==='order_by';
@@ -607,6 +623,9 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     predicateScope.set(name,ref(selection.source,row.at));
    }
   }
+  const mapCursor=(node?:Node)=>node&&grouping&&origin&&node.selection?.origin===origin?ref(node.selection.source,node.at):node;
+  const cursor=operation.name==='pivot'?undefined:mapCursor(r.row);
+  const aggCursor=operation.name==='project'&&prior?.name==='group_by'?mapCursor(r.preGroupRow):undefined;
   const step=rewrite(operation,predicateScope,(reference)=>{
    const name=reference.path[0];
    if(input.existsPeers?.has(name))fail(reference,'The exists endpoint '+displayBinding(reference)+' is only in scope inside its predicate',{
@@ -619,7 +638,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     reason:'投影后的字段属于新的结果，投影前的模型节点已离开当前作用域。',
     suggestion:'绑定 project 的结果，再用该绑定引用投影列。'
    });
-  });
+  },cursor,aggCursor);
   if(operation.name==='order_by'&&r.stage.projected){
    const projection=r.steps.findLast(step=>step.name==='project');
    const fields:Node[]=projection?.args[0]?.fields??[];
@@ -654,10 +673,10 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    input.scope.has(operation.args[1]?.path?.[0])?relation.toCardinality:relation.fromCardinality
   ).startsWith('Many');
   r.stage=advanceStage(r.stage,step,!!expands);
-  if(operation.name==='group_by')r.row=ref('out',operation.at);
+  if(operation.name==='group_by'){r.preGroupRow=r.row;r.row=ref('out',operation.at);}
   if(['project','cast_as','count_distinct','wide_per'].includes(operation.name)){
    r.projectedInputs=new Set([...r.projectedInputs??[],...r.scope.keys()]);
-   r.orderingScope=r.scope;r.row=ref('out',operation.at);
+   r.orderingScope=r.scope;r.row=ref('out',operation.at);r.preGroupRow=undefined;
    // A projected relation has only its own named output; source row names
    // remain lexical bindings but cannot silently turn into projected columns.
    r.scope=new Map();

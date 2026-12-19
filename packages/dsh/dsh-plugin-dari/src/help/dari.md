@@ -17,7 +17,7 @@
 
 ## 完整分析稿
 
-下例用演示模型统计最近七天各分类的事件数。`occurred_at` 为 `DateTimeUtc`，先转换窗口端点。结果中的 `$.category` 形式是行投影函数。表格列、图表轴和 `map_opt(row, $.field)` 都可以用它按输入行的 Schema 选字段。
+下例用演示模型统计最近七天各分类的事件数。`occurred_at` 为 `DateTimeUtc`，先转换窗口端点。结果中的 `$.category` 形式既可以在 `query_remote!` 管道中直接指代当前游标节点或上一步投影列，也可以用于表格列、图表轴和 `map_opt(row, $.field)`。
 
 ```dari
 data ctx = context! { now: Context::Now };
