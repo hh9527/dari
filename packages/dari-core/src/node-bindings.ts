@@ -174,7 +174,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   if(call.args.length!==1||arg.k!=='ref'||arg.path.length!==1||!model)return fail(call,'from requires a published Dataset symbol');
   return findDataset(model,arg.path[0])??fail(call,'from requires a published Dataset symbol');
  }
- const lineage=rowLineage(datasets,currents);
+ const lineage=rowLineage(datasets,currents,model);
  const peerMembers=new Map<string,Set<string>>();
  const pendingPeers:Array<()=>void>=[];
  function resolveMember(node:Node){
@@ -416,6 +416,40 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     :`${sourceDataset.symbol} 没有已发布的关系导航。`
   });
  }
+ function selectRowEndpoint(row:RowLineage,nav:Node,site:Node){
+  const endpoints=lineage.endpoints(row);
+  const matches=endpoints.flatMap(endpoint=>{
+   const r=resolveNavRole(nav,endpoint.dataset,site);
+   return r?[{endpoint,resolved:r}]:[];
+  });
+  if(matches.length>0){
+   const minRank=Math.min(...matches.map(item=>item.endpoint.rank));
+   const ranked=matches.filter(item=>item.endpoint.rank===minRank);
+   const seen=new Map<string,typeof ranked[number]>();
+   for(const item of ranked){
+    const sig=item.endpoint.dataset.id+'\0'+[...item.endpoint.keys.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([k,v])=>k+'='+v).join(',');
+    if(!seen.has(sig))seen.set(sig,item);
+   }
+   const best=[...seen.values()];
+   if(best.length>1)return fail(site,'投影结果保留了多个可用的关系端点，请先投影所需端点的身份。');
+   return best[0];
+  }
+  if(endpoints.length===1)requireNavRole(nav,endpoints[0].dataset,site);
+  return fail(site,'无法从投影列确定关系端点 ->'+nav.role+'。请核对关系及其端点的完整身份键或引用键。');
+ }
+ function derivedRowForNav(nav:Node,projectedRow?:RowLineage,requireInactive=false):RowLineage|undefined{
+  if(nav.base.k==='current')return projectedRow;
+  if(nav.base.k==='ref'&&nav.base.path.length===1){
+   if(projectedRow?.peers.includes(nav.base.path[0]))return {columns:new Map(),peers:[nav.base.path[0]]};
+   const baseId=currents.get(nav.base.path[0])??nav.base.path[0];
+   if((!requireInactive||!activeHas(baseId))&&!datasets.has(baseId)&&lineage.rows.has(nav.base.path[0])){
+    return lineage.rows.get(nav.base.path[0]);
+   }
+  }
+  return undefined;
+ }
+ let currentActive:ReadonlySet<string>|undefined;
+ function activeHas(id:string){return Boolean(currentActive?.has(id));}
  function explicitPeer(call:Node,active:ReadonlySet<string>,root:string|undefined,projected?:RowLineage,independent=false):Node{
   const exists=call.name==='exists';
   if(!model||(exists?![4,5].includes(call.args.length):call.args.length!==3))return call;
@@ -641,24 +675,23 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     suggestion:'请改用 node->role 导航语法，例如 filter(exists(dev->main_alarms as al, al.alarm_severity == ...)) 或 filter(exists(dev->main_alarms))。'
    });
   }
-  function lowerNavExists(call:Node,anchorName:string,projectedRow?:RowLineage):Node{
+  function lowerNavExists(call:Node,anchorName:string,projectedRow?:RowLineage,activeSet?:ReadonlySet<string>):Node{
    const arg0=call.args[0],argBind=arg0?.k==='bind'?arg0:undefined,nav=argBind?argBind.value:arg0;
    if(call.args.length===2&&!argBind&&call.args[1]?.k==='ref'&&call.args[1].path.length===1&&
      (derived.has(call.args[1].path[0])||lineage.rows.has(call.args[1].path[0]))){
     const rightPlan=call.args[1];
     const pred={k:'literal',literal:'Bool',value:true,at:call.at};
-    if(nav.base.k==='current'||(nav.base.k==='ref'&&!datasets.has(currents.get(nav.base.path[0])??nav.base.path[0])&&lineage.rows.has(nav.base.path[0]))){
-     const row=nav.base.k==='current'?projectedRow:lineage.rows.get(nav.base.path[0]);
-     if(!row)return fail(call,'exists($->'+nav.role+') requires a projected row with endpoint identity');
-     const endpoints=lineage.endpoints(row);
-     const matches=endpoints.flatMap(endpoint=>{
-      const r=resolveNavRole(nav,endpoint.dataset,call);
-      return r?[{endpoint,resolved:r}]:[];
-     });
-     if(matches.length>1)fail(call,'投影结果保留了多个可用的关系端点，请先投影所需端点的身份。');
-     if(!matches.length)requireNavRole(nav,endpoints[0]?.dataset??{id:'',symbol:'projected',kind:'dataset',members:{}},call);
-     const {endpoint,resolved}=matches[0];
+    const row=derivedRowForNav(nav,projectedRow);
+    if(row){
+     const {endpoint,resolved}=selectRowEndpoint(row,nav,call);
      return {...call,args:[resolved.resolvedSymbol,ref(resolved.forward?endpoint.name:rightPlan.path[0],call.at),ref(resolved.forward?rightPlan.path[0]:endpoint.name,call.at),pred]};
+    }
+    if(nav.base.k==='current'&&!projectedRow){
+     if(anchorName&&datasets.has(anchorName)){
+      const resolved=requireNavRole(nav,datasets.get(anchorName)!,call);
+      return {...call,args:[resolved.resolvedSymbol,ref(resolved.forward?anchorName:rightPlan.path[0],call.at),ref(resolved.forward?rightPlan.path[0]:anchorName,call.at),pred]};
+     }
+     return fail(call,'exists($->'+nav.role+') requires a single active node or projected row; use node->'+nav.role);
     }
     if(nav.base.k==='ref'){
      const baseId=currents.get(nav.base.path[0])??nav.base.path[0];
@@ -673,21 +706,9 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    const pred=call.args.length>=2&&!arg1Int?call.args[1]:{k:'literal',literal:'Bool',value:true,at:call.at};
    const minCount=arg1Int?call.args[1]:call.args.length>=3?call.args[2]:undefined;
    const peerAlias=argBind?.name??'__node_'+next++;
-   const targetRow=nav.base.k==='current'
-    ?projectedRow
-    :(nav.base.k==='ref'&&!datasets.has(currents.get(nav.base.path[0])??nav.base.path[0])?lineage.rows.get(nav.base.path[0]):undefined);
+   const targetRow=derivedRowForNav(nav,projectedRow);
    if(targetRow){
-    const endpoints=lineage.endpoints(targetRow);
-    const matches=endpoints.flatMap(endpoint=>{
-     const r=resolveNavRole(nav,endpoint.dataset,call);
-     return r?[{endpoint,resolved:r}]:[];
-    });
-    if(matches.length>1)fail(call,'投影结果保留了多个可用的关系端点，请先投影所需端点的身份。');
-    if(!matches.length){
-     if(endpoints.length===1)requireNavRole(nav,endpoints[0].dataset,call);
-     fail(call,'无法从投影列确定关系端点 ->'+nav.role+'。请核对关系及其端点的完整身份键。');
-    }
-    const {resolved}=matches[0];
+    const {resolved}=selectRowEndpoint(targetRow,nav,call);
     add(peerAlias,resolved.peerDataset,call.at,argBind,resolved.unionSource);
     const loweredPred=rewritePeerPredicate(pred,peerAlias);
     let targetRef:Node=ref(peerAlias,call.at);
@@ -700,7 +721,17 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     }
     return {...call,minCount,wireSymbol:resolved.wireSymbol,args:[resolved.resolvedSymbol,targetRef]};
    }
-   if(nav.base.k==='current')return fail(call,'exists($->'+nav.role+') requires a projected row; before projection use node->'+nav.role);
+   if(nav.base.k==='current'){
+    if(anchorName&&datasets.has(anchorName)&&(!activeSet||activeSet.size===1)){
+     const resolved=requireNavRole(nav,datasets.get(anchorName)!,call);
+     add(peerAlias,resolved.peerDataset,call.at,argBind,resolved.unionSource);
+     const loweredPred=rewritePeerPredicate(pred,peerAlias);
+     const fromRef=ref(resolved.forward?anchorName:peerAlias,call.at);
+     const toRef=ref(resolved.forward?peerAlias:anchorName,call.at);
+     return {...call,args:minCount?[resolved.resolvedSymbol,fromRef,toRef,loweredPred,minCount]:[resolved.resolvedSymbol,fromRef,toRef,loweredPred]};
+    }
+    return fail(call,'exists($->'+nav.role+') requires a single active node or projected row; use node->'+nav.role);
+   }
    if(nav.base.k!=='ref'||nav.base.path.length!==1)return fail(nav,'Expected a bound model node before ->'+nav.role);
    const resolvedAnchor=currents.get(nav.base.path[0])??nav.base.path[0];
    const sourceDataset=datasets.get(resolvedAnchor);
@@ -723,7 +754,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    const normalize=(node:Node):Node=>{
     if(node.k==='call'&&node.name==='exists'){
      if(isLegacyRelationExists(node))rejectLegacyExists(node);
-     let normalized=isNavExists(node)?lowerNavExists(node,'',projected):node;
+     let normalized=isNavExists(node)?lowerNavExists(node,active.size===1?current:'',projected,active):node;
      if([4,5].includes(normalized.args.length)&&!isNavExists(node)){
       const peerEndpoint=normalized.args.slice(1,3).find((endpoint:Node)=>
        endpoint.k==='ref'&&endpoint.path.length===1&&!active.has(currents.get(endpoint.path[0])??endpoint.path[0])&&endpoint.path[0]!==first.path?.[0]);
@@ -770,6 +801,25 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
      projected=lineage.project(nextStep.args[0],current,projected,group);
      current='';group=undefined;
     }
+    if(nextStep.name==='wide_per'){
+     const part=nextStep.args[0];
+     if(part?.k==='object'){
+      const nextProjected=lineage.project(part,current,projected,group);
+      projected=nextProjected;
+      current='';group=undefined;
+     }else if(part?.k==='ref'&&part.path.length===1){
+      const row=projected??(current?lineage.sourceRow(current):undefined);
+      if(row)projected={columns:row.columns,peers:[]};
+      current='';group=undefined;
+     }else{
+      projected={columns:new Map(),peers:[]};
+      current='';group=undefined;
+     }
+    }
+    if(nextStep.name==='cast_as'){
+     projected={columns:new Map(),peers:[]};
+     current='';group=undefined;
+    }
     append(lowered,binding);
     continue;
    }
@@ -797,23 +847,21 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
      fail(step,'2-arg connect requires (policy?(anchor->role), right_plan [as peer])');
     const rightAlias=rightBind?{k:'alias',name:rightBind.name,nameAt:rightBind.nameAt,displayName:rightBind.displayName,value:step,at:rightBind.at}:undefined;
     let loweredStep:Node;
-    if(nav.base.k==='current'||(nav.base.k==='ref'&&!active.has(currents.get(nav.base.path[0])??nav.base.path[0])&&lineage.rows.has(nav.base.path[0]))){
-     const targetRow=nav.base.k==='current'?projected:lineage.rows.get(nav.base.path[0]);
-     if(!targetRow)return fail(step,'connect($->'+nav.role+') requires a projected row; before projection use node->'+nav.role);
-     const endpoints=lineage.endpoints(targetRow);
-     const matches=endpoints.flatMap(endpoint=>{
-      const r=resolveNavRole(nav,endpoint.dataset,step);
-      return r?[{endpoint,resolved:r}]:[];
-     });
-     if(matches.length>1)fail(step,'投影结果保留了多个可用的关系端点，请先投影所需端点的身份。');
-     if(!matches.length){
-      if(endpoints.length===1)requireNavRole(nav,endpoints[0].dataset,step);
-      fail(step,'无法从投影列确定关系端点 ->'+nav.role+'。请核对关系及其端点的完整身份键。');
-     }
-     const {endpoint,resolved}=matches[0];
+    currentActive=active;
+    const targetRow=derivedRowForNav(nav,projected,true);
+    if(targetRow){
+     const {endpoint,resolved}=selectRowEndpoint(targetRow,nav,step);
      const nextPolicy=policy?{...policy,args:[resolved.resolvedSymbol]}:resolved.resolvedSymbol;
      const from=ref(resolved.forward?endpoint.name:rightRef.path[0],step.at);
      const to=ref(resolved.forward?rightRef.path[0]:endpoint.name,step.at);
+     loweredStep={...step,args:[nextPolicy,from,to],navHint:`${nav.base.k==='current'?'$':displayBinding(nav.base)}->${nav.role}`};
+    }else if(nav.base.k==='current'){
+     if(!current||active.size!==1||!datasets.has(current))
+      return fail(step,'connect($->'+nav.role+') requires a single active node or projected row; use node->'+nav.role);
+     const resolved=requireNavRole(nav,datasets.get(current)!,step);
+     const nextPolicy=policy?{...policy,args:[resolved.resolvedSymbol]}:resolved.resolvedSymbol;
+     const from=ref(resolved.forward?current:rightRef.path[0],step.at);
+     const to=ref(resolved.forward?rightRef.path[0]:current,step.at);
      loweredStep={...step,args:[nextPolicy,from,to],navHint:`$->${nav.role}`};
     }else if(nav.base.k==='ref'&&nav.base.path.length===1){
      const anchorId=currents.get(nav.base.path[0])??nav.base.path[0];
@@ -879,20 +927,11 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    }
    if(inner?.k!=='nav')fail(step,'connect requires anchor->role or a top-level data plan');
    const nav=inner;
-   if(nav.base.k==='current'||(nav.base.k==='ref'&&!active.has(currents.get(nav.base.path[0])??nav.base.path[0])&&lineage.rows.has(nav.base.path[0]))){
-    const targetRow=nav.base.k==='current'?projected:lineage.rows.get(nav.base.path[0]);
-    if(!targetRow||!model)return fail(step,'connect($->'+nav.role+') requires a projected row; before projection use node->'+nav.role);
-    const endpoints=lineage.endpoints(targetRow);
-    const matches=endpoints.flatMap(endpoint=>{
-     const r=resolveNavRole(nav,endpoint.dataset,step);
-     return r?[{endpoint,resolved:r}]:[];
-    });
-    if(matches.length>1)fail(step,'投影结果保留了多个可用的关系端点，请先投影所需端点的身份。');
-    if(!matches.length){
-     if(endpoints.length===1)requireNavRole(nav,endpoints[0].dataset,step);
-     fail(step,'无法从投影列确定关系端点 ->'+nav.role+'。请核对关系及其端点的完整身份键。');
-    }
-    const {endpoint,resolved}=matches[0];
+   currentActive=active;
+   const targetRow=derivedRowForNav(nav,projected,true);
+   if(targetRow){
+    if(!model)return fail(step,'connect($->'+nav.role+') requires a loaded model');
+    const {endpoint,resolved}=selectRowEndpoint(targetRow,nav,step);
     const relSym=resolved.resolvedSymbol;
     const isUnion=resolved.unionSource||model.abstractDatasetUnions?.has(endpoint.dataset.id);
     const unionEdge=isUnion
@@ -911,16 +950,29 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     });
     const peerBind=stepBinding??{k:'alias',name:'__peer_'+next++,at:step.at};
     const nextPolicy={k:'call',name:policy?policy.name:'deny_none',args:[relSym],at:step.at};
+    const baseRow=projected??targetRow;
     if(unionEdge){
-     const {prefix,result:target,peerColumns,bridgeKeys}=projectedPeer(peerBind,resolved.peerDataset,step,resolved.unionSource?undefined:endpoint);
+     const {prefix,result:target,peerColumns,bridgeKeys}=projectedPeer(peerBind,resolved.peerDataset,{...step,args:[nextPolicy]},resolved.unionSource?undefined:endpoint);
      const rewrittenPolicy={...nextPolicy,args:[target]};
      result.push({...peerBind,peerPrefix:prefix,peerColumns,value:{...step,args:[rewrittenPolicy],bridgeKeys}});
-     projected={...targetRow,peers:[...targetRow.peers,peerBind.name]};
+     projected={...baseRow,peers:[...baseRow.peers,peerBind.name]};
      continue;
     }
     const {prefix,result:target,peerColumns}=projectedPeer(peerBind,resolved.peerDataset,step);
     result.push({...peerBind,peerPrefix:prefix,peerColumns,value:{...step,args:[nextPolicy,target],wireSymbol:resolved.wireSymbol}});
-    projected={...targetRow,peers:[...targetRow.peers,peerBind.name]};
+    projected={...baseRow,peers:[...baseRow.peers,peerBind.name]};
+    continue;
+   }
+   if(nav.base.k==='current'){
+    if(!current||active.size!==1||!datasets.has(current))
+     return fail(step,'connect($->'+nav.role+') requires a single active node or projected row; use node->'+nav.role);
+    const resolved=requireNavRole(nav,datasets.get(current)!,step);
+    const peer=stepBinding?.name??'__node_'+next++;
+    add(peer,resolved.peerDataset,step.at,stepBinding,resolved.unionSource);
+    const nextPolicy=policy?{...policy,args:[resolved.resolvedSymbol]}:resolved.resolvedSymbol;
+    const from=ref(resolved.forward?current:peer,step.at),to=ref(resolved.forward?peer:current,step.at);
+    const navHint=`$->${nav.role}`+(stepBinding?` as ${stepBinding.displayName??stepBinding.name}`:'');
+    connectNodes({...step,navHint},[nextPolicy,from,to]);
     continue;
    }
    if(nav.base.k!=='ref'||nav.base.path.length!==1)return fail(nav,'Expected a bound model node before ->'+nav.role);

@@ -462,7 +462,14 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    return output.path[1];
   };
   const keys=byValue?[{left:columnName(op.args[0],left),right:columnName(op.args[1],right)}]:op.bridgeKeys?.map(({left:column,right}:Node)=>({
-   left:column.path[0]==='out'?column.path[1]:left.scope.has(column.path[0])?rewrite(column,left.scope).path[1]:(column.alias??column.path[1]),right
+   left:column.path[0]==='out'
+    ?column.path[1]
+    :column.alias&&left.dataset.columns?.has(column.alias)
+     ?column.alias
+     :left.scope.has(column.path[0])
+      ?rewrite(column,left.scope).path[1]
+      :(column.alias??column.path[1]),
+   right
   }))??[];
   const step={...op,name:'identity_join',keys,mode:connecting&&keys.length?(leftOuter?'expand_optional':'expand'):mode,edge,args:[],peerRow:right.row};
   // A derived join publishes one flat row. Preserve qualified references

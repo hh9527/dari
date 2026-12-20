@@ -310,6 +310,73 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             reject(child({...scan, source: null}));
             reject(child({nodes: scan.source.nodes, root: scan.source.root, steps: scan.steps}));
             assert.doesNotThrow(() => bridge.checkWire(encoded.json));
+
+            // Real ic-model.wasm row-evidence navigation end-to-end checks
+            // (all proof & nullability validation lives in lab-ontology)
+            const checkAndBind = (src: string) => {
+                let checkedPlan: unknown;
+                check(src, {...bridge.model, check_type(intent, input) {
+                    const result = bridge.model.check_type(intent, input);
+                    checkedPlan = result.plan;
+                    return result;
+                }});
+                return bridge.bind(checkedPlan, []).sql;
+            };
+            const renamedNavSql = checkAndBind(query(`
+                from(ic::NetworkDevice::SOURCE as d)
+                |> project({dev: d.id})
+                |> connect(deny_none($->site) as st)
+                |> project({dev: $.dev, sid: st.site_id})
+                |> order_by(asc($.dev)) |> top(5)
+            `));
+            assert.ok(renamedNavSql.length > 0);
+            check(query(`
+                from(ic::NetworkDevice::SOURCE as d)
+                |> group_by({dev: d.id})
+                |> project({dev: $.dev, n: count()})
+                |> connect(deny_none($->site) as st)
+                |> project({dev: $.dev, sid: st.site_id, n: $.n})
+                |> order_by(asc($.dev)) |> top(5)
+            `), bridge.model);
+            assert.throws(() => check(query(`
+                from(ic::NetworkDevice::SOURCE as d)
+                |> group_by({cls: d.device_class})
+                |> project({cls: $.cls, n: count()})
+                |> connect(deny_none($->site) as st)
+                |> project({cls: $.cls, sid: st.site_id, n: $.n})
+                |> order_by(asc($.cls)) |> top(5)
+            `), bridge.model));
+            const refNavSql = checkAndBind(query(`
+                from(ic::NetworkPort::SOURCE as p)
+                |> project({dev: deny_none(p.ref_parent_ne)})
+                |> connect(deny_none($->site) as st)
+                |> project({dev: $.dev, sid: st.site_id})
+                |> order_by(asc($.dev)) |> top(5)
+            `));
+            assert.ok(refNavSql.length > 0);
+            assert.throws(() => check(query(`
+                from(ic::NetworkPort::SOURCE as p)
+                |> project({dev: p.ref_parent_ne})
+                |> connect(deny_none($->site) as st)
+                |> project({dev: $.dev, sid: st.site_id})
+                |> order_by(asc($.dev)) |> top(5)
+            `), bridge.model), /可空/);
+            check(query(`
+                from(ic::NetworkDevice::SOURCE as d)
+                |> project({dev: d.id})
+                |> connect(deny_none($->site) as st)
+                |> connect(deny_none(st->tenant) as tn)
+                |> project({dev: $.dev, tid: tn.tenant_id})
+                |> order_by(asc($.dev)) |> top(5)
+            `), bridge.model);
+            assert.throws(() => check(query(`
+                from(ic::NetworkDevice::SOURCE as d)
+                |> project({dev: d.id})
+                |> connect(allow_none($->site) as st)
+                |> connect(deny_none(st->tenant) as tn)
+                |> project({dev: $.dev, tid: tn.tenant_id})
+                |> order_by(asc($.dev)) |> top(5)
+            `), bridge.model), /可空/);
         }
         console.log(dialect, 'recursive inputs, source locations and fragment bindings passed');
     } finally {
