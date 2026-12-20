@@ -207,6 +207,9 @@ const unknownFields = (record: Record<string, unknown>, keys: readonly string[],
   const unknown = Object.keys(record).filter(key => !keys.includes(key));
   if (!unknown.length) return null;
   return unknown.map(key => {
+    if (path === 'spec' && key === 'labels') {
+      return 'spec.labels is only supported on Table. For chart axis titles, use spec.x_label or spec.value_label in Dari (xLabel or valueLabel in the renderer). Use the Boolean spec.style.labels (True or False in Dari) to show or hide data labels.';
+    }
     const destination = LAYOUT_KEYS.includes(key) ? `spec.layout.${key}`
       : STYLE_KEYS.includes(key) ? `spec.style.${key}` : path!=='spec'&&SPEC_KEYS.includes(key) ? `spec.${key}` : undefined;
     return `${path}.${key} is not supported${destination ? `; use ${destination}` : `; allowed fields: ${keys.join(', ')}`}`;
