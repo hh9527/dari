@@ -192,13 +192,13 @@ test('rc.5 恢复会话取消时以 ancestor 身份中断，后续咨询仍可�
 });
 
 
-test('真实 rc.5 startActivation 接受词汇助手的顶层参数，拒绝旧 request 包装', {skip:!process.env.DSH_SUBAGENT_MODULE}, async()=>{
+test('真实 SubagentRuntime startActivation 接受词汇助手的顶层参数，拒绝旧 request 包装', {skip:!process.env.DSH_SUBAGENT_MODULE}, async()=>{
  const {SubagentRuntime}=await import(process.env.DSH_SUBAGENT_MODULE!);
  const parent=caller();
  const host=Object.create(SubagentRuntime.prototype);
  const admitted:any[]=[];
  Object.defineProperty(host,'ctx',{value:{get:(name:string)=>name==='agents'?{get:(id:string)=>id===parent.id?parent:undefined}:undefined}});
- host.providers=new Map([['spawn',{name:'spawn',capabilities:{agentPreset:true,agentOptions:true},inheritsParentContext:false,prepareContinuable(){}}]]);
+ host.providers=new Map([['spawn',{name:'spawn',capabilities:{agentPreset:true,agentOptions:true},inheritsParentContext:false,continuable:true}]]);
  host.manager={startLocal(spec:any){admitted.push(spec);}};
  const h=harness({modern:true,validateActivation:async(spec:any)=>{
   await assert.rejects(host.startActivation({...spec,parent:undefined,request:{parent}}),/reading 'id'/);
