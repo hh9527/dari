@@ -56,12 +56,12 @@ const union={
  id:'demo::ALL',rowType:'demo::Base',names:['device'],datasets:['a','b'],
  members:[{dataset:'a',fields:[['kind','']] as [string,string][],
   constants:[['kind','demo::Kind::A']] as [string,string][]},{dataset:'b',fields:[]}],
- relations:[{symbol:'demo::belongs_to_site',peer:'site',members:[{dataset:'a',relation:'demo::a_site'}]}]
+ relations:[{symbol:'demo::belongs_to_site',fromRole:'site',toRole:'devices',peer:'site',members:[{dataset:'a',relation:'demo::a_site'}]}]
 };
 const unionInfo=readPoints({datasets:{},types:{},relations:{},tools:{},items:[],abstractDatasetUnions:new Map([[union.id,union]])},
  {ids:[union.id,'demo::belongs_to_site']});
 assert.equal(unionInfo.errors,undefined);
 const unionText=renderInfo({}, {data:unionInfo})[0].text!;
 assert.match(unionText,/kind = demo::Kind::A/);
-assert.match(unionText,/exists\(demo::belongs_to_site,/);
+assert.match(unionText,/d->site/);
 assert.match(unionText,/尚未建模 `datasets\/b`/);

@@ -1,5 +1,6 @@
 import {datasetKeys,evidenceMembers} from './dataset.ts';
 import {checkBindings,type WarnReporter} from './diagnostics.ts';
+const displayBinding=(n:Node)=>String((n.displayPath??n.path)[0]).replace(/^@local\/\d+\/\d+\//,'');
 import {rowLineage,type RowLineage} from './row-lineage.ts';
 import {requireTraits,validateTraits} from './union-traits.ts';
 import {Fault,type FaultDetails,type Node} from './syntax.ts';
@@ -47,6 +48,21 @@ export function resolvePublicEndpoints(query:Node,model:ModelPort):Node {
  return {...query,steps};
 }
 
+export function datasetNavRoles(model:ModelPort,datasetId:string):string[]{
+ const roles=new Set<string>();
+ const union=model.abstractDatasetUnions?.get(datasetId);
+ for(const edge of union?.relations??[])if(edge.fromRole)roles.add(edge.fromRole);
+ for(const r of [...Object.values(model.relations??{}),...(model.inheritedRelations??[])]){
+  if(r.from===datasetId&&r.fromRole)roles.add(r.fromRole);
+  if(r.to===datasetId&&r.toRole)roles.add(r.toRole);
+ }
+ for(const u of model.abstractDatasetUnions?.values()??[]){
+  if(!u.all||!u.members)continue;
+  for(const edge of u.relations??[])if(edge.peer===datasetId&&edge.toRole)roles.add(edge.toRole);
+ }
+ return [...roles].sort();
+}
+
 export function virtualEndpointSuggestion(model:ModelPort,relation:RelationSymbol,dataset:DatasetSymbol,endpoint?:string):string|undefined {
  const subset=model.virtualSubDatasets?.get(dataset.id);
  if(!subset||(endpoint?subset.parent!==endpoint:![relation.from,relation.to].includes(subset.parent)))return;
@@ -60,7 +76,7 @@ export function virtualEndpointSuggestion(model:ModelPort,relation:RelationSymbo
 // Postfix bindings name nodes, while the expression continues to carry a plan.
 // Lower to the same explicit endpoints consumed by the model proof ABI.
 export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(error:unknown)=>void,warn?:WarnReporter):Node {
- if(block.k!=='query')return block;
+ if(block.k!=='query'||block.loweredBindings)return block;
  // Names are already lexically unique, including inlined query blocks.
  // Resolve pure aliases once, before both role inference and plan binding.
  // A pipeline owns a new plan even when its cursor still points at the
@@ -71,6 +87,17 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    const id=identities.get(node.path[0]);
    return id&&id!==node.path[0]
     ?{...node,path:[id,...node.path.slice(1)],displayPath:node.displayPath??node.path}:node;
+  }
+  if(node.k==='nav')return {...node,base:normalizeSource(node.base)};
+  if(node.k==='bind')return {...node,value:normalizeSource(node.value)};
+  if(node.k==='call'&&node.name==='from'&&node.args.length===1){
+   const arg=node.args[0],bind=arg?.k==='bind'?arg:undefined,target=bind?bind.value:arg;
+   const union=target?.k==='ref'&&target.path.length===1?model?.abstractDatasetUnions?.get(target.path[0]):undefined;
+   if(union?.rowType){
+    const scopeTarget={...target,path:[union.id],scope:target};
+    return {...node,unionSource:true,args:[bind?{...bind,value:scopeTarget}:scopeTarget]};
+   }
+   return {...node,args:[normalizeSource(arg)]};
   }
   if(node.k==='let'||node.k==='alias'){
    const value=normalizeSource(node.value);
@@ -85,12 +112,14 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    return {...node,value};
   }
   if(node.k==='call'&&['from_union!','union_all!'].includes(node.name)){
-   const [target,selection]=node.args;
+   const [target,selectionArg]=node.args;
+   const selBind=selectionArg?.k==='bind'?selectionArg:undefined;
+   const selection=selBind?selBind.value:selectionArg;
    const unions=[...model?.abstractDatasetUnions?.values()??[]]
     .filter(union=>union.rowType===target.path[0]&&union.members);
    if(node.name==='union_all!'){
     validateTraits(target,unions);
-    return {...node,args:[target,normalizeSource(selection)]};
+    return {...node,args:[target,normalizeSource(selectionArg)]};
    }
    const primary=unions.find(union=>union.all)??unions[0];
    if(!primary){
@@ -102,12 +131,16 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    validateTraits(target,unions);
    const named=selection.k==='ref'&&selection.path.length===1
     ?unions.find(u=>(u.all??u.id)===selection.path[0]):undefined;
-   if(named)return {...node,name:'from',unionSource:true,args:[{...target,path:[named.id],scope:selection}]};
+   if(named){
+    const wrappedTarget={...target,path:[named.id],scope:selection};
+    return {...node,name:'from',unionSource:true,args:[selBind?{...selBind,value:wrappedTarget}:wrappedTarget]};
+   }
    if(selection.k!=='array'||!selection.items.length)
     throw new Fault('Use a nonempty static Dataset list or '+unions.map(u=>u.all??u.id).join(', '),selection.at,{end:selection.end});
    const ids=selection.items.map((item:Node)=>item.k==='ref'&&model?findDataset(model,item.path[0])?.id:undefined);
    const scope=unions.find(u=>ids.every((id:string|undefined)=>id&&u.members?.some(member=>member.dataset===id)))??primary;
-   return {...node,name:'from',unionSource:true,args:[{...target,path:[scope.id],scope:selection},...selection.items]};
+   const wrappedTarget={...target,path:[scope.id],scope:selection};
+   return {...node,name:'from',unionSource:true,args:[selBind?{...selBind,value:wrappedTarget}:wrappedTarget,...selection.items]};
   }
   return Object.fromEntries(Object.entries(node).map(([key,value])=>[key,
    Array.isArray(value)?value.map(item=>item&&typeof item==='object'&&'k'in item?normalizeSource(item):item):
@@ -119,10 +152,8 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   return arg?.k==='ref'&&arg.path.length===1&&(Boolean(model?.relations?.[arg.path[0]])||publicRelations.has(arg.path[0]));
  }
  function needsLowering(node:Node):boolean{
-  if(node.k==='alias'||(node.name==='connect'&&(node.args?.length===3||
-   node.args?.length===2&&publicRelations.has(node.args[0]?.args?.[0]?.path?.[0])))||
-   (node.name==='exists'&&([4,5].includes(node.args?.length)||isRelationSymbol(node.args?.[0])))||
-   node.name==='union_all!')return true;
+  if(node.k==='alias'||node.k==='bind'||node.k==='nav'||
+   (node.k==='call'&&['connect','exists','union_all!','pair','from'].includes(node.name)))return true;
   return Object.values(node).some(value=>[value].flat().some(item=>
    item&&typeof item==='object'&&'k'in item&&needsLowering(item as Node)));
  }
@@ -217,9 +248,15 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   const symbol=anchor?arg.args[0]:arg;
   if(!publicRelations.has(symbol.path?.[0])||target.k!=='ref')return call;
   const at=call.at,index=next++,peer='@endpoint/'+index,name='@matches/'+index;
-  const policy={k:'call',name:'deny_none',args:[symbol],at};
-  const connect={k:'call',name:'connect',args:[policy],at};
-  const part=chain(target,[{k:'alias',name:peer,value:connect,at}]);
+  const targetDs=datasets.get(currents.get(target.path[0])??target.path[0]);
+  const unionRel=targetDs&&[...model?.abstractDatasetUnions?.values()??[]].flatMap(u=>
+   (u.relations??[]).map(r=>({u,r}))).find(({u,r})=>r.symbol===symbol.path[0]&&
+   (r.peer===targetDs.id||u.id===targetDs.id||u.datasets.includes(targetDs.id)));
+  const roleName=unionRel?(unionRel.r.peer===targetDs?.id?unionRel.r.toRole:unionRel.r.fromRole):undefined;
+  if(!roleName)return call;
+  const policy={k:'call',name:'deny_none',args:[{k:'nav',base:target,role:roleName,at,roleAt:at}],at};
+  const connect={k:'call',name:'connect',args:[{k:'bind',name:peer,value:policy,at}],at};
+  const part=chain(target,[connect]);
   const keys=datasets.get(peer)?.identityKeys;
   if(!keys?.length)return fail(call,'The relation endpoint has no published identity');
   const fields=keys.map(key=>({k:'field',name:key,value:{k:'ref',path:[peer,key],at},at}));
@@ -271,6 +308,10 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   const name=arg.path[0];
   return Boolean(currents.get(name))||derived.has(name)||lineage.rows.has(name)||name.startsWith('@plan/');
  }
+ function isNavExists(node:Node):boolean{
+  const arg0=node.args?.[0],inner=arg0?.k==='bind'?arg0.value:arg0;
+  return node.k==='call'&&node.name==='exists'&&inner?.k==='nav';
+ }
  function isShortRelationExists(node:Node):boolean{
   return node.k==='call'&&node.name==='exists'&&node.args.length>=1&&node.args.length<=3&&
    isRelationSymbol(node.args[0])&&!(node.args.length===2&&isBoundPlanArg(node.args[1]));
@@ -289,6 +330,13 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   if(node.k==='call'){
    if(node.name==='exists'){
     if(isShortRelationExists(node))return needsWitnessPlan(shortExistsParts(node).predicate);
+    if(isNavExists(node)){
+     const a0=node.args[0],raw0=a0?.k==='bind'?a0.value:a0;
+     if(raw0?.k==='nav'&&raw0.base?.k==='current')return true;
+     if(node.args.length===2&&node.args[1]?.k==='ref'&&node.args[1].path.length===1&&(derived.has(node.args[1].path[0])||lineage.rows.has(node.args[1].path[0])))return true;
+     if(node.args.length>=2&&!(node.args.length===2&&node.args[1]?.k==='literal'&&node.args[1].literal==='Int'))return needsWitnessPlan(node.args[1]);
+     return false;
+    }
     if(node.args.length<=2)return true;
     if(node.args.slice(1,3).some((endpoint:Node)=>derived.has(endpoint.path?.[0])))return true;
    }
@@ -310,66 +358,63 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    {code:'relation-endpoint-mismatch',end:mismatch.relation?site.end:relSymbol.end,reason:mismatch.reason,suggestion:mismatch.suggestion}
   );
  }
- function resolveRelationFromDataset(symbol:Node,sourceDataset:DatasetSymbol,site:Node,mode:'connect'|'exists'):ResolvedRelation{
-  const symbolName=symbol.path?.[0];
+ function resolveNavRole(nav:Node,sourceDataset:DatasetSymbol,site:Node):Extract<ResolvedRelation,{kind:'match'}>|undefined{
+  const role=nav.role;
   const union=model?.abstractDatasetUnions?.get(sourceDataset.id);
-  const unionRelation=union?.relations?.find(relation=>relation.symbol===symbolName);
+  const unionRelation=union?.relations?.find(relation=>relation.fromRole===role);
   if(unionRelation){
    const peer=Object.values(model!.datasets).find(candidate=>candidate.id===unionRelation.peer);
    if(!peer)return fail(site,'Relation peer must resolve to a published Dataset');
-   return {kind:'match',resolvedSymbol:symbol,peerDataset:peer,forward:true};
+   return {kind:'match',resolvedSymbol:{...ref(unionRelation.symbol,nav.roleAt??site.at),end:nav.end},peerDataset:peer,forward:true};
   }
-  let relation=symbol.k==='ref'&&symbol.path.length===1?model?.relations?.[symbolName]:undefined;
-  let resolvedSymbol=symbol;
-  if(!relation&&model&&symbol.k==='ref'&&symbol.path.length===1){
-   const matches=publicEndpoints(model,symbolName,sourceDataset.id);
-   if(matches.length>1)fail(symbol,'Ambiguous relation endpoint; declare both nodes explicitly');
-   if(matches.length){
-    const {candidate,edge,member}=matches[0];
-    if(edge.peer===sourceDataset.id){
-     if(member)fail(symbol,'Ambiguous relation direction; declare both nodes explicitly');
-     const unionSource:Node={k:'call',name:'from',unionSource:true,args:[ref(candidate.id,site.at)],at:site.at};
-     return {kind:'match',resolvedSymbol:symbol,peerDataset:dataset(unionSource),forward:false,unionSource};
-    }
-    if(member?.relation){
-     relation=model.relations?.[member.relation];
-     resolvedSymbol={...symbol,path:[member.relation]};
-    }
-   }
+  const byId=new Map<string,RelationSymbol>();
+  for(const relation of [...Object.values(model?.relations??{}),...(model?.inheritedRelations??[])]){
+   if(!byId.has(relation.id)||model?.relations?.[relation.symbol])byId.set(relation.id,relation);
   }
-  if(!relation&&publicRelations.has(symbolName)){
+  const matches=[...byId.values()].filter(r=>
+   (r.from===sourceDataset.id&&r.fromRole===role)||(r.to===sourceDataset.id&&r.toRole===role));
+  if(matches.length>1)fail(nav,'Ambiguous navigation role ->'+role+' on '+sourceDataset.symbol);
+  if(matches.length===1){
+   const relation=matches[0];
+   const forward=relation.from===sourceDataset.id&&relation.fromRole===role;
+   const peerId=forward?relation.to:relation.from;
+   const peer=Object.values(model!.datasets).find(candidate=>candidate.id===peerId);
+   if(!peer)return fail(site,'Relation peer must resolve to a published Dataset');
+   const resolvedName=model?.relations?.[relation.symbol]?relation.symbol:(relation.inherited_from??relation.symbol);
    return {
-    kind:'mismatch',
-    reason:mode==='connect'
-     ?'单参数 connect 沿当前节点继续。该公共关系需要从其发布的端点出发。'
-     :'单端简写 exists 沿当前端点继续。该公共关系需要从其发布的端点出发。',
+    kind:'match',
+    resolvedSymbol:{...ref(resolvedName,nav.roleAt??site.at),end:nav.end},
+    peerDataset:peer,
+    forward,
+    wireSymbol:model?.relations?.[relation.symbol]?undefined:relation.symbol
    };
   }
-  if(!relation)return fail(site,mode+' requires a published Relation symbol');
-  if(relation.from===relation.to){
-   fail(site,mode==='connect'
-    ?'Self Relation requires connect(Relation, from_node, to_node); declare each endpoint with from(Dataset), in the Relation’s published from/to order'
-    :'Self Relation requires exists(Relation, from_node, to_node, predicate); declare each endpoint with from(Dataset), in the Relation’s published from/to order');
-  }
-  const forwardEdge=relationForEndpoints(model!,relation,sourceDataset.id,relation.to);
-  const reverseEdge=relationForEndpoints(model!,relation,relation.from,sourceDataset.id);
-  if(!forwardEdge&&!reverseEdge){
-   const publishedDatasets=Object.values(model!.datasets);
-   const endpointSymbol=(id:string)=>publishedDatasets.find(candidate=>candidate.id===id)?.symbol??id;
+  for(const candidate of model?.abstractDatasetUnions?.values()??[]){
+   if(!candidate.all||!candidate.members)continue;
+   const edge=candidate.relations?.find(relation=>relation.peer===sourceDataset.id&&relation.toRole===role);
+   if(!edge)continue;
+   const unionSource:Node={k:'call',name:'from',unionSource:true,args:[ref(candidate.id,site.at)],at:site.at};
    return {
-    kind:'mismatch',
-    relation,
-    reason:`关系 ${relation.symbol} 的端点为 ${endpointSymbol(relation.from)} → ${endpointSymbol(relation.to)}。`,
-    suggestion:virtualEndpointSuggestion(model!,relation,sourceDataset)??(mode==='connect'
-     ?'单参数 connect 从管道当前节点继续。若要从当前计划中先前接入的节点分支，请声明所需节点，并按关系发布的端点顺序使用 connect(Relation, from_node, to_node)。'
-     :'单端简写 exists 从当前端点出发。若要从先前的节点分支或手动指定端点，请按关系发布方向使用 exists(Relation, from_node, to_node, predicate)。'),
+    kind:'match',
+    resolvedSymbol:{...ref(edge.symbol,nav.roleAt??site.at),end:nav.end},
+    peerDataset:dataset(unionSource),
+    forward:false,
+    unionSource
    };
   }
-  const forward=forwardEdge!==undefined;
-  const peerId=forward?relation.to:relation.from;
-  const peers=Object.values(model!.datasets).filter(candidate=>candidate.id===peerId);
-  if(peers.length!==1)fail(site,'Relation peer must resolve to exactly one published Dataset');
-  return {kind:'match',resolvedSymbol,peerDataset:peers[0],forward,wireSymbol:(forwardEdge??reverseEdge)?.wireSymbol};
+  return undefined;
+ }
+ function requireNavRole(nav:Node,sourceDataset:DatasetSymbol,site:Node):Extract<ResolvedRelation,{kind:'match'}>{
+  const match=resolveNavRole(nav,sourceDataset,site);
+  if(match)return match;
+  const available=model?datasetNavRoles(model,sourceDataset.id):[];
+  throw new Fault(`Unknown navigation role ->${nav.role} on ${sourceDataset.symbol}`,nav.roleAt??site.at,{
+   code:'unknown-nav-role',end:nav.end,
+   reason:`${sourceDataset.symbol} 上没有名为 ->${nav.role} 的关系导航。`,
+   suggestion:available.length
+    ?`可用关系导航：${available.slice(0,12).join('、')}${available.length>12?'…':''}`
+    :`${sourceDataset.symbol} 没有已发布的关系导航。`
+  });
  }
  function explicitPeer(call:Node,active:ReadonlySet<string>,root:string|undefined,projected?:RowLineage,independent=false):Node{
   const exists=call.name==='exists';
@@ -427,41 +472,87 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   return edge?match:publicMatch(match);
  }
  function chain(start:Node,steps:Node[]){
-  const bound=start.k==='alias'?start:undefined,first=bound?.value??start;
-  let current:string,root:Node;
-  if(first.name==='union_all!'&&first.args[1]?.k==='array'){
-   const [target,list]=first.args;
-   const inputs=list.items.map((item:Node)=>datasets.get(currents.get(item.path?.[0])??''));
-   const ids=inputs.map((input:DatasetSymbol|undefined)=>input?.id);
-   const sources=model?.castTargets?.get(target.path[0])?.sources;
-   const union=[...model?.abstractDatasetUnions?.values()??[]].find(u=>u.rowType===target.path[0]&&
-    u.members&&ids.every((id:string)=>u.members?.some(member=>member.dataset===id)));
-   if(union&&new Set(ids).size===ids.length&&(!sources||inputs.every((input:DatasetSymbol)=>sources.includes(input.symbol)))){
-    inputs.forEach((input:DatasetSymbol,index:number)=>{
-     const member=union.members?.find(m=>m.dataset===input.id);
-     requireTraits(target.traits??[],member,input.symbol,list.items[index]);
+  let first=start.k==='alias'?start.value:start;
+  let bound=start.k==='alias'?start:undefined;
+  let current:string='',root:Node=start;
+  let preProjected:RowLineage|undefined,preGroup:ReturnType<typeof lineage.grouping>|undefined;
+  if(first.k==='call'&&first.name==='union_all!'){
+   const [target,selArg]=first.args;
+   const selBind=selArg?.k==='bind'?selArg:undefined;
+   let list=selBind?selBind.value:selArg;
+   if(list?.k==='array'){
+    const hoistedItems=list.items.map((item:Node)=>{
+     if(item.k==='pipeline'||(item.k==='call'&&['from','union_all!'].includes(item.name))){
+      const branchStart=item.k==='pipeline'?item.start:item;
+      const branchSteps=item.k==='pipeline'?item.steps:[];
+      const part=chain(branchStart,branchSteps);
+      const branchName='@branch/'+next++;
+      bindings.push({k:'let',name:branchName,at:item.at,value:part.steps.length?{k:'pipeline',start:part.start,steps:part.steps,at:item.at}:part.start});
+      registerPlan(branchName,part,part.steps.length>0||derived.has(part.start.path?.[0]));
+      return ref(branchName,item.at);
+     }
+     return item;
     });
-    first.unionId=union.id;
-    current=bound?.name??'__union_'+next++;
-    datasets.set(current,dataset({k:'call',args:[ref(union.id,first.at)],at:first.at}));
-    currents.set(current,current);
-    root=bound??{k:'alias',name:current,value:first,at:first.at};
-   }else{root=bound??first;current='';}
+    list={...list,items:hoistedItems};
+   }
+   const cleanFirst={...first,args:[target,list]};
+   if(selBind&&!bound)bound={k:'alias',name:selBind.name,nameAt:selBind.nameAt,displayName:selBind.displayName,value:cleanFirst,at:first.at};
+   if(cleanFirst.args[1]?.k==='array'){
+    const inputs=cleanFirst.args[1].items.map((item:Node)=>datasets.get(currents.get(item.path?.[0])??''));
+    const ids=inputs.map((input:DatasetSymbol|undefined)=>input?.id);
+    const sources=model?.castTargets?.get(target.path[0])?.sources;
+    const union=[...model?.abstractDatasetUnions?.values()??[]].find(u=>u.rowType===target.path[0]&&
+     u.members&&ids.every((id:string)=>u.members?.some(member=>member.dataset===id)));
+    if(union&&new Set(ids).size===ids.length&&(!sources||inputs.every((input:DatasetSymbol)=>sources.includes(input.symbol)))){
+     inputs.forEach((input:DatasetSymbol,index:number)=>{
+      const member=union.members?.find(m=>m.dataset===input.id);
+      requireTraits(target.traits??[],member,input.symbol,cleanFirst.args[1].items[index]);
+     });
+     cleanFirst.unionId=union.id;
+     current=bound?.name??'__union_'+next++;
+     datasets.set(current,dataset({k:'call',args:[ref(union.id,first.at)],at:first.at}));
+     currents.set(current,current);
+     root=bound?{...bound,value:cleanFirst}:{k:'alias',name:current,value:cleanFirst,at:first.at};
+    }else{root=bound?{...bound,value:cleanFirst}:cleanFirst;current='';}
+   }else{root=bound?{...bound,value:cleanFirst}:cleanFirst;current='';}
   }else if(first.k==='call'&&first.name==='from'){
-   current=bound?.name??'__node_'+next++;
-   const source=dataset(first);
-   add(current,source,first.at,bound,model?.abstractDatasetUnions?.has(source.id)?first:undefined);
-   root=ref(current,first.at);
+   if(!first.unionSource&&first.args.length!==1)return fail(first,'from requires one Dataset or query source argument');
+   const arg=first.args[0],argBind=arg?.k==='bind'?arg:undefined,rawTarget=argBind?argBind.value:arg;
+   if(rawTarget?.k==='ref'&&rawTarget.path.length===1&&!first.unionSource&&
+     (currents.has(rawTarget.path[0])||lineage.rows.has(rawTarget.path[0])||derived.has(rawTarget.path[0]))){
+    const targetName=rawTarget.path[0];
+    current=currents.get(targetName)??'';
+    preProjected=lineage.rows.get(targetName);
+    preGroup=lineage.groups.get(targetName);
+    if(argBind){
+     bound={k:'alias',name:argBind.name,nameAt:argBind.nameAt,displayName:argBind.displayName,value:rawTarget,at:first.at};
+     if(current)currents.set(argBind.name,current);
+     if(preProjected)lineage.rows.set(argBind.name,preProjected);
+     if(preGroup)lineage.groups.set(argBind.name,preGroup);
+     if(derived.has(targetName))derived.add(argBind.name);
+     root=bound;
+    }else{
+     root=rawTarget;
+    }
+   }else{
+    const cleanFirst={...first,args:[rawTarget,...first.args.slice(1)]};
+    current=bound?.name??argBind?.name??'__node_'+next++;
+    const source=dataset(cleanFirst);
+    const bindMeta=bound??argBind;
+    add(current,source,first.at,bindMeta,model?.abstractDatasetUnions?.has(source.id)?cleanFirst:undefined);
+    root=ref(current,first.at);
+   }
   }else if(first.k==='ref'&&first.path.length===1&&currents.has(first.path[0])){
    root=bound??first;current=currents.get(first.path[0])!;
   }else {
    root=bound??first;current='';
   }
-  const active=new Set<string>(scopes.get(first.path?.[0]));
+  const sourceSeed=root.k==='alias'?root.value.path?.[0]:root.path?.[0];
+  const active=new Set<string>(scopes.get(first.path?.[0]??sourceSeed));
   if(current)active.add(current);
   if(bound&&current)currents.set(bound.name,current);
-  let projected:RowLineage|undefined=first.k==='ref'?lineage.rows.get(first.path[0]):undefined;
-  let group=first.k==='ref'?lineage.groups.get(first.path[0]):undefined;
+  let projected:RowLineage|undefined=preProjected??(first.k==='ref'?lineage.rows.get(first.path[0]):undefined);
+  let group=preGroup??(first.k==='ref'?lineage.groups.get(first.path[0]):undefined);
   const result:Node[]=[];
   function append(step:Node,binding?:Node){
    result.push(binding?{...binding,value:step}:step);
@@ -519,16 +610,19 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    if(allowProjection&&expr.k==='projection'&&expr.path.length===1&&!expr.path[0].endsWith('?')){
     return {...expr,k:'ref',path:[peerName,expr.path[0]],displayPath:['$',expr.path[0]]};
    }
-   if(isShortRelationExists(expr))return lowerShortExists(expr,peerName);
-   if(expr.k==='call'&&expr.name==='exists'&&[4,5].includes(expr.args.length)){
-    const peerEndpoint=expr.args.slice(1,3).filter((arg:Node)=>arg.k==='ref'&&arg.path.length===1&&arg.path[0]!==peerName);
-    const peerAnchor=peerEndpoint.length===1?(currents.get(peerEndpoint[0].path[0])??peerEndpoint[0].path[0]):undefined;
-    if(peerAnchor&&datasets.has(peerAnchor)){
-     const args=[...expr.args];
-     args[3]=rewritePeerPredicate(args[3],peerAnchor,false);
-     return {...expr,args};
+   if(expr.k==='call'&&expr.name==='exists'){
+    if(isLegacyRelationExists(expr))rejectLegacyExists(expr);
+    if(isNavExists(expr))return lowerNavExists(expr,peerName,undefined);
+    if([4,5].includes(expr.args.length)){
+     const peerEndpoint=expr.args.slice(1,3).filter((arg:Node)=>arg.k==='ref'&&arg.path.length===1&&arg.path[0]!==peerName);
+     const peerAnchor=peerEndpoint.length===1?(currents.get(peerEndpoint[0].path[0])??peerEndpoint[0].path[0]):undefined;
+     if(peerAnchor&&datasets.has(peerAnchor)){
+      const args=[...expr.args];
+      args[3]=rewritePeerPredicate(args[3],peerAnchor,false);
+      return {...expr,args};
+     }
+     return expr;
     }
-    return expr;
    }
    if(expr.k==='binary')return {...expr,left:rewritePeerPredicate(expr.left,peerName,allowProjection),right:rewritePeerPredicate(expr.right,peerName,allowProjection)};
    if(expr.k==='unary')return {...expr,value:rewritePeerPredicate(expr.value,peerName,allowProjection)};
@@ -537,45 +631,88 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    if(expr.k==='array')return {...expr,items:expr.items.map((item:Node)=>rewritePeerPredicate(item,peerName,allowProjection))};
    return expr;
   }
-  function lowerShortExists(call:Node,anchorName:string,projectedRow?:RowLineage):Node{
-   const {relSymbol,predicate,minCount}=shortExistsParts(call);
-   if(anchorName){
-    const sourceDataset=datasets.get(anchorName);
-    if(!sourceDataset)return fail(call,'exists requires a current model node before projection');
-    const resolved=resolveRelationFromDataset(relSymbol,sourceDataset,call,'exists');
-    if(resolved.kind==='mismatch')throw mismatchFault(relSymbol,call,sourceDataset.symbol,resolved);
-    const peerName='__node_'+next++;
-    add(peerName,resolved.peerDataset,call.at,undefined,resolved.unionSource);
-    const loweredPred=rewritePeerPredicate(predicate,peerName);
-    const fromRef=ref(resolved.forward?anchorName:peerName,call.at);
-    const toRef=ref(resolved.forward?peerName:anchorName,call.at);
-    return {...call,args:minCount?[resolved.resolvedSymbol,fromRef,toRef,loweredPred,minCount]:[resolved.resolvedSymbol,fromRef,toRef,loweredPred]};
+  function isLegacyRelationExists(node:Node):boolean{
+   return node.k==='call'&&node.name==='exists'&&isRelationSymbol(node.args?.[0]);
+  }
+  function rejectLegacyExists(node:Node):never{
+   const sym=node.args[0]?.path?.[0]??'Relation';
+   throw new Fault('exists no longer takes a Relation symbol '+sym+'; use anchor->role navigation syntax',node.at,{
+    code:'removed-relation-exists',end:node.end,
+    suggestion:'请改用 node->role 导航语法，例如 filter(exists(dev->main_alarms as al, al.alarm_severity == ...)) 或 filter(exists(dev->main_alarms))。'
+   });
+  }
+  function lowerNavExists(call:Node,anchorName:string,projectedRow?:RowLineage):Node{
+   const arg0=call.args[0],argBind=arg0?.k==='bind'?arg0:undefined,nav=argBind?argBind.value:arg0;
+   if(call.args.length===2&&!argBind&&call.args[1]?.k==='ref'&&call.args[1].path.length===1&&
+     (derived.has(call.args[1].path[0])||lineage.rows.has(call.args[1].path[0]))){
+    const rightPlan=call.args[1];
+    const pred={k:'literal',literal:'Bool',value:true,at:call.at};
+    if(nav.base.k==='current'||(nav.base.k==='ref'&&!datasets.has(currents.get(nav.base.path[0])??nav.base.path[0])&&lineage.rows.has(nav.base.path[0]))){
+     const row=nav.base.k==='current'?projectedRow:lineage.rows.get(nav.base.path[0]);
+     if(!row)return fail(call,'exists($->'+nav.role+') requires a projected row with endpoint identity');
+     const endpoints=lineage.endpoints(row);
+     const matches=endpoints.flatMap(endpoint=>{
+      const r=resolveNavRole(nav,endpoint.dataset,call);
+      return r?[{endpoint,resolved:r}]:[];
+     });
+     if(matches.length>1)fail(call,'投影结果保留了多个可用的关系端点，请先投影所需端点的身份。');
+     if(!matches.length)requireNavRole(nav,endpoints[0]?.dataset??{id:'',symbol:'projected',kind:'dataset',members:{}},call);
+     const {endpoint,resolved}=matches[0];
+     return {...call,args:[resolved.resolvedSymbol,ref(resolved.forward?endpoint.name:rightPlan.path[0],call.at),ref(resolved.forward?rightPlan.path[0]:endpoint.name,call.at),pred]};
+    }
+    if(nav.base.k==='ref'){
+     const baseId=currents.get(nav.base.path[0])??nav.base.path[0];
+     const src=datasets.get(baseId);
+     if(!src)return fail(call,'Unknown exists anchor '+displayBinding(nav.base));
+     const resolved=requireNavRole(nav,src,call);
+     return {...call,args:[resolved.resolvedSymbol,ref(resolved.forward?baseId:rightPlan.path[0],call.at),ref(resolved.forward?rightPlan.path[0]:baseId,call.at),pred]};
+    }
    }
-   if(projectedRow){
-    const endpoints=lineage.endpoints(projectedRow);
-    const candidates=endpoints.map(endpoint=>({endpoint,resolved:resolveRelationFromDataset(relSymbol,endpoint.dataset,call,'exists')}));
-    const matches=candidates.filter((item):item is {endpoint:Endpoint;resolved:Extract<ResolvedRelation,{kind:'match'}>}=>item.resolved.kind==='match');
+   if(call.args.length>3)fail(call,'exists(anchor->role as peer, predicate[, min_count]) accepts at most 3 arguments');
+   const arg1Int=call.args.length===2&&call.args[1]?.k==='literal'&&call.args[1].literal==='Int';
+   const pred=call.args.length>=2&&!arg1Int?call.args[1]:{k:'literal',literal:'Bool',value:true,at:call.at};
+   const minCount=arg1Int?call.args[1]:call.args.length>=3?call.args[2]:undefined;
+   const peerAlias=argBind?.name??'__node_'+next++;
+   const targetRow=nav.base.k==='current'
+    ?projectedRow
+    :(nav.base.k==='ref'&&!datasets.has(currents.get(nav.base.path[0])??nav.base.path[0])?lineage.rows.get(nav.base.path[0]):undefined);
+   if(targetRow){
+    const endpoints=lineage.endpoints(targetRow);
+    const matches=endpoints.flatMap(endpoint=>{
+     const r=resolveNavRole(nav,endpoint.dataset,call);
+     return r?[{endpoint,resolved:r}]:[];
+    });
     if(matches.length>1)fail(call,'投影结果保留了多个可用的关系端点，请先投影所需端点的身份。');
     if(!matches.length){
-     const single=candidates.length===1?candidates[0]:undefined;
-     if(single&&single.resolved.kind==='mismatch')throw mismatchFault(relSymbol,call,single.endpoint.dataset.symbol,single.resolved);
-     fail(call,'无法从投影列确定关系端点。请核对关系及其端点的完整身份键。');
+     if(endpoints.length===1)requireNavRole(nav,endpoints[0].dataset,call);
+     fail(call,'无法从投影列确定关系端点 ->'+nav.role+'。请核对关系及其端点的完整身份键。');
     }
     const {resolved}=matches[0];
-    const peerName='__node_'+next++;
-    add(peerName,resolved.peerDataset,call.at,undefined,resolved.unionSource);
-    const loweredPred=rewritePeerPredicate(predicate,peerName);
-    let targetRef:Node=ref(peerName,call.at);
+    add(peerAlias,resolved.peerDataset,call.at,argBind,resolved.unionSource);
+    const loweredPred=rewritePeerPredicate(pred,peerAlias);
+    let targetRef:Node=ref(peerAlias,call.at);
     if(loweredPred.k!=='literal'||loweredPred.value!==true){
-     const at=predicate.at,alias='@witness/'+next++;
-     const part=chain(ref(peerName,call.at),[{k:'call',name:'filter',args:[loweredPred],at}]);
+     const at=pred.at,alias='@witness/'+next++;
+     const part=chain(ref(peerAlias,call.at),[{k:'call',name:'filter',args:[loweredPred],at}]);
      bindings.push({k:'let',name:alias,at,value:{k:'pipeline',start:part.start,steps:part.steps,at}});
      registerPlan(alias,part,true);
      targetRef=ref(alias,at);
     }
     return {...call,minCount,wireSymbol:resolved.wireSymbol,args:[resolved.resolvedSymbol,targetRef]};
    }
-   return fail(call,'exists requires a current model node or a projected input with complete endpoint identity');
+   if(nav.base.k==='current')return fail(call,'exists($->'+nav.role+') requires a projected row; before projection use node->'+nav.role);
+   if(nav.base.k!=='ref'||nav.base.path.length!==1)return fail(nav,'Expected a bound model node before ->'+nav.role);
+   const resolvedAnchor=currents.get(nav.base.path[0])??nav.base.path[0];
+   const sourceDataset=datasets.get(resolvedAnchor);
+   if(!sourceDataset)return fail(nav.base,'Unknown model node '+displayBinding(nav.base)+' in exists');
+   if(anchorName&&resolvedAnchor!==anchorName)
+    fail(call,'Nested exists must start from the enclosing peer',{code:'nested-exists',end:call.end});
+   const resolved=requireNavRole(nav,sourceDataset,call);
+   add(peerAlias,resolved.peerDataset,call.at,argBind,resolved.unionSource);
+   const loweredPred=rewritePeerPredicate(pred,peerAlias);
+   const fromRef=ref(resolved.forward?resolvedAnchor:peerAlias,call.at);
+   const toRef=ref(resolved.forward?peerAlias:resolvedAnchor,call.at);
+   return {...call,args:minCount?[resolved.resolvedSymbol,fromRef,toRef,loweredPred,minCount]:[resolved.resolvedSymbol,fromRef,toRef,loweredPred]};
   }
   for(const wrapped of steps){
    let derivedFilter=false;
@@ -585,8 +722,9 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    const independent=step.name==='filter'&&step.args.some(needsWitnessPlan);
    const normalize=(node:Node):Node=>{
     if(node.k==='call'&&node.name==='exists'){
-     let normalized=isShortRelationExists(node)?lowerShortExists(node,current,projected):node;
-     if([4,5].includes(normalized.args.length)&&!isShortRelationExists(node)){
+     if(isLegacyRelationExists(node))rejectLegacyExists(node);
+     let normalized=isNavExists(node)?lowerNavExists(node,'',projected):node;
+     if([4,5].includes(normalized.args.length)&&!isNavExists(node)){
       const peerEndpoint=normalized.args.slice(1,3).find((endpoint:Node)=>
        endpoint.k==='ref'&&endpoint.path.length===1&&!active.has(currents.get(endpoint.path[0])??endpoint.path[0])&&endpoint.path[0]!==first.path?.[0]);
       const peerAnchor=peerEndpoint?(currents.get(peerEndpoint.path[0])??peerEndpoint.path[0]):undefined;
@@ -607,131 +745,218 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    };
    if(step.k!=='call')fail(step,'Expected a plan operation');
    if(step.name!=='connect'){
-    const lowered=step.name==='filter'?{...step,args:step.args.map(normalize)}:step;
-    if(step.name==='pair'&&step.args[0]?.k==='ref'){
-     const peer=currents.get(step.args[0].path[0]);
+    let nextStep=step;
+    if(step.name==='pair'&&step.args[0]?.k==='call'&&step.args[0].name==='from'){
+     const rightFrom=step.args[0];
+     if(rightFrom.args.length!==1)fail(rightFrom,'from requires one Dataset argument');
+     const pArg=rightFrom.args[0],pBind=pArg?.k==='bind'?pArg:undefined,pTarget=pBind?pBind.value:pArg;
+     const cleanFrom={...rightFrom,args:[pTarget]};
+     const pSource=dataset(cleanFrom);
+     const pName=pBind?.name??'__node_'+next++;
+     add(pName,pSource,rightFrom.at,pBind,model?.abstractDatasetUnions?.has(pSource.id)?cleanFrom:undefined);
+     nextStep={...step,args:[ref(pName,rightFrom.at)]};
+    }
+    const lowered=nextStep.name==='filter'?{...nextStep,args:nextStep.args.map(normalize)}:nextStep;
+    if(nextStep.name==='pair'&&nextStep.args[0]?.k==='ref'){
+     const peer=currents.get(nextStep.args[0].path[0]);
      if(peer)active.add(peer);
     }
-    if(current&&(step.name==='order_by'||derivedFilter)){
+    if(current&&(nextStep.name==='order_by'||derivedFilter)){
      projected=lineage.sourceRow(current);
      current='';
     }
-    if(step.name==='group_by'&&step.args[0])group=lineage.grouping(step.args[0],current,projected,group);
-    if(step.name==='project'){
-     projected=lineage.project(step.args[0],current,projected,group);
+    if(nextStep.name==='group_by'&&nextStep.args[0])group=lineage.grouping(nextStep.args[0],current,projected,group);
+    if(nextStep.name==='project'){
+     projected=lineage.project(nextStep.args[0],current,projected,group);
      current='';group=undefined;
     }
     append(lowered,binding);
     continue;
    }
-   step=explicitPeer(step,active,first.path?.[0],projected);
-   step=boundPublicMatch(step);
-   if(step.witness){
-    projected=projected??lineage.sourceRow(current);
-    current='';
-    append(step,binding);
-    continue;
-   }
-   const targetRef=step.args.length===2?step.args[1]:step.args.length===1?(step.args[0]?.k==='call'&&['allow_none','deny_none'].includes(step.args[0].name)?step.args[0].args?.[0]:step.args[0]):undefined;
-   if(targetRef?.k==='ref'&&currents.has(targetRef.path[0])){
-    const peer=targetRef.path[0];
-    const peerRow=lineage.rows.get(peer)??lineage.sourceRow(currents.get(peer)!);
-    projected=lineage.join(projected??lineage.sourceRow(current),peerRow,step.args.length===1&&step.args[0]?.name!=='allow_none');
-    current='';
-    append(step,binding);
-    continue;
-   }
-   if(!current&&step.args.length<=2){
-    const arg=step.args[0],option=arg?.k==='call'&&['deny_none','allow_none'].includes(arg.name);
-    const symbol=option?arg.args[0]:arg;
-    const name=symbol?.path?.[0];
-    if(!projected||!model||step.args.length!==1||!name||!binding){result.push(wrapped);continue;}
-    const endpoints=lineage.endpoints(projected);
-    const bridges=endpoints.flatMap(anchor=>{
-     const union=model.abstractDatasetUnions?.get(anchor.dataset.id);
-     const edge=union?.relations?.find(r=>r.symbol===name);
-     if(edge)return [{anchor,peer:Object.values(model.datasets).find(d=>d.id===edge.peer),cardinality:edge.cardinality?.to}];
-     return publicEndpoints(model,name,anchor.dataset.id).filter(m=>m.edge.peer===anchor.dataset.id)
-      .map(({candidate,edge})=>({anchor,peer:dataset({k:'call',at:step.at,args:[ref(candidate.id,step.at)]}),cardinality:edge.cardinality?.from}));
-    });
-    const matches=endpoints.flatMap(({dataset:source})=>{
-     const published=publicEndpoints(model,name,source.id).find(match=>match.member?.relation);
-     const edge=model.relations?.[published?.member?.relation??name];
-     if(!edge)return [];
-     const forward=relationForEndpoints(model,edge,source.id,edge.to);
-     const reverse=relationForEndpoints(model,edge,edge.from,source.id);
-     if(forward&&reverse)fail(step,'Cannot identify a unique relation direction from the projected endpoint');
-     return forward||reverse?[{edge,forward,reverse}]:[];
-    });
-    if(matches.length+bridges.length>1)fail(step,'投影结果保留了多个可用的关系端点，请先投影所需端点的身份。');
-    if(bridges.length){
-     const {anchor,peer,cardinality}=bridges[0];
-     if(!peer)return fail(step,'Missing published peer Dataset');
-     if(!option&&cardinality!=='One'&&cardinality!=='Many1')warn?.({
-      at:symbol.at,end:symbol.end,code:'optional-connect',expression:name,
-      message:'Connection may have no match; defaults to inner_join (deny_none)',
-      reason:'关系 '+name+' 沿本次方向可能未匹配，当前对端基数为 '+(cardinality??'Optional')+'。默认按 inner_join（deny_none）排除未匹配行。',
-      suggestion:'若确认排除未匹配行请用 connect(deny_none('+name+')) 显式确认；若需保留未匹配行请改用 connect(allow_none('+name+'))。'
+   // Lower connect(...) forms:
+   // 1) connect(policy?(anchor->role) [as peer])
+   // 2) connect(policy?(anchor->role), right_plan [as peer])
+   // 3) connect(policy?(right_plan) [as peer])
+   if(step.args.length<1||step.args.length>2){
+    const sym=step.args[0]?.k==='call'?step.args[0].args?.[0]:step.args[0];
+    if(step.args.length===3&&isRelationSymbol(sym))
+     throw new Fault('connect no longer takes a Relation symbol; use anchor->role navigation',step.at,{
+      code:'removed-relation-connect',end:step.end,
+      suggestion:'请改用 node->role 导航语法：connect(deny_none(a->role) as b)。'
      });
-     const {prefix,result:target,peerColumns,bridgeKeys}=projectedPeer(binding,peer,step,anchor);
-     const policy={k:'call',name:option?arg.name:'deny_none',args:[target],at:step.at};
-     result.push({...binding,peerPrefix:prefix,peerColumns,value:{...step,args:[policy],bridgeKeys}});
-     projected={...projected,peers:[...projected.peers,binding.name]};
+    fail(step,'connect requires (policy?(anchor->role) as peer), (policy?(anchor->role), right_plan as peer), or (policy?(right_plan) as peer)');
+   }
+   if(step.args.length===2){
+    const [arg0,arg1]=step.args;
+    if(arg0.k==='bind')fail(arg0,'Put "as ident" on the right plan argument, e.g. connect(deny_none(a->role), right as peer)');
+    const policy=arg0.k==='call'&&['allow_none','deny_none'].includes(arg0.name)?arg0:undefined;
+    const nav=policy?policy.args[0]:arg0;
+    const rightBind=arg1.k==='bind'?arg1:undefined;
+    const rightRef=rightBind?rightBind.value:arg1;
+    if(nav?.k!=='nav'||rightRef?.k!=='ref'||rightRef.path.length!==1)
+     fail(step,'2-arg connect requires (policy?(anchor->role), right_plan [as peer])');
+    const rightAlias=rightBind?{k:'alias',name:rightBind.name,nameAt:rightBind.nameAt,displayName:rightBind.displayName,value:step,at:rightBind.at}:undefined;
+    let loweredStep:Node;
+    if(nav.base.k==='current'||(nav.base.k==='ref'&&!active.has(currents.get(nav.base.path[0])??nav.base.path[0])&&lineage.rows.has(nav.base.path[0]))){
+     const targetRow=nav.base.k==='current'?projected:lineage.rows.get(nav.base.path[0]);
+     if(!targetRow)return fail(step,'connect($->'+nav.role+') requires a projected row; before projection use node->'+nav.role);
+     const endpoints=lineage.endpoints(targetRow);
+     const matches=endpoints.flatMap(endpoint=>{
+      const r=resolveNavRole(nav,endpoint.dataset,step);
+      return r?[{endpoint,resolved:r}]:[];
+     });
+     if(matches.length>1)fail(step,'投影结果保留了多个可用的关系端点，请先投影所需端点的身份。');
+     if(!matches.length){
+      if(endpoints.length===1)requireNavRole(nav,endpoints[0].dataset,step);
+      fail(step,'无法从投影列确定关系端点 ->'+nav.role+'。请核对关系及其端点的完整身份键。');
+     }
+     const {endpoint,resolved}=matches[0];
+     const nextPolicy=policy?{...policy,args:[resolved.resolvedSymbol]}:resolved.resolvedSymbol;
+     const from=ref(resolved.forward?endpoint.name:rightRef.path[0],step.at);
+     const to=ref(resolved.forward?rightRef.path[0]:endpoint.name,step.at);
+     loweredStep={...step,args:[nextPolicy,from,to],navHint:`$->${nav.role}`};
+    }else if(nav.base.k==='ref'&&nav.base.path.length===1){
+     const anchorId=currents.get(nav.base.path[0])??nav.base.path[0];
+     const source=datasets.get(anchorId);
+     if(!source||!active.has(anchorId))
+      return fail(nav.base,'Relation anchor '+displayBinding(nav.base)+' is not active in this plan',{code:'relation-scope',end:nav.base.end});
+     const resolved=requireNavRole(nav,source,step);
+     const nextPolicy=policy?{...policy,args:[resolved.resolvedSymbol]}:resolved.resolvedSymbol;
+     const from=ref(resolved.forward?anchorId:rightRef.path[0],step.at);
+     const to=ref(resolved.forward?rightRef.path[0]:anchorId,step.at);
+     loweredStep={...step,args:[nextPolicy,from,to],navHint:`${displayBinding(nav.base)}->${nav.role}`};
+    }else{
+     return fail(nav,'Expected a bound model node before ->'+nav.role);
+    }
+    loweredStep=explicitPeer(loweredStep,active,first.path?.[0],projected);
+    loweredStep=boundPublicMatch(loweredStep);
+    if(loweredStep.witness){
+     if(rightBind){
+      const members=peerMembers.get(loweredStep.witness.role);
+      if(members)peerMembers.set(rightBind.name,members);
+      loweredStep.witness={...loweredStep.witness,role:rightBind.name};
+     }
+     projected=projected??lineage.sourceRow(current);
+     current='';
+     append(loweredStep,rightAlias);
      continue;
     }
-    if(!matches.length)fail(step,'无法从投影列确定关系端点。请核对关系及其端点的完整身份键。');
-    const [{edge,forward,reverse}]=matches;
-    const cardinality=forward?edge.toCardinality:edge.fromCardinality;
-    if(!option&&(cardinality==='Optional'||cardinality==='Many0'))warn?.({
-     at:symbol.at,end:symbol.end,code:'optional-connect',expression:name,
-     message:'Connection may have no match; defaults to inner_join (deny_none)',
-     reason:'关系 '+name+' 沿本次方向可能未匹配，当前对端基数为 '+cardinality+'。默认按 inner_join（deny_none）排除未匹配行。',
-     suggestion:'若确认排除未匹配行请用 connect(deny_none('+name+')) 显式确认；若需保留未匹配行请改用 connect(allow_none('+name+'))。'
+    const targetRef=loweredStep.args.length===2?loweredStep.args[1]:undefined;
+    if(targetRef?.k==='ref'&&currents.has(targetRef.path[0])){
+     const peer=targetRef.path[0];
+     const peerRow=lineage.rows.get(peer)??lineage.sourceRow(currents.get(peer)!);
+     projected=lineage.join(projected??lineage.sourceRow(current),peerRow,loweredStep.args[0]?.name!=='allow_none');
+     current='';
+     append(loweredStep,rightAlias);
+     continue;
+    }
+    connectNodes(loweredStep,loweredStep.args,rightAlias);
+    continue;
+   }
+   // 1-arg connect(arg0)
+   const arg0=step.args[0];
+   const argBind=arg0.k==='bind'?arg0:undefined;
+   const rawArg0=argBind?argBind.value:arg0;
+   const policy=rawArg0.k==='call'&&['allow_none','deny_none'].includes(rawArg0.name)?rawArg0:undefined;
+   const inner=policy?policy.args[0]:rawArg0;
+   const stepBinding=argBind?{k:'alias',name:argBind.name,nameAt:argBind.nameAt,displayName:argBind.displayName,value:step,at:argBind.at}:undefined;
+   if(isRelationSymbol(inner))
+    throw new Fault('connect no longer takes a Relation symbol; use anchor->role navigation',step.at,{
+     code:'removed-relation-connect',end:step.end,
+     suggestion:'请改用 node->role 导航语法：connect(deny_none(a->role) as b)。'
     });
-    const peer=Object.values(model.datasets).find(d=>d.id===(forward?edge.to:edge.from));
-    if(!peer)return fail(step,'Missing published peer Dataset');
-    const concrete={...symbol,path:[edge.symbol]};
-    const policy=option?{...arg,args:[concrete]}:{k:'call',name:'deny_none',args:[concrete],at:step.at};
-    const {prefix,result:target,peerColumns}=projectedPeer(binding,peer,step);
-    result.push({...binding,peerPrefix:prefix,peerColumns,value:{...step,args:[policy,target],wireSymbol:(forward??reverse)?.wireSymbol}});
-    projected={...projected,peers:[...projected.peers,binding.name]};
+   if(inner?.k==='ref'){
+    // Identity join to a top-level data right plan
+    const peer=inner.path[0];
+    if(currents.has(peer)||lineage.rows.has(peer)){
+     const peerRow=lineage.rows.get(peer)??lineage.sourceRow(currents.get(peer)!);
+     projected=lineage.join(projected??lineage.sourceRow(current),peerRow,policy?.name!=='allow_none');
+     current='';
+     append({...step,args:[rawArg0]},stepBinding);
+     continue;
+    }
+    fail(inner,'Unknown connect target '+displayBinding(inner)+'; use anchor->role for model navigation or a top-level data plan',{code:'relation-scope',end:inner.end});
+   }
+   if(inner?.k!=='nav')fail(step,'connect requires anchor->role or a top-level data plan');
+   const nav=inner;
+   if(nav.base.k==='current'||(nav.base.k==='ref'&&!active.has(currents.get(nav.base.path[0])??nav.base.path[0])&&lineage.rows.has(nav.base.path[0]))){
+    const targetRow=nav.base.k==='current'?projected:lineage.rows.get(nav.base.path[0]);
+    if(!targetRow||!model)return fail(step,'connect($->'+nav.role+') requires a projected row; before projection use node->'+nav.role);
+    const endpoints=lineage.endpoints(targetRow);
+    const matches=endpoints.flatMap(endpoint=>{
+     const r=resolveNavRole(nav,endpoint.dataset,step);
+     return r?[{endpoint,resolved:r}]:[];
+    });
+    if(matches.length>1)fail(step,'投影结果保留了多个可用的关系端点，请先投影所需端点的身份。');
+    if(!matches.length){
+     if(endpoints.length===1)requireNavRole(nav,endpoints[0].dataset,step);
+     fail(step,'无法从投影列确定关系端点 ->'+nav.role+'。请核对关系及其端点的完整身份键。');
+    }
+    const {endpoint,resolved}=matches[0];
+    const relSym=resolved.resolvedSymbol;
+    const isUnion=resolved.unionSource||model.abstractDatasetUnions?.has(endpoint.dataset.id);
+    const unionEdge=isUnion
+     ?(model.abstractDatasetUnions?.get(endpoint.dataset.id)?.relations?.find(r=>r.symbol===relSym.path[0])
+      ??publicEndpoints(model,relSym.path[0],endpoint.dataset.id).find(m=>m.edge.peer===endpoint.dataset.id)?.edge)
+     :undefined;
+    const concrete=model.relations?.[relSym.path[0]];
+    const cardinality=unionEdge?(resolved.forward?unionEdge.cardinality?.to:unionEdge.cardinality?.from)
+     :concrete?(resolved.forward?concrete.toCardinality:concrete.fromCardinality):'Optional';
+    const navLabel=`${nav.base.k==='current'?'$':displayBinding(nav.base)}->${nav.role}`;
+    if(!policy&&(cardinality==='Optional'||cardinality==='Many0'))warn?.({
+     at:nav.roleAt??nav.at,end:nav.end,code:'optional-connect',expression:navLabel,
+     message:'Connection may have no match; defaults to inner_join (deny_none)',
+     reason:'导航 '+navLabel+' 沿本次方向可能未匹配，当前对端基数为 '+cardinality+'。默认按 inner_join（deny_none）排除未匹配行。',
+     suggestion:'若确认排除未匹配行请用 connect(deny_none('+navLabel+') as '+(argBind?.displayName??'peer')+') 显式确认；若需保留未匹配行请改用 connect(allow_none('+navLabel+') as '+(argBind?.displayName??'peer')+')。'
+    });
+    const peerBind=stepBinding??{k:'alias',name:'__peer_'+next++,at:step.at};
+    const nextPolicy={k:'call',name:policy?policy.name:'deny_none',args:[relSym],at:step.at};
+    if(unionEdge){
+     const {prefix,result:target,peerColumns,bridgeKeys}=projectedPeer(peerBind,resolved.peerDataset,step,resolved.unionSource?undefined:endpoint);
+     const rewrittenPolicy={...nextPolicy,args:[target]};
+     result.push({...peerBind,peerPrefix:prefix,peerColumns,value:{...step,args:[rewrittenPolicy],bridgeKeys}});
+     projected={...targetRow,peers:[...targetRow.peers,peerBind.name]};
+     continue;
+    }
+    const {prefix,result:target,peerColumns}=projectedPeer(peerBind,resolved.peerDataset,step);
+    result.push({...peerBind,peerPrefix:prefix,peerColumns,value:{...step,args:[nextPolicy,target],wireSymbol:resolved.wireSymbol}});
+    projected={...targetRow,peers:[...targetRow.peers,peerBind.name]};
     continue;
    }
-   if(step.args.length===3){
-    if(step.args.slice(1).some((n:Node)=>n.k!=='ref'||n.path.length!==1||!datasets.has(currents.get(n.path[0])??n.path[0])))
-     fail(step,'connect(Relation, from_node, to_node) requires two declared model nodes',{
-      code:'projected-connect-relation',end:step.end,
-      reason:'connect(Relation, from_node, to_node) 只能连接未投影/未合并的原始模型节点；对 union_all! 或 project 后的结果不能按 Relation 符号连接。',
-      suggestion:'若其中一端是 projection 或 union_all! 结果，请改用身份匹配 connect(deny_none(right)) / connect(allow_none(right)) 或值匹配 filter(exists(left.key, right.key))；也可在投影或合并前对原始模型节点执行 connect。'
-     });
-    connectNodes(step,step.args,binding);
-    continue;
+   if(nav.base.k!=='ref'||nav.base.path.length!==1)return fail(nav,'Expected a bound model node before ->'+nav.role);
+   const anchorId=currents.get(nav.base.path[0])??nav.base.path[0];
+   const source=datasets.get(anchorId);
+   if(!source||!active.has(anchorId)){
+    return fail(nav.base,'Relation anchor '+displayBinding(nav.base)+' is not in the active node scope',{
+     code:'relation-scope',end:nav.base.end,
+     reason:'导航起点 '+displayBinding(nav.base)+' 不在当前节点作用域内。'
+    });
    }
-   if(step.args.length!==1)fail(step,'Use connect(Relation).as!(peer), or connect(Relation, from_node, to_node) with declared endpoints');
-   const policy=step.args[0];
-   const symbol=policy.k==='call'&&['allow_none','deny_none'].includes(policy.name)?policy.args[0]:policy;
-   if(!symbol)fail(policy,'Missing Relation symbol');
-   const source=datasets.get(current);
-   if(!source)return fail(step,'connect requires a current model node before projection');
-   const resolved=resolveRelationFromDataset(symbol,source,step,'connect');
-   if(resolved.kind==='mismatch')throw mismatchFault(symbol,step,source.symbol,resolved);
-   const peer=binding?.name??'__node_'+next++;
-   add(peer,resolved.peerDataset,step.at,binding,resolved.unionSource);
-   const nextPolicy=policy===symbol?resolved.resolvedSymbol:{...policy,args:[resolved.resolvedSymbol,...policy.args.slice(1)]};
-   const from=ref(resolved.forward?current:peer,step.at),to=ref(resolved.forward?peer:current,step.at);
-   connectNodes(step,[nextPolicy,from,to]);
+   const resolved=requireNavRole(nav,source,step);
+   const peer=stepBinding?.name??'__node_'+next++;
+   add(peer,resolved.peerDataset,step.at,stepBinding,resolved.unionSource);
+   const nextPolicy=policy?{...policy,args:[resolved.resolvedSymbol]}:resolved.resolvedSymbol;
+   const from=ref(resolved.forward?anchorId:peer,step.at),to=ref(resolved.forward?peer:anchorId,step.at);
+   const navHint=`${displayBinding(nav.base)}->${nav.role}`+(stepBinding?` as ${stepBinding.displayName??stepBinding.name}`:'');
+   connectNodes({...step,navHint},[nextPolicy,from,to]);
   }
   return {start:root,steps:result,current,projected,group,active};
  }
  const bindings:Node[]=[];
  const final=checkBindings(block,binding=>{
-  if(binding.value.k==='call'&&binding.value.name==='from'){
-   datasets.set(binding.name,dataset(binding.value));currents.set(binding.name,binding.name);bindings.push(binding);return;
+  try{
+   if(binding.value.k==='call'&&binding.value.name==='from'){
+    datasets.set(binding.name,dataset(binding.value));currents.set(binding.name,binding.name);bindings.push(binding);return;
+   }
+   const value=binding.value;
+   const part=chain(value.k==='pipeline'?value.start:value,value.k==='pipeline'?value.steps:[]);
+   registerPlan(binding.name,part,part.steps.length>0||derived.has(part.start.path?.[0]));
+   bindings.push({...binding,value:part.steps.length?{k:'pipeline',start:part.start,steps:part.steps,at:value.at}:part.start});
+  }catch(error){
+   if(error instanceof Fault&&binding.planOwner&&!error.details.asset)
+    throw new Fault(error.message,error.at,{...error.details,asset:binding.planOwner});
+   throw error;
   }
-  const value=binding.value;
-  const part=chain(value.k==='pipeline'?value.start:value,value.k==='pipeline'?value.steps:[]);
-  registerPlan(binding.name,part,part.steps.length>0||derived.has(part.start.path?.[0]));
-  bindings.push({...binding,value:part.steps.length?{k:'pipeline',start:part.start,steps:part.steps,at:value.at}:part.start});
  },report,()=>chain(block.start,block.steps));
  const lowered={...block,bindings:[...nodes,...bindings],start:final.start,steps:final.steps};
  if(pendingPeers.length){

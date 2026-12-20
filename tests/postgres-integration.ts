@@ -43,41 +43,42 @@ INSERT INTO "NetworkDeviceKPI" VALUES
 
 function source(filter = '', terminal = 'truncate(4)') {
     return `data rows = query_remote! {
-        let a = from(ic::NetworkDevice::SOURCE);
-        let b = from(ic::NetworkDevice::SOURCE);
-        let x = a ${filter};
-        let both = union_all!(ic::AbstractDevice, [x, b]);
-        let projected = both |> project({id:both.device_id, Name:both.name});
-        projected |> order_by(asc(projected.Name), asc(projected.id)) |> ${terminal}
+        union_all!(ic::AbstractDevice, [from(ic::NetworkDevice::SOURCE as a) ${filter}, from(ic::NetworkDevice::SOURCE as b)] as both)
+        |> project({id:both.device_id, Name:both.name})
+        |> order_by(asc($.Name), asc($.id)) |> ${terminal}
     };
     answer tree! {Answer [Table(data=rows)]};`;
 }
 
 // Swapping the two bound strings changes both the selected rows and their count.
 function membership(op: 'semi_join' | 'anti_join') {
-    return `data rows = query_remote! {
-        let a = from(ic::NetworkDevice::SOURCE);
-        let b = from(ic::NetworkDevice::SOURCE);
-        let lhs = a |> filter(a.device_name ${op === 'semi_join' ? '!=' : '=='} "Alpha") |> project({id:a.id, label:a.device_name});
-        let rhs = b |> filter(b.device_name == "Beta") |> project({peer:b.id});
-        let matched = lhs |> filter(${op === 'semi_join' ? '' : '!'}exists(rhs));
-        matched |> order_by(asc(matched.id)) |> truncate(1)
+    return `data rhs = query_remote! {
+        from(ic::NetworkDevice::SOURCE as b)
+        |> filter(b.device_name == "Beta") |> project({peer:b.id})
+    };
+    data rows = query_remote! {
+        from(ic::NetworkDevice::SOURCE as a)
+        |> filter(a.device_name ${op === 'semi_join' ? '!=' : '=='} "Alpha")
+        |> project({id:a.id, label:a.device_name})
+        |> filter(${op === 'semi_join' ? '' : '!'}exists(rhs))
+        |> order_by(asc($.id)) |> truncate(1)
     }; answer tree! {Answer [Table(data=rows)]};`;
 }
 
 const grouped = `data rows = query_remote! {
-    let a = from(ic::NetworkDeviceKpi::SOURCE);
-    let g = a |> group_by({day: time_bucket(a.device_kpi_ts_raw, CalendarUnit::Day)});
-    let grouped = g |> project({day: g.day, cpu: avg(a.device_cpu_sample)});
-    grouped |> order_by(asc(grouped.day)) |> truncate(5)
+    from(ic::NetworkDeviceKpi::SOURCE as a)
+    |> group_by({day: time_bucket(a.device_kpi_ts_raw, CalendarUnit::Day)})
+    |> project({day: $.day, cpu: avg(a.device_cpu_sample)})
+    |> order_by(asc($.day)) |> truncate(5)
 }; answer tree! {Answer [Table(data=rows)]};`;
 
 const paired = `data rows = query_remote! {
-    let a = from(ic::NetworkDeviceKpi::SOURCE);
-    let b = from(ic::NetworkDeviceKpi::SOURCE);
-    let combined = a |> pair(b) |> filter(deny_none(a.device_cpu_sample < ic::CpuUtilization(30.0))) |> group_by({before:a,after:b});
-    let results = combined |> project({before: avg(a.device_cpu_sample), after: avg(b.device_cpu_sample)});
-    results |> order_by(desc(difference(results.after, results.before))) |> truncate(1)
+    from(ic::NetworkDeviceKpi::SOURCE as a)
+    |> pair(from(ic::NetworkDeviceKpi::SOURCE as b))
+    |> filter(deny_none(a.device_cpu_sample < ic::CpuUtilization(30.0)))
+    |> group_by({before:a,after:b})
+    |> project({before: avg(a.device_cpu_sample), after: avg(b.device_cpu_sample)})
+    |> order_by(desc(difference($.after, $.before))) |> truncate(1)
 }; answer tree! {Answer [Table(data=rows)]};`;
 
 const integrations: Awaited<ReturnType<typeof createIntegration>>[] = [];
@@ -94,29 +95,27 @@ try {
     integrations.push(await createIntegration({model, postgres: scoped.href}));
     for (const [draft, expected] of [
         [`data rows=query_remote! {
-            let a=from(ic::NetworkDevice::SOURCE);
-            let l=from(ic::PhysicalLink::SOURCE);
-            let hit=a |> filter(a.device_name == "Alpha" ||
-                exists(ic::PHYSICAL_LINK_ATTACHED_DEVICE,l,a,deny_none(l.physical_link_status == ic::PhysicalLinkStatus::Fault)));
-            let r=hit |> project({id:a.id});
-            r |> order_by(asc(r.id)) |> truncate(5)
+            from(ic::NetworkDevice::SOURCE as a)
+            |> filter(a.device_name == "Alpha" ||
+                exists(a->links as l, deny_none(l.physical_link_status == ic::PhysicalLinkStatus::Fault)))
+            |> project({id:a.id})
+            |> order_by(asc($.id)) |> truncate(5)
         };answer tree! {Answer [Table(data=rows)]};`, /共 2 条/],
         [`data rows=query_remote! {
-            let kpi=from(ic::ServerKpi::SOURCE).as!(k);
-            let srv=kpi |> connect(deny_none(ic::SERVER_KPI_OF_SERVER)).as!(d);
-            let latest=srv |> top_per({device:d.id},desc(k.server_kpi_ts_raw),1);
-            let hit=latest |> filter(deny_none(k.server_memory_sample > ic::MemoryUtilization(80.0)));
-            let fans=hit |> connect(deny_none(ic::FAN_PARENT_SERVER)).as!(fan);
-            let rows=fans |> project({dev_name:d.name,fan_name:fan.server_fan_name,mem:k.server_memory_sample});
-            rows |> order_by(asc(rows.dev_name),asc(rows.fan_name)) |> truncate(100)
+            from(ic::ServerKpi::SOURCE as k)
+            |> connect(deny_none(k->device) as d)
+            |> top_per({device:d.id},desc(k.server_kpi_ts_raw),1)
+            |> filter(deny_none(k.server_memory_sample > ic::MemoryUtilization(80.0)))
+            |> connect(deny_none(d->fans) as fan)
+            |> project({dev_name:d.name,fan_name:fan.server_fan_name,mem:k.server_memory_sample})
+            |> order_by(asc($.dev_name),asc($.fan_name)) |> truncate(100)
         };answer tree! {Answer [Table(data=rows)]};`, /共 2 条[\s\S]*F1[\s\S]*F2/],
         [`data rows=query_remote! {
-            let d=from(ic::ServerDevice::SOURCE);
-            let f=from(ic::ServerFan::SOURCE);
-            let details=d |> connect(deny_none(ic::FAN_PARENT_SERVER),f,d)
-                |> project({id:d.id,fan:f.server_fan_name});
-            let page=details |> order_by(desc(details.fan)) |> truncate(2);
-            page |> project({fan:page.id,label:page.fan})
+            from(ic::ServerDevice::SOURCE as d)
+            |> connect(deny_none(d->fans) as f)
+            |> project({id:d.id,fan:f.server_fan_name})
+            |> order_by(desc($.fan)) |> truncate(2)
+            |> project({fan:$.id,label:$.fan})
         };answer tree! {Answer [Table(data=rows)]};`, /共 3 条，展示 2 条[\s\S]*F3[\s\S]*F2/],
         [source(), /共 6 条，展示 4 条/],
         [source('|> filter(a.device_name == "Beta" || a.device_name == "Beta")'), /共 5 条，展示 4 条/],

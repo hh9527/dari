@@ -4,16 +4,18 @@
 
 ```dari
 data ranked = query_remote! {
-    let d = from(demo::Device::SOURCE);
-    let rows = d |> project({device: d.id, score: d.score});
-    rows |> order_by(desc(rows.score), asc(rows.device)) |> top(10)
+    from(demo::Device::SOURCE as d)
+    |> project({device: d.id, score: d.score})
+    |> order_by(desc($.score), asc($.device))
+    |> top(10)
 };
 
 data details = query_remote! {
-    let e = from(demo::Event::SOURCE);
-    let rows = e |> project({device: e.device_id, event: e.id, ts: e.ts});
-    let selected = rows |> filter(exists(ranked));
-    selected |> order_by(desc(selected.ts), asc(selected.event)) |> top(50)
+    from(demo::Event::SOURCE as e)
+    |> project({device: e.device_id, event: e.id, ts: e.ts})
+    |> filter(exists(ranked))
+    |> order_by(desc($.ts), asc($.event))
+    |> top(50)
 };
 ```
 

@@ -7,13 +7,14 @@
 ```dari
 data ctx = context! { tz: Context::ClientTz };
 data rows = query_remote! {
-    let a = from(demo::Sample::SOURCE);
-    let g = a |> group_by({
+    from(demo::Sample::SOURCE as a)
+    |> group_by({
         day: time_bucket(a.ts, BucketUnit::Day, ctx.tz),
         hour: time_bucket(a.ts, BucketUnit::HourOfDay, ctx.tz)
-    });
-    let hourly = g |> project({day:g.day, hour:g.hour, value:avg(a.metric)});
-    hourly |> order_by(asc(hourly.day), asc(hourly.hour)) |> truncate(100)
+    })
+    |> project({day: $.day, hour: $.hour, value: avg(a.metric)})
+    |> order_by(asc($.day), asc($.hour))
+    |> truncate(100)
 };
 ```
 

@@ -8,8 +8,8 @@
 
 ## 从输入到结果
 
-- `from(T::SOURCE)` 读取全集，`from(T::子集名)` 读取继承父集成员的子集。`from_union!(T, T::ALL)` 按公共类型读取联合成员。专有条件可先在各分支筛选，再用 `union_all!(T, [a, b])` 对齐。
-- 先确定一行代表什么。`let` 绑定管道结果，`.as!(peer)` 命名节点。`connect` 引入对端，一对多会展开行。只判断是否匹配用 `filter(exists(Relation, ...))` 或 `filter(exists(right))`，保留原粒度。
+- `from(T::SOURCE as x)` 读取全集，`from(T::子集名 as x)` 读取继承父集成员的子集。`from(T::ALL as x)` 或 `from_union!(T, T::ALL as x)` 按公共类型读取联合成员。专有条件可先在各分支写成行内管道，再用 `union_all!(T, [from(...) |> ..., from(...) |> ...])` 对齐。
+- 先确定一行代表什么。`query_remote!` 内不再使用 `let`，统一采用流式管道写法：在 `from(... as x)`、`connect(... as y)`、`exists(... as z, ...)` 中通过 `as` 绑定图节点，用 `node->role` 沿模型导航引入对端（一对多会展开行）；`project` 之后的扁平列一律用 `$.列名` 访问，需跨多处复用的中间表提取为顶层 `data`。只判断是否匹配用 `filter(exists(x->role as y, ...))` 或 `filter(exists(right))`，保留原粒度。
 - 模型声明实体身份。`group_by(node)` 按身份分组，`group_by({owner:node, kind:d.kind})` 可组合身份和维度。每组一行，`project` 输出键、身份决定的属性和 `count()`、`avg(列)` 等聚合值。明细投影保留完整身份键时可继续按身份匹配。
 - `T::字段` 可查字段类型及允许运算。常量按声明的业务类型构造，枚举写 `Type::Variant`，枚举排序需要模型声明顺序。
 
@@ -23,11 +23,12 @@
 data ctx = context! { now: Context::Now };
 data window = rolling_range(ctx.now, days(7));
 data events = query_remote! {
-    let e = from(demo::Event::SOURCE);
-    let matching = e |> filter(in_range(e.occurred_at, window));
-    let grouped = matching |> group_by({category: e.category});
-    let ranked = grouped |> project({category: grouped.category, n: count()});
-    ranked |> order_by(desc(ranked.n)) |> top(5)
+    from(demo::Event::SOURCE as e)
+    |> filter(in_range(e.occurred_at, window))
+    |> group_by({category: e.category})
+    |> project({category: e.category, n: count()})
+    |> order_by(desc($.n))
+    |> top(5)
 };
 answer tree! {
     Answer [

@@ -102,6 +102,8 @@ function datasetRelationships(graph:SemanticGraph,dataset:string):Fact {
 function unionRelationFacts(union:UnionSet){
   return (union.relations??[]).map(relation=>({
     symbol:relation.symbol,
+    ...(relation.fromRole?{fromRole:relation.fromRole}:{}),
+    ...(relation.toRole?{toRole:relation.toRole}:{}),
     ...(relation.description?{description:relation.description}:{}),
     ...(relation.cardinality?{cardinality:relation.cardinality}:{}),
     peer:'datasets/'+encodePart(relation.peer),

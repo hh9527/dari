@@ -5,8 +5,8 @@ export const operatorGroups = {
   '数据集与关系': relationEntries,
   '投影、筛选、排名与标量': valueEntries,
   '分组与聚合': {
-    count: "`count()` 统计输入行，`count(列)` 统计非空值，在 `project({...})` 内返回 Int；也可作为查询管道末尾算子（`rows |> count()` 或 `rows |> count($.col)`）直接返回 `Int`（不经过 `Option(Schema)`）。保留零条匹配见 `faq::KEEP_ZERO`。联合集合属性的计数见 `ops::from_union!`。",
-    count_distinct: "`count_distinct(列)` 在聚合投影中按组统计不同非空值。作为查询管道末尾算子 `rows |> count_distinct(rows.key)`（或 `|> count_distinct($.key)`）直接返回 `Int`。见 `faq::DEDUPLICATE`。",
+    count: "`count()` 统计输入行，`count(列)` 统计非空值，在 `project({...})` 内返回 Int；也可作为查询管道末尾算子（`... |> count()` 或 `... |> count($.col)`）直接返回 `Int`（不经过 `Option(Schema)`）。保留零条匹配见 `faq::KEEP_ZERO`。联合集合属性的计数见 `ops::from_union!`。",
+    count_distinct: "`count_distinct(列)` 在聚合投影中按组统计不同非空值。作为查询管道末尾算子 `... |> count_distinct($.key)` 直接返回 `Int`。见 `faq::DEDUPLICATE`。",
     count_if: "`count_if(条件)` 统计条件为真的行，返回 Int。可空条件可用 `条件 |> unwrap_or(False)` 排除未知行。",
     sum: "`sum(列)` 求和，输入业务类型须允许 `Sum`。",
     avg: "`avg(列)` 对非空输入求算术平均，类型须允许 Mean。投影后可用 `avg(rows.value, rows.key)` 作分区筛选阈值，见 `faq::FILTER_BY_AGGREGATE`。",
@@ -15,7 +15,7 @@ export const operatorGroups = {
     include_empty: "单一无载荷枚举键的 group_by |> project({键, 计数}) |> include_empty() 补齐未出现的枚举值，计数填 0。",
   },
   '透视与选列': {
-    pivot: "`pivot` 放在 `query_remote!` 的投影之后，作为末尾管道算子。按行轴和系列键 group_by，投影两键和聚合值。原始采样可按原时刻和系列分组，确认坐标唯一时 max 保留原值。图例与 Pivot Table 显示名均可通过 `value_labels` 配置（LineChart 支持 `$.port.lookup!(labels, [\"device\", \"name\"])`，Pivot Table `spec` 支持 `title`、`formats`、`value_labels`），标签表至多 500 行，键列为 value 或同名 port。\n\n```dari\nlet g = samples |> group_by({hour: samples.hour, port: samples.port});\nlet rows = g |> project({hour: g.hour, port: g.port, rate: avg(samples.rate)});\nrows |> pivot({\n    index: $.hour,\n    columns: $.port,\n    values: $.rate,\n    max_rows: 500,\n    max_columns: 100\n})\n```\n\n全量趋势省略 `rank_columns`，`max_columns` 是容量上界，超出时报错。仅在要求排名选线时加 `rank_columns: [desc(window_measure($.rate)), asc($.port)]`，此时最多保留 max_columns 条线。`window_measure($.rate)` 按序列在整窗复用 `rate` 的聚合定义。若投影为 `avg(采样列)`，排名按整窗原始有效采样的均值，图上各点仍是桶内均值。",
+    pivot: "`pivot` 放在 `query_remote!` 的投影之后，作为末尾管道算子。按行轴和系列键 group_by，投影两键和聚合值。原始采样可按原时刻和系列分组，确认坐标唯一时 max 保留原值。图例与 Pivot Table 显示名均可通过 `value_labels` 配置（LineChart 支持 `$.port.lookup!(labels, [\"device\", \"name\"])`，Pivot Table `spec` 支持 `title`、`formats`、`value_labels`），标签表至多 500 行，键列为 value 或同名 port。\n\n```dari\nfrom(demo::Sample::SOURCE as s)\n|> group_by({hour: s.hour, port: s.port})\n|> project({hour: s.hour, port: s.port, rate: avg(s.rate)})\n|> pivot({\n    index: $.hour,\n    columns: $.port,\n    values: $.rate,\n    max_rows: 500,\n    max_columns: 100\n})\n```\n\n全量趋势省略 `rank_columns`，`max_columns` 是容量上界，超出时报错。仅在要求排名选线时加 `rank_columns: [desc(window_measure($.rate)), asc($.port)]`，此时最多保留 max_columns 条线。`window_measure($.rate)` 按序列在整窗复用 `rate` 的聚合定义。若投影为 `avg(采样列)`，排名按整窗原始有效采样的均值，图上各点仍是桶内均值。",
     window_measure: "在 `pivot` 的 `rank_columns` 中写 `desc(window_measure($.value))`，按整窗重算该投影的聚合。",
     first_last_decline: "在 `pivot` 的 `rank_columns` 中写 `desc(first_last_decline($.value))`，按首个有效值减末个有效值的正降幅排名。",
   },

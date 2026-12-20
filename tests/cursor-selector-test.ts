@@ -35,7 +35,7 @@ const cursorModel: ModelCheckPort = {
  relations: {
   'demo::ReqPeer': {
    kind: 'relation', id: 'req_peer', symbol: 'demo::ReqPeer', from: dataset.id, to: peerDataset.id,
-   fromCardinality: 'One', toCardinality: 'One'
+   fromCardinality: 'One', toCardinality: 'One', fromRole: 'req_peer', toRole: 'kpi_source'
   }
  },
  check_type(intent, encoded) {
@@ -121,12 +121,14 @@ answer tree! { Answer [Table(data = res)] };
 assert.deepEqual(avgProg.warnings, []);
 assert.equal(avgProg.bindings.get('res')?.type?.inner?.fields?.peak?.name, 'Float');
 
-// 4. Row lineage survives project({id: $.device_id}) into derived exists($.device_id, rhs.id) and connect(rhs)
+// 4. Row lineage survives project({id: $.device_id}) into top-level data rhs for exists($.device_id, rhs.id) and connect(rhs)
 const joinProg = compile(`
-data res = query_remote! {
- let rhs = from(demo::DeviceKpi)
+data rhs = query_remote! {
+ from(demo::DeviceKpi)
   |> filter($.opt_tag == "hit")
-  |> project({id: $.device_id});
+  |> project({id: $.device_id})
+};
+data res = query_remote! {
  from(demo::DeviceKpi)
   |> filter(exists($.device_id, rhs.id))
   |> connect(deny_none(rhs))
@@ -141,8 +143,8 @@ assert.deepEqual(joinProg.warnings, []);
 // 5. Connect cursor advances to peer for $.member while keeping explicit left binding usable
 const peerProg = compile(`
 data res = query_remote! {
- let a = from(demo::DeviceKpi);
- a |> connect(demo::ReqPeer).as!(p)
+ from(demo::DeviceKpi as a)
+   |> connect(a->req_peer as p)
    |> filter($.opt_tag == "ok")
    |> project({id: a.device_id, pname: $.name})
    |> order_by(asc($.pname), asc($.id))

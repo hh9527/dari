@@ -91,7 +91,9 @@ export function lowerNodeRanking(query:Node,model:ModelCheckPort,warn?:WarnRepor
      at:rel.at,end:rel.end,code:'optional-connect',expression:symbol.path?.[0],
      message:'Connection may have no match; defaults to inner_join (deny_none)',
      reason:'关系 '+symbol.path?.[0]+' 沿本次方向可能未匹配，当前对端基数为 '+cardinality+'。默认按 inner_join（deny_none）排除未匹配行。',
-     suggestion:'若确认排除未匹配行请用 connect(deny_none('+symbol.path?.[0]+')) 显式确认；若需保留未匹配行请改用 connect(allow_none('+symbol.path?.[0]+'))。'
+     suggestion:step.navHint
+      ?'若确认排除未匹配行请用 connect(deny_none('+step.navHint.replace(/ as .*$/,'')+')'+(step.navHint.includes(' as ')?' as '+step.navHint.split(' as ')[1]:'')+') 显式确认；若需保留未匹配行请改用 connect(allow_none(...))。'
+      :'若确认排除未匹配行请用 connect(deny_none(node->role) as peer) 显式确认；若需保留未匹配行请改用 connect(allow_none(node->role) as peer)。'
     });
    // Build a detail branch at the finer grain. Preserve unmatched ranked
    // rows at the outer join, never by inserting a nullable join key.

@@ -23,7 +23,9 @@ export function expandRelationPaths(query:Node,model:ModelCheckPort,warn?:WarnRe
       at:symbol.at,end:symbol.end,code:'optional-connect',expression:relation.symbol,
       message:'Connection may have no match; defaults to inner_join (deny_none)',
       reason:'多路径关系 '+relation.symbol+' 默认按 inner_join（deny_none）展开并排除未匹配行。',
-      suggestion:'若确认排除未匹配行请用 connect(deny_none('+relation.symbol+'), '+root.path[0]+', '+peer.path[0]+') 显式确认。'
+      suggestion:step.navHint
+       ?'若确认排除未匹配行请用 connect(deny_none('+step.navHint.replace(/ as .*$/,'')+')'+(step.navHint.includes(' as ')?' as '+step.navHint.split(' as ')[1]:'')+') 显式确认。'
+       :'若确认排除未匹配行请用 connect(deny_none(node->role) as peer) 显式确认。'
     });
     const required=explicit?policy:{k:'call',name:'deny_none',args:[symbol],at:symbol.at,end:symbol.end};
     const branches=relation.paths.map(([left,right])=>{

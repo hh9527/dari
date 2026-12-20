@@ -176,8 +176,10 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         const metadata=semantics?.[key],shared=metadata?.identity?sharedTypes[metadata.identity]:sharedQuant;
         if(metadata?.identity&&!shared)throw Error('Unknown shared ontology type '+metadata.identity);
         if(shared&&JSON.stringify(shared.codec?.operations)!==JSON.stringify(codec.operations))throw Error('Shared type calculation contract mismatch '+metadata!.identity);
-        const type:Type=shared??(primary?{...base,codec}:{kind:'nominal',name:logical,inner:base,codec,semantic:metadata?.semantic??undefined,presentation:presentations?.[key]??undefined});
-        const published={...type,modelLogical:logical,conversionUnit:metadata?.conversion_unit??type.conversionUnit??undefined};
+        const semantic=metadata?.semantic,presentation=presentations?.[key];
+        const type:Type=shared??(primary?{...base,codec}:{kind:'nominal',name:logical,inner:base,codec,...(semantic!=null?{semantic}:{}),...(presentation!=null?{presentation}:{})});
+        const conversionUnit=metadata?.conversion_unit??type.conversionUnit;
+        const published={...type,modelLogical:logical,...(conversionUnit!=null?{conversionUnit}:{})};
         businessTypes.set(key,published);
         const mean=meanResults?.[key];
         if(mean){resolvingMeans.add(key);try{published.meanResult=business(mean.logical,mean.storage);}finally{resolvingMeans.delete(key);}}
@@ -185,7 +187,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
     }
     const started=performance.now();
     let mappings:Record<string,{cases:{name:string;wires:unknown[]}[]}>;
-    let contract:{supports_literal_false?:boolean;cast_targets?:{target:string;source:string;dimensions:{name:string;type_name:string}[];measures:{name:string;type_name:string}[]}[];contract_id:string;abi_version:string;datasets:WireDataset[];relations:Omit<RelationSymbol,'kind'>[];types:{name:string;logical:string;storage:string;preferred?:boolean}[];codec_module:string;virtual_subdatasets?:unknown;abstract_dataset_unions?:unknown;relation_paths?:unknown};
+    let contract:{supports_literal_false?:boolean;cast_targets?:{target:string;source:string;dimensions:{name:string;type_name:string}[];measures:{name:string;type_name:string}[]}[];contract_id:string;abi_version:string;datasets:WireDataset[];relations:(Omit<RelationSymbol,'kind'>&{from_role?:string|null;to_role?:string|null})[];types:{name:string;logical:string;storage:string;preferred?:boolean}[];codec_module:string;virtual_subdatasets?:unknown;abstract_dataset_unions?:unknown;relation_paths?:unknown};
     let resolvedVirtualSubDatasets=virtualSubDatasets;
     let resolvedAbstractDatasetUnions=abstractDatasetUnions;
     let resolvedRelationPaths=relationPaths;
@@ -263,7 +265,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             measures
         });
     }
-    const relations=contract.relations.map(r=>({...r,kind:'relation' as const}));
+    const relations=contract.relations.map(r=>({...r,...(r.from_role?{fromRole:r.from_role}:{}),...(r.to_role?{toRole:r.to_role}:{}),kind:'relation' as const}));
     const model:ModelCheckPort={
         ...(resolvedAbstractDatasetUnions===undefined?{}:{abstractDatasetUnions:readUnionSets(resolvedAbstractDatasetUnions,id=>datasetIds.has(id))}),
         ...(subsets?{virtualSubDatasets:subsets}:{}),
@@ -302,7 +304,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
                     if(!first||!second||first.paths||second.paths||first.from!==from||second.to!==to||first.to!==second.from)
                         throw Error('Invalid path endpoints for '+symbol);
                 }
-                model.relations![symbol]={id:symbol,symbol,kind:'relation',from,to,fromCardinality:'Many0',toCardinality:'Many0',paths};
+                model.relations![symbol]={id:symbol,symbol,kind:'relation',from,to,...(path.fromRole?{fromRole:path.fromRole}:{}),...(path.toRole?{toRole:path.toRole}:{}),fromCardinality:'Many0',toCardinality:'Many0',paths};
             }
         }catch(error){await close();throw error;}
     }

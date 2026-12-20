@@ -54,7 +54,7 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
       lines.push('AbstractDataset `'+c.type+'`');
       if(c.memberList.identityKeys?.length)lines.push('完整身份 `'+c.memberList.identityKeys.join(' + ')+'`，每个身份一行。');
       lines.push('全量成员清单 `'+c.memberList.symbol+'`');
-      lines.push('全量查询 `from_union!('+c.type+', '+c.memberList.symbol+')`');
+      lines.push('全量查询 `from('+c.memberList.symbol+' as d)`（或 `from_union!('+c.type+', '+c.memberList.symbol+' as d)`）');
       lines.push('成员 '+c.memberList.members.map((member:string)=>'`'+member+'`').join('、'));
       const extra=c.cast.sources.filter((symbol:string)=>!c.memberList.members.includes(symbol));
       if(extra.length)lines.push('另可显式选择的实现 '+extra.map((id:string)=>'`'+id+'`').join('、'));
@@ -123,10 +123,11 @@ ${manual.body}`);
     }
     if(item.kind==='UnionSet'||item.kind==='UnionSetRelation'){
       const relations=(item.facts.relations??[]).flatMap((relation:{
-        symbol:string;peer:string;peerSymbol?:string;description?:string;coverage:{dataset:string;symbol?:string;status:string}[]
+        symbol:string;fromRole?:string;toRole?:string;peer:string;peerSymbol?:string;description?:string;coverage:{dataset:string;symbol?:string;status:string}[]
       })=>{
         const labels:Record<string,string>={mapped:'已建模',absent:'明确无此关系',unmodeled:'尚未建模'};
-        return ['- `'+relation.symbol+'` → `'+(relation.peerSymbol??relation.peer)+'`'+(relation.description?' '+relation.description:''),
+        const nav=relation.fromRole?`\`d->${relation.fromRole}\`（\`${relation.symbol}\`）`:`\`${relation.symbol}\``;
+        return ['- '+nav+' → `'+(relation.peerSymbol??relation.peer)+'`'+(relation.description?' '+relation.description:''),
           ...Object.entries(labels).flatMap(([status,label])=>{
             const members=relation.coverage.filter(member=>member.status===status);
             if(!members.length)return [];
@@ -137,13 +138,15 @@ ${manual.body}`);
       if(item.kind==='UnionSetRelation'){
         const relation=item.facts.relations[0];
         const endpoint=relation.peerSymbol??relation.peer;
+        const fwdNav=relation.fromRole?`d->${relation.fromRole}`:`d->${relation.fromRole??relation.symbol.split('::').at(-1)!.toLowerCase()}`;
+        const revNav=relation.toRole?`peer->${relation.toRole}`:`peer->${relation.toRole??'source'}`;
         sections.push([`## ${heading}`,'',
-          '`'+item.facts.source+'` → `'+endpoint+'`。从集合执行 `connect(deny_none('+heading+')).as!(target)` 时，`target` 是 `'+endpoint+'`。',
-          '从 `'+item.facts.source+'` 使用 `filter(exists('+heading+', 集合节点, 对端节点, 对端谓词))` 筛选。',
-          ...(item.facts.relations[0]?.cardinality?.to?.startsWith('Many')?['每行可匹配多个对端。用存在性筛选保留当前粒度。']:['对端至多匹配一行时，可用 `connect(allow_none('+heading+')).as!(peer)` 保留集合行，并投影对端字段。']),
+          '`'+item.facts.source+'` → `'+endpoint+'`。从集合执行 `connect(deny_none('+fwdNav+') as target)` 时，`target` 是 `'+endpoint+'`。',
+          '从 `'+item.facts.source+'` 使用 `filter(exists('+fwdNav+' as target, target.字段 == ...))` 筛选。',
+          ...(item.facts.relations[0]?.cardinality?.to?.startsWith('Many')?['每行可匹配多个对端。用存在性筛选保留当前粒度。']:['对端至多匹配一行时，可用 `connect(allow_none('+fwdNav+') as peer)` 保留集合行，并投影对端字段。']),
           item.facts.defaultScope
-            ?'从 `'+endpoint+'` 反向用 `connect(deny_none('+heading+')).as!(peer)` 展开 `'+item.facts.defaultScope+'`，每个匹配产生一行。'
-            :'从对端展开匹配的集合行用 `connect(deny_none('+heading+'), 集合节点, 对端节点)`，每个匹配产生一行。',
+            ?'从 `'+endpoint+'` 反向用 `connect(deny_none('+revNav+') as d)` 展开 `'+item.facts.defaultScope+'`，每个匹配产生一行。'
+            :'从对端展开匹配的集合行用 `connect(deny_none('+revNav+') as d)`，每个匹配产生一行。',
           ...relations].join('\n'));
         continue;
       }
@@ -158,8 +161,8 @@ ${manual.body}`);
       sections.push([`## ${heading} · UnionSet`,'',
         ...(item.facts.rowType?['`'+heading+' : UnionSet('+item.facts.rowType+')`','']:[]),
         item.facts.all
-          ?'全量查询使用 `from_union!('+item.facts.rowType+', '+item.facts.all+')`。选成员时，第二个参数使用静态列表，例如 `['+(item.facts.datasetSymbols??item.facts.datasets).slice(0,2).join(', ')+']`。'
-          :item.facts.attributes?`使用 \`from_union!(${item.facts.rowType}, ${heading})\` 查询成员。`:'使用成员数据集构造查询。',
+          ?'全量查询使用 `from('+item.facts.all+' as d)`。选成员或加 Trait 时使用 `from_union!('+item.facts.rowType+', ['+(item.facts.datasetSymbols??item.facts.datasets).slice(0,2).join(', ')+'] as d)`。'
+          :item.facts.attributes?`使用 \`from(${heading} as d)\` 或 \`from_union!(${item.facts.rowType}, ${heading} as d)\` 查询成员。`:'使用成员数据集构造查询。',
         ...(item.facts.description?[item.facts.description]:[]),
         ...(item.facts.otherScopes??[]).map((scope:{id:string;description:string})=>'同类型其他范围 `'+scope.id+'` '+scope.description),
         ...(item.facts.referenceKeys?.length&&!item.facts.matches?.length?['所属对象引用 `'+item.facts.referenceKeys.join(' + ')+'`，同一对象可对应多行。']:[]),
@@ -184,10 +187,14 @@ ${manual.body}`);
     }
     if(item.kind==='Relation'&&c?.symbol&&c.from&&c.to){
       const paths: [string,string][]=item.facts.paths??[];
+      const navLines:string[]=[];
+      if(c.fromRole)navLines.push(`- 正向导航：\`a->${c.fromRole}\`（从 \`${c.from}\` 到 \`${c.to}\`）`);
+      if(c.toRole)navLines.push(`- 反向导航：\`b->${c.toRole}\`（从 \`${c.to}\` 到 \`${c.from}\`）`);
       sections.push([`## ${c.symbol}`,'',...(item.doc?.trim()?[item.doc.trim(),'']:[]),
         `- \`${c.from}\` → \`${c.to}\`，每条来源记录可匹配${matchCount(c.toCardinality)}目标记录`,
         `- 反向遍历时，每条目标记录可匹配${matchCount(c.fromCardinality)}来源记录`,
-        ...(paths.length?['从来源节点使用 `connect(deny_none('+c.symbol+'), source, target)`，按目标分组后对来源完整单列键使用 `count_distinct`。',
+        ...navLines,
+        ...(paths.length?['使用 `connect(deny_none(source->'+(c.fromRole??'role')+'))` 展开路径，按目标分组后对来源完整单列键使用 `count_distinct`。',
           ...paths.map(([a,b])=>'- `'+a+'` → `'+b+'`')]:[])].join("\n"));
       continue;
     }
@@ -281,6 +288,15 @@ ${manual.body}`);
         for(const alignment of c.alignments??[]){
           const mappings=alignment.fields.map(([target,source]:[string,string])=>'`'+source+'` → `'+target+'`');
           details.push('- 本集字段 → `'+alignment.target+'` 联合字段　'+mappings.join('、'));
+        }
+        if(c.navigations?.length||facts.relationPaths?.length){
+          details.push('', '### 关系导航', '');
+          for(const nav of (c.navigations??[]) as {role:string;peer:string;cardinality:string;relation:string}[]){
+            details.push('- `node->'+nav.role+'` → `'+nav.peer+'`（'+nav.cardinality+'，'+nav.relation+'）');
+          }
+          for(const path of facts.relationPaths??[]){
+            if(path.fromRole)details.push('- `node->'+path.fromRole+'` → `ic::Site::SOURCE`（Many0，组合路径 `'+path.symbol+'`）');
+          }
         }
         if(c.directRelations?.length){
           details.push('', '### 子集直接关系', '');

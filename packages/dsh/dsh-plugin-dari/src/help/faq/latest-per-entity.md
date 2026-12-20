@@ -4,10 +4,11 @@
 
 ```dari
 data latest = query_remote! {
-    let sample = from(demo::Sample::SOURCE);
-    let rows = sample |> project({device: sample.device_id, ts: sample.ts, slot: sample.slot_id, value: sample.value});
-    let picked = rows |> top_per(rows, desc(rows.ts), asc(rows.slot), 1);
-    picked |> order_by(asc(picked.device)) |> top(50)
+    from(demo::Sample::SOURCE as s)
+    |> project({device: s.device_id, ts: s.ts, slot: s.slot_id, value: s.value})
+    |> top_per($.device, desc($.ts), asc($.slot), 1)
+    |> order_by(asc($.device))
+    |> top(50)
 };
 ```
 

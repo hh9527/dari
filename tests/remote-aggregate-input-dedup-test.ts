@@ -34,7 +34,7 @@ const groupedModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
     checked=true;
     throw new Error('test stops after checking the translated plan');
 }};
-const source='data result=query_remote! {let a=from(demo::DeviceKpi);let g=a |> group_by({owner:a.tenant_id});let rows=g |> project({rate_avg:avg(a.cpu_usage),rate_peak:max(a.cpu_usage),samples:count()});rows |> order_by(desc(rows.rate_peak)) |> top(20)};answer tree! {Answer []};';
+const source='data result=query_remote! {from(demo::DeviceKpi as a) |> group_by({owner:a.tenant_id}) |> project({rate_avg:avg(a.cpu_usage),rate_peak:max(a.cpu_usage),samples:count()}) |> order_by(desc($.rate_peak)) |> top(20)};answer tree! {Answer []};';
 const result=analyze(source,groupedModel);
 assert(checked,`check_type was not reached; diagnostics: ${JSON.stringify(result.diagnostics)}`);
 const cpuReferences=result.program?.references.filter(ref=>ref.symbol===dataset.symbol+'.cpu_usage');

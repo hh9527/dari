@@ -32,9 +32,9 @@ for (const policy of ['deny_none', 'allow_none']) {
     ]) {
         translated = undefined;
         const result = analyze(`data result = query_remote! {
-            let a = from(demo::DeviceKpi);
-            let g = a |> group_by(${key});
-            g |> project({tenant_id: g.tenant_id, total: count()})
+            from(demo::DeviceKpi as a)
+             |> group_by(${key})
+             |> project({tenant_id: $.tenant_id, total: count()})
         }; answer tree! {Answer []};`, groupedModel);
         const intent = translated as IntentType | undefined;
         assert(intent, `${key}: ${JSON.stringify(result.diagnostics)}`);

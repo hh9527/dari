@@ -18,7 +18,7 @@ const selector='data rows=table([{name:"A",value:1}]);answer tree! {Answer [Tabl
 assert(ask('completion',selector,selector.indexOf('$.')+2).items.some((i:any)=>i.label==='value'));
 const emoji='data title="中文😀";data a=missing;answer tree! {Answer []};';open(emoji);assert.equal(notifications.at(-1).params.diagnostics[0].range.start.character,emoji.indexOf('missing'));
 server.handle('textDocument/didChange',{textDocument:{uri,version:2},contentChanges:[{range:{start:{line:0,character:emoji.indexOf('missing')},end:{line:0,character:emoji.indexOf('missing')+7}},text:'1'}]});assert.equal(notifications.at(-1).params.diagnostics.length,0);
-const remote='data rows=query_remote! {let d=from(demo::DeviceKpi);let result=d |> project({name:d.name});result |> order_by(asc(result.name)) |> top(1)};answer tree! {Answer []};';open(remote);assert(notifications.at(-1).params.diagnostics.some((d:any)=>d.code==='model-unavailable'&&d.severity===2));
+const remote='data rows=query_remote! {from(demo::DeviceKpi as d) |> project({name:d.name}) |> order_by(asc($.name)) |> top(1)};answer tree! {Answer []};';open(remote);assert(notifications.at(-1).params.diagnostics.some((d:any)=>d.code==='model-unavailable'&&d.severity===2));
 const {model}=createFixtureModel();const location={uri:'file:///model/catalog.txt',range:{start:{line:0,character:0},end:{line:0,character:4}}};const remoteServer=new LanguageServer({checker:model,symbols:{'demo::DeviceKpi.name':location}});remoteServer.handle('textDocument/didOpen',{textDocument:{uri,text:remote,version:1}});assert.equal(model.implementationId,'dari-fixture-implementation-v2');
 assert.deepEqual(remoteServer.handle('textDocument/definition',{textDocument:{uri},position:positionAt(remote,remote.indexOf('d.name')+2)}),location);
 const remoteIncomplete=remote.replace('d.name','d.');remoteServer.handle('textDocument/didChange',{textDocument:{uri,version:2},contentChanges:[{text:remoteIncomplete}]});
@@ -33,10 +33,8 @@ console.log('LSP: shared diagnostics/types, local definitions, incomplete member
 const block='data x=do {let n=1;let m=n+1;m};answer tree! {Answer [UseValue(ref=x)]};';
 assert.match(ask('hover',block,block.indexOf('n=1')).contents.value,/data n: Int/);
 remoteServer.handle('textDocument/didOpen',{textDocument:{uri,text:remote,version:3}});
-for(const offset of [remote.indexOf('d=from'),remote.indexOf('result=d')])assert((remoteServer.handle('textDocument/hover',{textDocument:{uri},position:positionAt(remote,offset)}) as any)?.contents.value);
-const remoteAlias=remote.replace('let d=from(demo::DeviceKpi);','let unused=from(demo::DeviceKpi).as!(d);');
-remoteServer.handle('textDocument/didOpen',{textDocument:{uri,text:remoteAlias,version:4}});
-assert.match((remoteServer.handle('textDocument/hover',{textDocument:{uri},position:positionAt(remoteAlias,remoteAlias.indexOf('as!(d)')+4)}) as any).contents.value,/cpu_usage:/);
+for(const offset of [remote.indexOf('as d')+3,remote.indexOf('d.name')])assert((remoteServer.handle('textDocument/hover',{textDocument:{uri},position:positionAt(remote,offset)}) as any)?.contents.value);
+assert.match((remoteServer.handle('textDocument/hover',{textDocument:{uri},position:positionAt(remote,remote.indexOf('as d')+3)}) as any).contents.value,/cpu_usage:/);
 
 // Tree node and attribute names carry their component contract, not lexical names.
 const tree='data rows=table([{name:"A",n:1}]);data value=42;report report=tree! {Report(title="Summary") [p [UseValue(ref=value,precision=1)],Table(data=rows)]};answer tree! {Answer [UseReport(ref=report)]};';
@@ -109,7 +107,7 @@ function unionEditor(method:string,source:string,at:number):any{
 const editorItems=unionEditor('completion','',0).items.map((item:{label:string})=>item.label);
 for(const label of ['pivot','include_empty','truncate','truncate_per','count','calendar_period',unionSymbol,castType])assert(editorItems.includes(label),label);
 assert(!editorItems.includes('take'));
-const unionSource=(members:string)=>'data rows=query_remote! {let d=from_union!('+castType+', '+(members||unionSymbol)+');d |> project({name:d.})};answer tree! {Answer []};';
+const unionSource=(members:string)=>'data rows=query_remote! {from_union!('+castType+', '+(members||unionSymbol)+' as d) |> project({name:d.})};answer tree! {Answer []};';
 for(const [members,expected] of [['','Option(String)'],['[demo::DeviceKpi]','String'],['[demo::SECOND]',undefined]]){
  const source=unionSource(members);
  const result=unionEditor('completion',source,source.indexOf('name:d.')+7);

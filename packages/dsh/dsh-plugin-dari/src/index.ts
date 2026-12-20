@@ -16,6 +16,7 @@ import type { ModelDialect } from '@local/dari-model';
 import { createManuals, createSkillContent } from './help-files.ts';
 import { createTimeContext } from '@local/dari-model';
 import { guidedTools } from './guided-tools.ts';
+import { sanitizeLosslessJson } from './lossless-json.ts';
 import { createTools } from './tools.ts';
 import { createVaRuntime } from './va.ts';
 import { installVocabularyHelper } from './va-helper.ts';
@@ -53,7 +54,13 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): void {
   const definitions = createTools({ knowledge, va, timeContext, log, config, attachments:()=>ctx.get('attachments'), approval:()=>ctx.get('approval'), filePolicy:()=>ctx.get('sandboxPolicy') });
   ctx.effect(() => definitions.dispose);
   for (const definition of guidedTools(definitions, knowledge, manuals, definitions.infoContracts)) {
-    const dispose = ctx.tools.register(definition);
+    const wrapped = {
+      ...definition,
+      async execute(raw: never, exec: Parameters<typeof definition.execute>[1]) {
+        return sanitizeLosslessJson(await definition.execute(raw, exec));
+      },
+    };
+    const dispose = ctx.tools.register(wrapped);
     if (typeof dispose === 'function') ctx.effect(() => dispose);
   }
 

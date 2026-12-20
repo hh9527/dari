@@ -88,6 +88,8 @@ const relations = {
   to: site.id,
   fromCardinality: 'Many0' as const,
   toCardinality: 'Optional' as const,
+  fromRole: 'site',
+  toRole: 'devices_a',
  },
  'demo::DEV_AT_SITE_B': {
   kind: 'relation' as const,
@@ -97,6 +99,8 @@ const relations = {
   to: site.id,
   fromCardinality: 'Many0' as const,
   toCardinality: 'Optional' as const,
+  fromRole: 'site',
+  toRole: 'devices_b',
  },
  'demo::SITE_HAS_SLOT': {
   kind: 'relation' as const,
@@ -106,6 +110,8 @@ const relations = {
   to: slot.id,
   fromCardinality: 'One' as const,
   toCardinality: 'Many0' as const,
+  fromRole: 'slots',
+  toRole: 'site',
  },
  'demo::SITE_PARENT': {
   kind: 'relation' as const,
@@ -115,6 +121,8 @@ const relations = {
   to: site.id,
   fromCardinality: 'Many0' as const,
   toCardinality: 'Optional' as const,
+  fromRole: 'parent_site',
+  toRole: 'child_sites',
  },
 };
 
@@ -131,6 +139,8 @@ const abstractUnion: UnionSet = {
  ],
  relations: [{
   symbol: 'demo::DEV_AT_SITE',
+  fromRole: 'site',
+  toRole: 'devices',
   peer: site.id,
   cardinality: {from: 'Many0', to: 'Optional'},
   members: [
@@ -228,14 +238,14 @@ function unwrapScan(intent: IntentType): IntentType {
  return intent.source.kind === 'regroup' ? unwrapScan(intent.source.inputs[0]) : intent;
 }
 
-// 1. 1-arg exists(Rel) and !exists(Rel)
+// 1. 1-arg exists(a->role) and !exists(a->role)
 {
  const prog = compile(`
  data hit = query_remote! {
-  from(demo::DeviceA) |> filter(exists(demo::DEV_AT_SITE_A)) |> count()
+  from(demo::DeviceA as d) |> filter(exists(d->site)) |> count()
  };
  data miss = query_remote! {
-  from(demo::DeviceA) |> filter(!exists(demo::DEV_AT_SITE_A)) |> count()
+  from(demo::DeviceA as d) |> filter(!exists(d->site)) |> count()
  };
  answer tree! { Answer [] };
  `);
@@ -261,15 +271,15 @@ function unwrapScan(intent: IntentType): IntentType {
  assert.equal(filter1.predicate.value.kind, 'exists_ref');
 }
 
-// 2. 2-arg exists(Rel, $.col == val) + correlated outer ref + $.anchor preservation outside exists
+// 2. exists(a->role as peer, pred) + correlated outer ref + $.anchor preservation outside exists
 {
  const prog = compile(`
  data hit = query_remote! {
-  let d = from(demo::DeviceA);
-  d |> filter($.port_count > 1 && exists(demo::DEV_AT_SITE_A, $.site_name == "HQ" && $.name == d.name))
-    |> project({id: $.device_id})
-    |> order_by(asc($.id))
-    |> top(5)
+  from(demo::DeviceA as d)
+   |> filter($.port_count > 1 && exists(d->site as s, s.site_name == "HQ" && s.name == d.name))
+   |> project({id: $.device_id})
+   |> order_by(asc($.id))
+   |> top(5)
  };
  answer tree! { Answer [] };
  `);
@@ -300,10 +310,10 @@ function unwrapScan(intent: IntentType): IntentType {
 {
  const prog = compile(`
  data p2 = query_remote! {
-  from(demo::DeviceA) |> filter(exists(demo::DEV_AT_SITE_A, 2)) |> count()
+  from(demo::DeviceA as d) |> filter(exists(d->site, 2)) |> count()
  };
  data p3 = query_remote! {
-  from(demo::DeviceA) |> filter(exists(demo::DEV_AT_SITE_A, $.site_name == "HQ", 3)) |> count()
+  from(demo::DeviceA as d) |> filter(exists(d->site as s, s.site_name == "HQ", 3)) |> count()
  };
  answer tree! { Answer [] };
  `);
@@ -319,12 +329,12 @@ function unwrapScan(intent: IntentType): IntentType {
  assert.equal(ex3.predicate.left.member.symbol, 'site_name');
 }
 
-// 4. Nested short exists(Rel1, $.col == val && exists(Rel2, $.other == val2))
+// 4. Nested exists(a->role as peer, peer.col == val && exists(peer->role2 as peer2, peer2.other == val2))
 {
  const prog = compile(`
  data res = query_remote! {
-  from(demo::DeviceA)
-   |> filter(exists(demo::DEV_AT_SITE_A, $.site_name == "HQ" && exists(demo::SITE_HAS_SLOT, $.name == "S1")))
+  from(demo::DeviceA as d)
+   |> filter(exists(d->site as s, s.site_name == "HQ" && exists(s->slots as sl, sl.name == "S1")))
    |> count()
  };
  answer tree! { Answer [] };
@@ -353,14 +363,14 @@ function unwrapScan(intent: IntentType): IntentType {
 {
  const prog = compile(`
  data revConcrete = query_remote! {
-  from(demo::Site) |> filter(exists(demo::DEV_AT_SITE_A, $.name == "edge-1")) |> count()
+  from(demo::Site as s) |> filter(exists(s->devices_a as dev, dev.name == "edge-1")) |> count()
  };
  data revUnion = query_remote! {
-  from(demo::Site) |> filter(exists(demo::DEV_AT_SITE, $.name == "edge-2")) |> count()
+  from(demo::Site as s) |> filter(exists(s->devices as dev, dev.name == "edge-2")) |> count()
  };
  data fwdUnion = query_remote! {
-  from_union!(demo::AbstractDevice, demo::AbstractDevice::ALL)
-   |> filter(exists(demo::DEV_AT_SITE, $.site_name == "HQ"))
+  from_union!(demo::AbstractDevice, demo::AbstractDevice::ALL as dev)
+   |> filter(exists(dev->site as s, s.site_name == "HQ"))
    |> count()
  };
  answer tree! { Answer [] };
@@ -379,13 +389,15 @@ function unwrapScan(intent: IntentType): IntentType {
  assert(capturedIntents[2].source.kind === 'regroup' || capturedIntents[2].source.kind === 'union_all');
 }
 
-// 6. Compound || / && and mixing short exists with bound-plan exists(derived)
+// 6. Compound || / && and mixing exists(a->role) with bound-plan exists(derived)
 {
  const prog = compile(`
+ data picked = query_remote! {
+  from(demo::DeviceB) |> filter($.opt_tag == "hit")
+ };
  data res = query_remote! {
-  let picked = from(demo::DeviceB) |> filter($.opt_tag == "hit");
-  from(demo::DeviceA)
-   |> filter(exists(demo::DEV_AT_SITE_A, $.site_name == "HQ") || exists(picked))
+  from(demo::DeviceA as d)
+   |> filter(exists(d->site as s, s.site_name == "HQ") || exists(picked))
    |> count()
  };
  answer tree! { Answer [] };
@@ -393,29 +405,31 @@ function unwrapScan(intent: IntentType): IntentType {
  assert.deepEqual(prog.warnings, []);
 }
 
-// 7. Projected input chaining + sequential derived exists then short relation exists
+// 7. Projected input chaining + sequential derived exists then nav exists
 {
  const prog = compile(`
+ data picked = query_remote! {
+  from(demo::DeviceB) |> filter($.opt_tag == "hit")
+ };
  data projectedShort = query_remote! {
-  from(demo::DeviceA)
+  from(demo::DeviceA as d)
    |> project({id: $.device_id, name: $.name})
-   |> filter(exists(demo::DEV_AT_SITE_A, $.site_name == "HQ"))
+   |> filter(exists($->site as s, s.site_name == "HQ"))
    |> order_by(asc($.id))
    |> top(5)
  };
  data seqShort = query_remote! {
-  let picked = from(demo::DeviceB) |> filter($.opt_tag == "hit");
-  from(demo::DeviceA)
+  from(demo::DeviceA as d)
    |> filter(exists(picked))
-   |> filter(exists(demo::DEV_AT_SITE_A, $.site_name == "HQ"))
+   |> filter(exists(d->site as s, s.site_name == "HQ"))
    |> project({id: $.device_id})
    |> order_by(asc($.id))
    |> top(5)
  };
  data projUnionRev = query_remote! {
-  from(demo::Site)
+  from(demo::Site as s)
    |> project({id: $.site_id})
-   |> filter(exists(demo::DEV_AT_SITE, $.name == "edge-1"))
+   |> filter(exists($->devices as dev, dev.name == "edge-1"))
    |> order_by(asc($.id))
    |> top(5)
  };
@@ -426,13 +440,15 @@ function unwrapScan(intent: IntentType): IntentType {
  assert(joins.length >= 3);
 }
 
-// 8. Existing 1-arg exists(bound_plan) and 2-arg exists(Rel, bound_plan) preserved
+// 8. 2-arg exists(a->role, right_plan) preserved
 {
  const prog = compile(`
+ data site = query_remote! {
+  from(demo::Site) |> filter($.site_name == "HQ")
+ };
  data res = query_remote! {
-  let site = from(demo::Site) |> filter($.site_name == "HQ");
-  from(demo::DeviceA)
-   |> filter(exists(demo::DEV_AT_SITE_A, site))
+  from(demo::DeviceA as d)
+   |> filter(exists(d->site, site))
    |> project({id: $.device_id})
    |> order_by(asc($.id))
    |> top(5)
@@ -442,33 +458,45 @@ function unwrapScan(intent: IntentType): IntentType {
  assert.deepEqual(prog.warnings, []);
 }
 
-// 9. Self-relation rejects short-form and directs to explicit 4-arg exists
+// 9. Self-relation via ->parent_site and ->child_sites is unambiguous and works in both directions
 {
- assert.throws(() => compile(`
- data bad = query_remote! {
-  from(demo::Site) |> filter(exists(demo::SITE_PARENT)) |> count()
+ const prog = compile(`
+ data parent = query_remote! {
+  from(demo::Site as s) |> filter(exists(s->parent_site)) |> count()
+ };
+ data child = query_remote! {
+  from(demo::Site as s) |> filter(exists(s->child_sites)) |> count()
  };
  answer tree! { Answer [] };
- `), /Self Relation requires exists\(Relation, from_node, to_node, predicate\)/);
+ `);
+ assert.deepEqual(prog.warnings, []);
+ const exParent = unwrapScan(capturedIntents[0]).steps.find(s => s.kind === 'exists');
+ assert(exParent && exParent.kind === 'exists');
+ assert.equal(exParent.from, 0);
+ assert.equal(exParent.to, 1);
+ const exChild = unwrapScan(capturedIntents[1]).steps.find(s => s.kind === 'exists');
+ assert(exChild && exChild.kind === 'exists');
+ assert.equal(exChild.from, 1);
+ assert.equal(exChild.to, 0);
 }
 
-// 10. Mismatched endpoint rejects with relation-endpoint-mismatch
+// 10. Unknown role rejects with unknown-nav-role
 {
  const diag = analyze(`
  data bad = query_remote! {
-  from(demo::Slot) |> filter(exists(demo::DEV_AT_SITE_A, $.site_name == "HQ")) |> count()
+  from(demo::Slot as sl) |> filter(exists(sl->devices as dev, dev.name == "x")) |> count()
  };
  answer tree! { Answer [] };
  `, testModel);
  assert.equal(diag.diagnostics.length, 1);
- assert.equal(diag.diagnostics[0].code, 'relation-endpoint-mismatch');
+ assert.equal(diag.diagnostics[0].code, 'unknown-nav-role');
 }
 
-// 11. Nullable negation inside short-form exists still triggers nullable-negation Clippy warning
+// 11. Nullable negation inside exists still triggers nullable-negation Clippy warning
 {
  const prog = compile(`
  data warn = query_remote! {
-  from(demo::DeviceA) |> filter(exists(demo::DEV_AT_SITE_A, $.opt_tag != "x")) |> count()
+  from(demo::DeviceA as d) |> filter(exists(d->site as s, s.opt_tag != "x")) |> count()
  };
  answer tree! { Answer [] };
  `);

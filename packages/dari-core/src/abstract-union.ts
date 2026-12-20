@@ -171,7 +171,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
  const [source,...selection]=binding.value.args as Node[];
  const union=model.abstractDatasetUnions!.get(source.path[0])!;
  const fail=(node:Node,message:string,details?:FaultDetails):never=>{throw new Fault(message,node.at,{code:'abstract-union',...details});};
- if(!binding.value.unionSource)fail(source,'Use from_union!('+union.rowType+', '+(union.all??'[Dataset, ...]')+')');
+ if(!binding.value.unionSource)fail(source,'Use from('+(union.all??union.id)+' as x) or from_union!('+union.rowType+', '+(union.all??'[Dataset, ...]')+' as x)');
  const touchesUnion=(step:Node)=>['connect','exists'].includes(step.name)&&
   step.args.slice(1,3).some((arg:Node)=>arg.path?.[0]===binding.name);
  const connection=query.steps.find((step:Node)=>step.name==='connect'&&touchesUnion(step));
@@ -220,7 +220,7 @@ export function lowerAbstractUnion(query:Node,model:ModelCheckPort,observe:(alia
       at:relSymbol.at,end:relSymbol.end,code:'optional-connect',expression:relSymbol.path?.[0],
       message:'Connection may have no match; defaults to inner_join (deny_none)',
       reason:'关系 '+relSymbol.path?.[0]+' 沿本次方向可能未匹配，默认按 inner_join（deny_none）排除未匹配行。',
-      suggestion:'若确认排除未匹配行请用 connect(deny_none('+relSymbol.path?.[0]+')) 显式确认；若需保留未匹配行请改用 connect(allow_none('+relSymbol.path?.[0]+'))。'
+      suggestion:'若确认排除未匹配行请用 connect(deny_none('+(connection.navHint?connection.navHint.replace(/ as .*$/,''):relSymbol.path?.[0])+')) 显式确认；若需保留未匹配行请改用 connect(allow_none(...))。'
      });
     }
     return lowerAbstractUnion(selection,model,observe,warn);

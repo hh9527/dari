@@ -47,11 +47,11 @@ const permissiveModel: ModelCheckPort = {
  relations: {
   'demo::OptPeer': {
    kind: 'relation', id: 'opt_peer', symbol: 'demo::OptPeer', from: dataset.id, to: dataset.id,
-   fromCardinality: 'Optional', toCardinality: 'Many0'
+   fromCardinality: 'Optional', toCardinality: 'Many0', fromRole: 'opt_peer', toRole: 'opt_source'
   },
   'demo::ReqPeer': {
    kind: 'relation', id: 'req_peer', symbol: 'demo::ReqPeer', from: dataset.id, to: dataset.id,
-   fromCardinality: 'One', toCardinality: 'One'
+   fromCardinality: 'One', toCardinality: 'One', fromRole: 'req_peer', toRole: 'req_source'
   }
  },
  check_type(intent, encoded) {
@@ -100,39 +100,38 @@ function compile(body: string, decl = '') {
 
 // 1. Bare positive nullable predicates emit 0 warnings.
 assert.deepEqual(compile(`
- let a = from(demo::DeviceKpi);
- let b = a |> filter(a.opt_tag == "x" && a.opt_flag);
- let out = b |> project({id: a.device_id});
- out |> order_by(asc(out.id)) |> top(5)
+ from(demo::DeviceKpi as a)
+  |> filter(a.opt_tag == "x" && a.opt_flag)
+  |> project({id: a.device_id})
+  |> order_by(asc($.id)) |> top(5)
 `).warnings, []);
 
 assert.deepEqual(compile(`
- let a = from(demo::DeviceKpi);
- let b = a |> filter(contains(a.opt_tag, "x") || a.status in [demo::Status::Up]);
- let out = b |> project({id: a.device_id});
- out |> order_by(asc(out.id)) |> top(5)
+ from(demo::DeviceKpi as a)
+  |> filter(contains(a.opt_tag, "x") || a.status in [demo::Status::Up])
+  |> project({id: a.device_id})
+  |> order_by(asc($.id)) |> top(5)
 `).warnings, []);
 
 // 2. Non-nullable negation + is_some/exists negations emit 0 warnings.
 assert.deepEqual(compile(`
- let a = from(demo::DeviceKpi);
- let b = from(demo::DeviceKpi);
- let hit = a |> filter(a.device_id != demo::DeviceId("self") && !is_some(a.opt_tag) && !exists(demo::ReqPeer, a, b, b.opt_tag == "ok"));
- let out = hit |> project({id: a.device_id});
- out |> order_by(asc(out.id)) |> top(5)
+ from(demo::DeviceKpi as a)
+  |> filter(a.device_id != demo::DeviceId("self") && !is_some(a.opt_tag) && !exists(a->req_peer as b, b.opt_tag == "ok"))
+  |> project({id: a.device_id})
+  |> order_by(asc($.id)) |> top(5)
 `).warnings, []);
 
 // 3. Bare negated nullable predicates emit 'nullable-negation-predicate' warning across filter, exists, count_if, case_when.
 for (const [label, body, expectedExpr] of [
- ['!=', `let a = from(demo::DeviceKpi); let f = a |> filter(a.opt_tag != "x"); let out = f |> project({id: a.device_id}); out |> order_by(asc(out.id)) |> top(5)`, 'a.opt_tag != "x"'],
- ['mapped Ne', `let a = from(demo::DeviceKpi); let f = a |> filter(a.status != demo::Status::Down); let out = f |> project({id: a.device_id}); out |> order_by(asc(out.id)) |> top(5)`, 'a.status != demo::Status::Down'],
- ['!', `let a = from(demo::DeviceKpi); let f = a |> filter(!(a.opt_tag == "x")); let out = f |> project({id: a.device_id}); out |> order_by(asc(out.id)) |> top(5)`, '!(a.opt_tag == "x")'],
- ['not_contains', `let a = from(demo::DeviceKpi); let f = a |> filter(not_contains(a.opt_tag, "x")); let out = f |> project({id: a.device_id}); out |> order_by(asc(out.id)) |> top(5)`, 'not_contains(a.opt_tag, "x")'],
- ['not_in_subnet', `let a = from(demo::DeviceKpi); let f = a |> filter(not_in_subnet(a.ipv4, "10.0.0.0/8")); let out = f |> project({id: a.device_id}); out |> order_by(asc(out.id)) |> top(5)`, 'not_in_subnet(a.ipv4, "10.0.0.0/8")'],
- ['not_in', `let a = from(demo::DeviceKpi); let f = a |> filter(a.status not_in [demo::Status::Down]); let out = f |> project({id: a.device_id}); out |> order_by(asc(out.id)) |> top(5)`, 'a.status not_in [demo::Status::Down]'],
- ['exists', `let a = from(demo::DeviceKpi); let b = from(demo::DeviceKpi); let f = a |> filter(exists(demo::ReqPeer, a, b, b.opt_tag != "x")); let out = f |> project({id: a.device_id}); out |> order_by(asc(out.id)) |> top(5)`, 'b.opt_tag != "x"'],
- ['count_if', `let a = from(demo::DeviceKpi); let g = a |> group_by({k: a.device_id}); let out = g |> project({k: g.k, n: count_if(a.opt_tag != "x")}); out |> order_by(asc(out.k)) |> top(5)`, 'a.opt_tag != "x"'],
- ['case_when', `let a = from(demo::DeviceKpi); let out = a |> project({id: a.device_id, c: case_when(a.opt_tag != "x", 1, 0)}); out |> order_by(asc(out.id)) |> top(5)`, 'a.opt_tag != "x"'],
+ ['!=', `from(demo::DeviceKpi as a) |> filter(a.opt_tag != "x") |> project({id: a.device_id}) |> order_by(asc($.id)) |> top(5)`, 'a.opt_tag != "x"'],
+ ['mapped Ne', `from(demo::DeviceKpi as a) |> filter(a.status != demo::Status::Down) |> project({id: a.device_id}) |> order_by(asc($.id)) |> top(5)`, 'a.status != demo::Status::Down'],
+ ['!', `from(demo::DeviceKpi as a) |> filter(!(a.opt_tag == "x")) |> project({id: a.device_id}) |> order_by(asc($.id)) |> top(5)`, '!(a.opt_tag == "x")'],
+ ['not_contains', `from(demo::DeviceKpi as a) |> filter(not_contains(a.opt_tag, "x")) |> project({id: a.device_id}) |> order_by(asc($.id)) |> top(5)`, 'not_contains(a.opt_tag, "x")'],
+ ['not_in_subnet', `from(demo::DeviceKpi as a) |> filter(not_in_subnet(a.ipv4, "10.0.0.0/8")) |> project({id: a.device_id}) |> order_by(asc($.id)) |> top(5)`, 'not_in_subnet(a.ipv4, "10.0.0.0/8")'],
+ ['not_in', `from(demo::DeviceKpi as a) |> filter(a.status not_in [demo::Status::Down]) |> project({id: a.device_id}) |> order_by(asc($.id)) |> top(5)`, 'a.status not_in [demo::Status::Down]'],
+ ['exists', `from(demo::DeviceKpi as a) |> filter(exists(a->req_peer as b, b.opt_tag != "x")) |> project({id: a.device_id}) |> order_by(asc($.id)) |> top(5)`, 'b.opt_tag != "x"'],
+ ['count_if', `from(demo::DeviceKpi as a) |> group_by({k: a.device_id}) |> project({k: $.k, n: count_if(a.opt_tag != "x")}) |> order_by(asc($.k)) |> top(5)`, 'a.opt_tag != "x"'],
+ ['case_when', `from(demo::DeviceKpi as a) |> project({id: a.device_id, c: case_when(a.opt_tag != "x", 1, 0)}) |> order_by(asc($.id)) |> top(5)`, 'a.opt_tag != "x"'],
 ] as const) {
  const prog = compile(body);
  assert.equal(prog.warnings.length, 1, `${label}: expected 1 warning, got ${JSON.stringify(prog.warnings)}`);
@@ -142,20 +141,19 @@ for (const [label, body, expectedExpr] of [
 
 // 4. Explicit deny_none / allow_none / unwrap_or silences the warning.
 assert.deepEqual(compile(`
- let a = from(demo::DeviceKpi);
- let f = a |> filter(deny_none(a.opt_tag != "x") && allow_none(!(a.status == demo::Status::Down)) && ((a.opt_flag != True) |> unwrap_or(False)));
- let out = f |> project({id: a.device_id});
- out |> order_by(asc(out.id)) |> top(5)
+ from(demo::DeviceKpi as a)
+  |> filter(deny_none(a.opt_tag != "x") && allow_none(!(a.status == demo::Status::Down)) && ((a.opt_flag != True) |> unwrap_or(False)))
+  |> project({id: a.device_id})
+  |> order_by(asc($.id)) |> top(5)
 `).warnings, []);
 
 // 5. Bare connect defaults to inner_join (required: true), warns only on Optional/Many0/optional-anchor/derived peers.
 const optConnect = compile(`
- let a = from(demo::DeviceKpi);
- let b = from(demo::DeviceKpi);
- let c = a |> connect(demo::OptPeer, a, b);
- let f = c |> filter(b.device_id != demo::DeviceId("x"));
- let out = f |> project({id: a.device_id});
- out |> order_by(asc(out.id)) |> top(5)
+ from(demo::DeviceKpi as a)
+  |> connect(a->opt_peer as b)
+  |> filter(b.device_id != demo::DeviceId("x"))
+  |> project({id: a.device_id})
+  |> order_by(asc($.id)) |> top(5)
 `);
 assert.equal(optConnect.warnings.length, 1);
 assert.equal(optConnect.warnings[0].code, 'optional-connect');
@@ -165,25 +163,23 @@ const connectStep = findStep(capturedIntents[0], 'connect');
 assert(connectStep?.kind === 'connect' && connectStep.required === true);
 
 // Explicit deny_none / allow_none on OptPeer silences optional-connect; One/One relation emits 0 warnings.
-for (const edge of ['deny_none(demo::OptPeer)', 'allow_none(demo::OptPeer)', 'demo::ReqPeer']) {
+for (const edge of ['deny_none(a->opt_peer) as b', 'allow_none(a->opt_peer) as b', 'a->req_peer as b']) {
  const p = compile(`
-  let a = from(demo::DeviceKpi);
-  let b = from(demo::DeviceKpi);
-  let c = a |> connect(${edge}, a, b);
-  let out = c |> project({id: a.device_id});
-  out |> order_by(asc(out.id)) |> top(5)
+  from(demo::DeviceKpi as a)
+   |> connect(${edge})
+   |> project({id: a.device_id})
+   |> order_by(asc($.id)) |> top(5)
  `);
  assert.deepEqual(p.warnings, [], `expected 0 warnings for connect(${edge})`);
 }
 
 // After allow_none connect, a.member or b.member negation IS nullable and emits nullable-negation-predicate!
 const afterAllow = compile(`
- let a = from(demo::DeviceKpi);
- let b = from(demo::DeviceKpi);
- let c = a |> connect(allow_none(demo::OptPeer), a, b);
- let f = c |> filter(b.device_id != demo::DeviceId("x"));
- let out = f |> project({id: a.device_id});
- out |> order_by(asc(out.id)) |> top(5)
+ from(demo::DeviceKpi as a)
+  |> connect(allow_none(a->opt_peer) as b)
+  |> filter(b.device_id != demo::DeviceId("x"))
+  |> project({id: a.device_id})
+  |> order_by(asc($.id)) |> top(5)
 `);
 assert.equal(afterAllow.warnings.length, 1);
 assert.equal(afterAllow.warnings[0].code, 'nullable-negation-predicate');
@@ -191,14 +187,14 @@ assert.equal(afterAllow.warnings[0].code, 'nullable-negation-predicate');
 // Projected connect(right) defaults to inner_join and emits optional-connect warning; deny_none(right) emits 0 warnings.
 const projBare = check(`
  data rhs = query_remote! {
-  let b = from(demo::DeviceKpi);
-  b |> project({id: b.device_id, tag: b.opt_tag})
+  from(demo::DeviceKpi as b)
+   |> project({id: b.device_id, tag: b.opt_tag})
  };
  data res = query_remote! {
-  let a = from(demo::DeviceKpi);
-  let c = a |> connect(rhs);
-  let out = c |> project({id: a.device_id, tag: rhs.tag});
-  out |> order_by(asc(out.id)) |> top(5)
+  from(demo::DeviceKpi as a)
+   |> connect(rhs)
+   |> project({id: a.device_id, tag: rhs.tag})
+   |> order_by(asc($.id)) |> top(5)
  };
  answer tree! { Answer [] };
 `, permissiveModel);
@@ -207,14 +203,14 @@ assert.equal(projBare.warnings[0].code, 'optional-connect');
 
 const projExplicit = check(`
  data rhs = query_remote! {
-  let b = from(demo::DeviceKpi);
-  b |> project({id: b.device_id, tag: b.opt_tag})
+  from(demo::DeviceKpi as b)
+   |> project({id: b.device_id, tag: b.opt_tag})
  };
  data res = query_remote! {
-  let a = from(demo::DeviceKpi);
-  let c = a |> connect(deny_none(rhs));
-  let out = c |> project({id: a.device_id, tag: rhs.tag});
-  out |> order_by(asc(out.id)) |> top(5)
+  from(demo::DeviceKpi as a)
+   |> connect(deny_none(rhs))
+   |> project({id: a.device_id, tag: rhs.tag})
+   |> order_by(asc($.id)) |> top(5)
  };
  answer tree! { Answer [] };
 `, permissiveModel);

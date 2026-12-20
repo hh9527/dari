@@ -13,10 +13,10 @@ import {sharedTypes,semantic,timeType} from './shared-types.ts';
 import {instantWireCodec,scaleDuration} from './time-values.ts';
 import {aggregateNames,displayBinding,type Selection,selectMember,hasPlanBindings,lowerPlanBindings,composeRemotePlans} from './bindings.ts';
 import {requireTraits,collectionCount} from './union-traits.ts';
-import {lowerNodeBindings,resolvePublicEndpoints,relationForEndpoints,virtualEndpointSuggestion} from './node-bindings.ts';
+import {lowerNodeBindings,resolvePublicEndpoints,relationForEndpoints,virtualEndpointSuggestion,datasetNavRoles} from './node-bindings.ts';
 import {faultDiagnostic,DiagnosticCollector,DiagnosticFailure,UpstreamTypeUnavailable,modelErrorText,type WarnReporter} from './diagnostics.ts';
-import {findDataset,encodeIntent,proofTarget,verifyReceipt,storage,ModelCheckFailure} from './model.ts';
-import type {ModelCheckPort as ModelPort,CheckedIntent,IntentType,QueryExprType,QueryOperation,ScanSource} from './model.ts';
+import {findDataset,encodeIntent,proofTarget,verifyReceipt,storage,ModelCheckFailure,normalizeModelDiagnostic} from './model.ts';
+import type {ModelCheckPort as ModelPort,ModelDiagnostic,CheckedIntent,IntentType,QueryExprType,QueryOperation,ScanSource} from './model.ts';
 import {parse,Fault,type FaultDetails,type Node} from './syntax.ts';
 import {presentationLimit,MAX_RESULT_ROWS,MAX_PIVOT_TABLE_COLUMNS,type ResultContract,type Ordering} from './plan.ts';
 import {primaryCodecs} from './primary-codecs.ts';
@@ -65,6 +65,9 @@ export function projectionType(input:Type,path:readonly string[]):Type {
 function checkedProjection(n:Node,input:Type):Type {try{const output=projectionType(input,n.path);n.checkedType={kind:'projection',input,output};return output;}catch(error){return err(n,(error as Error).message);}}
 
 function expressionHint(n:Node):string|undefined {
+ if(n.k==='current')return '$';
+ if(n.k==='nav'){const b=expressionHint(n.base);return b?b+'->'+n.role:undefined;}
+ if(n.k==='bind'){const v=expressionHint(n.value);return v?v+' as '+(n.displayName??n.name):undefined;}
  if(n.k==='ref')return (n.displayPath??n.path).map((key:string|number,i:number)=>typeof key==='number'?'['+key+']':(i?'.':'')+key).join('');
  if(n.k==='literal')return n.value===null?'None':typeof n.value==='boolean'?n.value?'True':'False':JSON.stringify(n.value);
  if(n.k==='binary'){const a=expressionHint(n.left),b=expressionHint(n.right);return a&&b?'('+a+' '+n.op+' '+b+')':undefined;}
@@ -141,14 +144,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
  };
  const intentNullability=new WeakMap<IntentType,Map<string,boolean>>();
  const intentColumnTypes=new WeakMap<IntentType,Map<string,Type>>();
- function probeRemote(intent:IntentType):CheckedIntent|undefined {
-  try {
-   const encoded=encodeIntent(intent,sourceEvidence,model?.supportsLiteralFalse);
-   const shape=model!.check_type(intent,encoded);
-   verifyReceipt(shape.receipt,proofTarget(intent,model!.contractId,encoded));
-   return shape;
-  }catch{return undefined;}
- }
  const modelLocations=new WeakMap<object,Node>();
  const sourceOffsets=new SourceOffsets(source);
  function sourceEvidence(value:object):SourceEvidence|undefined {
@@ -163,35 +158,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   return {span,fields};
  }
- function modelFailure(error:unknown,intent:IntentType,query:Node,focus?:{start:number;end:number}):Fault{
-  const modelDiagnostics=(error as ModelCheckFailure|undefined)?.diagnostics;
-  if(error instanceof Error&&Array.isArray(modelDiagnostics)&&modelDiagnostics.every(d=>typeof d.message==='string')){
-   const findings=modelDiagnostics.map(d=>{
-    const valid=(Array.isArray(d.locs)?d.locs:[]).flatMap(loc=>loc?.source==='<input>'&&loc.start&&loc.end?(()=>{const range=sourceOffsets.toChars({start:loc.start.offset,end:loc.end.offset});return range?[range]:[];})():[]);
-    const fallback=modelFailure(new Error(d.message),intent,query,valid[0]);
-    const refined=['model-optional-predicate','model-parameter-type','model-filter-operation','relation-detail-grain'].includes(fallback.details.code??'')&&fallback.details.end!==undefined;
-    return {at:refined?fallback.at:valid[0]?.start??fallback.at,...fallback.details,end:refined?fallback.details.end:valid[0]?.end,message:fallback.message,stage:'model' as const,expression:refined||!valid[0]?fallback.details.expression:source.slice(valid[0].start,valid[0].end),related:d.locs};
-   });
-   if(findings.length)return new DiagnosticFailure(source,findings);
-  }
-  const rawMessage=modelErrorText((error as Error).message);
-  if(/^pivot values .* must select a projected aggregate measure$/.test(rawMessage))return new Fault(rawMessage,query.at,{
-   stage:'model',code:'pivot-aggregate',suggestion:'按横轴和系列键 group_by，再用 project 投影同一坐标的聚合值。若需保留同一坐标的多条原始记录，请使用明细表。'
-  });
-  if(rawMessage==='remote query requires a proven result bound <= 500')return new Fault(rawMessage,query.at,{
-   stage:'model',code:'remote-row-bound',suggestion:'清单可按业务口径 order_by 后接 truncate(N)，表格自动报告总数和展示数。每组取前 N 行仍需证明组数上界。'
-  });
-  const rawFanout=/^graph raw (?:projection|joins).*: (\S+)$/.exec(rawMessage);
-  if(intent.source.kind!=='scan'&&(rawFanout||rawMessage.includes('dimension is not authorized for grouping'))){
-   const leaves=(plan:IntentType):{plan:IntentType;scan:ScanSource}[]=>plan.source.kind==='scan'
-    ?[{plan,scan:plan.source}]:plan.source.inputs.flatMap(leaves);
-   const candidates=leaves(intent).filter(({plan})=>!rawFanout||plan.steps.some(step=>step.kind==='connect'&&step.relation.id===rawFanout[1]));
-   const matching=focus?candidates.filter(({plan,scan})=>[...scan.nodes,...plan.steps].some(item=>{
+ function formatModelDiagnostic(d:ModelDiagnostic,intent:IntentType,query:Node,focus?:{start:number;end:number}):Fault{
+  if(intent.source.kind!=='scan'&&focus){
+   const leaves=(plan:IntentType):IntentType[]=>plan.source.kind==='scan'?[plan]:plan.source.inputs.flatMap(leaves);
+   const matching=leaves(intent).filter(plan=>plan.source.kind==='scan'&&[...plan.source.nodes,...plan.steps].some(item=>{
     const node=modelLocations.get(item);
     return node&&(node.sourceStart??node.at)<=focus.start&&(node.end??node.at)>=focus.end;
-   })):[];
-   const leaf=matching.length===1?matching[0]:candidates.length===1?candidates[0]:undefined;
-   if(leaf){intent=leaf.plan;query=modelLocations.get(intent)??query;}
+   }));
+   if(matching.length===1){intent=matching[0];query=modelLocations.get(intent)??query;}
   }
   const scan=intent.source.kind==='scan'?intent.source:undefined;
   const nodes=scan?.nodes??[];
@@ -209,248 +183,53 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    names.set(node?.id??binding.name,alias);names.set('r'+i,alias);
    if(node)for(const member of Object.values(node.dataset.members))names.set(node.id+'_'+member.id,alias+'.'+member.symbol);
   }
-  const message=rawMessage.replace(/types\/[A-Za-z0-9_%.-]+/g,id=>{
-   const published=Object.values(model?.types??{}).find(t=>t.modelLogical===id);
-   return published?show(published):id;
-  }).replace(/\b(?:__node_\d+|node_\d+|r\d+)(?:_[A-Za-z0-9_]+)?\b/g,name=>names.get(name)??name);
-  if(/\$\.pivot_rank: unknown field/.test(message))return new Fault(message,query.at,{
-   stage:'model',code:'model-protocol',reason:'模型内部的查询结果格式与解码契约不一致',
-   suggestion:'将此诊断交给模型维护者，保持当前查询的业务口径'
-  });
-  const peerUnknown=/\$\.(@peer_[^:\s]+): unknown field/.exec(message);
-  if(peerUnknown)return new Fault(message,query.at,{
-   stage:'model',code:'model-protocol',reason:'模型解码时期望保留关联键列 '+peerUnknown[1]+'，常见于连接后投影列或桥接键未对齐',
-   suggestion:'检查 connect/project 中的连接节点与投影列是否完整，或将此诊断交给模型维护者'
-  });
-  const protocolUnknown=/\$\.([^:\s]+): unknown field/.exec(message);
-  if(protocolUnknown)return new Fault(message,query.at,{
-   stage:'model',code:'model-protocol',reason:'模型解码契约期望字段 '+protocolUnknown[1]+'，实际查询上下文或投影结构未包含该字段',
-   suggestion:'检查当前函数/上下文（如 convert! 的目标单位或 project 投影结构）是否受支持，或将该问题反馈给模型维护者'
-  });
-  const located=(expr:QueryExprType)=>{
-   const node=modelLocations.get(expr);if(!node||!focus)return false;
-   return (node.sourceStart??node.at)<=focus.start&&(node.end??node.at)>=focus.end;
-  };
-  const hint=(expr:QueryExprType)=>{const node=modelLocations.get(expr);return node?(node.end!==undefined?source.slice(node.sourceStart??node.at,node.end):expressionHint(node)):expr.kind==='member'?(names.get(nodes[expr.node].id)??nodes[expr.node].dataset.symbol)+'.'+expr.member.symbol:'condition';};
-  if(/dimension is not authorized for grouping/.test(message)){
-   const members=intent.steps.flatMap(step=>step.kind==='project'&&step.value.kind==='record'?Object.values(step.value.fields).flatMap(expr=>expr.kind==='call'&&expr.name==='deny_none'?expr.args:[expr]).filter(expr=>expr.kind==='member'&&expr.member.kind==='dimension'):[]);
-   const target=members.find(located)??(members.length===1?members[0]:undefined);
-   if(target?.kind==='member'){
-    const alias=(hint(target)??'node').split('.')[0];
-    const active=intent.steps.flatMap(step=>step.kind==='group_by_identity'?[step.node]:[]);
-    const activeNames=active.map(node=>names.get(nodes[node].id)??nodes[node].dataset.symbol);
-    const grouped=active.includes(target.node);
-    const reason=grouped
-     ?'节点 '+alias+' 已经按身份分组，模型未证明该身份能确定字段 '+hint(target)+'。'
-     :active.length
-     ?'当前按 '+activeNames.join('、')+' 的身份分组。字段 '+hint(target)+' 属于 '+alias+'，模型未证明当前分组身份能确定该字段。'
-     :'当前没有显式身份分组。请选择结果中每行应代表的实体，再核对投影字段是否由该身份确定。';
-    const candidate=active.length===1&&!grouped?{
-     ...intent,steps:intent.steps.map(step=>step.kind==='group_by_identity'?{...step,node:target.node}:step)
-    }:undefined;
-    const verified=candidate&&probeRemote(candidate);
-    const pairEndpoint=intent.steps.some(step=>step.kind==='connect'&&(
-     step.from===target.node&&active.includes(step.to)||step.to===target.node&&active.includes(step.from)));
-    const suggestion=pairEndpoint&&!grouped
-     ?'若每行应代表一对关联身份，在同一个 group_by 键对象中加入 '+alias+' 的身份。'
-     :verified
-     ?'将 group_by('+activeNames[0]+') 改为 group_by('+alias+')，度量将按 '+alias+' 的身份计算。模型已验证当前投影可以保留。'
-     :grouped
-     ?'使用该身份决定的已发布属性；若需要记录级字段，保留记录粒度或选择该字段允许的聚合。'
-     :nodes.length===1
-      ?'若每行应代表 '+alias+'，在 project 前使用 group_by('+alias+')，度量将按该节点身份计算。源节点的引用字段不自动成为目标身份。'
-      :'按期望的结果实体选择 group_by(...)。按不同节点分组会改变度量统计的粒度；通过模型检查确认同一结果中可以保留哪些字段。';
-    return new Fault('维度 '+hint(target)+' 无法用于当前分组',modelLocations.get(target)?.at??query.at,{
-     stage:'model',code:'model-grouping',expression:hint(target),reason,suggestion
+  const relationNames=new Map<string,string>();
+  for(const rel of Object.values(model?.relations??{}))relationNames.set(rel.id,rel.symbol);
+  for(const rel of model?.inheritedRelations??[])if(!relationNames.has(rel.id)&&rel.inherited_from)relationNames.set(rel.id,rel.inherited_from);
+  const surface=(text:string|undefined):string|undefined=>text
+   ?.replace(/types\/[A-Za-z0-9_%.-]+/g,id=>{
+    const published=Object.values(model?.types??{}).find(t=>t.modelLogical===id);
+    return published?show(published):id;
+   })
+   .replace(/(joined relation:\s*|关系\s+)([A-Za-z0-9_%./:-]+)/g,(_,prefix,id)=>prefix+(relationNames.get(id)??id))
+   .replace(/relations\/([A-Za-z0-9_%./:-]+)/g,(full,id)=>relationNames.get(id)??full)
+   .replace(/\b(?:__node_\d+|node_\d+|r\d+)(?:_[A-Za-z0-9_]+)?\b/g,name=>names.get(name)??name)
+   .replace(/@local\/(?:\d+\/)+([A-Za-z_][A-Za-z_0-9]*)/g,'$1');
+  const message=surface(d.message)!;
+  const reason=surface(d.reason);
+  const suggestion=surface(d.suggestion);
+  const at=focus?.start??query.at,end=focus?.end,expression=focus?source.slice(focus.start,focus.end):undefined;
+  if(!d.code){
+   if(/\$\.pivot_rank: unknown field/.test(message))return new Fault(message,at,{
+    stage:'model',code:'model-protocol',end,expression,reason:'模型内部的查询结果格式与解码契约不一致',
+    suggestion:'将此诊断交给模型维护者，保持当前查询的业务口径'
+   });
+   const fieldUnknown=/\$\.([^:\s]+): unknown field/.exec(message);
+   if(fieldUnknown){
+    const peer=fieldUnknown[1].startsWith('@peer_');
+    return new Fault(message,at,{
+     stage:'model',code:'model-protocol',end,expression,
+     reason:peer?'模型解码时期望保留关联键列 '+fieldUnknown[1]+'，常见于连接后投影列或桥接键未对齐':'模型解码契约期望字段 '+fieldUnknown[1]+'，实际查询上下文或投影结构未包含该字段',
+     suggestion:peer?'检查 connect/project 中的连接节点与投影列是否完整，或将此诊断交给模型维护者':'检查当前函数/上下文（如 convert! 的目标单位或 project 投影结构）是否受支持，或将该问题反馈给模型维护者'
     });
    }
   }
-  if(/Predicate requires Bool; got Option\(Bool\)|Nullable filter parameter requires/.test(message)){
-   const causes=new Map<number,RelationSymbol>();
-   modelPresence(scan?.root??0,scan?.pair,intent.steps,nodes.length,causes);
-   function nullableReasons(expr:QueryExprType):string[]{
-    switch(expr.kind){
-     case 'member':{
-      const reasons:string[]=[];
-      if(expr.member.type.kind==='option')reasons.push(hint(expr)+' 是可空字段');
-      const relation=causes.get(expr.node);
-      if(relation)reasons.push(hint(expr)+' 经可选关系 '+relation.symbol+' 读取，关联未命中时为空');
-      return reasons;
-     }
-     case 'parameter':return expr.type.kind==='option'?[hint(expr)+' 是可空参数']:[];
-     case 'binary':return [...nullableReasons(expr.left),...nullableReasons(expr.right)];
-     case 'unary':case 'subnet':case 'convert':return nullableReasons(expr.value);
-     case 'mapped_comparison':{
-      const field=hint(expr),relation=causes.get(expr.node);
-      return [
-       ...(expr.member.type.kind==='option'?[field+' 引用了可空字段 '+expr.member.symbol]:[]),
-       ...(relation?[field+' 经可选关系 '+relation.symbol+' 读取，关联未命中时为空']:[])
-      ];
-     }
-     case 'call':return ['unwrap_or','is_none','is_some'].includes(expr.name)?[]:expr.args.flatMap(nullableReasons);
-     default:return [];
-    }
-   }
-   function conditions(expr:QueryExprType):QueryExprType[]{
-    if(expr.kind==='binary'&&['&&','||'].includes(expr.op))return [...conditions(expr.left),...conditions(expr.right)];
-    return [expr];
-   }
-   const predicates=intent.steps.flatMap(step=>step.kind==='filter'||step.kind==='exists'?[step.predicate]:[]);
-   const scoped=predicates.filter(expr=>located(expr)||conditions(expr).some(located));
-   const nullable=(scoped.length?scoped:predicates).filter(expr=>nullableReasons(expr).length);
-   const candidates=nullable.flatMap(conditions)
-    .map(expr=>({expr,reasons:nullableReasons(expr)})).filter(item=>item.reasons.length);
-   const predicate=nullable.length===1?nullable[0]:scoped.length===1&&
-    !(scoped[0].kind==='call'&&scoped[0].name==='unwrap_or')?scoped[0]:undefined;
-   const match=candidates.length===1?candidates[0]:undefined;
-   const target=match?.expr??predicate;
-   const node=target&&modelLocations.get(target);
-   const condition=predicate?hint(predicate):'condition';
-   const reason=candidates.length
-    ?candidates.map(({expr,reasons})=>{
-     const part=modelLocations.get(expr);
-     const at=part?.sourceStart??part?.at??query.at;
-     const prefix=source.slice(0,at);
-     const position='L'+prefix.split('\n').length+':'+(at-prefix.lastIndexOf('\n'));
-     return position+' '+[...new Set(reasons)].join('，');
-    }).join('；')+'。筛选条件可能返回 None'
-    :'可空字段、可选关联或可空参数使比较结果为 Option(Bool)，筛选需要明确的 Bool';
-   return new Fault(message,node?.sourceStart??node?.at??query.at,{
-    end:node?.end,stage:'model',code:'model-optional-predicate',expression:target?hint(target):undefined,reason,
-    suggestion:predicate
-     ?intent.steps.some(step=>step.kind==='filter'&&step.predicate===predicate)
-      ?'完整条件为未知时，排除该行用 deny_none('+condition+')，保留该行用 allow_none('+condition+')。也可用 unwrap_or(False) 或 unwrap_or(True)。'
-      :'若空值应排除该行，将完整条件写为 ('+condition+') |> unwrap_or(False)。若空值应保留该行，按业务口径选择 True'
-     :'核对 filter 和 exists 的可空谓词，按业务口径为返回 Option(Bool) 的条件指定默认值。'
+  return new Fault(message,at,{stage:'model',code:d.code??'model-capability',end,expression,reason,suggestion});
+ }
+ function modelFailure(error:unknown,intent:IntentType,query:Node,focus?:{start:number;end:number}):Fault{
+  const modelDiagnostics=(error as ModelCheckFailure|undefined)?.diagnostics;
+  if(error instanceof Error&&Array.isArray(modelDiagnostics)&&modelDiagnostics.every(d=>typeof d.message==='string')){
+   const findings=modelDiagnostics.map(d=>{
+    const normalized=normalizeModelDiagnostic(d);
+    const valid=(Array.isArray(normalized.locs)?normalized.locs:[]).flatMap(loc=>loc?.source==='<input>'&&loc.start&&loc.end?(()=>{const range=sourceOffsets.toChars({start:loc.start.offset,end:loc.end.offset});return range?[range]:[];})():[]);
+    const formatted=formatModelDiagnostic(normalized,intent,query,valid[0]);
+    return {at:formatted.at,...formatted.details,message:formatted.message,stage:'model' as const,related:normalized.locs};
    });
+   if(findings.length)return new DiagnosticFailure(source,findings);
   }
-  const filterFailure=/filter parameter (?:business )?type does not match|dimension does not support (?:this filter operation|filtering)|authorized mapped equality/.test(message);
-  if(filterFailure&&!/does not match member .+: expected /.test(message)){
-   function comparisons(expr:QueryExprType):QueryExprType[]{
-    if(expr.kind==='binary'&&['&&','||'].includes(expr.op))return [...comparisons(expr.left),...comparisons(expr.right)];
-    if(expr.kind==='unary'||expr.kind==='convert')return comparisons(expr.value);
-    if(expr.kind==='call'&&['unwrap_or','not'].includes(expr.name))return comparisons(expr.args[0]);
-    return [expr];
-   }
-   const comparisonsInQuery=intent.steps.flatMap(step=>step.kind==='filter'||step.kind==='exists'?comparisons(step.predicate):[]);
-   const targets=comparisonsInQuery.filter(expr=>{
-    if(located(expr))return true;
-    const node=modelLocations.get(expr);
-    return !!(node&&focus&&focus.start<=(node.sourceStart??node.at)&&focus.end>=(node.end??node.at));
-   });
-   const badOperation=(expr:QueryExprType)=>{
-    const member=expr.kind==='mapped_comparison'?expr.member:
-     (expr.kind==='binary'?[expr.left,expr.right]:expr.kind==='call'?expr.args:[]).find(e=>e.kind==='member')?.member;
-    const operator=expr.kind==='mapped_comparison'?expr.op:expr.kind==='call'
-     ?({contains:'Contains',not_contains:'NotContains',starts_with:'StartsWith',ends_with:'EndsWith',contains_exact:'Contains',starts_with_exact:'StartsWith',ends_with_exact:'EndsWith'} as Record<string,string>)[expr.name]
-     :expr.kind==='binary'?({'==':'Eq','!=':'Ne','<':'Lt','<=':'Le','>':'Gt','>=':'Ge'} as Record<string,string>)[expr.op]:undefined;
-    const filters=member?.capabilities?.filters;
-    return !!(operator&&filters&&!filters.includes(operator)&&!(operator==='Ne'&&filters.includes('Eq')));
-   };
-   const unsupported=/dimension does not support|authorized mapped equality/.test(message)?comparisonsInQuery.filter(badOperation):[];
-   const candidates=unsupported.length===1?unsupported:targets.length?targets:comparisonsInQuery.length===1?comparisonsInQuery:[];
-   for(const expr of candidates){
-    const member=expr.kind==='mapped_comparison'?expr:expr.kind==='binary'?[expr.left,expr.right].find(e=>e.kind==='member'):expr.kind==='call'?expr.args.find(e=>e.kind==='member'):undefined;
-    if(!member||(member.kind!=='member'&&member.kind!=='mapped_comparison'))continue;
-    const parameter=expr.kind==='binary'?[expr.left,expr.right].find(e=>e.kind==='parameter'||e.kind==='literal'):undefined;
-    const memberName=nodes[member.node].dataset.symbol+'::'+member.member.symbol;
-    const node=modelLocations.get(expr);
-    const location=node?.sourceStart??node?.at??query.at;
-    if(/filter parameter (?:business )?type/.test(message)){
-     const matchedParam=parameter??(expr.kind==='call'?expr.args.find(e=>e.kind==='parameter'||e.kind==='literal'):undefined);
-     const expected=show(present(member.member.type));
-     const actual=matchedParam&&(matchedParam.kind==='literal'||matchedParam.kind==='parameter')?show(matchedParam.type):'不匹配参数';
-     return new Fault(message,location,{end:node?.end,stage:'model',code:'model-parameter-type',expression:hint(expr),
-      reason:memberName+' 期望 '+expected+'，实际传入 '+actual,
-      suggestion:'使用 '+expected+' 类型的参数，保留原筛选口径'});
-    }
-    const ops=member.member.capabilities?.filters;
-    if(ops&&!/filter parameter/.test(message))return new Fault(message,location,{end:node?.end,stage:'model',code:'model-filter-operation',expression:hint(expr),
-     reason:ops.length?memberName+' 支持的筛选操作为 '+ops.join('、'):memberName+' 未发布筛选操作',
-     suggestion:ops.length?'根据业务口径选择该成员支持的操作，或查找支持所需操作的成员':'查找支持该筛选口径的已发布成员'});
-   }
-  }
-  const unorderedEnum=/^Enum (.+) has no declared business ordering$/.exec(message);
-  if(unorderedEnum){
-   const logical=unorderedEnum[1];
-   const type=Object.values(model?.types??{}).find(type=>type.modelLogical===logical);
-   return new Fault('Enum '+(type?show(type):logical)+' has no declared business ordering',focus?.start??query.at,{
-    stage:'model',code:'business-ordering',end:focus?.end,
-    reason:'该枚举未声明业务顺序。',
-    suggestion:'按题目指定的指标或已发布的稳定键排序。'
-   });
-  }
-  if(/no declared business ordering/.test(message))for(const step of intent.steps)if(step.kind==='order_by')for(const term of step.terms){
-   const value=term.value,expr=value.kind==='output'?intent.steps.flatMap(s=>s.kind==='project'&&s.value.kind==='record'?[s.value.fields[value.name]]:[])[0]:value;
-   if(expr?.kind==='member'&&present(expr.member.type).codec?.variants&&!present(expr.member.type).codec?.order?.length)return new Fault(message,modelLocations.get(term.value)?.at??query.at,{stage:'model',code:'business-ordering',reason:'该分类成员没有声明业务排序，不能按其内部编码隐式排名',suggestion:'若封闭枚举能证明结果符合展示上界，可省略限行 并展示完整分组。若需排名，按业务指标排序，并为并列追加已发布的稳定排序键。分类展示默认使用模型标签。若需按枚举业务顺序排序，使用模型发布的有序整数标签'});
-  }
-  if(/graph raw (?:projection|joins)/.test(message)){
-   const edge=intent.steps.find(step=>step.kind==='connect'&&step.relation.id===rawFanout?.[1]);
-   const projection=intent.steps.find(step=>step.kind==='project');
-   const location=projection&&modelLocations.get(projection);
-   if(edge?.kind==='connect'){
-    const before=intent.steps.slice(0,intent.steps.indexOf(edge));
-    const bound=modelPresence(scan?.root??0,scan?.pair,before,nodes.length);
-    const forward=bound.has(edge.from);
-    const sourceIndex=forward?edge.from:edge.to;
-    const peerIndex=forward?edge.to:edge.from;
-    const sourceDataset=nodes[sourceIndex].dataset.symbol;
-    const peerDataset=nodes[peerIndex].dataset.symbol;
-    const reverse=forward?edge.relation.fromCardinality:edge.relation.toCardinality;
-    const reverseHint=reverse==='Optional'||reverse==='One'
-     ?'若要统计 '+peerDataset+' 的记录，可从该数据集出发，沿此关系关联 '+sourceDataset+'。'
-     :'';
-    const site=modelLocations.get(edge);
-    return new Fault('关联 '+edge.relation.symbol+' 可能展开 '+sourceDataset+' 的行',site?.at??focus?.start??query.at,{
-     stage:'model',code:'relation-detail-grain',end:site?.end,
-     expression:site?source.slice(site.sourceStart??site.at,site.end):undefined,
-     reason:'当前连接方向下，一条 '+sourceDataset+' 记录可能匹配多条 '+peerDataset+' 记录。',
-     suggestion:[
-      reverseHint,
-      '若要按对端查询的结果筛选，分别投影两侧的同类型身份，用 filter(exists(right))。若要保留当前行并补上对端计数，先在对端按身份聚合，再用 connect(allow_none(right))。见 faq::JOIN_AFTER_PROJECT。'
-     ].filter(Boolean).join(' ')
-    });
-   }
-   return new Fault('关联会展开明细行',location?.at??focus?.start??query.at,{
-    stage:'model',code:'relation-detail-grain',end:location?.end,
-    expression:location?source.slice(location.sourceStart??location.at,location.end):undefined,
-    reason:'当前明细投影未按两侧身份分组，同一根节点身份可能对应多条关联记录。',
-    suggestion:'只按对端条件筛选时用 filter(exists(Relation, from_node, to_node, peer_predicate))。若每行应代表一对关联身份，可尝试分别按两侧身份分组，并通过模型检查确认投影有效。'
-   });
-  }
-  if(message.startsWith('graph measure source may be multiplied by a joined relation')){
-   const relationId=/joined relation: (\S+)$/.exec(message)?.[1];
-   const relation=Object.values(model?.relations??{}).find(candidate=>candidate.id===relationId);
-   const label=relation?.symbol??model?.inheritedRelations?.find(candidate=>candidate.id===relationId)?.inherited_from??relationId;
-   return new Fault(label?'关联 '+label+' 可能重复展开度量来源行':'关联可能重复展开度量来源行',focus?.start??query.at,{
-    stage:'model',code:'relation-grain',
-    reason:'当前分组中，同一条度量来源记录可能通过关联匹配多次，聚合结果可能偏离预期。',
-    suggestion:'若需保留关联双方并按一侧统计另一侧的记录数，先对两个节点使用 group_by({left:a, right:b})，投影双方的身份键，再按统计主体分组，对被计数一侧的身份键使用 count_distinct。若关联只用于筛选，使用 exists 保留度量来源的行粒度。'
-   });
-  }
-  if(/^union_all branch .* is aggregated before type alignment/.test(message))return new Fault(message,focus?.start??query.at,{
-   stage:'model',code:'union-alignment-grain',end:focus?.end,
-   reason:'该分支已按关联结果聚合，按公共类型合并需要满足目标类型身份粒度的模型源。'
-  });
-  if(message==='ordered relation cannot be used in an existence path')return new Fault(message,focus?.start??query.at,{
-   stage:'model',code:'ordered-relation-existence',end:focus?.end,
-   reason:'此关系按匹配优先级解析目标身份，exists 无法在这条路径上保留该优先级。',
-   suggestion:'从能按此关系匹配至多一行的一侧用 connect 解析身份，再将已投影的两个结果按身份用 filter(exists(right)) 或 filter(!exists(right)) 筛选。见 faq::JOIN_AFTER_PROJECT。'
-  });
-  if(/^union_all branch \d+ is grouped before union_all$/.test(message))return new Fault(message,focus?.start??query.at,{
-   stage:'model',code:'union-grouped-branch',end:focus?.end,
-   reason:'该分支已经执行 group_by，当前 union_all 需要未聚合的分支。',
-   suggestion:'若各分支明细可对齐，先 union_all 明细，再统一 group_by。若需为台账中的每个实体补上关联计数，按身份聚合关联记录，再用 connect(allow_none(counts)) 接回台账。'
-  });
-  if(/^union_all branch .*cannot align its business type/.test(message))return new Fault(message,focus?.start??query.at,{
-   stage:'model',code:'union-alignment',suggestion:message.includes('without an explicit union_all!')
-    ?'使用诊断中的显式合并形式，再投影目标公开成员。'
-    :undefined
-  });
-  if(/^union_all branch .*Schema mismatch/.test(message))return new Fault(message,focus?.start??query.at,{
-   stage:'model',code:'union-schema',suggestion:'按诊断对齐各分支的投影列名、顺序和业务类型'
-  });
-  return new Fault(message,focus?.start??query.at,{stage:'model',code:'model-capability'});
+  const rawMessage=error instanceof Error&&typeof error.message==='string'?error.message:modelErrorText(error);
+  const normalized=normalizeModelDiagnostic({message:rawMessage});
+  return formatModelDiagnostic({...normalized,message:normalized.code?normalized.message:modelErrorText(rawMessage)},intent,query,focus);
  }
  function finding(error:unknown){if(error instanceof DiagnosticFailure){for(const d of error.diagnostics)diagnostics.report(d);return;}if(error instanceof UpstreamTypeUnavailable)return;if(!(error instanceof Fault))throw error;diagnostics.report(faultDiagnostic(error,'type',asset));}
  function calculation(n:Node,t:Type,operation:string){const policy=present(t).codec?.operations;if(policy&&!policy.includes(operation))err(n,show(t)+' does not allow '+operation+'; allowed calculations: '+policy.join(', '),{code:'business-operation',reason:'业务类型只允许其契约发布的计算，物理数值表示相同不代表算子可互换',suggestion:'使用该类型允许的计算；若是不同指标的并列展示，保留各自类型并使用宽表多序列，不剥离类型来绕过限制'});}
@@ -506,6 +285,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(targetType?.kind==='table')return n.resolvedType=scalar('Int');
   }
   if(n.k==='projection')err(n,'$.field requires an input row context; use it in figure settings or map_opt');
+  if(n.k==='nav')err(n,'Relation navigation ->'+n.role+' cannot be used as a scalar value',{code:'nav-in-expression',end:n.end,suggestion:'关系导航 ->'+n.role+' 只能写在 connect(...) 或 filter(exists(...)) 中。'});
   if(n.k==='context')err(n,'context! must directly initialize a top-level data declaration');
   if(n.k==='do'){
    const local={...env},names=new Set<string>();
@@ -525,11 +305,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    return {kind:'array',inner};
   }
   if(n.k==='object'){const fields:Record<string,Type>=Object.create(null);settle(n.fields,(f:Node)=>{if(Object.hasOwn(fields,f.name))err(f,'Duplicate field '+f.name);fields[f.name]=infer(f.value,env);});return{kind:'schema',fields};}
-  if(n.k==='ref'){const v=variant(n);if(v){n.enumVariant=v;n.resolvedType=v.type;return v.type;}const [name,...path]=n.path;let t=env[name]??p.bindings.get(name)?.type;if(!t&&failed.has(name))throw new UpstreamTypeUnavailable();if(!t&&path.length&&env.out)err(n,'Unknown binding '+(n.displayPath??n.path)[0]+' after projection',{code:'projected-scope',reason:'project 后的字段属于新的结果；distinct 后也应通过当前结果名称访问',suggestion:'写 let output = rows |> project({...}) |> distinct(); output |> order_by(asc(output.field))；查询源字段用原节点，投影后的列用结果绑定'});if(!t){
+  if(n.k==='ref'){const v=variant(n);if(v){n.enumVariant=v;n.resolvedType=v.type;return v.type;}const [name,...path]=n.path;let t=env[name]??p.bindings.get(name)?.type;if(!t&&failed.has(name))throw new UpstreamTypeUnavailable();if(!t&&path.length&&env.out)err(n,'Unknown binding '+(n.displayPath??n.path)[0]+' after projection',{code:'projected-scope',reason:'project 后的字段属于新的结果；distinct 后也应通过当前结果名称访问',suggestion:'在 project 之后统一用 $.列名 引用当前结果字段；若需在后续 query_remote! 中继续使用，先声明为顶层 data。'});if(!t){
    const spelling=(n.displayPath??n.path)[0];
    const visible=[...new Set([...Object.keys(env).filter(name=>!/^r\d+$/.test(name)),...[...p.bindings].filter(([,b])=>!b.internal).map(([name])=>name)])].slice(0,8);
    err(n,'Unknown binding '+spelling+(visible.length?'; available bindings: '+visible.join(', '):''),{
-    code:'unknown-binding',suggestion:'使用当前作用域中通过 let 或 .as! 声明的绑定名；同一条 let 管道内引用当前节点请用 $.字段，或先用独立 let 绑定节点再继续管道。'
+    code:'unknown-binding',suggestion:'使用当前查询中通过 from(... as x)、connect(... as y) 或 exists(... as y, ...) 声明的节点名，project 之后用 $.列名。'
    });
   }const rootType=t!;for(const key of path){if(t!.kind==='array'&&typeof key==='number'){t=t!.inner!;continue;}if(t!.kind==='table'&&p.bindings.get(name)?.result?.maxRows===1&&typeof key==='number'){
     const exact=p.bindings.get(name)?.result?.minRows===1;
@@ -1405,6 +1185,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   function expression(value:Node,allowNotNone=false):QueryExprType {const result=expressionValue(value,allowNotNone);modelLocations.set(result,value);return result;}
   function expressionValue(value:Node,allowNotNone=false):QueryExprType {
+   if(value.k==='nav')return err(value,'Relation navigation ->'+value.role+' cannot be used as a scalar value',{code:'nav-in-expression',end:value.end,suggestion:'关系导航 ->'+value.role+' 只能写在 connect(...) 或 filter(exists(...)) 中。'});
    if(value.k==='call'&&value.name==='convert!'){
     const target=conversionTarget(value);
     return {kind:'convert',value:expression(value.args[0]),target:target.modelLogical??target.name!};
@@ -1456,7 +1237,17 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      const dataset=nodes[index].dataset,rootType:Type={kind:'schema',fields:Object.fromEntries(Object.entries(dataset.members).map(([key,m])=>[key,m.type]))};
      if(path.length!==1){p.references.push({at:value.at,path:value.displayPath??value.path,type:rootType,rootType});err(value,'Use node.member for model dimensions and measures');}
      const member=Object.hasOwn(dataset.members,path[0])?dataset.members[path[0]]:undefined;
-     if(!member)return err(value,'Unknown model member '+expressionHint(value),{code:'unknown-model-member',reason:'该绑定当前指向模型节点 '+dataset.symbol+'，关系计划绑定不代表所有节点成员的合并',suggestion:'投影前通过成员所属节点引用，例如 a.measure、t.name；分组不会合并节点名称。project 后通过具名结果引用新列；精确成员用 模型集成发布的符号与类型契约 查看'});
+     if(!member){
+      const aliasDisplay=(value.displayPath??value.path)[0];
+      if(path.length===1&&model&&datasetNavRoles(model,dataset.id).includes(path[0])){
+       return err(value,'Unknown model member '+expressionHint(value)+'; ->'+path[0]+' is a relation navigation',{
+        code:'member-is-nav-role',end:value.end,
+        reason:dataset.symbol+' 没有字段 '+path[0]+'；->'+path[0]+' 是关系导航。',
+        suggestion:'请用 connect(deny_none('+aliasDisplay+'->'+path[0]+') as peer) 引入对端节点，或用 filter(exists('+aliasDisplay+'->'+path[0]+' as peer, ...))。'
+       });
+      }
+      return err(value,'Unknown model member '+expressionHint(value),{code:'unknown-model-member',reason:'该绑定当前指向模型节点 '+dataset.symbol+'，关系计划绑定不代表所有节点成员的合并',suggestion:'投影前通过成员所属节点引用，例如 a.measure、t.name；分组不会合并节点名称。project 后使用 $.列名引用新列；精确成员用 dari_kg_info 查看'});
+     }
      if(member.owner!==dataset.id)err(value,'Model member does not belong to its Dataset');
      p.references.push({at:value.at,path:value.displayPath??value.path,type:member.type,rootType,symbol:dataset.symbol+'.'+member.symbol});
      return {kind:'member',node:index,member};
@@ -1735,11 +1526,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      const cardinality=forward?r!.toCardinality:r!.fromCardinality;
      const optionalConnect=presence.get(forward?a!:b!)||cardinality==='Optional'||cardinality==='Many0';
      if(!policy&&optionalConnect){
+      const navTarget=step.navHint??declared!.symbol;
       warn({
-       at:relation.at,end:relation.end,code:'optional-connect',expression:declared!.symbol,
+       at:relation.at,end:relation.end,code:'optional-connect',expression:navTarget,
        message:'Connection may have no match; defaults to inner_join (deny_none)',
        reason:'关系 '+declared!.symbol+' 沿本次方向可能未匹配，当前对端基数为 '+cardinality+'。默认按 inner_join（deny_none）排除未匹配行。',
-       suggestion:'connect(deny_none('+declared!.symbol+')) 显式确认排除未匹配行；connect(allow_none('+declared!.symbol+')) 保留未匹配行。'
+       suggestion:step.navHint
+        ?'connect(deny_none('+step.navHint.replace(/ as .*$/,'')+')'+(step.navHint.includes(' as ')?' as '+step.navHint.split(' as ')[1]:'')+') 显式确认排除未匹配行；connect(allow_none(...)) 保留未匹配行。'
+        :'connect(deny_none('+navTarget+')) 显式确认排除未匹配行；connect(allow_none('+navTarget+')) 保留未匹配行。'
       });
      }
      steps.push({kind:'connect',relation:r!,from:a!,to:b!,...(policy?.name==='allow_none'?{allowMissing:true}:policy?.name==='deny_none'||optionalConnect?{required:true}:{})});
@@ -2441,13 +2235,13 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   n.children.forEach((c:Node)=>checkChild(c,env));if(invalidChild)throw new UpstreamTypeUnavailable();
   return{kind:n.name==='Answer'?'answer':n.name==='Report'?'report':n.name==='ColumnChart'?'figure':'content'};
  }
- const syntaxFindings:Fault[]=[];const declarations=composeRemotePlans(parse(source,syntaxFindings),(asset,warning)=>p.warnings.push({...warning,asset,severity:'warning'}));
+ const syntaxFindings:Fault[]=[];const declarations=composeRemotePlans(parse(source,syntaxFindings),(asset,d)=>d.severity==='error'?diagnostics.report({...d,asset}):p.warnings.push({...d,asset,severity:'warning'}));
  for(const e of syntaxFindings)diagnostics.report(faultDiagnostic(e,'syntax'));
  let localId=0;
  for(let declarationIndex=0;declarationIndex<declarations.length;declarationIndex++){
   const d=declarations[declarationIndex];
   asset=d.owner?d.owner+(d.label?' / '+d.label:''):d.name;
-  if(d.k==='declaration'&&d.value.k==='query'){
+  if(d.k==='declaration'&&d.value.k==='query'&&!d.value.loweredBindings){
    try{if(!model)err(d.value,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'远端结果类型尚未由模型证明；独立本地节点仍会继续检查',suggestion:'配置实现 ModelCheckPort 的集成模块后完成远端证明'});d.value=lowerNodeBindings(d.value,model,finding,warn);}catch(error){finding(error);failed.add(d.name);continue;}
   }
   if(d.k==='declaration'&&hasPlanBindings(d.value)){

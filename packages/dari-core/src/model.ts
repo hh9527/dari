@@ -29,7 +29,7 @@ export type MemberSymbol = {
     variantSourceCounts?:Readonly<Record<string,number>>;
     kind:'dimension'|'measure'; id:string; symbol:string; owner:string; type:Type; capabilities?:MemberCapabilities; sumSource?:string; observation?:boolean;
 };
-export type RelationSymbol={fromIdentityDeterminesJoin?:boolean;toIdentityDeterminesJoin?:boolean;paths?:readonly (readonly [string,string])[];kind:'relation';id:string;symbol:string;wireSymbol?:string;inherited_from?:string|null;from:string;to:string;fromCardinality:'One'|'Optional'|'Many0'|'Many1';toCardinality:'One'|'Optional'|'Many0'|'Many1'};
+export type RelationSymbol={fromIdentityDeterminesJoin?:boolean;toIdentityDeterminesJoin?:boolean;paths?:readonly (readonly [string,string])[];fromRole?:string;toRole?:string;kind:'relation';id:string;symbol:string;wireSymbol?:string;inherited_from?:string|null;from:string;to:string;fromCardinality:'One'|'Optional'|'Many0'|'Many1';toCardinality:'One'|'Optional'|'Many0'|'Many1'};
 export type NodeType = {kind:'node';index:number;id:string;dataset:DatasetSymbol};
 export type QueryExprType =
     {kind:'exists_ref';index:number} |
@@ -98,7 +98,7 @@ export type UnionSet = {
     names:string[];
     datasets:string[];
     members?:{dataset:string;traits?:[string,string][];fields:[string,string][];variants?:[string,[string,string][]][];domains?:[string,string[]][];constants?:[string,string][]}[];
-    relations?:{symbol:string;peer:string;description?:string;cardinality?:{from:string;to:string};members:{dataset:string;relation?:string;reversed?:boolean;absent?:boolean}[]}[];
+    relations?:{symbol:string;peer:string;fromRole?:string;toRole?:string;description?:string;cardinality?:{from:string;to:string};members:{dataset:string;relation?:string;reversed?:boolean;absent?:boolean}[]}[];
 };
 export type UnionTest={op:string;field:string;choices:string[];lhs:number;rhs:number};
 export type UnionRequest={id:string;datasets:string[];tests:UnionTest[];roots:number[];edges:{symbol:string;retain_absent:boolean}[]};
@@ -264,8 +264,37 @@ export function verifyReceipt(actual:ProofReceipt|undefined,expected:ProofReceip
 }
 
 /** Structured backend diagnostics retain rule locations and temporary input subjects. */
-export type ModelDiagnostic={message:string;locs?:ModelLocation[]};
+export type ModelDiagnostic={message:string;locs?:ModelLocation[];code?:string;reason?:string;suggestion?:string};
+const MODEL_DIAG_MARKER='\n@model-diag ';
+export function parseModelDiagnostic(raw:string):{message:string;code?:string;reason?:string;suggestion?:string}{
+ const idx=raw.indexOf(MODEL_DIAG_MARKER);
+ if(idx<0)return {message:raw};
+ const message=raw.slice(0,idx);
+ try{
+  const meta=JSON.parse(raw.slice(idx+MODEL_DIAG_MARKER.length)) as Record<string,unknown>;
+  return {
+   message,
+   code:typeof meta.code==='string'&&meta.code?meta.code:undefined,
+   reason:typeof meta.reason==='string'&&meta.reason?meta.reason:undefined,
+   suggestion:typeof meta.suggestion==='string'&&meta.suggestion?meta.suggestion:undefined,
+  };
+ }catch{return {message};}
+}
+export function normalizeModelDiagnostic(d:ModelDiagnostic):ModelDiagnostic{
+ const parsed=parseModelDiagnostic(d.message);
+ return {
+  ...d,
+  message:parsed.message,
+  code:d.code??parsed.code,
+  reason:d.reason??parsed.reason,
+  suggestion:d.suggestion??parsed.suggestion,
+ };
+}
 export class ModelCheckFailure extends Error {
  readonly diagnostics:ModelDiagnostic[];
- constructor(diagnostics:ModelDiagnostic[]){super(diagnostics.map(d=>d.message).join('; ')||'Model query validation failed');this.diagnostics=diagnostics;}
+ constructor(diagnostics:ModelDiagnostic[]){
+  const normalized=diagnostics.map(normalizeModelDiagnostic);
+  super(normalized.map(d=>d.message).join('; ')||'Model query validation failed');
+  this.diagnostics=normalized;
+ }
 }

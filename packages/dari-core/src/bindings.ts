@@ -90,7 +90,8 @@ function findExists(node:Node):Node|undefined{
   fail(node,'Use !exists(...) inside filter',{code:'exists-negation',end:node.end});
  if(node.k==='call')return node.name==='exists'?node:findIn(node.args);
  if(node.k==='binary')return findExists(node.left)??findExists(node.right);
- if(node.k==='unary'||node.k==='alias')return findExists(node.value);
+ if(node.k==='unary'||node.k==='alias'||node.k==='bind')return findExists(node.value);
+ if(node.k==='nav')return findExists(node.base);
  if(node.k==='object')return findIn(node.fields.map((field:Node)=>field.value));
  if(node.k==='array')return findIn(node.items);
  if(node.k==='pipeline')return findExists(node.start)??findIn(node.steps);
@@ -105,7 +106,8 @@ function findExists(node:Node):Node|undefined{
 export const aggregateNames=new Set(['count','count_distinct','count_if','sum','avg','min','max']);
 
 function mapChildren(n:Node,expression:(node:Node)=>Node):Node{
-  if(n.k==='alias')return {...n,value:expression(n.value)};
+  if(n.k==='alias'||n.k==='bind')return {...n,value:expression(n.value)};
+  if(n.k==='nav')return {...n,base:expression(n.base)};
   if(n.k==='pipeline'){const start=expression(n.start),steps=n.steps.map(expression);return {...n,start,steps};}
   if(n.k==='call'){
    const args=n.args.map(expression);
@@ -120,40 +122,53 @@ function mapChildren(n:Node,expression:(node:Node)=>Node):Node{
 
 // Give every lexical binding its own identity before plans are expanded or
 // model nodes are hoisted. Resolve each RHS before publishing its new name.
-export function resolvePlanNames(block:Node,report?:(diagnostic:Diagnostic)=>void):Node{
+export function resolvePlanNames(block:Node,_report?:(diagnostic:Diagnostic)=>void):Node{
  if(block.k!=='query'||block.loweredBindings||block.resolvedNames)return block;
  const names=new Map<string,string>();let next=0;
- const bind=(name:string)=>{const id='@local/'+block.at+'/'+next+++'/'+name;names.set(name,id);return id;};
- function expression(n:Node):Node{
-  if(n.k==='ref'){const name=names.get(n.path[0]);return name?{...n,path:[name,...n.path.slice(1)],displayPath:n.displayPath??n.path}:n;}
-  if(n.k==='alias'){const value=expression(n.value);return {...n,value,displayName:n.name,name:bind(n.name)};}
-  return mapChildren(n,expression);
+ const bindIn=(scope:Map<string,string>,name:string,at?:number)=>{if(scope.has(name))_report?.({at:at??block.at,message:'Duplicate alias '+name+' in query_remote!',stage:'type',severity:'error',code:'duplicate-alias',suggestion:'同一条流式查询或嵌套 exists 内请使用不同的 as 别名。'});const id='@local/'+block.at+'/'+next+++'/'+name;scope.set(name,id);return id;};
+ const bind=(name:string,at?:number)=>bindIn(names,name,at);
+ function resolveNode(n:Node,scope:Map<string,string>):Node{
+  if(n.k==='ref'){const id=scope.get(n.path[0]);return id?{...n,path:[id,...n.path.slice(1)],displayPath:n.displayPath??n.path}:n;}
+  if(n.k==='nav')return {...n,base:resolveNode(n.base,scope)};
+  if(n.k==='alias'){const value=resolveNode(n.value,scope);return {...n,value,displayName:n.name,name:bindIn(scope,n.name,n.nameAt??n.at)};}
+  if(n.k==='bind'){const value=resolveNode(n.value,scope);return {...n,value,displayName:n.name,name:bindIn(scope,n.name,n.nameAt??n.at)};}
+  if(n.k==='pipeline'){
+   const start=resolveNode(n.start,scope);
+   const steps=n.steps.map((step:Node)=>resolveNode(step,scope));
+   return {...n,start,steps};
+  }
+  if(n.k==='call'){
+   if(n.name==='exists'&&n.args[0]?.k==='bind'){
+    const [first,...rest]=n.args;
+    const value=resolveNode(first.value,scope);
+    const child=new Map(scope);
+    const id=bindIn(child,first.name,first.nameAt??first.at);
+    return {...n,args:[{...first,value,displayName:first.name,name:id},...rest.map((arg:Node)=>resolveNode(arg,child))]};
+   }
+   if(n.name==='union_all!'&&n.args.length===2){
+    const [target,sel]=n.args;
+    const selBind=sel.k==='bind'?sel:undefined;
+    const raw=selBind?selBind.value:sel;
+    const resolvedRaw=raw.k==='array'
+     ?{...raw,items:raw.items.map((item:Node)=>resolveNode(item,new Map(scope)))}
+     :resolveNode(raw,scope);
+    const resolvedSel=selBind?{...selBind,value:resolvedRaw,displayName:selBind.name,name:bindIn(scope,selBind.name,selBind.nameAt??selBind.at)}:resolvedRaw;
+    return {...n,args:[resolveNode(target,scope),resolvedSel]};
+   }
+   if(n.name==='connect'){
+    const resolvedArgs=n.args.map((arg:Node)=>arg.k==='bind'?{...arg,value:resolveNode(arg.value,scope)}:resolveNode(arg,scope));
+    const args=resolvedArgs.map((arg:Node)=>arg.k==='bind'?{...arg,displayName:arg.name,name:bindIn(scope,arg.name,arg.nameAt??arg.at)}:arg);
+    return {...n,args};
+   }
+   return {...n,args:n.args.map((arg:Node)=>resolveNode(arg,scope))};
+  }
+  return mapChildren(n,child=>resolveNode(child,scope));
  }
  const bindings=block.bindings.map((b:Node)=>{
-  const value=expression(b.value);
-  if(report){
-   const aliases:Node[]=[],used=new Set<string>();
-   function scan(n:Node){
-    if(n.k==='alias'&&n.displayName===b.name)aliases.push(n);
-    if(n.k==='ref')used.add(n.path[0]);
-    for(const v of Object.values(n)){
-     if(Array.isArray(v)){for(const item of v)if(item&&typeof item==='object'&&'k'in item)scan(item);}
-     else if(v&&typeof v==='object'&&'k'in v)scan(v as Node);
-    }
-   }
-   scan(value);
-   for(const alias of aliases){
-    if(alias===value||value.k==='pipeline'&&alias===value.steps.at(-1))continue;
-    const unused=!used.has(alias.name);
-    report({at:alias.nameAt??alias.at,stage:'type',code:'let-alias-shadow',
-     message:'let '+b.name+' shadows .as!('+b.name+') after its initializer'+(unused?'; the postfix binding is unused':''),
-     reason:'let 在右侧计划处理完成后发布新绑定，遮蔽右侧同名的 .as! 绑定；后续 '+b.name+' 指向整个计划的当前结果，可能已是其他节点',
-     suggestion:'源节点与计划使用不同名称，例如 let rows = from(...).as!('+b.name+') |> filter('+b.name+'.field < value); 若只需源节点，写 let '+b.name+' = from(...);'});
-   }
-  }
+  const value=resolveNode(b.value,names);
   return {...b,value,displayName:b.name,name:bind(b.name)};
  });
- const start=expression(block.start),steps=block.steps.map(expression);
+ const start=resolveNode(block.start,names),steps=block.steps.map((s:Node)=>resolveNode(s,names));
  return {...block,bindings,start,steps,resolvedNames:true};
 }
 
@@ -220,6 +235,7 @@ export function hasPlanBindings(n:Node):boolean{
 
 export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:ReadonlySet<string>,model:ModelCheckPort,report:(error:unknown)=>void,settle:<T,R>(items:T[],work:(item:T)=>R)=>R[],expandGroup:(origin:Node,group:Node,project:Node,selections:Map<string,Selection>)=>Node[],warn?:WarnReporter):Node[]{
  const block=declaration.value,locals=new Map<string,Local>(),definitions:Node[]=[];
+ const displayOf=new Map<string,string>(block.bindings.filter((b:Node)=>b.displayName).map((b:Node)=>[b.name,b.displayName]));
  let aliasIndex=0;const captures=new Map<string,string>();
  const alias=(at:number)=>ref('r'+aliasIndex++,at);
  function emit(value:Node,label:string):string{
@@ -251,7 +267,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   }
   return {value:expand(value),needsRow};
  }
- function rewrite(n:Node,scope:Scope,onMissing?:(reference:Node,local:Relation)=>void,cursor?:Node,aggCursor?:Node):Node{
+ function rewrite(n:Node,scope:Scope,onMissing?:(reference:Node,local?:Relation)=>void,cursor?:Node,aggCursor?:Node):Node{
   const child=(value:Node)=>rewrite(value,scope,onMissing,cursor,aggCursor);
   if(n.k==='projection'&&cursor&&n.path.length===1&&!n.path[0].endsWith('?')){
    const member=n.path[0];
@@ -287,14 +303,15 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     fail({...n,at:n.expandedAt??n.at},'Relation '+displayBinding(n)+' is not an input of this plan',{
      code:'relation-scope',end:n.expandedEnd??n.end,
      reason:'关系绑定 '+displayBinding(n)+' 不在当前管道的作用域内'+(visible.length?'；当前可见的关系绑定：'+visible.join('、'):'')+'。',
-     suggestion:'请使用当前管道已引入的关系绑定（'+(visible.length?visible.join('、')+' 或 ':'')+'$.列名），或先用 connect 引入 '+displayBinding(n)+'。'
+     suggestion:'请使用当前管道已引入的节点绑定（'+(visible.length?visible.join('、')+' 或 ':'')+'$.列名），或先用 connect(node->role as ...) 引入 '+displayBinding(n)+'。'
     });
    }
    if(globals.has(n.path[0])){
     let name=captures.get(n.path[0]);if(!name){name=emit(ref(n.path[0],n.at),n.path[0]);captures.set(n.path[0],name);}
     return {...n,path:[name,...n.path.slice(1)],displayPath:n.displayPath??n.path};
    }
-   if(n.path[0]==='out')fail(n,'Unknown binding out; bind a project result with let and use that name');
+   if(n.path[0]==='out')fail(n,'Unknown binding out; use $.field to read columns from the current projection');
+   onMissing?.(n);
    return n;
   }
   if(n.k==='call'){
@@ -311,12 +328,12 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const input=n.args[0],name=input?.k==='ref'?(input.displayPath??input.path).join('.'):'rows';
   throw new Fault('group_by requires a pipeline input',n.at,{
    code:'group-by-input',reason:'group_by 是关系计划算子；输入关系放在 |> 左侧，括号内填写身份节点或分组键对象',
-   suggestion:'按键分组写为 '+name+' |> group_by({key: '+name+'.field})，随后 |> project({...})；全表计数使用 '+name+' |> group_by({}) |> project({n: count()})'
+   suggestion:'按键分组写为 from(... as '+name+') |> group_by({key: '+name+'.field}) |> project({...})；全表计数使用 |> count()'
   });
  }
  function useRelation(name:string,n:Node):Relation{
   const local=locals.get(name);
-  if(!local||local.kind!=='relation')fail(n,'Unknown relation binding '+displayBinding(n),{code:'relation-input',reason:'此算子需要当前查询块中的关系绑定',suggestion:'在当前查询块中用 let 绑定模型 Dataset 或已有查询管道，再传入该绑定。'});
+  if(!local||local.kind!=='relation')fail(n,'Unknown relation binding '+displayBinding(n),{code:'relation-input',reason:'此算子需要当前查询块中的关系绑定',suggestion:'使用 from(Dataset as x) 绑定源节点，或在顶层 data 声明可复用的子查询。'});
   // Bindings are immutable: composing a plan never alters its sibling branches.
   // A deferred projection shares its field array with the input plan. Fork
   // that graph together so a sibling cannot add fields to this consumer.
@@ -328,6 +345,8 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const found=new Set<string>();
   function scan(v:Node){
    if(v.k==='ref'&&v.path.length>1&&locals.get(v.path[0])?.kind==='relation')found.add(v.path[0]);
+   if(v.k==='nav')scan(v.base);
+   if(v.k==='bind')scan(v.value);
    if(v.k==='call')v.args.forEach(scan);
    if(v.k==='object')v.fields.forEach((f:Node)=>scan(f.value));
    if(v.k==='binary'){scan(v.left);scan(v.right);}if(v.k==='unary')scan(v.value);if(v.k==='array')v.items.forEach(scan);
@@ -403,19 +422,19 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    fail(peer,'Cannot connect model relation '+displayBinding(peer)+' directly on a projected or union_all! result',{
     code:'projected-connect-relation',end:peer.end,
     reason:'投影或 union_all! 后的结果已不再是单一原始模型节点，不能直接按模型 Relation 符号连接。',
-    suggestion:'请用 let right = ... 绑定对端查询后改用 connect(deny_none(right)) / connect(allow_none(right)) 做身份匹配，或用 filter(exists(left.id, right.id))；也可在投影或合并前对原始模型节点执行 connect。'
+    suggestion:'请将对端查询声明为顶层 data right = ...;，再用 connect(deny_none(right) as r) / connect(allow_none(right) as r) 做身份匹配，或用 filter(exists(left.id, right.id))；也可在投影或合并前用 connect(anchor->role as peer) 连接。'
    });
   if(!connecting&&!edge&&peer.path[0].includes('::'))
-   fail(peer,'exists requires a published Relation symbol or bound result',{code:'exists-endpoints',
-    reason:'exists('+peer.path[0]+') 需要已发布的关系符号，或先用 let 绑定结果集。',
-    suggestion:'请检查关系名称是否存在（可用 exists(Relation) 或 exists(Relation, peer_predicate) 简写），或传入已绑定的结果集 exists(right)。'});
+   fail(peer,'exists requires a navigation role or bound result',{code:'exists-endpoints',
+    reason:'exists('+peer.path[0]+') 需要导航语法（anchor->role）或顶层 data 结果集。',
+    suggestion:'按关系导航过滤写为 filter(exists(node->role as peer, peer.field == ...))，或传入顶层 data 结果集 filter(exists(right))。'});
   if(connecting&&!explicitPolicy){
    const targetName=(edge??peer).path[0];
    warn?.({
     at:op.at,end:op.end,code:'optional-connect',expression:targetName,
     message:'Connection may have no match; defaults to inner_join (deny_none)',
     reason:'关联 '+targetName+' 可能存在未匹配行，默认按 inner_join（deny_none）排除未匹配行。',
-    suggestion:'若确认排除未匹配行请用 connect(deny_none('+targetName+')) 显式确认；若需保留左行请改用 connect(allow_none('+targetName+'))。'
+    suggestion:'若确认排除未匹配行请用 connect(deny_none(...)) 显式确认；若需保留左行请改用 connect(allow_none(...))。'
    });
   }
   if(op.anchor&&!left.scope.has(op.anchor.path[0]))
@@ -437,8 +456,8 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    const output=rewrite(column,side.scope,undefined,side.row);
    if(output.path?.[0]!=='out'||output.path.length!==2)fail(column,'Expected one column of the matching input',{
     code:'exists-column',end:column.end,
-    reason:'值匹配 exists(left.col, right.col) 需要左右两端均为当前作用域内可见的列；右端若是子查询须先 project 所需列，且同一 let 管道内不可引用正在定义的左侧变量名。',
-    suggestion:'请先在右端用 project({...}) 投影匹配列，左端用已绑定的节点名或 $.列名（例如 filter(exists($.res_id, olt_ids.id))），或直接按模型关系写 exists(Relation, peer)。'
+    reason:'值匹配 exists(left.col, right.col) 需要左右两端均为当前作用域内可见的列；右端若是子查询须在顶层 data 中先 project 所需列。',
+    suggestion:'请先在顶层 data 中用 project({...}) 投影匹配列，左端用已绑定的节点名或 $.列名（例如 filter(exists($.res_id, olt_ids.id))），或按关系导航写 filter(exists(node->role as peer, ...))。'
    });
    return output.path[1];
   };
@@ -565,7 +584,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     fail(operation,'Cannot connect model relation '+relLabel+' directly on a projected or union_all! result',{
      code:'projected-connect-relation',end:operation.end,
      reason:'投影或 union_all! 后的结果已不再是单一原始模型节点，不能直接按模型 Relation 符号连接。',
-     suggestion:'请用 let right = ... 绑定对端查询后改用 connect(deny_none(right)) / connect(allow_none(right)) 做身份匹配，或用 filter(exists(left.id, right.id))；也可在投影或合并前对原始模型节点执行 connect。'
+     suggestion:'请将对端查询声明为顶层 data right = ...;，再用 connect(deny_none(right) as r) / connect(allow_none(right) as r) 做身份匹配，或用 filter(exists(left.id, right.id))；也可在投影或合并前用 connect(anchor->role as peer) 连接。'
     });
    }
   }
@@ -621,7 +640,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     if(!r.scope.has(name)){
      if(operation.name==='exists'&&locals.get(name)?.kind!=='relation')
       fail(endpoint,'Unknown exists endpoint '+displayBinding(endpoint),{code:'exists-endpoints',end:endpoint.end,
-       suggestion:'先用 let 和 from(Dataset) 声明该端点，再按发布的关系方向传入。'});
+       suggestion:'使用 node->role 导航写法 filter(exists(node->role as peer, ...))。'});
      const other=useRelation(name,endpoint);
      if(other.dataset.schema==='columns'||other.steps.length)fail(endpoint,operation.name+' endpoints must be bound model nodes');
      if(operation.name==='connect'&&input.existsPeers?.has(name)){
@@ -707,6 +726,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    for(const name of endpoints){
     if(input.scope.has(name))continue;
     removed.add(name);
+    const display=displayOf.get(name);if(display)removed.add(display);
     r.scope.delete(name);
    }
    if(removed.size)r.existsPeers=removed;
@@ -841,7 +861,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     return {suggestion:'在合并前为各数据集编写筛选，合并后再投影公共字段。'};
    };
    const branches=list.items.map((branch:Node)=>{
-    if(branch.k!=='ref'||branch.path.length!==1)fail(branch,'Bind the query branch with let before passing it to union_all!');
+    if(branch.k!=='ref'||branch.path.length!==1)fail(branch,'union_all! branches must be inline pipelines (from(...) |> ...) or top-level data bindings');
     const input=useRelation(branch.path[0],branch);
     if(input.dataset.alignedType===target.path[0]&&!target.traits?.length&&!input.dataset.counts&&input.dataset.container==='table'){
      const aligned=asColumns(input,branch);

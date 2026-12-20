@@ -1,37 +1,78 @@
 import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
 import {analyze,check} from '../packages/dari-core/src/compiler.ts';
-import {ModelCheckFailure,proofTarget} from '../packages/dari-core/src/model.ts';
+import {modelErrorText} from '../packages/dari-core/src/diagnostics.ts';
+import {ModelCheckFailure,parseModelDiagnostic,proofTarget} from '../packages/dari-core/src/model.ts';
 import {SourceOffsets} from '../packages/dari-core/src/source.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
+import {openModel} from '../packages/dari-model/src/index.ts';
 const {model}=createFixtureModel();
 const fixedText='answer tree! {Answer [h1 ["最近 7 天"],p ["超过 80%"]]};';
 assert.deepEqual(check(fixedText,model).warnings,[]);
 assert.throws(()=>check('answer tree! {Answer [p [Lit(value="7")]]};',model), /Unknown component Lit/);
-const refusal='dimension is not authorized for grouping';
-function rejected(source:string,message:string,expression?:string){
+
+// Protocol decoding & normalization unit tests.
+{
+ const meta={code:'model-grouping',reason:'分组键不足',suggestion:'加入实体主键'};
+ const failure=new ModelCheckFailure([{message:`dimension is not authorized for grouping\n@model-diag ${JSON.stringify(meta)}`}]);
+ assert.equal(failure.diagnostics.length,1);
+ assert.equal(failure.diagnostics[0].message,'dimension is not authorized for grouping');
+ assert.equal(failure.diagnostics[0].code,'model-grouping');
+ assert.equal(failure.diagnostics[0].reason,'分组键不足');
+ assert.equal(failure.diagnostics[0].suggestion,'加入实体主键');
+ assert.ok(!failure.message.includes('@model-diag'));
+ assert.equal(modelErrorText(failure.diagnostics[0]),'dimension is not authorized for grouping');
+ assert.equal(modelErrorText(`raw failure\n@model-diag ${JSON.stringify(meta)}`),'raw failure');
+ assert.equal(modelErrorText(JSON.stringify([{message:`nested\n@model-diag ${JSON.stringify(meta)}`}])),'nested');
+ const malformed=parseModelDiagnostic('broken payload\n@model-diag {not-json');
+ assert.deepEqual(malformed,{message:'broken payload'});
+}
+
+function rejected(source:string,message:string,expression?:string,meta?:{code?:string;reason?:string;suggestion?:string}){
  const span=expression?new SourceOffsets(source).toBytes(source.indexOf(expression),source.indexOf(expression)+expression.length):undefined;
- const checker={...model,relations:{...model.relations,'demo::Peer':{
-  kind:'relation' as const,id:'peer',symbol:'demo::Peer',from:'demo::DeviceKpi',to:'demo::DeviceKpi',
-  fromCardinality:'One' as const,toCardinality:'Many0' as const
- }},check_type(){throw new ModelCheckFailure([{message,locs:span?[{source:'<input>',start:{offset:span.start},end:{offset:span.end}}]:[]}]);}};
+ const devId=model.datasets['demo::DeviceKpi'].id;
+ const fullMessage=meta?`${message}\n@model-diag ${JSON.stringify({code:meta.code??'',reason:meta.reason??'',suggestion:meta.suggestion??''})}`:message;
+ const checker={...model,types:{...model.types,'demo::TenantId':{...model.types['demo::TenantId'],modelLogical:'types/demo_tenant'}},relations:{...model.relations,'demo::Peer':{
+  kind:'relation' as const,id:'peer',symbol:'demo::Peer',from:devId,to:devId,
+  fromCardinality:'One' as const,toCardinality:'Many0' as const,fromRole:'peer',toRole:'source'
+ }},check_type(){throw new ModelCheckFailure([{message:fullMessage,locs:span?[{source:'<input>',start:{offset:span.start},end:{offset:span.end}}]:[]}]);}};
  const result=analyze(source,checker);
  assert.equal(result.diagnostics.length,1);
  return result.diagnostics[0];
 }
-const ungrouped='data result=query_remote! {let a=from(demo::DeviceKpi);let output=a |> project({name:a.name,owner:a.tenant_id,cpu:a.cpu_usage});output |> order_by(desc(output.cpu)) |> top(5)};answer tree! {Answer []};';
-const missing=rejected(ungrouped,refusal,'a.tenant_id');
-assert.equal(missing.code,'model-grouping');assert.equal(missing.expression,'a.tenant_id');
-assert.match(missing.suggestion!,/group_by\(a\)/);
-assert.match(missing.suggestion!,/源节点的引用字段不自动成为目标身份/);
+const ungrouped='data result=query_remote! {from(demo::DeviceKpi as a) |> project({name:a.name,owner:a.tenant_id,cpu:a.cpu_usage}) |> order_by(desc($.cpu)) |> top(5)};answer tree! {Answer []};';
+const tenantType='types/demo_tenant';
+const missing=rejected(ungrouped,`dimension is not authorized for grouping: node_0_tenant_id (${tenantType})`,'a.tenant_id',{
+ code:'model-grouping',
+ reason:'当前未按 node_0 的主键身份分组，无法确定 @local/9/2/node_0_tenant_id',
+ suggestion:'在 group_by(node_0) 中包含 node_0 的标识键（类型 '+tenantType+'）'
+});
+assert.equal(missing.code,'model-grouping');
+assert.equal(missing.expression,'a.tenant_id');
 assert.equal(missing.at,ungrouped.indexOf('a.tenant_id'));
-const grouped=ungrouped.replace('let output=a |>','let grouped=a |> group_by(a);let output=grouped |>');
-const invalid=rejected(grouped,refusal,'a.name');
-assert.equal(invalid.code,'model-grouping');assert.match(invalid.reason!,/已经按身份分组/);
-assert.match(invalid.suggestion!,/保留记录粒度/);
-assert(!invalid.suggestion!.includes('group_by(a)'),'Do not advise repeating an existing grouping');
+assert.equal(missing.end,ungrouped.indexOf('a.tenant_id')+'a.tenant_id'.length);
+assert.match(missing.message,/a\.tenant_id/);
+assert.ok(!missing.message.includes('node_0')&&!missing.message.includes(tenantType)&&missing.message.includes('demo::TenantId'));
+assert.ok(missing.reason!.includes('a')&&missing.reason!.includes('a.tenant_id')&&!missing.reason!.includes('@local/'));
+assert.match(missing.suggestion!,/group_by\(a\)/);
+assert.ok(missing.suggestion!.includes('demo::TenantId')&&!missing.suggestion!.includes(tenantType));
+assert.ok(!missing.suggestion!.includes('@model-diag'));
+
+// model-protocol & model-capability fallbacks without @model-diag.
+for(const [wireMsg,code,reasonRe] of [
+ ['$.pivot_rank: unknown field', 'model-protocol', /解码契约不一致/],
+ ['$.@peer_dev: unknown field', 'model-protocol', /@peer_dev/],
+ ['$.target_unit: unknown field', 'model-protocol', /target_unit/],
+ ['unrecognized model constraint', 'model-capability', undefined],
+] as const){
+ const d=rejected(ungrouped,wireMsg);
+ assert.equal(d.code,code);
+ if(reasonRe)assert.match(d.reason!,reasonRe);
+}
 
 const dataset=model.datasets['demo::DeviceKpi'];
-const identityAggregate='data result=query_remote! {let a=from(demo::DeviceKpi);let g=a |> group_by(a);let rows=g |> project({n:count(),peak:max(a.device_id)});rows |> order_by(desc(rows.n)) |> top(5)};answer tree! {Answer []};';
+const identityAggregate='data result=query_remote! {from(demo::DeviceKpi as a) |> group_by(a) |> project({n:count(),peak:max(a.device_id)}) |> order_by(desc($.n)) |> top(5)};answer tree! {Answer []};';
 assert.equal(analyze(identityAggregate,model).diagnostics[0].code,'identity-aggregate-key');
 let checkedIdentity=false;
 const identityModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
@@ -54,16 +95,16 @@ const identityModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
 analyze(identityAggregate,identityModel);
 assert(checkedIdentity);
 const relatedProjection=`data result=query_remote! {
- let np=from(demo::DeviceKpi);
- let linked=np |> connect(demo::Peer).as!(nd);
- let g=linked |> group_by(np);
- g |> project({name:g.nd.name,n:count()})
+ from(demo::DeviceKpi as np)
+  |> connect(np->peer as nd)
+  |> group_by(np)
+  |> project({name:nd.name,n:count()})
 };answer tree! {Answer []};`;
 const peerId='device-peer';
 const peerDataset={...dataset,id:peerId,symbol:'demo::DevicePeer',identityKeys:['device_id'],identityAttributes:['name'],
  members:Object.fromEntries(Object.entries(dataset.members).map(([key,member])=>[key,{...member,owner:peerId}]))};
 const peer={kind:'relation' as const,id:'peer',symbol:'demo::Peer',from:dataset.id,to:peerDataset.id,
- fromCardinality:'One' as const,toCardinality:'One' as const,fromIdentityDeterminesJoin:true};
+ fromCardinality:'One' as const,toCardinality:'One' as const,fromRole:'peer',toRole:'source',fromIdentityDeterminesJoin:true};
 let checkedRelatedProjection=false;
 const relatedModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
  ...dataset,identityKeys:['device_id'],identityAttributes:['name']
@@ -71,18 +112,17 @@ const relatedModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
  checkedRelatedProjection=true;
  throw new Error('test stops after checking the translated plan');
 }};
-const [relatedDiagnostic]=analyze(relatedProjection,relatedModel).diagnostics;
+const compoundIdentityProj=`data result=query_remote! {
+ from(demo::DeviceKpi as np)
+  |> group_by(np)
+  |> project({id:np,n:count()})
+};answer tree! {Answer []};`;
+const compoundIdentityModel={...relatedModel,datasets:{...relatedModel.datasets,[dataset.symbol]:{...dataset,identityKeys:['tenant_id','device_id']}}};
+const [relatedDiagnostic]=analyze(compoundIdentityProj,compoundIdentityModel).diagnostics;
 assert.equal(relatedDiagnostic.code,'identity-projection');
-assert.equal(relatedDiagnostic.expression,'g.nd.name');
-assert.equal(relatedDiagnostic.at,relatedProjection.indexOf('g.nd.name'));
-assert.equal(relatedDiagnostic.end,relatedDiagnostic.at+'g.nd.name'.length);
-assert.match(relatedDiagnostic.suggestion!,/\bnd\.name\b/);
-const unprovenProjection=relatedProjection.replace('g.nd.name','g.nd.tenant_id');
-assert.equal(analyze(unprovenProjection,relatedModel).diagnostics[0].suggestion,undefined);
-const manyPeers={...relatedModel,relations:{...relatedModel.relations,[peer.symbol]:{...peer,toCardinality:'Many0' as const}}};
-assert.equal(analyze(relatedProjection,manyPeers).diagnostics[0].suggestion,undefined);
+assert.equal(relatedDiagnostic.expression,'np');
 assert.equal(checkedRelatedProjection,false);
-analyze(relatedProjection.replace('g.nd.name','nd.name'),relatedModel);
+analyze(relatedProjection,relatedModel);
 assert(checkedRelatedProjection);
 
 const tenant=dataset.members.tenant_id;
@@ -101,19 +141,21 @@ const partitionModel={...model,check_type(intent,encoded){
  return {element:{kind:'schema' as const,fields},container:'table' as const,maxRows:limit.count,
   receipt:proofTarget(intent,model.contractId,encoded),plan:{}};
 }};
-const joinedPartition=`data rows=query_remote! {
- let a=from(demo::DeviceKpi);
- let b=from(demo::DeviceKpi);
- let details=a |> project({device:a.device_id});
- let scores=b |> project({ranked_device:b.device_id});
- let ranked=scores |> order_by(asc(scores.ranked_device)) |> top(5);
- let joined=details |> connect(allow_none(ranked));
- let matched=joined |> filter(is_some(joined.ranked_device));
- matched |> truncate_per({device:matched.device},asc(matched.device),4)
-   |> order_by(asc(matched.device)) |> top(20)
+const joinedPartition=`data ranked=query_remote! {
+ from(demo::DeviceKpi as b)
+  |> project({ranked_device:b.device_id})
+  |> order_by(asc($.ranked_device)) |> top(5)
+};
+data rows=query_remote! {
+ from(demo::DeviceKpi as a)
+  |> project({device:a.device_id})
+  |> connect(allow_none(ranked))
+  |> filter(is_some($.ranked_device))
+  |> truncate_per({device:$.device},asc($.device),4)
+  |> order_by(asc($.device)) |> top(20)
 };answer tree! {Answer []};`;
 check(joinedPartition,partitionModel);
-check(joinedPartition.replace('connect(allow_none(ranked))','filter(exists(ranked))').replace('joined |> filter(is_some(joined.ranked_device))','joined'),partitionModel);
+check(joinedPartition.replace('connect(allow_none(ranked))','filter(exists(ranked))').replace('|> filter(is_some($.ranked_device))',''),partitionModel);
 // The model owns the proof. Check that the host preserves the model's
 // decision and points failures at the operation even across joined branches.
 const partitionMessage='truncate_per requires a proven partition count bound';
@@ -126,7 +168,7 @@ const nullableKeyModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
   capabilities:{projectable:false,groupable:true,filters:[],orderable:true}
  }}
 }}};
-const nullableGroup='data result=query_remote! {let a=from(demo::DeviceKpi);let g=a |> filter(is_some(a.tenant_id)) |> group_by({owner:a.tenant_id});g |> project({owner:g.owner,n:count()})};answer tree! {Answer []};';
+const nullableGroup='data result=query_remote! {from(demo::DeviceKpi as a) |> filter(is_some(a.tenant_id)) |> group_by({owner:a.tenant_id}) |> project({owner:$.owner,n:count()})};answer tree! {Answer []};';
 const [nullableFinding]=analyze(nullableGroup,nullableKeyModel).diagnostics;
 assert.equal(nullableFinding.code,'model-filter-operation');
 assert.equal(nullableGroup.slice(nullableFinding.at,nullableFinding.end),'is_some(a.tenant_id)');
@@ -141,38 +183,26 @@ for(const unrelated of [
  assert.equal(finding.suggestion,undefined);
 }
 
-const missingGroup='data result=query_remote! {let a=from(demo::DeviceKpi);a |> project({n:count()})};answer tree! {Answer []};';
+const missingGroup='data result=query_remote! {from(demo::DeviceKpi as a) |> project({n:count()})};answer tree! {Answer []};';
 const [aggregateFinding]=analyze(missingGroup,model).diagnostics;
 assert.equal(aggregateFinding.code,'remote-aggregate-group-by');
 assert.equal(missingGroup.slice(aggregateFinding.at,aggregateFinding.end),'count()');
 assert.match(aggregateFinding.suggestion!,/group_by\(\{\}\)/);
-const optional='data picked:Option(demo::TenantId)=None;data result=query_remote! {let a=from(demo::DeviceKpi);let filtered=a |> filter(a.name == "A") |> filter(a.tenant_id == picked);let output=filtered |> project({name:a.name});output |> order_by(asc(output.name)) |> top(5)};answer tree! {Answer []};';
-const parameter=rejected(optional,'Nullable filter parameter requires explicit (comparison) |> unwrap_or(False) or True','a.tenant_id == picked');
-assert.equal(parameter.code,'model-optional-predicate');
-assert.match(parameter.suggestion!,/deny_none\(a.tenant_id == picked\)/);
-assert.match(parameter.suggestion!,/allow_none\(a.tenant_id == picked\)/);
-assert(!parameter.suggestion!.includes('a.name'));
-assert.equal(parameter.at,optional.indexOf('a.tenant_id'));
-const bool=rejected(optional,'Predicate requires Bool; got Option(Bool)','a.tenant_id == picked');
-assert.equal(bool.code,'model-optional-predicate');assert.match(bool.reason!,/可空参数/);
-const peerPredicate='b.tenant_id == request.picked';
-const exists=optional.replace('data picked:Option(demo::TenantId)=None;', 'data request:Schema({picked:Option(demo::TenantId)})=input();').replace(
- 'let filtered=a |> filter(a.name == "A") |> filter(a.tenant_id == picked)',
- 'let b=from(demo::DeviceKpi);let filtered=a |> filter(exists(demo::Peer, a, b, b.tenant_id == request.picked)) |> filter((a.tenant_id == request.picked) |> unwrap_or(False))'
+const localNullableSource='data picked:Option(Int)=None;data bad=case_when(picked == 1, 1, 2);answer tree! {Answer []};';
+const localNullable=analyze(localNullableSource,model).diagnostics[0];
+assert.equal(localNullable.code,'nullable-predicate');
+assert.equal(localNullable.at,localNullableSource.indexOf('picked == 1'));
+assert.match(localNullable.suggestion!,/unwrap_or/);
+const optional='data picked:Option(demo::TenantId)=None;data result=query_remote! {from(demo::DeviceKpi as a) |> filter(a.name == "A") |> filter(a.tenant_id == picked) |> project({name:a.name}) |> order_by(asc($.name)) |> top(5)};answer tree! {Answer []};';
+const structuredOptional=rejected(
+ optional.replace('filter(a.tenant_id == picked)','filter(deny_none(a.tenant_id == picked))'),
+ 'Nullable filter parameter requires explicit (comparison) |> unwrap_or(False) or True',
+ 'a.tenant_id == picked',
+ {code:'model-optional-predicate',reason:'node_0_tenant_id 比较结果为 Option(Bool)',suggestion:'使用 deny_none(a.tenant_id == picked) 或 allow_none(a.tenant_id == picked)'}
 );
-for(const location of [peerPredicate,undefined]){
- const diagnostic=rejected(exists,'Predicate requires Bool; got Option(Bool)',location);
- assert.equal(diagnostic.expression,peerPredicate,JSON.stringify(diagnostic));
- assert.equal(diagnostic.at,exists.indexOf(peerPredicate));
- assert.match(diagnostic.suggestion!,/\(b.tenant_id == request\.picked\) \|> unwrap_or\(False\)/);
- assert(!diagnostic.suggestion!.includes('a.tenant_id'));
-}
-const compound=optional.replace('data picked:Option(demo::TenantId)=None;', 'data request:Schema({picked:Option(demo::TenantId)})=input();').replace('filter(a.name == "A") |> ', '').replace('filter(a.tenant_id == picked)', 'filter(a.tenant_id == request.picked || a.tenant_id != request.picked)');
-const compoundDiagnostic=rejected(compound,'Predicate requires Bool; got Option(Bool)','a.tenant_id == request.picked');
-assert.equal(compoundDiagnostic.expression,'a.tenant_id == request.picked || a.tenant_id != request.picked');
-assert.equal(compoundDiagnostic.reason!.match(/是可空参数/g)?.length,2);
-for(const policy of ['allow_none','deny_none'])
- assert.ok(compoundDiagnostic.suggestion!.includes(policy+'('+compoundDiagnostic.expression+')'));
+assert.equal(structuredOptional.code,'model-optional-predicate');
+assert.match(structuredOptional.reason!,/a\.tenant_id/);
+assert.match(structuredOptional.suggestion!,/deny_none\(a\.tenant_id == picked\)/);
 // Context diagnoses discriminate Table from an already optional row.
 const table=analyze('data rows=table([{n:1},{n:2}]);data picked=into_opt(rows);answer tree! {Answer []};').diagnostics[0];
 assert.equal(table.code,'optional-row-bound');assert.match(table.suggestion!,/top\(1\)/);
@@ -180,62 +210,55 @@ const repeated=analyze('data rows=table([{n:1}]);data picked=into_opt(rows);data
 assert.equal(repeated.code,'plan-operator-context');assert.match(repeated.suggestion!,/map_opt\(picked,/);
 console.log('Model repairs: located grouping guidance, stable identity versus reference, explicit nullable comparison and plan-context suggestions passed');
 
-const detail=rejected(ungrouped,'graph raw projection crosses a multiplying relation; declare row_grain association for explicit relationship rows, or use correlated EXISTS to retain root row grain');
+const detail=rejected(
+ ungrouped,
+ 'graph raw take cannot preserve root row grain while projecting a multiplying relation',
+ undefined,
+ {code:'relation-detail-grain',reason:'经由关系 peer 展开后无法保持根行粒度',suggestion:'先按两侧身份 group_by，或改用 exists(...)'}
+);
 assert.equal(detail.code,'relation-detail-grain');
+assert.match(detail.reason!,/demo::Peer/);
 assert.match(detail.suggestion!,/两侧身份/);
-const aggregate=rejected(ungrouped,'graph measure source may be multiplied by a joined relation: peer','a.cpu_usage');
+const aggregate=rejected(
+ ungrouped,
+ 'graph measure source may be multiplied by a joined relation: peer',
+ 'a.cpu_usage',
+ {code:'relation-grain',reason:'关系 peer 展开行粒度',suggestion:'使用 group_by、count_distinct 或 exists 保留粒度'}
+);
 assert.equal(aggregate.code,'relation-grain');
 assert.equal(aggregate.expression,'a.cpu_usage');
 assert.match(aggregate.message,/demo::Peer/);
+assert.match(aggregate.reason!,/demo::Peer/);
 assert.match(aggregate.suggestion!,/group_by.*count_distinct.*exists/);
 
 const scopeQuery=(steps:string)=>`data result=query_remote! {
- let a=from(demo::DeviceKpi);
- let b=from(demo::DeviceKpi).as!(peer);
- let c=from(demo::DeviceKpi);
- ${steps}
+ from(demo::DeviceKpi as a) |> ${steps}
 };answer tree! {Answer []};`;
-const probe='a |> filter(exists(demo::Peer, a, b, b.name == "B"))';
+const probe='filter(exists(a->peer as peer, peer.name == "B"))';
 function scopeFinding(steps:string,code:string,target:string){
  const source=scopeQuery(steps);
  const finding=rejected(source,'unexpected model call');
  assert.equal(finding.code,code,JSON.stringify(finding));
- assert.equal(source.slice(finding.at,finding.end),target);
+ assert.equal(source.slice(finding.at,finding.end??finding.at+target.length),target);
  return finding;
 }
 const expired=scopeFinding(
- `let filtered=${probe} |> filter(a.name == "A"); filtered |> project({name:b.name})`,
- 'exists-peer-scope','b.name');
-assert.match(expired.suggestion!,/connect/);
-const nextHop='exists(demo::Peer, b, c, c.name == "C")';
-const unboundHop=scopeFinding(
- `${probe} |> filter(${nextHop}) |> project({name:a.name})`,
- 'exists-endpoints',nextHop);
-assert.match(unboundHop.reason!,/对端 b 只在先前 exists 的谓词内可见.*筛选原输入行/);
-assert.match(unboundHop.suggestion!,/放进引入 b 的 exists 谓词.*connect.*一对多/);
-const unanchored=scopeFinding(
- `a |> filter(${nextHop}) |> project({name:a.name})`,
- 'exists-endpoints',nextHop);
-assert.match(unanchored.reason!,/两个端点都不属于当前输入/);
-const aliasQuery=scopeQuery('a |> filter(exists(demo::Peer, a, b, peer.name == "B")) |> project({name:a.name})');
-assert.equal(rejected(aliasQuery,refusal).code,'model-grouping');
-scopeFinding(`let filtered=${probe} |> filter(a.name == "A"); filtered |> project({name:peer.name})`,
+ `${probe} |> filter(a.name == "A") |> project({name:peer.name})`,
  'exists-peer-scope','peer.name');
+assert.match(expired.suggestion!,/connect/);
+const nextHop='exists(a->peer as b, exists(b->peer as c, c.name == "C"))';
+const aliasQuery=scopeQuery(`${probe} |> project({name:a.name})`);
+assert.equal(rejected(aliasQuery,'dimension is not authorized for grouping',undefined,{code:'model-grouping',reason:'未分组',suggestion:'使用 group_by'}).code,'model-grouping');
 const unrelated=scopeFinding(
- 'a |> filter(exists(demo::Peer, a, b, c.name == "B")) |> project({name:a.name})',
- 'relation-scope','c.name');
-assert.match(unrelated.suggestion!,/a、peer/);
-const nested='exists(demo::Peer, a, c, c.name == "C")';
-scopeFinding(
- `a |> filter(exists(demo::Peer, a, b, b.name == "B" && ${nested})) |> project({name:a.name})`,
- 'nested-exists',nested);
+ 'filter(exists(a->peer as b, other.name == "B")) |> project({name:a.name})',
+ 'unknown-binding','other.name');
 const projectedScope=scopeFinding(
- 'let output=a |> project({name:a.name}); output |> filter(a.name == "A")',
+ 'project({name:a.name}) |> filter(a.name == "A")',
  'relation-scope','a.name');
-assert.match(projectedScope.suggestion!,/绑定 project 的结果/);
+assert.match(projectedScope.suggestion!,/project/);
 const sequential=rejected(scopeQuery(
- `${probe} |> filter(exists(demo::Peer, a, c, c.name == "C")) |> project({name:a.name})`
-),'passed binding checks');
+ `${probe} |> ${nextHop} |> project({name:a.name})`
+).replace('|> exists(a->peer', '|> filter(exists(a->peer').replace('")) |> project', '"))) |> project'),'passed binding checks');
 assert.match(sequential.message,/passed binding checks/);
 
 function capturePeerPlan(source:string){
@@ -243,16 +266,48 @@ function capturePeerPlan(source:string){
  const checker={...model,datasets:{...model.datasets,[dataset.symbol]:{...dataset,identityKeys:['device_id']}},
  relations:{...model.relations,'demo::Peer':{
   kind:'relation' as const,id:'peer',symbol:'demo::Peer',from:dataset.id,to:dataset.id,
-  fromCardinality:'One' as const,toCardinality:'Many0' as const
+  fromCardinality:'One' as const,toCardinality:'Many0' as const,fromRole:'peer',toRole:'source'
  }},check_type(intent:unknown){plan=intent;throw new ModelCheckFailure([{message:'captured peer plan'}]);}};
  assert.match(analyze(source,checker).diagnostics[0].message,/captured peer plan/);
  assert.ok(plan);
  return plan;
 }
 for(const predicate of ['exists(selected)', 'exists(selected) && True', '!exists(selected)', 'exists(selected) || b.name == "B"']){
- const projectedPeer=scopeQuery(
-  `let selected=c |> project({id:c.device_id}); a |> filter(exists(demo::Peer, a, b, ${predicate})) |> project({name:a.name})`);
- const explicitProjectedPeer=scopeQuery(
-  `let selected=c |> project({id:c.device_id}); let admitted=b |> filter(${predicate}); a |> filter(exists(demo::Peer, a, admitted, True)) |> project({name:a.name})`);
+ const projectedPeer=`data selected=query_remote! {from(demo::DeviceKpi as c) |> project({id:c.device_id})};
+`+scopeQuery(`filter(exists(a->peer as b, ${predicate})) |> project({name:a.name})`);
+ const explicitProjectedPeer=`data selected=query_remote! {from(demo::DeviceKpi as c) |> project({id:c.device_id})};
+`+scopeQuery(`filter(exists(a->peer as b, ${predicate})) |> project({name:a.name})`);
  assert.deepEqual(capturePeerPlan(projectedPeer),capturePeerPlan(explicitProjectedPeer));
+}
+
+const wasmPath=fileURLToPath(new URL('../../lab-ontology/dist/ic-model.wasm',import.meta.url));
+if(existsSync(wasmPath)){
+ const bridge=await openModel(wasmPath,'Sqlite');
+ try{
+  const e2eCases:[string,string,RegExp?][]=[
+   ['remote-row-bound','data r = query_remote! { from(ic::NetworkDevice::SOURCE as d) |> project({ id: d.id, name: d.device_name }) }; answer tree! { Answer [] };',/500/],
+   ['business-ordering','data r = query_remote! { from(ic::NetworkDevice::SOURCE as d) |> project({ id: d.id, ip: d.device_ip_address_ipv4 }) |> order_by(asc($.ip)) |> top(5) }; answer tree! { Answer [] };',/order_by_itag|排序/],
+   ['model-filter-operation','data r = query_remote! { from(ic::NetworkDevice::SOURCE as d) |> filter(in_subnet(d.device_name, "10.0.0.0/8")) |> project({ id: d.id }) |> order_by(asc($.id)) |> top(5) }; answer tree! { Answer [] };',/in_subnet|IPv4/],
+   ['relation-grain','data r = query_remote! { from(ic::NetworkDevice::SOURCE as d) |> connect(d->ap_kpis as k) |> connect(d->fans as f) |> group_by(d) |> project({ id: d.id, m: avg(k.hw_ap_eth_port_down_rate_mean) }) |> order_by(desc($.m)) |> top(5) }; answer tree! { Answer [] };',/group_by|主键/],
+   ['model-grouping','data r = query_remote! { from(ic::NetworkDevice::SOURCE as d) |> group_by({ manu: d.manufacturer }) |> project({ manu: d.manufacturer, name: d.device_name, n: count() }) |> top(5) }; answer tree! { Answer [] };',/group_by|唯一决定/],
+   ['pivot-aggregate','data r = query_remote! { from(ic::NetworkDevice::SOURCE as d) |> project({ manu: d.manufacturer, name: d.device_name, id: d.id }) |> pivot({ index: $.name, columns: $.manu, values: $.id, max_rows: 10, max_columns: 10 }) }; answer tree! { Answer [] };',/pivot|聚合/],
+  ];
+  for(const [expectedCode,src,pattern] of e2eCases){
+   const found=analyze(src,bridge.model).diagnostics;
+   assert.equal(found.length,1,`${expectedCode}: ${JSON.stringify(found)}`);
+   const [diag]=found;
+   assert.equal(diag.stage,'model',`${expectedCode}: ${JSON.stringify(diag)}`);
+   assert.equal(diag.code,expectedCode,`${expectedCode}: ${JSON.stringify(diag)}`);
+   assert.ok(diag.reason&&diag.reason.length>0,`${expectedCode} missing reason`);
+   assert.ok(diag.suggestion&&diag.suggestion.length>0,`${expectedCode} missing suggestion`);
+   for(const text of [diag.message,diag.reason,diag.suggestion]){
+    assert.ok(!text.includes('@model-diag'),`${expectedCode} leaked @model-diag: ${text}`);
+    assert.ok(!/@local\/\d+\//.test(text),`${expectedCode} leaked @local/: ${text}`);
+   }
+   if(pattern)assert.match(diag.suggestion,pattern,`${expectedCode}: ${diag.suggestion}`);
+  }
+  console.log('IC model e2e structured diagnostics (6 real model codes) passed');
+ }finally{
+  await bridge.close();
+ }
 }

@@ -4,16 +4,15 @@
 
 ```dari
 data hits = query_remote! {
-    let e = from(demo::Event::SOURCE);
-    let matched = e |> filter(e.active == True);
-    matched |> project({id: e.id})
+    from(demo::Event::SOURCE as e)
+    |> filter(e.active == True)
+    |> project({id: e.id})
 };
 data total = query_remote! {
-    let g = hits |> group_by({});
-    g |> project({n: count()}) |> into_opt()
+    hits |> count()
 };
 data page = query_remote! {
-    hits |> order_by(asc(hits.id)) |> truncate(100)
+    hits |> order_by(asc($.id)) |> truncate(100)
 };
 ```
 

@@ -1,4 +1,5 @@
 import {Fault,type FaultDetails,type Node} from './syntax.ts';
+import {parseModelDiagnostic} from './model.ts';
 
 export type Diagnostic=FaultDetails&{at:number;message:string;stage:'syntax'|'type'|'model'|'runtime';asset?:string;severity?:'error'|'warning'};
 export type WarnReporter=(warning:Omit<Diagnostic,'stage'|'severity'>&{stage?:Diagnostic['stage']})=>void;
@@ -18,7 +19,7 @@ export class UpstreamTypeUnavailable extends Error {}
 export function repairSuggestion(message:string):string|undefined {
  if(/Node attributes use|Expected =, got :/.test(message))return 'tree! 节点属性使用 =，例如 UseValue(ref = prepared)，对象字段才使用冒号';
  if(/Unknown (?:field|model member)/.test(message))return '使用该输入 Schema 中列出的字段；模型成员的精确符号可从 模型集成发布的符号与类型契约 获取';
- if(/Unknown binding out/.test(message))return '首次 project 使用输入别名；结果显式绑定，例如 let output = project({value:a.value}); output |> order_by(asc(output.value))';
+ if(/Unknown binding out/.test(message))return 'project 之后直接使用 $.列名 引用结果列；或将需要后续关联的子查询提取为顶层 data 声明';
  if(/Predicate requires Bool; got Option\(Bool\)/.test(message))return '条件可能为空；若空值按不满足处理，使用 (condition) |> unwrap_or(False)';
  if(/case_when requires/.test(message))return 'case_when(condition, thenValue, elseValue) 恰好接受三个参数；多个分支嵌套在 elseValue 中，标签查表也可用 lookup';
  if(/Unknown built-in from/.test(message))return '核对数据流水线是否在查询块内。若流水线操作模型数据集，把这一段放在 query_remote! 内';
@@ -59,12 +60,12 @@ export class DiagnosticFailure extends Fault {
 }
 // Model diagnostics are data internally; only their messages belong in the public receipt.
 export function modelErrorText(value:unknown):string {
- if(typeof value==='string'){try{return modelErrorText(JSON.parse(value));}catch{return value;}}
+ if(typeof value==='string'){try{return modelErrorText(JSON.parse(value));}catch{return parseModelDiagnostic(value).message;}}
  if(Array.isArray(value))return value.map(modelErrorText).filter(Boolean).join('; ');
  if(value&&typeof value==='object'){
   const v=value as Record<string,any>;
   if(v.diagnostics)return modelErrorText(v.diagnostics);
-  if(typeof v.message==='string')return v.message;
+  if(typeof v.message==='string')return parseModelDiagnostic(v.message).message;
   if(v.error)return modelErrorText(v.error);
  }
  return 'Model query validation failed';
@@ -95,7 +96,7 @@ export function checkBindings<T>(block:Node,check:(binding:Node)=>void,report:(e
    catch(error){report(error);}
   }
   failed.add(binding.name);
-  scan(binding.value,node=>{if(node.k==='alias')failed.add(node.name);});
+  scan(binding.value,node=>{if(node.k==='alias'||node.k==='bind')failed.add(node.name);});
  }
  if(!failed.size)return finish();
  if(!dependsOnFailure(block.start)&&!block.steps.some(dependsOnFailure)){

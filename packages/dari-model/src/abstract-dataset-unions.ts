@@ -101,11 +101,15 @@ export function readUnionSets(value:unknown,hasDataset:(id:string)=>boolean):Map
           if(mapping.absent===true)return {dataset:mapping.dataset,absent:true};
           return {dataset:mapping.dataset,relation:mapping.relation as string,reversed:mapping.reversed===true};
         });
-        const {description,cardinality}=relation;
+        const {description,cardinality,from_role,to_role}=relation;
         if(description!=null&&typeof description!=='string')throw Error('Invalid abstract relation description');
+        if(from_role!=null&&typeof from_role!=='string')throw Error('Invalid abstract relation from_role');
+        if(to_role!=null&&typeof to_role!=='string')throw Error('Invalid abstract relation to_role');
         if(cardinality!=null&&(!isRecord(cardinality)||![cardinality.from,cardinality.to].every(c=>
           typeof c==='string'&&['One','Optional','Many0','Many1'].includes(c))))throw Error('Invalid abstract relation cardinality');
         return {symbol:relation.symbol,peer:relation.peer,members:mappings,
+          ...(typeof from_role==='string'&&from_role?{fromRole:from_role}:{}),
+          ...(typeof to_role==='string'&&to_role?{toRole:to_role}:{}),
           ...(typeof description==='string'?{description}:{}),...(isRecord(cardinality)?{cardinality:{from:String(cardinality.from),to:String(cardinality.to)}}:{})};
       });
     }

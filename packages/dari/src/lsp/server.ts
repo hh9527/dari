@@ -30,8 +30,8 @@ function entries(source:string):Entry[]{
    const scope=braces.pop();if(scope!==undefined&&scope>=0){scopes[scope].end=t.at;stack.pop();}
   }
   const declared=['data','type','report','let'].includes(t.text)&&next?.kind==='id'&&tokens[i+2]?.text!=='(';
-  const alias=t.text==='as'&&next?.text==='!'&&tokens[i+2]?.text==='('&&tokens[i+3]?.kind==='id';
-  if(declared||alias){const name=alias?tokens[i+3]:next,scope=stack.at(-1)!;let visible=name.at+name.text.length;
+  const alias=t.text==='as'&&next?.kind==='id';
+  if(declared||alias){const name=next,scope=stack.at(-1)!;let visible=name.at+name.text.length;
    if(!alias){let depth=0;for(let j=i+2;j<tokens.length;j++){if(['(','[','{'].includes(tokens[j].text))depth++;if([')',']','}'].includes(tokens[j].text))depth--;if(tokens[j].text===';'&&depth===0){visible=tokens[j].at+1;break;}}}
    result.push({name:name.text,at:name.at,end:name.at+name.text.length,visible,scope,scopeEnd:0,kind:alias?'let':t.text});
   }

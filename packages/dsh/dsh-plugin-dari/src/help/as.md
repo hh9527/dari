@@ -1,12 +1,16 @@
-# 管道中的节点别名
+# 查询节点绑定 `as`
 
-`.as!(e)` 让当前节点从该位置起可引用，同时保留当前计划。关联后用各节点名区分同名成员，投影后按结果列名引用。
+`query_remote!` 内在 `from`、`from_union!`、`union_all!`、`connect` 和 `exists` 中用 `as <名称>` 直接命名图节点；`project` 之后统一使用 `$.列名`。
 
 ```dari
-let recent = from(demo::Event::SOURCE).as!(e)
-    |> filter(e.occurred_at >= start_at);
-let rows = recent |> project({id: e.id, time: e.occurred_at});
-rows |> order_by(asc(rows.time)) |> top(10)
+from(demo::Port::SOURCE as p)
+|> filter(p.up == True)
+|> connect(deny_none(p->device) as dev)
+|> filter(exists(dev->alarms as al, al.severity == demo::Severity::Critical))
+|> group_by({id: dev.id})
+|> project({id: dev.id, ports: count()})
+|> order_by(desc($.ports))
+|> top(10)
 ```
 
-`let e = from(...).as!(e)` 在声明完成后会遮蔽节点名。给节点和计划各取一个名称可保留两种引用。给已有节点新增别名会保留其身份及关系端点。
+`exists(dev->alarms as al, ...)` 中绑定的 `al` 作用域仅限于其谓词表达式，兄弟 `||` / `&&` 分支可复用相同别名；谓词内也可继续写嵌套 `exists(al->..., ...)`。

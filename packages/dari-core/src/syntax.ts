@@ -8,7 +8,7 @@ export class Fault extends Error {
  locate(source:string){if(this.line!==undefined)return this;const prefix=source.slice(0,this.at);this.line=prefix.split('\n').length;this.column=this.at-(prefix.lastIndexOf('\n')+1)+1;this.message='L'+this.line+':'+this.column+': '+this.message;return this;}
 }
 export function tokenize(source:string):Token[]{
- const ts:Token[]=[];const re=/\s+|#[^\n]*|"(?:\\.|[^"\\])*"|\d+(?:\.\d+)?|[A-Za-z_][A-Za-z_0-9]*|::|\|>|==|!=|<=|>=|&&|\|\||[{}()[\],;:.$?=<>!&+*/%-]/gy;
+ const ts:Token[]=[];const re=/\s+|#[^\n]*|"(?:\\.|[^"\\])*"|\d+(?:\.\d+)?|[A-Za-z_][A-Za-z_0-9]*|::|\|>|->|==|!=|<=|>=|&&|\|\||[{}()[\],;:.$?=<>!&+*/%-]/gy;
  let offset=0;while(offset<source.length){re.lastIndex=offset;const m=re.exec(source);if(!m)throw new Fault('Unexpected character',offset);offset=re.lastIndex;const text=m[0];if(/^\s|^#/.test(text))continue;ts.push({text,at:m.index,kind:text[0]==='"'?'string':/^\d/.test(text)?'number':/^[A-Za-z_]/.test(text)?'id':'symbol'});}ts.push({text:'<eof>',at:source.length,kind:'end'});
  return ts;
 }
@@ -44,9 +44,54 @@ export function parse(source:string,findings?:Fault[]):Node[]{
   n.end??=ts[pos-1].at+ts[pos-1].text.length;
   return n;
  }
- function atom():Node{const start=ts[pos].at;let value=primary();while(eat('.')){const member=take();if(member.kind!=='id')throw new Fault('Expected field or postfix macro name',member.at);if(eat('!')){if(!['as','lookup','convert'].includes(member.text))throw new Fault('Unknown postfix macro '+member.text,member.at);need('(');if(member.text==='as'){const nameAt=ts[pos].at,name=ident();need(')');value={k:'alias',value,name,nameAt,at:member.at};}else value={k:'call',name:member.text==='convert'?'convert!':member.text,args:[value,...list(')',()=>expr())],at:member.at};}else{value={k:'field',base:value,field:member.text,at:member.at};}}value.sourceStart??=start;value.end??=ts[pos-1].at+ts[pos-1].text.length;return value;}
+ function pipelineExpr(plan=false):Node{
+  const start=expr(0,plan),steps:Node[]=[];
+  while(eat('|>')){
+   const step=expr();
+   if(step.k!=='call')throw new Fault('Pipeline step requires a built-in operation',step.at);
+   steps.push(step);
+  }
+  if(!steps.length)return start;
+  return {k:'pipeline',start,steps,at:start.at,sourceStart:start.sourceStart??start.at,end:ts[pos-1].at+ts[pos-1].text.length};
+ }
+ function bindingArg():Node{
+  const value=expr();
+  if(eat('as')){
+   const nameAt=ts[pos].at,name=ident();
+   return {k:'bind',value,name,nameAt,at:value.at,sourceStart:value.sourceStart??value.at,end:ts[pos-1].at+ts[pos-1].text.length};
+  }
+  return value;
+ }
+ function atom():Node{
+  const start=ts[pos].at;
+  let value=primary();
+  while(is('.')||is('->')){
+   if(eat('->')){
+    const arrow=ts[pos-1],roleAt=ts[pos].at,role=ident();
+    value={k:'nav',base:value,role,roleAt,at:arrow.at,sourceStart:start,end:ts[pos-1].at+ts[pos-1].text.length};
+    continue;
+   }
+   take();
+   const member=take();
+   if(member.kind!=='id')throw new Fault('Expected field or postfix macro name',member.at);
+   if(eat('!')){
+    if(member.text==='as')throw new Fault('.as!() has been removed; bind nodes directly with "... as name" in from/connect/exists',member.at,{
+     code:'removed-as-postfix',
+     suggestion:'在 from(Dataset as x)、connect(x->role as y) 或 exists(x->role as y, ...) 中用 as 绑定图节点，project 后直接用 $.列名。'
+    });
+    if(!['lookup','convert'].includes(member.text))throw new Fault('Unknown postfix macro '+member.text,member.at);
+    need('(');
+    value={k:'call',name:member.text==='convert'?'convert!':member.text,args:[value,...list(')',()=>expr())],at:member.at};
+   }else{
+    value={k:'field',base:value,field:member.text,at:member.at};
+   }
+  }
+  value.sourceStart??=start;
+  value.end??=ts[pos-1].at+ts[pos-1].text.length;
+  return value;
+ }
  function primary():Node{const value=primaryValue();value.end??=ts[pos-1].at+ts[pos-1].text.length;return value;}
- function unionArguments():Node[]{
+ function unionArguments(allowPipelineBranches=false):Node[]{
   const symbol=():Node=>{
    const at=ts[pos].at;
    let name=ident();
@@ -59,12 +104,24 @@ export function parse(source:string,findings?:Fault[]):Node[]{
    traits.push({...symbol(),optional});
   }
   need(',');
-  const selection=expr();
+  let selection:Node;
+  if(allowPipelineBranches&&is('[')){
+   const arrAt=take().at;
+   const items=list(']',()=>pipelineExpr(true));
+   let node:Node={k:'array',items,at:arrAt,end:ts[pos-1].at+ts[pos-1].text.length};
+   if(eat('as')){
+    const nameAt=ts[pos].at,name=ident();
+    node={k:'bind',value:node,name,nameAt,at:arrAt,end:ts[pos-1].at+ts[pos-1].text.length};
+   }
+   selection=node;
+  }else{
+   selection=bindingArg();
+  }
   eat(',');need(')');
   return [{...base,traits},selection];
  }
- function primaryValue():Node{const t=ts[pos];if(eat('$')){need('.');const segment=()=>{const key=ident();return key+(eat('?')?'?':'');};const path=[segment()];while(is('.')&&ts[pos+2]?.text!=='!'){take();path.push(segment());}return{k:'projection',path,at:t.at};}if(eat('-')||eat('!'))return{k:'unary',op:t.text,value:atom(),at:t.at};if(t.kind==='string'||t.kind==='number'){take();return{k:'literal',value:JSON.parse(t.text),literal:t.kind==='number'?(t.text.includes('.')?'Float':'Int'):'String',at:t.at};}if(eat('True'))return{k:'literal',value:true,literal:'Bool',at:t.at};if(eat('False'))return{k:'literal',value:false,literal:'Bool',at:t.at};if(eat('None'))return{k:'literal',value:null,literal:'None',at:t.at};if(is('{'))return object();if(eat('['))return{k:'array',items:list(']',()=>expr()),at:t.at};if(eat('(')){const v=expr();need(')');return v;}if(eat('do')){need('{');const bindings:Node[]=[];while(eat('let')){const at=ts[pos].at,name=ident();need('=');const value=expr();need(';');bindings.push({k:'let',name,value,at});}const result=expr();eat(';');need('}');return{k:'do',bindings,result,at:t.at};}let name=ident();while(eat('::'))name+='::'+ident();if(name==='query_remote'&&is('{'))throw new Fault('Use query_remote! { ... } for model acquisition',t.at);if(eat('!')){if(['lookup','from_union','union_all','convert'].includes(name)){need('(');return{k:'call',name:name==='lookup'?name:name+'!',args:name==='lookup'||name==='convert'?list(')',()=>expr()):unionArguments(),at:t.at};}if(name==='query_remote')return query(t.at);if(name==='context'){const selection=object();return{k:'context',fields:selection.fields,at:t.at};}if(name==='time_context'||name==='tz_context')throw new Fault('Use context! { now: Context::Now, tz: Context::ClientTz }',t.at);if(name==='tree'){need('{');const root=treeNode();need('}');return{k:'tree',root,at:t.at};}throw new Fault('Unknown macro '+name,t.at);}if(['context','time_context','query'].includes(name)&&is('('))throw new Fault('Use '+(name!=='query'?'context! { now: Context::Now }':'query_remote! { ... }')+' for acquisition',t.at);if(['unwrap_or','or'].includes(name)&&is('('))throw new Fault('Use value |> '+name+'(fallback)',t.at);if(name==='cast_as'&&is('('))throw new Fault('Use union_all!(Type, [branches]) to align branches',t.at);if(eat('('))return{k:'call',name,args:list(')',()=>expr()),at:t.at};const path:any[]=[name];while(true){if(is('.')&&ts[pos+2]?.text==='!')break;else if(eat('.'))path.push(ident());else if(is('[')&&ts[pos+1]?.kind==='number'&&ts[pos+2]?.text===']'){take();const key=take();if(key.kind!=='number'||!Number.isSafeInteger(Number(key.text)))throw new Fault('Array index must be a static nonnegative integer',key.at);path.push(Number(key.text));need(']');}else break;}return{k:'ref',path,at:t.at};}
- function query(at:number):Node{need('{');const bindings:Node[]=[];while(eat('let')){const nameAt=ts[pos].at,name=ident();need('=');const start=expr(0,true),steps:Node[]=[];while(eat('|>')){const step=expr();if(step.k!=='call'&&step.k!=='alias')throw new Fault('Pipeline step requires a built-in operation',step.at);steps.push(step);}const value=steps.length?{k:'pipeline',start,steps,at:start.at}:start;need(';');bindings.push({k:'let',name,nameAt,value,at:start.at});}const start=expr(0,true),steps:Node[]=[];while(eat('|>')){const step=expr();if(step.k!=='call'&&step.k!=='alias')throw new Fault('Pipeline step requires a built-in operation',step.at);steps.push(step);}eat(';');need('}');return{k:'query',bindings,start,steps,at};}
+ function primaryValue():Node{const t=ts[pos];if(eat('$')){if(eat('->')){const arrow=ts[pos-1],roleAt=ts[pos].at,role=ident();return{k:'nav',base:{k:'current',at:t.at,end:t.at+1},role,roleAt,at:arrow.at,sourceStart:t.at};}need('.');const segment=()=>{const key=ident();return key+(eat('?')?'?':'');};const path=[segment()];while(is('.')&&ts[pos+2]?.text!=='!'){take();path.push(segment());}return{k:'projection',path,at:t.at};}if(eat('-')||eat('!'))return{k:'unary',op:t.text,value:atom(),at:t.at};if(t.kind==='string'||t.kind==='number'){take();return{k:'literal',value:JSON.parse(t.text),literal:t.kind==='number'?(t.text.includes('.')?'Float':'Int'):'String',at:t.at};}if(eat('True'))return{k:'literal',value:true,literal:'Bool',at:t.at};if(eat('False'))return{k:'literal',value:false,literal:'Bool',at:t.at};if(eat('None'))return{k:'literal',value:null,literal:'None',at:t.at};if(is('{'))return object();if(eat('['))return{k:'array',items:list(']',()=>expr()),at:t.at};if(eat('(')){const v=expr();need(')');return v;}if(eat('do')){need('{');const bindings:Node[]=[];while(eat('let')){const at=ts[pos].at,name=ident();need('=');const value=expr();need(';');bindings.push({k:'let',name,value,at});}const result=expr();eat(';');need('}');return{k:'do',bindings,result,at:t.at};}let name=ident();while(eat('::'))name+='::'+ident();if(name==='query_remote'&&is('{'))throw new Fault('Use query_remote! { ... } for model acquisition',t.at);if(eat('!')){if(['lookup','from_union','union_all','convert'].includes(name)){need('(');return{k:'call',name:name==='lookup'?name:name+'!',args:name==='lookup'||name==='convert'?list(')',()=>expr()):unionArguments(name==='union_all'),at:t.at};}if(['from','connect','exists'].includes(name))throw new Fault(name+' does not use !; write '+name+'(...)',t.at,{code:'unexpected-bang',suggestion:'去掉 !，直接写 '+name+'(...)'});if(name==='query_remote')return query(t.at);if(name==='context'){const selection=object();return{k:'context',fields:selection.fields,at:t.at};}if(name==='time_context'||name==='tz_context')throw new Fault('Use context! { now: Context::Now, tz: Context::ClientTz }',t.at);if(name==='tree'){need('{');const root=treeNode();need('}');return{k:'tree',root,at:t.at};}throw new Fault('Unknown macro '+name,t.at);}if(['context','time_context','query'].includes(name)&&is('('))throw new Fault('Use '+(name!=='query'?'context! { now: Context::Now }':'query_remote! { ... }')+' for acquisition',t.at);if(['unwrap_or','or'].includes(name)&&is('('))throw new Fault('Use value |> '+name+'(fallback)',t.at);if(name==='cast_as'&&is('('))throw new Fault('Use union_all!(Type, [branches]) to align branches',t.at);if(eat('(')){if(['from','connect','exists'].includes(name))return{k:'call',name,args:list(')',bindingArg),at:t.at};if(['allow_none','deny_none'].includes(name))return{k:'call',name,args:list(')',()=>{const inner=expr();if(is('as'))throw new Fault('Put "as ident" outside '+name+'(...), e.g. connect('+name+'(x->role) as peer)',ts[pos].at,{code:'as-inside-policy',suggestion:'把 as 绑定写在 '+name+'(...) 外面：connect('+name+'(x->role) as alias)'});return inner;}),at:t.at};if(name==='pair')return{k:'call',name,args:list(')',()=>pipelineExpr(true)),at:t.at};return{k:'call',name,args:list(')',()=>expr()),at:t.at};}const path:any[]=[name];while(true){if((is('.')&&ts[pos+2]?.text==='!')||is('->'))break;else if(eat('.'))path.push(ident());else if(is('[')&&ts[pos+1]?.kind==='number'&&ts[pos+2]?.text===']'){take();const key=take();if(key.kind!=='number'||!Number.isSafeInteger(Number(key.text)))throw new Fault('Array index must be a static nonnegative integer',key.at);path.push(Number(key.text));need(']');}else break;}return{k:'ref',path,at:t.at};}
+ function query(at:number):Node{need('{');if(is('let'))throw new Fault('let is no longer allowed inside query_remote!',ts[pos].at,{code:'removed-query-let',suggestion:'query_remote! 内不再使用 let；图节点用 from(... as x) / connect(x->role as y) / exists(x->role as y, ...) 绑定，project 后使用 $.列名，可复用的子查询提到顶层 data 声明。'});const body=pipelineExpr(true);eat(';');if(is('let'))throw new Fault('let is no longer allowed inside query_remote!',ts[pos].at,{code:'removed-query-let'});need('}');if(body.k==='pipeline')return{k:'query',bindings:[],start:body.start,steps:body.steps,at};return{k:'query',bindings:[],start:body,steps:[],at};}
  function children():Node[]{need('[');const result:Node[]=[];while(!is(']')){result.push(is('if')?condition():ts[pos].kind==='string'?expr():treeNode());if(!eat(','))break;}need(']');return result;}
  function condition():Node{const at=take().at;if(eat('let')){need('Some');need('(');const name=ident();need(')');need('=');const test=expr(),yes=children();need('else');const no=children();return{k:'iflet',name,test,yes,no,at};}const test=expr();const yes=children();need('else');const no=children();return{k:'if',test,yes,no,at};}
  function report(error:unknown){if(!(error instanceof Fault)||!findings)throw error;findings.push(error);}
@@ -95,7 +152,7 @@ export function parse(source:string,findings?:Fault[]):Node[]{
    if(t.text==='data'&&is('|>')&&['connect'].includes(ts[pos+1]?.text)){
     const op=ts[pos+1];
     throw new Fault(op.text+' requires two plans in the same query_remote! block',op.at,{
-     code:'remote-join-scope',end:op.at+op.text.length,suggestion:'在同一个 query_remote! 内用 let 绑定两侧投影，再关联。分别声明的 data 已是查询结果。'
+     code:'remote-join-scope',end:op.at+op.text.length,suggestion:'在 query_remote! 内用 connect(deny_none(left->role), right as r) 或 connect(allow_none(right) as r) 关联顶层 data。'
     });
    }
    need(';');declarations.push({k:t.text==='type'?'type':'declaration',declarationKind:t.text,name,value,annotation,at:t.at});}

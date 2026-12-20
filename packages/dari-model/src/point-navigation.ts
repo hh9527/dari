@@ -57,7 +57,7 @@ export function searchPoints(graph:SemanticGraph,args:Record<string,any>){
   return {results};
 }
 
-type Edge={from:string;to:string;relation:string;cardinality:Record<string,unknown>|null;key:unknown;guard:unknown;from_role?:string;to_role?:string};
+type Edge={from:string;to:string;relation:string;cardinality:Record<string,unknown>|null;key:unknown;guard:unknown;from_role?:string;to_role?:string;fromNavRole?:string;toNavRole?:string};
 type Path={nodes:string[];edges:Edge[];filters?:{endpoint:'from'|'to';predicate:Subset['predicate']}[]};
 const isManySide=(c:unknown)=>c==='Many0'||c==='Many1'||c==='Many';
 const isOneSide=(c:unknown)=>c==='One'||c==='Optional'||c==='One0'||c==='One1';
@@ -151,7 +151,7 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>,requireRelation=
   for(const p of index.values())if(p.kind==='Relation'&&p.id===p.root){
     const f=p.fact;if(typeof f.from_dataset!=='string'||typeof f.to_dataset!=='string')continue;
     const from=semanticId(f.from_dataset),to=semanticId(f.to_dataset);if(!index.has(from)||!index.has(to))continue;
-    const edge:Edge={from,to,relation:p.id,cardinality:f.cardinality??null,key:f.key??null,guard:f.guard??null,...(f.from_role?{from_role:semanticId(f.from_role)}:{}),...(f.to_role?{to_role:semanticId(f.to_role)}:{})};
+    const edge:Edge={from,to,relation:p.id,cardinality:f.cardinality??null,key:f.key??null,guard:f.guard??null,...(f.from_role?{from_role:semanticId(f.from_role)}:{}),...(f.to_role?{to_role:semanticId(f.to_role)}:{}),...(typeof f.nav_from_role==='string'&&f.nav_from_role?{fromNavRole:f.nav_from_role}:{}),...(typeof f.nav_to_role==='string'&&f.nav_to_role?{toNavRole:f.nav_to_role}:{})};
     connectIn(baseAdjacency,edge);
   }
   // Only introduce requested unions: do not create shortcuts between unrelated concrete endpoints.
@@ -159,7 +159,7 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>,requireRelation=
     const union=graph.abstractDatasetUnions?.get(from);
     for(const relation of union?.relations??[]){
       const to='datasets/'+encodePart(relation.peer);
-      const edge:Edge={from,to,relation:relation.symbol,cardinality:relation.cardinality??null,key:null,guard:null};
+      const edge:Edge={from,to,relation:relation.symbol,cardinality:relation.cardinality??null,key:null,guard:null,...(relation.fromRole?{fromNavRole:relation.fromRole}:{}),...(relation.toRole?{toNavRole:relation.toRole}:{})};
       connectIn(baseAdjacency,edge);
     }
   }

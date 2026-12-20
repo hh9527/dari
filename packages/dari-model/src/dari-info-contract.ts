@@ -6,6 +6,9 @@ import {sharedTypes,show,type Type} from '@local/dari-core';
 import type {MemberSymbol,ModelCheckPort} from '@local/dari-core';
 
 export type InfoPoint={id:string;kind:string;symbol?:string;member?:string;dataset?:string;dimension?:string;measure?:string;relation?:string;type?:string;variant?:string;datasets?:string[];members?:{id:string;kind:string}[]};
+function omitUndefined<T extends Record<string,unknown>>(value:T):Partial<T>{
+ return Object.fromEntries(Object.entries(value).filter(([,v])=>v!==undefined)) as Partial<T>;
+}
 /** Resolve exact knowledge identities against published contracts, never derive symbols from IDs. */
 export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
  const typeId=(name:string|undefined)=>!name?undefined:name.startsWith('types/')?semanticId(name):semanticId('types/'+encodePart(name));
@@ -61,10 +64,10 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
   let value:unknown;
   if(point.relation){
    const relation=relations.find(r=>r.id===point.relation)??model.inheritedRelations?.find(r=>r.id===point.relation);
-   if(relation)value={...relation,
+   if(relation)value=omitUndefined({...relation,
     symbol:relation.symbol.includes('::')?relation.symbol:(relation.inherited_from??relation.symbol),
     from:datasets.find(d=>d.id===relation.from)?.symbol??relation.from,
-    to:datasets.find(d=>d.id===relation.to)?.symbol??relation.to};
+    to:datasets.find(d=>d.id===relation.to)?.symbol??relation.to});
   }
   else if(dataset){
    const id=point.dimension??point.measure;
@@ -94,13 +97,31 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
     });
     const subset=model.virtualSubDatasets?.get(dataset.id);
     const parentType=subset&&datasets.find(d=>d.id===subset.parent)?.rowType;
+    const byId=new Map<string,typeof relations[number]>();
+    for(const r of [...relations,...(model.inheritedRelations??[])]){
+     if(!byId.has(r.id)||relations.some(pub=>pub.symbol===r.symbol))byId.set(r.id,r);
+    }
+    const navigations:{role:string;peer:string;cardinality:string;relation:string}[]=[];
+    for(const r of byId.values()){
+     if(r.from===dataset.id&&r.fromRole)navigations.push({role:r.fromRole,peer:datasetSymbol(r.to),cardinality:r.toCardinality,relation:r.symbol});
+     if(r.to===dataset.id&&r.toRole)navigations.push({role:r.toRole,peer:datasetSymbol(r.from),cardinality:r.fromCardinality,relation:r.symbol});
+    }
+    for(const union of model.abstractDatasetUnions?.values()??[]){
+     if(!union.all||!union.members)continue;
+     for(const edge of union.relations??[]){
+      if(edge.peer===dataset.id&&edge.toRole)
+       navigations.push({role:edge.toRole,peer:union.all,cardinality:edge.cardinality?.from??'Optional',relation:edge.symbol});
+     }
+    }
+    navigations.sort((a,b)=>a.role.localeCompare(b.role));
     value={...source,...(parentType?{parentType}:{}),
      ...(alignments.length?{alignments}:{}),
      ...(dataset.grainKeys?{grainKeys:dataset.grainKeys}:{}),
      ...(dataset.identityKeys?{identityKeys:dataset.identityKeys}:{}),
      ...(dataset.dimensions?{dimensions:dataset.dimensions}:{}),
      castTargets,members:Object.values(dataset.members).map(memberContract),
-     relations:relations.filter(r=>r.from===dataset.id||r.to===dataset.id),
+     relations:relations.filter(r=>r.from===dataset.id||r.to===dataset.id).map(omitUndefined),
+     ...(navigations.length?{navigations}:{}),
      ...(directRelations?.length?{directRelations}:{}),
      ...(inheritedRelations?.length?{inheritedRelations}:{})};
    }

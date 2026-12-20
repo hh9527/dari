@@ -41,7 +41,8 @@ export function renderRoutes(_args:unknown,value:
   for(const ref of r.references??[])lines.push(...referenceLines(ref),'');
   if(r.via.length)lines.push(`必经节点（依次）：${r.via.map(label).join(' → ')}`,'');
   for(const path of r.compositions??[]){
-    lines.push('- 组合关系 `'+path.symbol+'`。'+path.description+' 仅用于按目标分组后去重统计来源，详见 info。','');
+    const nav=path.fromRole?`导航 \`node->${path.fromRole}\`（组合路径 \`${path.symbol}\`）。`:`组合关系 \`${path.symbol}\`。`;
+    lines.push('- '+nav+path.description+' 仅用于按目标分组后去重统计来源，详见 info。','');
   }
   for(let i=0;i<r.paths.length;i++){
     const p=r.paths[i];if(r.paths.length>1)lines.push(`### 路径 ${i+1}`,'');
@@ -51,7 +52,11 @@ export function renderRoutes(_args:unknown,value:
       const forward=edge.from===p.nodes[j],card=edge.cardinality;
       const cardinality=card?`${card[forward?'from':'to']}→${card[forward?'to':'from']}，沿路径每行匹配${matchCount(card[forward?'to':'from'])}对端记录`:'未声明';
       const published=label(edge.relation)!==edge.relation||edge.relation.includes('::');
-      lines.push(`- ${label(p.nodes[j])} ${forward?'--[':'<--['}${label(edge.relation)}${forward?']-->':']--'} ${label(p.nodes[j+1])} · ${cardinality}${published?'':' · key: '+keyText(edge.key)}`);
+      const navRole=forward?edge.fromNavRole:edge.toNavRole;
+      const edgeText=navRole
+        ?`->${navRole} →`
+        :`${forward?'--[':'<--['}${label(edge.relation)}${forward?']-->':']--'}`;
+      lines.push(`- ${label(p.nodes[j])} ${edgeText} ${label(p.nodes[j+1])} · ${cardinality}${published?'':' · key: '+keyText(edge.key)}`);
       if(edge.guard!==null)lines.push(published?'  关系带有模型限定条件。':`  guard: ${JSON.stringify(edge.guard)}`);
       if(!published&&(edge.from_role||edge.to_role))lines.push(`  roles: ${edge.from_role??'未声明'} → ${edge.to_role??'未声明'}`);
     });

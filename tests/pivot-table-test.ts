@@ -25,10 +25,10 @@ const model:ModelPort = {
  }
 };
 const source=`data hourly=query_remote! {
- let a=from(Sample);
- let selected=a |> filter(${Array.from({length:12},(_,i)=>'a.device == "d'+i+'"').join(' || ')});
- let grouped=selected |> project({hour:a.hour,device:a.device,rate:a.rate});
- grouped |> pivot({index:$.hour,columns:$.device,values:$.rate,max_rows:48,max_columns:12})
+ from(Sample as a)
+  |> filter(${Array.from({length:12},(_,i)=>'a.device == "d'+i+'"').join(' || ')})
+  |> project({hour:a.hour,device:a.device,rate:a.rate})
+  |> pivot({index:$.hour,columns:$.device,values:$.rate,max_rows:48,max_columns:12})
 };
 report overview=tree! {Report(title="Overview") [Table(data=hourly)]};
 answer tree! {Answer [UseReport(ref=overview),LineChart(data=hourly)]};`;
@@ -40,20 +40,20 @@ for (const axis of ['$.rate', '$.device + 1']) {
  for (const field of ['hour','device','rate']) assert.ok(diagnostic.reason?.includes('$.'+field));
  assert.match(diagnostic.suggestion!,/LineChart\(data = hourly\)/);
 }
-const unbounded=source.replace(/ let selected=.*;\n/, '').replace('grouped=selected','grouped=a');
+const unbounded=source.replace(/  \|> filter\([^\n]+\n/, '');
 const topLevelPivot='data result = pivot(rows, {}); answer tree! {Answer []};';
 const [topLevelDiagnostic]=analyze(topLevelPivot,model,{host:dariHost}).diagnostics;
 assert.equal(topLevelDiagnostic.code,'plan-operator-context');
 assert.match(topLevelDiagnostic.suggestion!,/ops::pivot/);
 for (const limit of ['top', 'truncate']) {
- const invalid=source.replace(' grouped |> pivot(', ` let limited=grouped |> order_by(asc(grouped.hour)) |> ${limit}(4);\n limited |> pivot(`);
+ const invalid=source.replace('|> pivot(', `|> order_by(asc($.hour)) |> ${limit}(4)\n  |> pivot(`);
  const [diagnostic]=analyze(invalid,model,{host:dariHost}).diagnostics;
  assert.equal(diagnostic.code,'pivot-after-row-limit');
  assert.equal(diagnostic.at,invalid.indexOf('pivot('));
  assert.ok(diagnostic.reason?.includes(limit));
  assert.ok(diagnostic.suggestion?.includes('rank_columns: [desc(window_measure($.rate)), asc($.device)]'));
 }
-assert.throws(()=>check(source.replace('index:$.hour','index:grouped.hour'),model,{host:dariHost}),/pivot index requires a direct projected field selector of the form \$\.field/);
+assert.throws(()=>check(source.replace('index:$.hour','index:hour'),model,{host:dariHost}),/pivot index requires a direct projected field selector of the form \$\.field/);
 assert.throws(()=>check(source.replace('index:$.hour','x:$.hour'),model,{host:dariHost}),/missing index.*unknown x/);
 const nullableAxis:ModelPort={
  ...model,

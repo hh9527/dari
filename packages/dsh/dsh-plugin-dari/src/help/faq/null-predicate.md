@@ -3,8 +3,9 @@
 `&&` 和 `||` 使用三值逻辑。任一操作数可空时结果为 `Option(Bool)`。未知与假做 `&&` 得假，未知与真做 `||` 得真。先计算完整条件，再决定如何处理未知。
 
 ```dari
-let positive = events |> filter(events.a == 3 || events.b == 4);
-let neg = events |> filter(deny_none(events.a != 3));
+from(demo::Event::SOURCE as e)
+|> filter(e.a == 3 || e.b == 4)
+|> filter(deny_none(e.a != 3))
 ```
 
 远端查询的 `filter`、`exists`、`count_if` 与 `case_when` 条件省略 `deny_none`/`allow_none` 时，默认按 `deny_none`（即 `unwrap_or(False)`）仅保留明确为 `True` 的行。若未显式声明而条件中含有可空否定（`!=`、`!`、`not_*`），`dari_check` 会发出告警以确认未知值是否应排除（显式写 `deny_none(...)` 或 `allow_none(...)` 可消警）。本地 `tree!` 中的 `if` 仍要求非空 `Bool`，可用 `unwrap_or` 明确默认值。
