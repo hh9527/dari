@@ -379,4 +379,39 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
   }
 }
 
+// ── REQUEST_FAILED 映射为 turn/end error，报告照常生成 ────────────────────────
+{
+  const fake = fakeNextAgent();
+  const base = await fake.listen();
+  const port = new NextAgentPort({url: base});
+  const runtime = createExamRuntime({port, defaultCwd: '/tmp'});
+  const profile = {version: 1, stages: [{name: '作答'}]} as const;
+  try {
+    const {body: created} = await runtime.dispatch('POST', '/new-session', 's1', {});
+    const sessionId = created.sessionId;
+    await runtime.dispatch('POST', '/enqueue-tasks', 's1', {plan: [
+      {task_index: 0, task_id: 'E1-001', question_number: 0, question_count: 1, text: '任务 E1-001'},
+    ]});
+    await runtime.dispatch('POST', '/advance', 's1', {});
+    await tick();
+    fake.state.status.set(sessionId, 'idle');
+    fake.push(sessionId, 'REQUEST_FAILED', {error: {code: 'TRANSPORT', message: 'upstream disconnected'}});
+    runtime.dispatch('POST', '/follow', 's1', {});
+    for (let i = 0; i < 30 && !runtime.pending().items.some(item => item.kind === 'completed'); i++) await tick(100);
+
+    const events = await port.timeline(sessionId, 0);
+    const end = events.find(event => event.type === 'turn/end');
+    assert.deepEqual(end?.data.reason, {kind: 'error', error: {code: 'TRANSPORT', message: 'upstream disconnected'}});
+
+    const report = await runtime.dispatch('GET', '/report', 's1', {profile});
+    assert.equal(report.code, 200, JSON.stringify(report.body));
+    assert.equal(report.body.rows.length, 1);
+    assert.equal(report.body.rows[0].outcome, 'error');
+    assert.equal(report.body.rows[0].abnormal_reason, '作答异常中止（TRANSPORT: upstream disconnected）');
+  } finally {
+    runtime.close();
+    await fake.close();
+  }
+}
+
 console.log('nextagent-port-test passed');

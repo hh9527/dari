@@ -7,6 +7,7 @@ import {apply} from '../src/index.ts';
 import {parseProfile} from '../src/profile.ts';
 import {assertLosslessJson} from '../src/lossless-json.ts';
 import {parseClarifications, taskPlan} from '../src/questions.ts';
+import {measureQuestions, questionKey, renderReport, type Assessment} from '../src/report.ts';
 import {UNKNOWN_CLARIFICATION_REPLY} from '../src/runtime.ts';
 
 const tick = (ms = 40) => new Promise(resolve => setTimeout(resolve, ms));
@@ -369,11 +370,113 @@ try {
   // 报告默认跳过预热源 warmup（含 Q1, Q2 超时, Q3, s2:Q1 共 4 问，s3 无题为 0 行），包含未预设澄清表
   const reportRes = await call('exam_report', {});
   assert.equal(reportRes.questions, 4, JSON.stringify(reportRes));
+  assert.equal(reportRes.incomplete_questions, 1, JSON.stringify(reportRes));
   const reportMd = readFileSync(reportRes.path, 'utf8');
   assert.ok(!reportMd.includes('warmup:'), '报告应默认排除预热源会话');
   assert.match(reportMd, /\| s1:1 \| Q2 \| 报表 \| .* \| 超时 \| 5 \|/);
   assert.match(reportMd, /## 未预设澄清请求/);
   assert.match(reportMd, /\| s1:0 \| Q1 \| 未知告警是否另起一页？ \| 1 \|/);
+
+  // 3. 会话仍在作答中（未结束）时也能生成报告
+  const runningSess = await call('exam_create_sessions', {s4: {connection: 'ic'}});
+  assert.ok(!runningSess.sessions[0].error);
+  await call('exam_enqueue_tasks', {s4: [{name: 'Q1', path: 'q1.md'}, {name: 'Q3', path: 'q3.md'}]});
+  const s4Id = runningSess.sessions[0].sessionId;
+  await call('exam_decide', {items: {s4: {kind: 'Advance'}}, timeout: 0});
+  fake.completeTurn(s4Id);
+  await tick(60);
+  await call('exam_decide', {items: {s4: {kind: 'Advance'}}, timeout: 0});
+  // Q3 仍处于 running，直接出报告不应报错
+  const midReport = await call('exam_report', {sessions: ['s4']});
+  assert.equal(midReport.questions, 2, JSON.stringify(midReport));
+  assert.equal(midReport.incomplete_questions, 1, JSON.stringify(midReport));
+  const midMd = readFileSync(midReport.path, 'utf8');
+  assert.match(midMd, /\| 合计 \| 1 \| 1 \|/);
+  assert.match(midMd, /\| s4:1 \| Q3 \| 问数 \| .* \| 未完成 \| 5 \|/);
+  assert.match(midMd, /作答未结束（缺少结束记录）/);
+
+  // 4. 直接验证异常中止、被取消、缺结束记录不串位、缺派发记录、基准剔除未完成问、显式判定覆盖、无 scoring 状态列
+  {
+    const scoringProfile = {
+      version: 1,
+      stages: [{name: '作答'}],
+      scoring: {
+        incorrect: 5,
+        bonus: 1,
+        cap: 4.5,
+        rules: [{metric: 'durationRatio' as const, bands: [{gt: 2, points: 2.5}]}],
+      },
+    };
+    const mkQ = (index: number, id: string, type = '问数') => ({
+      task_index: index, task_id: id, question_number: 0, question_count: 1, question_type: type, text: id,
+    });
+    const events = [
+      // Q_OK: 10s
+      {seq: 1, time: 0, type: 'turn/start', data: {}},
+      {seq: 2, time: 0, type: 'user/message', data: {source: {rpcId: 'r-ok'}}},
+      {seq: 3, time: 10_000, type: 'turn/end', data: {reason: {kind: 'completed'}}},
+      // Q_ERR: 100s error（若混入均值会把 10s 基线拉高，使 10s 看起来远低于均值）
+      {seq: 4, time: 11_000, type: 'turn/start', data: {}},
+      {seq: 5, time: 11_000, type: 'user/message', data: {source: {rpcId: 'r-err'}}},
+      {seq: 6, time: 111_000, type: 'turn/end', data: {reason: {kind: 'error', error: {code: 'TRANSPORT', message: 'DeepSeek Messages transport failed'}}}},
+      // Q_CANCEL: 2s canceled
+      {seq: 7, time: 112_000, type: 'turn/start', data: {}},
+      {seq: 8, time: 112_000, type: 'user/message', data: {source: {rpcId: 'r-cancel'}}},
+      {seq: 9, time: 114_000, type: 'turn/end', data: {reason: {kind: 'canceled'}}},
+      // Q_NO_END: 缺少 turn/end，后面紧跟 Q_AFTER，不得偷取 Q_AFTER 的 turn/end
+      {seq: 10, time: 115_000, type: 'turn/start', data: {}},
+      {seq: 11, time: 115_000, type: 'user/message', data: {source: {rpcId: 'r-no-end'}}},
+      {seq: 12, time: 118_000, type: 'tool/call', data: {callId: 'c-no-end', name: 'read', arguments: '{}'}},
+      // Q_AFTER: 10s completed
+      {seq: 13, time: 120_000, type: 'turn/start', data: {}},
+      {seq: 14, time: 120_000, type: 'user/message', data: {source: {rpcId: 'r-after'}}},
+      {seq: 15, time: 130_000, type: 'turn/end', data: {reason: {kind: 'completed'}}},
+    ];
+    const dispatches = [
+      {question: mkQ(0, 'Q_OK'), after: 0, requestId: 'r-ok'},
+      {question: mkQ(1, 'Q_MISSING'), after: 3, requestId: 'r-missing'},
+      {question: mkQ(2, 'Q_ERR'), after: 3, requestId: 'r-err'},
+      {question: mkQ(3, 'Q_CANCEL'), after: 6, requestId: 'r-cancel'},
+      {question: mkQ(4, 'Q_NO_END'), after: 9, requestId: 'r-no-end'},
+      {question: mkQ(5, 'Q_AFTER'), after: 11, requestId: 'r-after'},
+    ];
+    const rows = measureQuestions(events, dispatches, scoringProfile).map(r => ({...r, session: 's'}));
+    assert.equal(rows.length, 6);
+    assert.deepEqual(rows.map(r => [r.task_id, r.outcome, r.total_ms]), [
+      ['Q_OK', 'completed', 10_000],
+      ['Q_MISSING', 'incomplete', 0],
+      ['Q_ERR', 'error', 100_000],
+      ['Q_CANCEL', 'canceled', 2_000],
+      ['Q_NO_END', 'incomplete', 3_000],
+      ['Q_AFTER', 'completed', 10_000],
+    ]);
+    assert.equal(rows[1].abnormal_reason, '轨迹缺少派发记录');
+    assert.equal(rows[2].abnormal_reason, '作答异常中止（TRANSPORT: DeepSeek Messages transport failed）');
+    assert.equal(rows[3].abnormal_reason, '作答被取消');
+    assert.equal(rows[4].abnormal_reason, '作答未结束（缺少结束记录）');
+
+    const md = renderReport(rows, scoringProfile, 'profile.json');
+    assert.match(md, /\| 合计 \| 2 \| 4 \|/);
+    assert.match(md, /\| s:1 \| Q_MISSING \| 问数 \| 0\.0s \| .* \| 未完成 \| 5 \|/);
+    assert.match(md, /\| s:2 \| Q_ERR \| 问数 \| 100\.0s \| .* \| 异常中止 \| 5 \|/);
+    assert.match(md, /\| s:3 \| Q_CANCEL \| 问数 \| 2\.0s \| .* \| 已取消 \| 5 \|/);
+    assert.match(md, /\| s:4 \| Q_NO_END \| 问数 \| 3\.0s \| .* \| 未完成 \| 5 \|/);
+    // 基准均值仅统计已完成的 Q_OK(10s) 和 Q_AFTER(10s) => 10s，因此 Q_ERR(100s) 的比值应为 10.00
+    assert.match(md, /\| s:2 \| Q_ERR \| 异常中止 \| 5 \| 10\.00 \| 作答异常中止（TRANSPORT: DeepSeek Messages transport failed） \|/);
+
+    // 显式 assessments 可覆盖异常问判定与理由
+    const override = new Map<string, Assessment>([
+      [questionKey('s', 2, 0), {verdict: 'incomplete', reason: '人工复核：网关瞬时断连'}],
+    ]);
+    const overrideMd = renderReport(rows, scoringProfile, 'profile.json', override);
+    assert.match(overrideMd, /\| s:2 \| Q_ERR \| 未完整交付 \| 5 \| 10\.00 \| 人工复核：网关瞬时断连 \|/);
+
+    // 无 scoring 配置时，有未完成问则追加「状态」与「说明」列
+    const plainMd = renderReport(rows, {version: 1, stages: [{name: '作答'}]});
+    assert.match(plainMd, /\| 队列位置 \| 题号 \| 题型 \| 非等待用时 \| 作答 \| 状态 \| 说明 \|/);
+    assert.match(plainMd, /\| s:0 \| Q_OK \| 问数 \| 10\.0s \| 10\.0s \(0 次调用\) \| 正常 \|  \|/);
+    assert.match(plainMd, /\| s:2 \| Q_ERR \| 问数 \| 100\.0s \| .* \| 异常中止 \| 作答异常中止（TRANSPORT: DeepSeek Messages transport failed） \|/);
+  }
 
   console.log('exam-workflow-test passed');
 } finally {

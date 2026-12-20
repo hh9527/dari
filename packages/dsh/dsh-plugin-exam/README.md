@@ -96,6 +96,6 @@ exam_decide({ items: { s1: { kind: "Advance" } } })
 - `failurePrefixes` 可为指定工具补充失败文本前缀
 - `scoring` 可配置最终错误分 `incorrect`、多项异常加分 `bonus` 和加分上限 `cap`。每条 `rules` 按工具调用 `calls`、工具失败 `failures` 或相对本轮平均净耗时 `durationRatio` 匹配 `bands`。每个分档使用 `gte` 或 `gt` 和 `points`
 
-收卷后用 `exam_report({})` 在报告目录生成 `exam-YYYYmmdd-HHMMSS.md`（未传 `sessions` 时自动跳过 `is_warmup_source` 预热源会话和未启动的 `waiting_warmup` 会话）。时间戳取首次生成时的服务器本地时间，同一考官会话再次生成会覆盖同名报告。报告按题目 frontmatter 的 `type` 汇总，并逐问列出阶段净耗时和工具调用次数，并在末尾输出自动收集的 `## 未预设澄清请求` 汇总表。带 `advance: true` 的澄清以工具调用结束上一问，以澄清回执开始下一问。开场白免计。
+收卷后用 `exam_report({})` 在报告目录生成 `exam-YYYYmmdd-HHMMSS.md`（未传 `sessions` 时自动跳过 `is_warmup_source` 预热源会话和未启动的 `waiting_warmup` 会话）。时间戳取首次生成时的服务器本地时间，同一考官会话再次生成会覆盖同名报告。存在异常中止、被取消、缺少派发或结束记录、或生成报告时仍未结束的题项时，报告照常生成，在汇总中单列「未完成问数」，在逐问记录与重点问题中保留其状态、原因与重点分（有 `scoring` 时按 `scoring.incorrect` 计分，无 `scoring` 时在逐问记录追加「状态」与「说明」列），并在计算平均净耗时基准时排除未完成问（全部未完成时退回全体问）。报告按题目 frontmatter 的 `type` 汇总，并逐问列出阶段净耗时和工具调用次数，并在末尾输出自动收集的 `## 未预设澄清请求` 汇总表。带 `advance: true` 的澄清以工具调用结束上一问，以澄清回执开始下一问。开场白免计。
 
 可用 `assessments` 批量传入判定。每条提供 `session`、`task_index`、`question_number`、`verdict`，以及可选的 `reason`。`verdict` 取 `correct`、`incorrect` 或 `incomplete`。缺少判定的问显示为「待评」，并按过程指标计算重点分。可用 `sessions` 限定报告范围，耗时均值按所选会话计算。重评时再次调用即可更新报告。

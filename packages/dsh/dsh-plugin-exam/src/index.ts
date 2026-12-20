@@ -105,7 +105,7 @@ export function apply(ctx: any) {
       '按 pending 数组处理全部待办。Clarification 待办自带本题的 presets（[{id, text}]）选项列表。回答澄清只做选择题：每个问题（如 q0）在 answers 中提交 0 到多个匹配的预设 ID 数组（如 {"q0":["p0"],"q1":[]}），不得自写自由文本或猜测；无匹配预设时传空数组 []，系统会自动记录非预设问题并回复「不知道」。',
       '普通澄清省略 advance 或传 false，可只回复部分待办。只有当前文件还有追问时，才可回答全部澄清并附 advance: true。单问题在完成后用 Advance 进入下一文件。',
       '创建考生前可用 exam_configure({path: "profiles/exam.json"}) 加载本轮配置（含阶段规则、单问超时与评分规则）。',
-      '所有考生完成后调用 exam_report({})，在配置的目录生成报告（默认排除预热源会话，包含超时标记与未预设澄清记录表）。可用 sessions 显式指定会话。',
+      '所有考生完成后调用 exam_report({})，在配置的目录生成报告（默认排除预热源会话，包含超时标记与未预设澄清记录表）；若部分题项因异常中止、取消、缺记录或仍未结束而未完成，仍可生成报告并保留其状态与原因。可用 sessions 显式指定会话。',
       '审批用 Approve，item_id 填审批待办 ID，decision 仅接受 Allow 或 Reject，区分大小写。Unfollow 取消关注，Follow 主动关注。',
     ].join('\n'),
   });
@@ -473,7 +473,8 @@ export function apply(ctx: any) {
       } finally {
         await rm(temporary, {recursive: true, force: true});
       }
-      return {path, questions: rows.length};
+      const incomplete_questions = rows.filter(row => (row.outcome ?? (row.timed_out ? 'timed_out' : 'completed')) !== 'completed').length;
+      return {path, questions: rows.length, incomplete_questions};
     },
   }, {
     name: 'exam_create_sessions',

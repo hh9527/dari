@@ -503,9 +503,9 @@ function sessionHandler(state: Record<string, any>, cwd: string | null, port: Ca
 
     if (method === 'GET' && path === '/report') {
       const snapshot = [...dispatches];
-      if (!snapshot.length) return send(200, {rows: [], unpreset_clarifications: unpresetClarifications});
-      if (advancing || sendingPrompt || cancellingTimeout || (phase !== 'idle' && phase !== 'waiting_warmup')) {
-        throw Error('请在当前问完成后生成考官报告');
+      if (!snapshot.length || !sessionId) return send(200, {rows: [], unpreset_clarifications: unpresetClarifications});
+      if (!advancing && !sendingPrompt && !cancellingTimeout && (phase === 'running' || phase === 'pending')) {
+        await reconcile(1000).catch(() => {});
       }
       const after = snapshot[0].after;
       const events = await port.timeline(sessionId, after);

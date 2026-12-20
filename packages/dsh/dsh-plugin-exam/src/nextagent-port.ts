@@ -317,6 +317,18 @@ export class NextAgentPort implements CandidatePort {
       return {seq, time, type: 'tool/result', data: {callId: String(payload.pendingInputId), message: {toolCallId: String(payload.pendingInputId),
         isError: true, content: [{type: 'text', text: 'Error: 待办已失效'}]}}};
     }
+    if (type === 'REQUEST_FAILED') {
+      const code = typeof payload.error?.code === 'string' ? payload.error.code : undefined;
+      const message = typeof payload.error?.message === 'string'
+        ? payload.error.message
+        : typeof payload.message === 'string'
+          ? payload.message
+          : typeof payload.reason === 'string'
+            ? payload.reason
+            : undefined;
+      const error = code || message ? {...(code ? {code} : {}), ...(message ? {message} : {})} : undefined;
+      return {seq, time, type: 'turn/end', data: {reason: {kind: 'error', ...(error ? {error} : {})}}};
+    }
     if (type === 'REQUEST_COMPLETED' || type === 'REQUEST_CANCELED' || type === 'REQUEST_SUPERSEDED') {
       return {seq, time, type: 'turn/end', data: {reason: {kind: type === 'REQUEST_COMPLETED' ? 'completed' : 'canceled'}}};
     }
