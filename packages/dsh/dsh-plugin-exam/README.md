@@ -4,7 +4,11 @@
 
 ```js
 exam_connect({ ic: { kind: "local-dsh-port", port: 10924 } })
-exam_create_sessions({ s1: { connection: "ic" }, s2: { connection: "ic", ws_rpath: "shared" } })
+exam_create_sessions({
+  warmup: { connection: "ic" },
+  s1: { connection: "ic", fork_from: "warmup" },
+  s2: { connection: "ic", fork_from: "warmup" }
+})
 ```
 
 ```js
@@ -20,7 +24,9 @@ NextAgent 事件流断线后，考官以最近的持久化时间线事件为游�
 
 本机端口连接从伞仓的 `.deploy/<port>/dsh/token` 读取登录 URL，`workspace_dir` 默认为 `.deploy/<port>/exam_ws`。直接 URL 连接默认使用考官工作区下的 `.exam-ws`，`ws_rpath` 默认为会话名。同机的回环连接会创建工作区目录。跨机器连接时，路径须在目标机器上可用。会话名在当前考官会话内唯一。创建成功后，插件用该名称设置 DSH 会话标题。若标题设置失败，创建回执仍包含会话 ID，并通过 `title_error` 报告原因。
 
-`exam_list_managed_sessions({})` 列出会话、所属连接、工作区和关注状态。
+`exam_list_managed_sessions({})` 列出会话、所属连接、工作区、`fork_from`、`is_warmup_source` 和关注状态。
+
+`fork_from` 支持声明式预热队列：创建 `warmup`（或共用一个预热队列）并把需要基于预热上下文继续作答的会话设为 `fork_from: "warmup"`（继承源会话工作区，不能同时传 `ws_rpath`，当前仅 DSH 连接支持）。可在开跑前把预热队列和各子队列一次性 `exam_enqueue_tasks` 入队；当 `warmup` 的 `Advance` 返回 `finished` 时，插件自动执行 `session/fork` 创建所有子会话并自动派发各自首题，同时在 `progress.forked_sessions` 中报告结果。若在 `warmup` 已经 `finished` 后再新建 `fork_from: "warmup"` 的会话，则会立即 fork。
 
 用 `exam_attach_sessions({ s1: { connection: "ic", session_id: "已有 DSH 会话 ID" } })` 接入会话。用 `Follow` 主动关注已有会话。
 
@@ -48,17 +54,17 @@ exam_decide({ items: { s1: { kind: "Advance" } } })
 | --- | --- |
 | `session_name` | 具名会话名，用作 `exam_decide.items` 的键 |
 | `item_id` | 待办 ID，用来定位本次决定 |
-| `kind` | `Completed` 带 `reply`，`Clarification` 带 `questions`，`Approval` 带 `toolName` 和 `reason` |
-| `context` | `task_id` 取入队时的 `name`，`question_number` 从 0 开始，`question_count` 包含首问，`task_index` 是从 0 开始的队列位置，用于区分同名任务。未绑定队列任务的会话待办可为 `null` |
+| `kind` | `Completed` 带 `reply`，`TimedOut` 带 `elapsed_ms` 与 `timeout_seconds`，`Clarification` 带 `questions` 与 `presets`，`Approval` 带 `toolName` 和 `reason` |
+| `context` | `task_index`（队列索引）、`task_id`、`question_number`、`question_count`、`task_path`；未绑定队列任务的会话待办可为 `null` |
 
 按 `pending` 数组处理待办。同一会话如有澄清或审批待办，先处理这些待办，插件随后才呈现完成待办。已有待办会立即返回，进入等待后新到的待办按 400 毫秒安静期批量收集，最长 1.2 秒。
 
 ### 决策写法
 
 - `exam_decide.items` 以具名会话为键，每个会话传一个决定。省略 `items` 表示等待。`timeout` 的单位是秒，范围 0–300，默认 300，填 0 时检查当前待办并立即返回。
-- `Advance` 只传 `kind`。首轮直接派发，后续由插件消费当前完成待办。作答中或有澄清、审批待办时拒绝推进。同一完成待办只能被消费一次。下一轮也完成后再调用会消费新的完成待办。若上一次派发的确认丢失，插件复用原请求 ID 确认该次派发。
-- 澄清待办的 `message` 提示考官按「可澄清点」逐项应答。对已派发任务，消息附题号和题目文件在考官工作区内的相对路径
-- `AnswerClarificationRequest.items` 每项使用 `item_id` 与按问题 ID 填写的 `answers`。普通澄清省略 `advance` 或传 `false`，可以只回复部分待办，剩余待办会立即返回。当前文件还有追问时，可回答全部澄清并附 `advance: true`。C1–C5 都是单问文件，收到完成待办后调用 `Advance`。
+- `Advance` 只传 `kind`。首轮直接派发，后续由插件消费当前完成或超时待办（`Completed` / `TimedOut`）。作答中或有澄清、审批待办时拒绝推进。同一完成/超时待办只能被消费一次。
+- 澄清纯选择题：`Clarification` 待办内自带当前题的预设列表 `presets: [{ id: "p0", text: "..." }]`。考官只扮演派单员，`AnswerClarificationRequest.items` 中 `answers` 为问题 ID 到预设 ID 数组（`string[]`，`0..N` 个）的映射，如 `{"q0": ["p0"], "q1": []}`；**传空数组 `[]` 表示无匹配预设**，插件自动记录到报告的「未预设澄清请求」并回复「这个我不清楚，需求方没有给补充说明，你自行决定并在结果里写明口径就行。」；传无效或重复预设 ID 会报错。
+- 当前文件还有追问时，可回答全部澄清并附 `advance: true`。C1–C5 都是单问文件，收到 `Completed` / `TimedOut` 后调用 `Advance`。
 - `Approve` 使用审批待办的 `item_id`，`decision` 填 `Allow` 或 `Reject`，大小写须与示例一致。
 - `Follow` 与 `Unfollow` 分别开始和取消关注。
 
@@ -85,10 +91,11 @@ exam_decide({ items: { s1: { kind: "Advance" } } })
 
 - `version` 为 1，`agentPreset` 可选
 - `reportDir` 指定报告目录。相对路径以考官工作区为基准，缺省为考官工作区
+- `questionTimeoutSeconds` 可选（> 0），配置单问最大净作答时间（仅计 `running` 状态，扣除澄清与审批等待）；`exam/profiles/dari.json` 默认 300 秒。超时后插件自动调用取消接口并生成 `TimedOut` 待办，报告记为「超时」并按 `scoring.incorrect` 计重点分
 - `stages` 按顺序定义阶段。首阶段从作答开始，后续阶段用 `start.tools` 匹配工具，可用 `pathSuffix` 限定文件后缀，或用 `resultPrefix` 匹配成功回执
 - `failurePrefixes` 可为指定工具补充失败文本前缀
 - `scoring` 可配置最终错误分 `incorrect`、多项异常加分 `bonus` 和加分上限 `cap`。每条 `rules` 按工具调用 `calls`、工具失败 `failures` 或相对本轮平均净耗时 `durationRatio` 匹配 `bands`。每个分档使用 `gte` 或 `gt` 和 `points`
 
-收卷后用 `exam_report({})` 在报告目录生成 `exam-YYYYmmdd-HHMMSS.md`。时间戳取首次生成时的服务器本地时间，同一考官会话再次生成会覆盖同名报告。报告按题目 frontmatter 的 `type` 汇总，并逐问列出阶段净耗时和工具调用次数。带 `advance: true` 的澄清以工具调用结束上一问，以澄清回执开始下一问。开场白免计。
+收卷后用 `exam_report({})` 在报告目录生成 `exam-YYYYmmdd-HHMMSS.md`（未传 `sessions` 时自动跳过 `is_warmup_source` 预热源会话和未启动的 `waiting_warmup` 会话）。时间戳取首次生成时的服务器本地时间，同一考官会话再次生成会覆盖同名报告。报告按题目 frontmatter 的 `type` 汇总，并逐问列出阶段净耗时和工具调用次数，并在末尾输出自动收集的 `## 未预设澄清请求` 汇总表。带 `advance: true` 的澄清以工具调用结束上一问，以澄清回执开始下一问。开场白免计。
 
 可用 `assessments` 批量传入判定。每条提供 `session`、`task_index`、`question_number`、`verdict`，以及可选的 `reason`。`verdict` 取 `correct`、`incorrect` 或 `incomplete`。缺少判定的问显示为「待评」，并按过程指标计算重点分。可用 `sessions` 限定报告范围，耗时均值按所选会话计算。重评时再次调用即可更新报告。

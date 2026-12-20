@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {createExamRuntime, waitForItems} from '../src/runtime.ts';
+import {createExamRuntime, UNKNOWN_CLARIFICATION_REPLY, waitForItems} from '../src/runtime.ts';
 import {DshPort} from '../src/dsh-port.ts';
 import {runDecisions} from '../src/decisions.ts';
 
 const clarification = {
   kind: 'AnswerClarificationRequest',
-  items: [{item_id: 'clarify-1', answers: {bucket: '按自然日'}}],
+  items: [{item_id: 'clarify-1', answers: {bucket: ['p0']}}],
 };
 const decisionOptions = {
   timeout: 0,
@@ -145,7 +145,9 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
     const sessionId = created.body.sessionId;
     await runtime.dispatch('POST', '/enqueue-tasks', 's1', {plan: [{
       task_index: 0, task_id: 'T1-001', task_path: 'questions/T1/T1-001.md',
-      question_number: 0, question_count: 1, text: '任务 T1-001：统计',
+      question_number: 0, question_count: 1,
+      clarifications: [{id: 'p0', label: '问「窗口」→ 近 3 天', answer: '近 3 天'}],
+      text: '任务 T1-001：统计',
     }]});
     for (let i = 0; i < 20 && !fake.state.sockets.length; i++) await tick();
     const advanced = await runtime.dispatch('POST', '/advance', 's1', {});
@@ -158,13 +160,14 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
     const items = runtime.pending().items;
     assert.equal(items[0].kind, 'question', JSON.stringify(items));
     assert.deepEqual(items[0].questions, [{id: 'window', text: '窗口？', options: ['近 3 天', '近 7 天'], multiSelect: false}]);
+    assert.deepEqual(items[0].presets, [{id: 'p0', text: '问「窗口」→ 近 3 天'}]);
     const receipt = await waitForItems(0, () => runtime.pending());
     assert.equal(receipt.pending[0].kind, 'Clarification');
     assert.equal(receipt.pending[0].context.task_path, 'questions/T1/T1-001.md');
-    assert.match(receipt.pending[0].message, /题号 T1-001。题目文件 questions\/T1\/T1-001\.md。请按本题的「可澄清点」逐项答复/);
+    assert.match(receipt.pending[0].message, /题号 T1-001。题目文件 questions\/T1\/T1-001\.md。你是派单员/);
 
     // 回答以 DSH 的 answers 形状回投。
-    const clarified = await runtime.dispatch('POST', '/clarify', 's1', {items: [{item_id: items[0].id, answers: {window: '近 3 天'}}]});
+    const clarified = await runtime.dispatch('POST', '/clarify', 's1', {items: [{item_id: items[0].id, answers: {window: ['p0']}}]});
     assert.equal(clarified.code, 200, JSON.stringify(clarified.body));
     assert.deepEqual(fake.state.results[0].value, {answers: [{id: 'window', selected: [], custom: '近 3 天'}]});
 
@@ -235,9 +238,10 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(item.id, 'missed-question');
     fake.state.waitResponse = undefined;
     const clarified = await runtime.dispatch('POST', '/clarify', 's1', {
-      items: [{item_id: item.id, answers: {window: '近 3 天'}}],
+      items: [{item_id: item.id, answers: {window: []}}],
     });
     assert.equal(clarified.code, 200, JSON.stringify(clarified.body));
+    assert.deepEqual(fake.state.results.at(-1)?.value, {answers: [{id: 'window', selected: [], custom: UNKNOWN_CLARIFICATION_REPLY}]});
     assert.equal(fake.state.answerClientId, 'c2');
   } finally {
     runtime.close();

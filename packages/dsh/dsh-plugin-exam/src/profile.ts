@@ -9,6 +9,7 @@ export type Profile = {
   version: 1;
   agentPreset?: string;
   reportDir?: string;
+  questionTimeoutSeconds?: number;
   stages: {name: string; start?: Boundary}[];
   failurePrefixes?: Record<string, string>;
   scoring?: Scoring;
@@ -33,6 +34,9 @@ export function parseProfile(json: string): Profile {
   }
   if (value.reportDir !== undefined && (!named(value.reportDir) || value.reportDir.includes('\0'))) {
     throw Error('reportDir 须为有效的报告目录路径');
+  }
+  if (value.questionTimeoutSeconds !== undefined && (!numeric(value.questionTimeoutSeconds) || value.questionTimeoutSeconds <= 0)) {
+    throw Error('questionTimeoutSeconds 须为大于 0 的有限数字');
   }
   const prefixes = value.failurePrefixes;
   if (prefixes !== undefined && (!prefixes || typeof prefixes !== 'object' || Array.isArray(prefixes) ||

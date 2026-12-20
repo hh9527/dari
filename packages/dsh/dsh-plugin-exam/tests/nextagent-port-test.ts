@@ -133,7 +133,11 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(created.code, 200);
     const sessionId = created.body.sessionId;
 
-    const enqueued = await runtime.dispatch('POST', '/enqueue-tasks', 's1', {plan: [{task_index: 0, task_id: 'T1-001', question_number: 0, question_count: 1, text: '任务 T1-001：统计'}]});
+    const enqueued = await runtime.dispatch('POST', '/enqueue-tasks', 's1', {plan: [{
+      task_index: 0, task_id: 'T1-001', question_number: 0, question_count: 1,
+      clarifications: [{id: 'p0', label: '问「窗口」→ 近 3 天', answer: '近 3 天'}],
+      text: '任务 T1-001：统计',
+    }]});
     assert.equal(enqueued.body.queued, 1);
 
     // 等事件流建立后再派发；考生随后提出澄清。
@@ -164,8 +168,8 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
     assert.deepEqual(fake.state.anchors, [null, String(anchor)]);
     for (let i = 0; i < 240 && !runtime.pending().items.length; i++) await tick();
     assert.deepEqual(runtime.pending().items[0]?.questions, items[0].questions);
-    // 回答澄清：文本匹配选项标签时回投选项 value。
-    const clarified = await runtime.dispatch('POST', '/clarify', 's1', {items: [{item_id: 'p1', answers: {q0: '近 3 天'}}]});
+    // 回答澄清：纯选择题选择预设 ID，后端渲染为选项文本匹配选项 value。
+    const clarified = await runtime.dispatch('POST', '/clarify', 's1', {items: [{item_id: 'p1', answers: {q0: ['p0']}}]});
     assert.equal(clarified.code, 200, JSON.stringify(clarified.body));
     assert.ok(fake.state.answers.length, 'answer 请求未发出');
     assert.deepEqual(fake.state.answers[0].body, {answers: [['v1']], answerKinds: ['OPTION_SELECTION']});
@@ -272,7 +276,8 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
     const sessionId = created.sessionId;
     // 同一任务文件的两问：第 0 问的澄清带 advance，第 1 问由此开始。
     await runtime.dispatch('POST', '/enqueue-tasks', 's1', {plan: [
-      {task_index: 0, task_id: 'T1-016', question_number: 0, question_count: 2, text: '任务 T1-016：首问'},
+      {task_index: 0, task_id: 'T1-016', question_number: 0, question_count: 2,
+        clarifications: [{id: 'p0', label: '问「窗口」→ 近 3 天', answer: '近 3 天'}], text: '任务 T1-016：首问'},
       {task_index: 0, task_id: 'T1-016', question_number: 1, question_count: 2, text: '追问 1'},
     ]});
     for (let i = 0; i < 20 && !fake.state.streams.get(sessionId)?.length; i++) await tick(50);
@@ -284,7 +289,7 @@ const tick = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
     for (let i = 0; i < 20 && !runtime.pending().items.length; i++) await tick(50);
 
     // 回答澄清并推进：答复里会追加下一问的题面。
-    const clarified = await runtime.dispatch('POST', '/clarify', 's1', {items: [{item_id: 'p-advance', answers: {q0: '近 3 天'}}], advance: true});
+    const clarified = await runtime.dispatch('POST', '/clarify', 's1', {items: [{item_id: 'p-advance', answers: {q0: ['p0']}}], advance: true});
     assert.equal(clarified.code, 200, JSON.stringify(clarified.body));
     fake.push(sessionId, 'USER_INPUT_RECEIVED', {pendingInputId: 'p-advance', kind: 'QUESTION'});
     fake.push(sessionId, 'CAPABILITY_COMPLETED', {executionId: 'first', capabilityId: 'dari_kg_info', result: 'ok'});

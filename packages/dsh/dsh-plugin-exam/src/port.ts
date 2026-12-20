@@ -43,6 +43,10 @@ export interface SessionPort {
   answerQuestion(sessionId: string, pendingId: string, answers: Record<string, string>): Promise<void>;
   /** 回答一条审批待办。 */
   answerApproval(sessionId: string, pendingId: string, decision: 'allow' | 'reject'): Promise<void>;
+  /** 中止会话当前正在进行的回合。 */
+  cancel?(sessionId: string, signal?: AbortSignal): Promise<void>;
+  /** 从已完成或指定游标的源会话派生新会话。 */
+  forkSession?(sourceSessionId: string, spec: {title?: string; atSeq?: number}, signal?: AbortSignal): Promise<{sessionId: string; workspace?: string | null; cursor: number; title?: string; title_error?: string}>;
   /** 释放连接资源。 */
   close(): void;
 }

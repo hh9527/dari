@@ -226,6 +226,16 @@ export class NextAgentPort implements CandidatePort {
       {answers: [[decision === 'allow' ? 'approve' : 'deny']], answerKinds: ['OPTION_SELECTION']});
   }
 
+  async cancel(sessionId: string, signal?: AbortSignal) {
+    const run = this.latestRun(sessionId);
+    if (!run) return;
+    try {
+      await this.call('POST', `/sessions/${sessionId}/requests/${encodeURIComponent(run.requestId)}/cancel`, {}, signal);
+    } catch (error) {
+      if (!/HTTP 409/.test(String((error as Error)?.message ?? error))) throw error;
+    }
+  }
+
   async timeline(sessionId: string, after: number): Promise<PortTimelineEvent[]> {
     const runs = this.runs.get(sessionId) ?? [];
     if (!runs.length) return [];  // 没有请求坐标时无法定位 run，报告层会提示轨迹缺失

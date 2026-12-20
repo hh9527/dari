@@ -26,22 +26,22 @@ async function rpc(state: DshCredentials, method: string, body: object, signal?:
   return json.result.value;
 }
 
-const textOf = (ev) => {
+const textOf = (ev: any): string => {
   const content = ev?.data?.message?.content ?? ev?.data?.content;
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) return content.filter((p) => p?.type === 'text').map((p) => p.text).join('');
   return '';
 };
 
-function findQuestions(node): PortQuestion[] | undefined {
-  const queue = [node];
+function findQuestions(node: unknown): PortQuestion[] | undefined {
+  const queue: unknown[] = [node];
   while (queue.length) {
-    const item = queue.shift();
+    const item = queue.shift() as Record<string, any> | undefined;
     if (!item || typeof item !== 'object') continue;
     if (Array.isArray(item.questions) && item.questions.length && item.questions[0]?.id) {
-      return item.questions.map((q) => ({
+      return item.questions.map((q: any) => ({
         id: String(q.id), text: String(q.question ?? q.header ?? q.id),
-        options: (q.options ?? []).map((o) => o.label ?? String(o)), multiSelect: Boolean(q.multiSelect),
+        options: (q.options ?? []).map((o: any) => o.label ?? String(o)), multiSelect: Boolean(q.multiSelect),
       }));
     }
     for (const value of Object.values(item)) if (value && typeof value === 'object') queue.push(value);
@@ -49,10 +49,10 @@ function findQuestions(node): PortQuestion[] | undefined {
   return undefined;
 }
 
-function findApproval(node) {
-  const queue = [node];
+function findApproval(node: unknown) {
+  const queue: unknown[] = [node];
   while (queue.length) {
-    const item = queue.shift();
+    const item = queue.shift() as Record<string, any> | undefined;
     if (!item || typeof item !== 'object') continue;
     if (item.toolName) {
       return {
@@ -80,9 +80,48 @@ export class DshPort implements CandidatePort {
     let title_error;
     if (spec.title) {
       try { title = (await rpc(this.loadState(), 'session/rename', {sessionId: created.sessionId, title: spec.title}, AbortSignal.timeout(5000))).title; }
-      catch (error) { title_error = String(error?.message ?? error); }
+      catch (error) { title_error = error instanceof Error ? error.message : String(error); }
     }
-    return {sessionId: created.sessionId, workspace: spec.cwd ?? this.workspaceDir ?? null, title, title_error};
+    const reply: {sessionId: string; workspace: string | null; title?: string; title_error?: string} = {
+      sessionId: created.sessionId,
+      workspace: spec.cwd ?? this.workspaceDir ?? null,
+    };
+    if (title !== undefined) reply.title = title;
+    if (title_error !== undefined) reply.title_error = title_error;
+    return reply;
+  }
+
+  async forkSession(sourceSessionId: string, spec: {title?: string; atSeq?: number}, signal?: AbortSignal) {
+    const forked = await rpc(this.loadState(), 'session/fork', {
+      sessionId: sourceSessionId,
+      ...(spec.atSeq !== undefined ? {atSeq: spec.atSeq} : {}),
+    }, signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000));
+    const sessionId = String(forked.sessionId);
+    const view = await rpc(this.loadState(), 'session/state', {sessionId},
+      signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000));
+    let title: string | undefined;
+    let title_error: string | undefined;
+    if (spec.title) {
+      try {
+        title = (await rpc(this.loadState(), 'session/rename', {sessionId, title: spec.title},
+          signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000))).title;
+      } catch (error) {
+        title_error = String((error as Error)?.message ?? error);
+      }
+    }
+    const reply: {sessionId: string; workspace: string | null; cursor: number; title?: string; title_error?: string} = {
+      sessionId,
+      workspace: (view.cwd ?? view.header?.cwd ?? this.workspaceDir ?? null) as string | null,
+      cursor: Number(view.cursor ?? 0),
+    };
+    if (title !== undefined) reply.title = title;
+    if (title_error !== undefined) reply.title_error = title_error;
+    return reply;
+  }
+
+  async cancel(sessionId: string, signal?: AbortSignal) {
+    await rpc(this.loadState(), 'session/cancel', {sessionId},
+      signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000));
   }
 
   async attachSession(sessionId: string) {
@@ -160,7 +199,7 @@ export class DshPort implements CandidatePort {
     const state = result.state;
     if (result.reason === 'input-required' || state.pendingInput?.length) return {phase: 'pending' as const};
     if (result.reason === 'idle' && !state.queue?.length && state.cursor > cursor) {
-      return {phase: 'idle' as const, reply: result.output.records.map((record) => textOf(record.event)).find(Boolean) ?? ''};
+      return {phase: 'idle' as const, reply: result.output.records.map((record: any) => textOf(record.event)).find(Boolean) ?? ''};
     }
     return {phase: 'running' as const};
   }
@@ -204,7 +243,7 @@ export class DshPort implements CandidatePort {
         address: {kind: 'session', sessionId}, throughSeq, beforeSeq, maxMessages: 100,
       }, signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000));
       throughSeq ??= page.cursor;
-      const records = page.records.map((record) => record.event);
+      const records: PortTimelineEvent[] = page.records.map((record: any) => record.event);
       for (const event of records) if (event.seq > after) events.set(event.seq, event);
       if (!page.hasMore || records.some((event) => event.seq <= after)) break;
       const oldest = records[0]?.seq;
@@ -217,7 +256,7 @@ export class DshPort implements CandidatePort {
   close() {}
 }
 
-export async function connect(target, signal) {
+export async function connect(target: string | URL, signal?: AbortSignal) {
   const address = new URL(target);
   if (!['http:', 'https:'].includes(address.protocol) || address.username || address.password) {
     throw Error('请提供 DSH 的 HTTP 地址或本机端口');

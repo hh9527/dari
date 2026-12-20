@@ -1,5 +1,4 @@
 {
   "extends": "../dsh-plugin-dari/tsconfig.json",
-  "compilerOptions": {"strict": false},
   "include": ["src/**/*.ts", "tsdown.config.ts"]
 }

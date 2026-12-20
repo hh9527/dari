@@ -5,7 +5,12 @@ const actions = new Map([
   ['Approve', 'approve'], ['Follow', 'follow'], ['Unfollow', 'unfollow'],
 ]);
 
-export async function runDecisions({items, timeout, request, wait}) {
+export async function runDecisions({items, timeout, request, wait}: {
+  items: Record<string, unknown>;
+  timeout: number;
+  request: (method: string, path: string, session: string, payload?: Record<string, unknown>) => Promise<Record<string, any>>;
+  wait: (timeout: number) => Promise<Record<string, unknown>>;
+}) {
   if (items === null || typeof items !== 'object' || Array.isArray(items)) {
     throw Error('exam_decide.items 须为以会话名为键的对象，例如 {"R1m":{"kind":"Advance"}}。澄清条目数组放在对应会话的决定内。');
   }
@@ -27,7 +32,7 @@ export async function runDecisions({items, timeout, request, wait}) {
       const body = await request('POST', '/' + action, session, payload);
       return {session_name: session, kind, status: 'accepted', ...body?.progress};
     } catch (error) {
-      return {session_name: session, kind, status: 'failed', error: error.message};
+      return {session_name: session, kind, status: 'failed', error: error instanceof Error ? error.message : String(error)};
     }
   }));
   const failed = results.some(result => result.status === 'failed');
