@@ -1322,9 +1322,21 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const zoned=value.args.length===3;
     if(value.args.length<2||value.args.length>3)err(value,'time_bucket requires an Instant, a static BucketUnit'+(zoned?' and a TimeZone parameter':''));
     const input=expression(value.args[0]),unit=bucketUnit(value.args[1]);
-    const timeZone=zoned?expression(value.args[2]):undefined;
-    if(timeZone&&(timeZone.kind!=='parameter'||timeZone.type.name!=='TimeZone'||timeZone.type.kind==='option'))
-     return err(value.args[2],'time_bucket requires a nonnullable TimeZone parameter');
+    const zoneExpression=zoned?value.args[2]:undefined;
+    const literalUtc=zoned&&(unit==='Hour'||unit==='Day')&&
+     zoneExpression?.k==='call'&&zoneExpression.name==='TimeZone'&&zoneExpression.args.length===1&&
+     zoneExpression.args[0].k==='literal'&&zoneExpression.args[0].literal==='String'&&
+     (zoneExpression.args[0].value==='UTC'||zoneExpression.args[0].value==='Etc/UTC');
+    let timeZone:QueryExprType|undefined;
+    if(literalUtc){
+     const zoneType=infer(zoneExpression!);
+     if(zoneType.kind==='option'||zoneType.name!=='TimeZone')
+      return err(zoneExpression!,'time_bucket requires a nonnullable TimeZone parameter');
+    }else if(zoned){
+     timeZone=expression(zoneExpression!);
+     if(timeZone.kind!=='parameter'||timeZone.type.name!=='TimeZone'||timeZone.type.kind==='option')
+      return err(zoneExpression!,'time_bucket requires a nonnullable TimeZone parameter');
+    }
     if(input.kind==='output'){
      const outType=currentOutputTypes.get(input.name);
      if(outType&&!timeType(outType))return err(value.args[0],'time_bucket requires an Instant column');

@@ -72,6 +72,44 @@ for(const [wireMsg,code,reasonRe] of [
 }
 
 const dataset=model.datasets['demo::DeviceKpi'];
+const timeDataset={...dataset,members:{...dataset.members,ts:{
+ symbol:'ts',id:'ts',kind:'dimension' as const,owner:dataset.id,type:{kind:'scalar' as const,name:'Instant'},
+}}};
+for(const projected of [false,true])for(const unit of ['Hour','Day','Month'])for(const zone of ['TimeZone("UTC")','TimeZone("Etc/UTC")','TimeZone("Asia/Shanghai")','zone']){
+ const source=`data zone=TimeZone("UTC");
+ data result=query_remote! {
+   from(demo::DeviceKpi as a)
+   ${projected?'|> project({ts:a.ts})':''}
+   |> project({bucket:time_bucket(${projected?'$.ts':'a.ts'}, BucketUnit::${unit}, ${zone})})
+ };answer tree! {Answer []};`;
+ const stop='checked time-bucket lowering';
+ const checker={...model,datasets:{...model.datasets,[dataset.symbol]:timeDataset},check_type(intent){
+  const proj=intent.steps.at(-1);
+  assert(proj?.kind==='project'&&proj.value.kind==='record');
+  const bucket=proj.value.fields.bucket;
+  const fixed=(zone==='TimeZone("UTC")'||zone==='TimeZone("Etc/UTC")')&&unit!=='Month';
+  assert.equal(bucket.kind,'projected_bucket');
+  assert.equal('timeZone' in bucket&&bucket.timeZone!==undefined,!fixed);
+  throw Error(stop);
+ }};
+ assert.match(analyze(source,checker).diagnostics[0].message,new RegExp(stop));
+}
+// Verify explicit UTC fixed-length time_bucket does not allocate an unused parameter slot.
+{
+ const source=`data result=query_remote! {
+  from(demo::DeviceKpi as a)
+  |> project({bucket:time_bucket(a.ts, BucketUnit::Hour, TimeZone("UTC"))})
+  |> filter($.bucket >= Instant("2026-01-01T00:00:00Z"))
+ };answer tree! {Answer []};`;
+ const stop='checked parameter slot';
+ const checker={...model,datasets:{...model.datasets,[dataset.symbol]:timeDataset},check_type(intent){
+  const filter=intent.steps.find(s=>s.kind==='filter');
+  assert(filter?.kind==='filter'&&filter.predicate.kind==='binary'&&filter.predicate.right.kind==='parameter');
+  assert.equal(filter.predicate.right.index,0);
+  throw Error(stop);
+ }};
+ assert.match(analyze(source,checker).diagnostics[0].message,new RegExp(stop));
+}
 const identityAggregate='data result=query_remote! {from(demo::DeviceKpi as a) |> group_by(a) |> project({n:count(),peak:max(a.device_id)}) |> order_by(desc($.n)) |> top(5)};answer tree! {Answer []};';
 assert.equal(analyze(identityAggregate,model).diagnostics[0].code,'identity-aggregate-key');
 let checkedIdentity=false;

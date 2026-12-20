@@ -382,6 +382,31 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                 |> order_by(asc($.dev)) |> top(5)
             `), bridge.model), /可空/);
         }
+        if (dialect === 'Uql') {
+            const bindQuery = (src: string) => {
+                let checkedPlan: unknown;
+                check(src, {...bridge.model, check_type(intent, input) {
+                    const result = bridge.model.check_type(intent, input);
+                    checkedPlan = result.plan;
+                    return result;
+                }});
+                const bound = bridge.bind(checkedPlan, []);
+                return {sql: bound.sql, bindings: bound.bindings};
+            };
+            for (const projected of [false, true]) {
+                const body = (zoneArg: string) => query(`
+                    from(ic::NetworkDeviceKpi::SOURCE as k)
+                    ${projected ? '|> project({ts: k.device_kpi_ts_raw})' : ''}
+                    |> project({bucket: time_bucket(${projected ? '$.ts' : 'k.device_kpi_ts_raw'}, BucketUnit::Hour${zoneArg})})
+                    |> order_by(asc($.bucket)) |> top(5)
+                `);
+                const implicit = bindQuery(body(''));
+                const explicitUtc = bindQuery(body(', TimeZone("UTC")'));
+                const explicitEtcUtc = bindQuery(body(', TimeZone("Etc/UTC")'));
+                assert.deepEqual(explicitUtc, implicit);
+                assert.deepEqual(explicitEtcUtc, implicit);
+            }
+        }
         console.log(dialect, 'recursive inputs, source locations and fragment bindings passed');
     } finally {
         await bridge.close();
