@@ -53,3 +53,53 @@ assert.equal(rejected.diagnostics.length,2);
 assert.equal(rejected.diagnostics[0].at,retired.indexOf('query_local!'));
 assert.match(rejected.diagnostics[0].message,/Unknown macro query_local/);
 assert.match(rejected.diagnostics[1].message,/Unknown binding missing/);
+
+// String/number literal syntax diagnostics: never leak raw V8 JSON.parse SyntaxError.
+{
+ const multiline=`data ok = 1;\nanswer tree! { Answer [\n p ["第一行\n第二行"]\n]};`;
+ const res=failure(multiline);
+ assert.equal(res.diagnostics.length,1);
+ assert.equal(res.diagnostics[0].code,'multiline-string');
+ assert.equal(res.diagnostics[0].at,multiline.indexOf('第一行\n')+'第一行'.length);
+ assert.match(res.message,/L3:/);
+ assert.match(res.message,/String literal cannot span multiple lines/);
+ assert.match(res.message,/修复建议：.*\\n/);
+
+ const sibling=`data bad = "line1\nline2";\ndata also_bad = missing;\nanswer tree! { Answer []};`;
+ const siblingRes=failure(sibling);
+ assert.equal(siblingRes.diagnostics.length,2);
+ assert.equal(siblingRes.diagnostics[0].code,'multiline-string');
+ assert.match(siblingRes.diagnostics[1].message,/Unknown binding also_bad|Unknown binding missing/);
+
+ const rawTab=`answer tree! { Answer [p ["a\tb"]]};`;
+ const tabRes=failure(rawTab);
+ assert.equal(tabRes.diagnostics[0].code,'invalid-string-control');
+ assert.equal(tabRes.diagnostics[0].at,rawTab.indexOf('\t'));
+ assert.match(tabRes.message,/Unescaped control character/);
+
+ const badQuote=`answer tree! { Answer [p ["it\\'s"]]};`;
+ const badQuoteRes=failure(badQuote);
+ assert.equal(badQuoteRes.diagnostics[0].code,'invalid-string-escape');
+ assert.equal(badQuoteRes.diagnostics[0].at,badQuote.indexOf("\\'"));
+ assert.match(badQuoteRes.message,/Invalid escape sequence/);
+
+ const badHex=`answer tree! { Answer [p ["\\x20"]]};`;
+ const badHexRes=failure(badHex);
+ assert.equal(badHexRes.diagnostics[0].code,'invalid-string-escape');
+ assert.equal(badHexRes.diagnostics[0].at,badHex.indexOf('\\x20'));
+
+ const unterminated=`answer tree! { Answer [p ["unclosed\n]};`;
+ const unterminatedRes=failure(unterminated);
+ assert.equal(unterminatedRes.diagnostics[0].code,'unterminated-string');
+ assert.equal(unterminatedRes.diagnostics[0].at,unterminated.indexOf('"unclosed'));
+ assert.match(unterminatedRes.message,/Unterminated string literal/);
+
+ const backslashNl='answer tree! { Answer [p ["abc\\\ndef"]]};';
+ const backslashNlRes=failure(backslashNl);
+ assert.equal(backslashNlRes.diagnostics[0].code,'unterminated-string');
+
+ // Leading-zero number literal like 01 must not throw JSON.parse SyntaxError.
+ check('data n = 01; answer tree! { Answer [UseValue(ref = n)]};');
+ // Valid JSON escapes continue to pass.
+ check('answer tree! { Answer [p ["a\\nb\\tc\\\\d\\"\\u4e2d"]]};');
+}

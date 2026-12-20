@@ -2235,7 +2235,17 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   n.children.forEach((c:Node)=>checkChild(c,env));if(invalidChild)throw new UpstreamTypeUnavailable();
   return{kind:n.name==='Answer'?'answer':n.name==='Report'?'report':n.name==='ColumnChart'?'figure':'content'};
  }
- const syntaxFindings:Fault[]=[];const declarations=composeRemotePlans(parse(source,syntaxFindings),(asset,d)=>d.severity==='error'?diagnostics.report({...d,asset}):p.warnings.push({...d,asset,severity:'warning'}));
+ const syntaxFindings:Fault[]=[];
+ let parsedDeclarations:Node[];
+ try{parsedDeclarations=parse(source,syntaxFindings);}catch(error){
+  if(error instanceof Fault){
+   diagnostics.report(faultDiagnostic(error,'syntax'));
+   if(!partial)throw new DiagnosticFailure(source,diagnostics.list(),p.warnings);
+   return p;
+  }
+  throw error;
+ }
+ const declarations=composeRemotePlans(parsedDeclarations,(asset,d)=>d.severity==='error'?diagnostics.report({...d,asset}):p.warnings.push({...d,asset,severity:'warning'}));
  for(const e of syntaxFindings)diagnostics.report(faultDiagnostic(e,'syntax'));
  let localId=0;
  for(let declarationIndex=0;declarationIndex<declarations.length;declarationIndex++){
