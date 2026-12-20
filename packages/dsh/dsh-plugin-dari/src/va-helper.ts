@@ -98,7 +98,7 @@ export function installVocabularyHelper({ ctx, knowledge, log, config }: {
     // 宿主在 assemble hook 前已收集 schema；同步裁剪本次请求，执行限制由 Agent scope 保证。
     return { ...assembled, ...(assembled.tools ? { tools: [] } : {}), sections: [
       ...assembled.sections.filter(section => section.name !== 'knowledge-assistant' && !UNRELATED_SECTIONS.has(section.name)),
-      { name: 'knowledge-assistant', text: feed, interpolate: false },
+      { name: 'knowledge-assistant', order: 100, text: feed, interpolate: false },
     ] };
   });
   ctx.effect(() => dispose);

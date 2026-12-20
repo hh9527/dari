@@ -65,10 +65,12 @@ test('助手装配按当前工作区提供完整词表，空工具面与逐字�
  async ensureIndex(entry:any){const root=entry.settings.domain;return{knowledge:{entities:{[root]:{}},datasets:{},relations:{},items:[]},terms:[{key:'datasets/device',kind:'Dataset',name:root+'$&',aliases:['{{literal}}'],doc:'说明'}]};}};
  installVocabularyHelper({ctx,knowledge,log(){},config:{vocabularyHelper:true}} as any);assert.deepEqual(restrictions,[]);assert.match(sections[0].text,/词汇助手/);
  const p=caller();p.session.append=(...args:any[])=>policies.push(args);
- const next=async()=>({sections:[{name:'platform',text:'platform'}],tools:[],variables:{}});
+ const next=async()=>({sections:[{name:'platform',order:10,text:'platform'}],tools:[],variables:{}});
  const first=await assemble({},{agent:p},next);await assemble({},{agent:p},next);
  const other=caller('two');other.session.header.cwd='/other';other.session.append=()=>{};const second=await assemble({},{agent:other},next);
  assert.ok(first.sections[1].text.includes('workspace'));assert.ok(first.sections[1].text.includes('literal'));assert.equal(first.sections[1].interpolate,false);
+ assert.equal(first.sections[1].order,100);
+ assert.ok(first.sections.every((s:any)=>typeof s.order==='number'&&Number.isFinite(s.order)));
  assert.ok(second.sections[1].text.includes('other'));assert.equal(first.sections.filter((s:any)=>s.name==='knowledge-assistant').length,1);
  assert(!first.sections[1].text.includes('# 全局领域摘要'));
  assert(first.sections[1].text.includes('领域词典'));
@@ -133,9 +135,10 @@ test('VA 按职责过滤宿主提示词与工具 schema，保留安全约束',as
   const knowledge={ensureWorkspace(){return{settings:{domain:'test'}}},async ensureIndex(){return{knowledge:{},terms:[]}}};
   installVocabularyHelper({ctx,knowledge,log(){},config:{vocabularyHelper}} as any);
   const agent=caller();agent.session.append=()=>{};
-  const original={sections:[{name:'safety',text:'keep safety'},{name:'ui:deliverable-file-references',text:'Prefer showing the primary results'},{name:'harness:source',text:'source checkout'},{name:'app:web-surface',text:'web development'}],tools:[{name:'dari_vocab'},{name:'bash'}]};
+  const original={sections:[{name:'safety',order:1,text:'keep safety'},{name:'ui:deliverable-file-references',order:2,text:'Prefer showing the primary results'},{name:'harness:source',order:3,text:'source checkout'},{name:'app:web-surface',order:4,text:'web development'}],tools:[{name:'dari_vocab'},{name:'bash'}]};
   const result=await assemble({},{agent},async()=>original);
   assert.deepEqual(result.sections.map((s:any)=>s.name),['safety','knowledge-assistant']);
+  assert.ok(result.sections.every((s:any)=>typeof s.order==='number'&&Number.isFinite(s.order)));
   assert.deepEqual(result.tools,[]);
   assert.equal(original.sections.length,4);
  }

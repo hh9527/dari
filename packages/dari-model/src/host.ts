@@ -90,7 +90,7 @@ export interface SubagentsService {
 
 export interface PromptAssembly {
   tools?: { name: string; [key: string]: unknown }[];
-  sections: { name: string; text: string; interpolate?: boolean }[];
+  sections: { name: string; order: number; text: string; interpolate?: boolean }[];
 }
 
 /** 工具定义：宿主只按 name/description/parameters/output 注册，execute 由宿主调用。
