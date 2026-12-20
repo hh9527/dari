@@ -2,6 +2,10 @@ import type {InfoPoint} from './dari-info-contract.ts';
 import type {SemanticGraph} from './knowledge-graph.ts';
 import {routePoints} from './point-navigation.ts';
 import {isRecord} from './util.ts';
+import type {ModelCheckPort} from '@local/dari-core';
+
+export type UnionEdgeCoverage = {absent: string[]; unmodeled: string[]};
+export type ReferenceBridgeHint = {member: string; role: 'subject' | 'reference'; nullable: boolean; targetSymbol: string; nextRole?: string};
 
 export class RouteInputError extends Error {
   readonly code: 'route-invalid-symbol' | 'route-unknown-dataset' | 'route-invalid-arguments';
@@ -23,6 +27,7 @@ export async function routesByDatasetSymbol(
   graph: SemanticGraph,
   args: unknown,
   inspect?: (points: InfoPoint[]) => Promise<Record<string, unknown>>,
+  contractModel?: ModelCheckPort,
 ) {
   if (!isRecord(args)) {
     throw new RouteInputError('route-invalid-arguments', 'arguments', 'requires an object with from, to and optional via.');
@@ -93,5 +98,82 @@ export async function routesByDatasetSymbol(
   for (const union of graph.abstractDatasetUnions?.values() ?? []) {
     if (union.all) labels[union.id] = union.all;
   }
-  return {data, labels};
+  const unionCoverage: Record<string, UnionEdgeCoverage> = {};
+  const datasetSymbolById = new Map<string, string>();
+  if (contractModel) {
+    for (const ds of Object.values(contractModel.datasets)) datasetSymbolById.set(ds.id, ds.symbol);
+  }
+  const dsLabel = (id: string) => datasetSymbolById.get(id) ?? labels['datasets/' + encodeURIComponent(id)] ?? id;
+  for (const path of data.paths) {
+    for (const edge of path.edges) {
+      if (unionCoverage[edge.relation]) continue;
+      for (const union of graph.abstractDatasetUnions?.values() ?? []) {
+        const rel = union.relations?.find(r => r.symbol === edge.relation);
+        if (!rel) continue;
+        const byMember = new Map(rel.members.map(m => [m.dataset, m]));
+        const absent: string[] = [];
+        const unmodeled: string[] = [];
+        for (const id of union.datasets) {
+          const m = byMember.get(id);
+          if (!m) unmodeled.push(dsLabel(id));
+          else if (m.absent) absent.push(dsLabel(id));
+        }
+        if (absent.length || unmodeled.length) unionCoverage[edge.relation] = {absent, unmodeled};
+      }
+    }
+  }
+  const referenceBridges: ReferenceBridgeHint[] = [];
+  if (contractModel && data.from.startsWith('datasets/')) {
+    const fromId = decodeURIComponent(data.from.slice('datasets/'.length));
+    const fromDs = Object.values(contractModel.datasets).find(d => d.id === fromId);
+    if (fromDs?.identityTargets?.length) {
+      const concrete = Object.values(contractModel.datasets).filter(d => !contractModel.virtualSubDatasets?.has(d.id));
+      const seen = new Set<string>();
+      for (const target of fromDs.identityTargets) {
+        if (target.role !== 'subject' && target.role !== 'reference') continue;
+        const matchedTargets = concrete.filter(d =>
+          d.identityKeys?.length === 1 &&
+          d.identityTargets?.some(t => t.member === d.identityKeys![0] && t.role === 'record' && t.logical === target.logical));
+        for (const targetDs of matchedTargets) {
+          const targetNode = 'datasets/' + encodeURIComponent(targetDs.id);
+          for (const path of data.paths) {
+            if (path.edges.length >= 2 && path.nodes[1] === targetNode) {
+              const e1 = path.edges[1];
+              const fwd = e1.from === targetNode;
+              const nextRole = fwd ? e1.fromNavRole : e1.toNavRole;
+              const key = `${target.member}\0${targetDs.symbol}\0${nextRole ?? ''}`;
+              if (seen.has(key)) continue;
+              seen.add(key);
+              referenceBridges.push({
+                member: target.member,
+                role: target.role,
+                nullable: fromDs.members[target.member]?.type?.kind === 'option',
+                targetSymbol: targetDs.symbol,
+                ...(nextRole ? {nextRole} : {}),
+              });
+            }
+          }
+          if (targetNode === data.to) {
+            const key = `${target.member}\0${targetDs.symbol}\0`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              referenceBridges.push({
+                member: target.member,
+                role: target.role,
+                nullable: fromDs.members[target.member]?.type?.kind === 'option',
+                targetSymbol: targetDs.symbol,
+              });
+            }
+          }
+        }
+      }
+      referenceBridges.sort((a, b) => (a.role === b.role ? 0 : a.role === 'subject' ? -1 : 1) || a.member.localeCompare(b.member));
+    }
+  }
+  return {
+    data,
+    labels,
+    ...(Object.keys(unionCoverage).length ? {unionCoverage} : {}),
+    ...(referenceBridges.length ? {referenceBridges} : {}),
+  };
 }

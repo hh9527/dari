@@ -4,7 +4,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {generateSql} from '../packages/dari/src/generate-sql.ts';
-import {openModel,replayModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel,replayModel,fetchWasmGcKnowledge} from '../packages/dari-model/src/telora-model.ts';
+import {infoContracts} from '../packages/dari-model/src/dari-info-contract.ts';
+import {routesByDatasetSymbol} from '../packages/dari-model/src/dataset-routes.ts';
+import {collectProgrammedKnowledge} from '../packages/dari-model/src/programmed-knowledge.ts';
+import {derivePublishedKnowledge} from '../packages/dari-model/src/published-knowledge.ts';
 import {check, ModelCheckFailure, type EncodedIntent} from '@local/dari-core';
 const draft = `data second = query_remote! {
     from(ic::NetworkDevice::SOURCE as b) |> filter(b.device_name != "Beta") |> project({peer:b.id})
@@ -415,4 +419,25 @@ try {
     }
 } finally {
     rmSync(directory, {recursive:true, force:true});
+}
+
+// Single-worker WasmGC knowledge + contract SSOT and query-oriented route bridge smoke test
+{
+    const payload = await fetchWasmGcKnowledge(artifact);
+    assert.ok(payload.knowledge);
+    assert.ok(payload.contractModel);
+    const collected = await collectProgrammedKnowledge(payload.knowledge);
+    const index = derivePublishedKnowledge(collected.graph, undefined, collected.vocabulary);
+    const portCard = infoContracts(payload.contractModel, [{id: 'datasets/port', kind: 'Dataset', dataset: 'port'}]);
+    const portInfo = portCard['datasets/port'] as {evidenceTargets?: {member: string; targets: string[]}[]; navigations?: unknown[]};
+    assert.ok(portInfo.evidenceTargets?.some(t => t.member === 'ref_parent_ne' && t.targets.includes('ic::NetworkDevice::SOURCE')));
+    assert.ok((portInfo.navigations?.length ?? 0) > 0);
+    const route = await routesByDatasetSymbol(
+        index.knowledge,
+        {from: 'ic::NetworkPort::SOURCE', to: 'ic::Site::SOURCE'},
+        async points => infoContracts(payload.contractModel, points),
+        payload.contractModel,
+    );
+    assert.ok(route.referenceBridges?.some(b => b.member === 'ref_parent_ne' && b.nextRole === 'site'));
+    console.log('WasmGC RPC knowledge+contract SSOT and query-oriented discovery smoke test passed');
 }

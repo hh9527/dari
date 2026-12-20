@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createRunner } from '@local/dari-model';
-import { readBuildInformation } from '@local/dari-model';
+import { fetchWasmGcKnowledge } from '@local/dari-model';
 import { collectProgrammedKnowledge } from '@local/dari-model';
 import { derivePublishedKnowledge } from '@local/dari-model';
 import { resolveFact } from '@local/dari-model';
@@ -14,7 +14,7 @@ const [model,...domains]=process.argv.slice(2);
 assert.ok(model && domains.length, 'Expected model path and one or more domains');
 const bytes=readFileSync(model);
 const sha=createHash('sha256').update(bytes).digest('hex');
-const publication=readBuildInformation(bytes)?.['ontology.knowledge'];
+const {knowledge: publication}=await fetchWasmGcKnowledge(model);
 try {
   for(const domain of domains) {
     const settings={domain,model,requestTimeoutMs:30000} as Settings;

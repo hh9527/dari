@@ -1,36 +1,16 @@
 import {searchPoints} from '@local/dari-model';
 import {readPoints} from '@local/dari-model';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { readBuildInformation } from '@local/dari-model';
+import { fetchWasmGcKnowledge } from '@local/dari-model';
 import { derivePublishedKnowledge } from '@local/dari-model';
 import { collectProgrammedKnowledge } from '@local/dari-model';
 import { encodePart, resolveFact } from '@local/dari-model';
 
-const leb = (n: number): number[] => n < 128 ? [n] : [(n % 128) | 128, ...leb(Math.floor(n / 128))];
-const header = [0,97,115,109,1,0,0,0];
-const section = (text: string, sectionName = 'telora.build.information'): number[] => {
-  const name = [...Buffer.from(sectionName)];
-  const payload = [...leb(name.length), ...name, ...Buffer.from(text)];
-  return [0, ...leb(payload.length), ...payload];
-};
 const publication = (facts: unknown[], items: unknown[] = []): unknown => ({ knowledge_contract: 'ontology-knowledge-v4', intent_contract: 'ontology-intent-v1', addressing: 'node-member-uri-v1', revision: 'fixture', facts, items });
 const fact = (key: string, value = {}, references: string[] = []): unknown => ({ key, value, references });
 const id = 'a/b#%中文'; const ds = `datasets/${encodePart(id)}`;
 const group = 'dimension_groups/shared'; const first = `${ds}#bindings/first`; const second = `${ds}#bindings/second`;
 const input = publication([fact('entities/customer'), fact(ds, { grain: ['id'] }), fact(group), fact(first, { group }, [group]), fact(second, { group }, [group]), fact(`${ds}#dimensions/one`, { projectable: false, binding: first }, [first]), fact(`${ds}#roles/customer`, { entity: 'entities/customer' }, ['entities/customer'])]);
-const bytes = Uint8Array.from([...header, ...section(JSON.stringify({ version: 1, entries: { 'ontology.knowledge': input } }))]);
-assert.deepEqual(readBuildInformation(bytes)?.['ontology.knowledge'], input);
-assert.equal(readBuildInformation(Uint8Array.from(header)), null);
-for (const malformed of [bytes.subarray(0, bytes.length - 1), Uint8Array.from([...header, ...section('{}')]), Uint8Array.from([...bytes, ...section('{"version":1,"entries":{}}')]), Uint8Array.from([...header, 0, 1, 5])]) assert.throws(() => readBuildInformation(malformed));
-// A custom-section-only module has no Service, executable code or Host imports.
-const envelope = JSON.stringify({ version: 1, entries: { 'ontology.knowledge': input } });
-const current = section(envelope, 'telora.build.information');
-assert.deepEqual(readBuildInformation(Uint8Array.from([...header, ...current]))?.['ontology.knowledge'], input);
-assert.throws(() => readBuildInformation(Uint8Array.from([...header, ...current, ...current])));
-assert.equal(readBuildInformation(Uint8Array.from([...header, ...section(envelope, 'telora.service.metadata')])), null);
-assert.deepEqual(readBuildInformation(Uint8Array.from([...header, ...section('{}', 'telora.service.metadata'), ...current]))?.['ontology.knowledge'], input);
 // Builtins are inline expressions, never graph addresses or reverse-link hubs.
 const inline = derivePublishedKnowledge(publication([
   fact('types/Business', { kind: 'Ref', representation: 'Int', reverse_references: true }),
@@ -62,9 +42,9 @@ assert.deepEqual((resolveFact(index.knowledge, group).referenced_by as any).bind
 assert.ok(index.keys.has(first) && index.keys.has(second));
 assert.equal(searchPoints(index.knowledge,{q:['customer'],scope:['entities']}).results[0].items[0].id,'entities/customer');
 if (process.argv[2]) {
-  const metadata = readBuildInformation(readFileSync(process.argv[2]));
-  assert.ok(metadata && Object.hasOwn(metadata, 'ontology.knowledge'));
-  const collected = await collectProgrammedKnowledge(metadata['ontology.knowledge']) as {graph:unknown;vocabulary:unknown};
+  const payload = await fetchWasmGcKnowledge(process.argv[2]);
+  assert.ok(payload.knowledge);
+  const collected = await collectProgrammedKnowledge(payload.knowledge) as {graph:unknown;vocabulary:unknown};
   const actual = derivePublishedKnowledge(collected.graph, undefined, collected.vocabulary);
   for (const ty of Object.values(actual.knowledge.types)) {
     assert.ok(!['Int', 'Float', 'String', 'Array', 'Dict'].includes(ty.kind as string));

@@ -7,6 +7,7 @@ import { derivePublishedKnowledge } from './published-knowledge.ts';
 import { refPath, type SemanticGraph } from './knowledge-graph.ts';
 import { isRecord } from './host.ts';
 import type { LogFn } from './host.ts';
+import type { ModelCheckPort } from '@local/dari-core';
 import type { Settings } from './config.ts';
 import type { Runner } from './runners.ts';
 
@@ -33,6 +34,7 @@ export interface RetrievalIndex {
   revision: string;
   knowledge: SemanticGraph;
   canonicalTypeIds?: ReadonlyMap<string, string>;
+  contractModel?: ModelCheckPort;
   contract: unknown;
   meta: Record<string, unknown>;
   terms: Term[];
@@ -47,6 +49,7 @@ export interface IndexWorkspace {
   abstractDatasetUnions?: unknown;
   virtualSubDatasets?: unknown;
   relationPaths?: unknown;
+  contractModel?: ModelCheckPort;
   presentationItems?: unknown;
   settings: Settings;
   runner: Runner | null;
@@ -73,6 +76,9 @@ export async function buildRetrievalIndex(entry: IndexWorkspace, sha: string, lo
   }
   if (entry.relationPaths !== undefined) {
     index.knowledge.relationPaths=readRelationPaths(entry.relationPaths);
+  }
+  if (entry.contractModel !== undefined) {
+    index.contractModel = entry.contractModel;
   }
   log(`[dari] build-time knowledge ${sha} · ${index.keys.size} facts`);
   return index;

@@ -289,10 +289,22 @@ ${manual.body}`);
           const mappings=alignment.fields.map(([target,source]:[string,string])=>'`'+source+'` → `'+target+'`');
           details.push('- 本集字段 → `'+alignment.target+'` 联合字段　'+mappings.join('、'));
         }
+        if(c.evidenceTargets?.length){
+          details.push('', '### 行证据与引用桥接', '');
+          for(const target of c.evidenceTargets as {member:string;role:string;nullable:boolean;targets:string[]}[]){
+            const nullHint=target.nullable?'，可空，投影时须用 `deny_none`':'';
+            details.push('- `'+target.member+'`（'+target.role+nullHint+'）→ 指向 '+target.targets.map(t=>'`'+t+'`').join('、')+'，投影后可沿 `$->role` 直接导航目标关系');
+          }
+        }
         if(c.navigations?.length||facts.relationPaths?.length){
           details.push('', '### 关系导航', '');
-          for(const nav of (c.navigations??[]) as {role:string;peer:string;cardinality:string;relation:string}[]){
-            details.push('- `node->'+nav.role+'` → `'+nav.peer+'`（'+nav.cardinality+'，'+nav.relation+'）');
+          for(const nav of (c.navigations??[]) as {role:string;peer:string;cardinality:string;relation:string;coverage?:{absent:string[];unmodeled:string[]}}[]){
+            const optional=nav.cardinality==='Optional'||nav.cardinality==='Many0'?'，需显式 `deny_none`/`allow_none`':'';
+            const covParts:string[]=[];
+            if(nav.coverage?.absent.length)covParts.push('无此关系：'+nav.coverage.absent.map(s=>'`'+s+'`').join('、'));
+            if(nav.coverage?.unmodeled.length)covParts.push('未建模：'+nav.coverage.unmodeled.map(s=>'`'+s+'`').join('、'));
+            const cov=covParts.length?'；'+covParts.join('，'):'';
+            details.push('- `node->'+nav.role+'` → `'+nav.peer+'`（'+nav.cardinality+'，'+nav.relation+optional+cov+'）');
           }
           for(const path of facts.relationPaths??[]){
             if(path.fromRole)details.push('- `node->'+path.fromRole+'` → `ic::Site::SOURCE`（Many0，组合路径 `'+path.symbol+'`）');

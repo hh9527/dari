@@ -31,7 +31,12 @@ function keyText(value:any):string{
   return JSON.stringify(value);
 }
 export function renderRoutes(_args:unknown,value:
-  | {data:ReturnType<typeof routePoints>;labels?:Record<string,string>}
+  | {
+      data:ReturnType<typeof routePoints>;
+      labels?:Record<string,string>;
+      unionCoverage?:Record<string,import('./dataset-routes.ts').UnionEdgeCoverage>;
+      referenceBridges?:import('./dataset-routes.ts').ReferenceBridgeHint[];
+    }
   | {error: Pick<import('./dataset-routes.ts').RouteInputError, 'code' | 'parameter' | 'message'>}
 ):RenderBlock[]{
   if ('error' in value) return [{type:'text', text:`[${value.error.code}] ${value.error.message}`}];
@@ -44,22 +49,44 @@ export function renderRoutes(_args:unknown,value:
     const nav=path.fromRole?`导航 \`node->${path.fromRole}\`（组合路径 \`${path.symbol}\`）。`:`组合关系 \`${path.symbol}\`。`;
     lines.push('- '+nav+path.description+' 仅用于按目标分组后去重统计来源，详见 info。','');
   }
+  if(value.referenceBridges?.length){
+    lines.push('### 行证据桥接提示','');
+    for(const bridge of value.referenceBridges){
+      const proj=bridge.nullable?`deny_none(node.${bridge.member})`:`node.${bridge.member}`;
+      const nav=bridge.nextRole?`，可直接沿 \`$->${bridge.nextRole}\` 导航`:'';
+      lines.push(`- 投影 \`${proj}\`（${bridge.role}）携带 \`${bridge.targetSymbol}\` 身份证据${nav}，无需先显式连接中间表。`);
+    }
+    lines.push('');
+  }
   for(let i=0;i<r.paths.length;i++){
     const p=r.paths[i];if(r.paths.length>1)lines.push(`### 路径 ${i+1}`,'');
     if(r.from!==p.nodes[0]&&!p.filters?.some(filter=>filter.endpoint==='from'))lines.push(`起点承载：${label(r.from)} in ${label(p.nodes[0])}`,'');
     if(!p.edges.length)lines.push(`- 同一数据集：${label(p.nodes[0])}（无需跨表连接）`);
+    const navRoles:string[]=[];
     p.edges.forEach((edge,j)=>{
       const forward=edge.from===p.nodes[j],card=edge.cardinality;
       const cardinality=card?`${card[forward?'from':'to']}→${card[forward?'to':'from']}，沿路径每行匹配${matchCount(card[forward?'to':'from'])}对端记录`:'未声明';
       const published=label(edge.relation)!==edge.relation||edge.relation.includes('::');
       const navRole=forward?edge.fromNavRole:edge.toNavRole;
+      if(navRole)navRoles.push(navRole);
       const edgeText=navRole
         ?`->${navRole} →`
         :`${forward?'--[':'<--['}${label(edge.relation)}${forward?']-->':']--'}`;
       lines.push(`- ${label(p.nodes[j])} ${edgeText} ${label(p.nodes[j+1])} · ${cardinality}${published?'':' · key: '+keyText(edge.key)}`);
+      const cov=value.unionCoverage?.[edge.relation];
+      if(cov){
+        const parts:string[]=[];
+        if(cov.absent.length)parts.push('无此关系：'+cov.absent.map(s=>'`'+s+'`').join('、'));
+        if(cov.unmodeled.length)parts.push('未建模：'+cov.unmodeled.map(s=>'`'+s+'`').join('、'));
+        if(parts.length)lines.push('  联合覆盖提示：'+parts.join('，'));
+      }
       if(edge.guard!==null)lines.push(published?'  关系带有模型限定条件。':`  guard: ${JSON.stringify(edge.guard)}`);
       if(!published&&(edge.from_role||edge.to_role))lines.push(`  roles: ${edge.from_role??'未声明'} → ${edge.to_role??'未声明'}`);
     });
+    if(p.edges.length>=1&&!p.filters?.length&&navRoles.length===p.edges.length){
+      const steps=navRoles.map((role,idx)=>`connect(deny_none(n${idx}->${role}) as n${idx+1})`).join(' |> ');
+      lines.push(`- 导航骨架：\`from(${label(p.nodes[0])} as n0) |> ${steps}\``);
+    }
     if(r.to!==p.nodes.at(-1)&&!p.filters?.some(filter=>filter.endpoint==='to'))lines.push('',`终点承载：${label(r.to)} in ${label(p.nodes.at(-1)!)}`);
     for(const {endpoint,predicate} of p.filters??[]){
       const dataset=endpoint==='from'?p.nodes[0]:p.nodes.at(-1)!;

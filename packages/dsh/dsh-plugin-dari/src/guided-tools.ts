@@ -1,4 +1,4 @@
-import {encodePart,semanticId} from '@local/dari-model';
+import {encodePart,semanticId,infoContracts} from '@local/dari-model';
 import {ENABLE_KNOWLEDGE_SEARCH} from '@local/dari-model';
 import {datasetCatalog,unitCatalog,typeCatalog,relationCatalog,discoverConcepts,renderConcepts} from '@local/dari-model';
 import {lexicalQuery,matchLexical} from '@local/dari-model';
@@ -22,9 +22,13 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
   const contractsFor = (tool:string,args:unknown,exec:ToolExec) => requestContracts
     ? (points:any[]) => requestContracts(points,exec,{tool,args,callId:exec.callId,sessionId:exec.agent?.session?.id})
     : undefined;
-  const modelInfo = async (ids:string[],exec:ToolExec,infoContracts:ReturnType<typeof contractsFor>) => {
+  const contractsForIndex = (index:Awaited<ReturnType<Knowledge['ensureIndex']>>,tool:string,args:unknown,exec:ToolExec) => index.contractModel
+    ? async (points:any[]) => infoContracts(index.contractModel!,points)
+    : contractsFor(tool,args,exec);
+  const modelInfo = async (ids:string[],exec:ToolExec,tool:string,args:unknown) => {
     const entry=knowledge.ensureWorkspace(exec);
     const index=await knowledge.ensureIndex(entry);
+    const infoContracts=contractsForIndex(index,tool,args,exec);
     exec.signal?.throwIfAborted();
     let data=readPoints(index.knowledge,{ids});
     const requests=new Map<string,string>();
@@ -182,37 +186,41 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         const namespace=parts.length===3?parts[1]:undefined;
         help.push({id,title:(namespace?namespace+' ':'内置')+'量纲与单位目录',body:unitCatalog(namespace)});
       }
-      if((catalogs.length||typeCatalogs.length||relationCatalogs.length)&&infoContracts){
+      if((catalogs.length||typeCatalogs.length||relationCatalogs.length)){
         const entry=knowledge.ensureWorkspace(exec);
-        const {knowledge:graph,canonicalTypeIds}=await knowledge.ensureIndex(entry);
-        const points:any[]=[
-          ...Object.keys(graph.datasets).map(dataset=>({id:semanticId('datasets/'+encodePart(dataset)),kind:'Dataset',dataset})),
-          ...(catalogs.length?Object.keys(graph.datasets).map(dataset=>({id:dataset,kind:'Dataset',dataset})):[]),
-          ...(typeCatalogs.length?Object.keys(graph.types).map(t=>{
-            const key=semanticId('types/'+encodePart(t));
-            const canonical=canonicalTypeIds?.get(key);
-            return {id:key,kind:'Type',type:canonical?'types/'+encodePart(canonical):key};
-          }):[]),
-          ...(relationCatalogs.length?Object.keys(graph.relations).map(relation=>({id:semanticId('relations/'+encodePart(relation)),kind:'Relation',relation})):[]),
-        ];
-        const contracts=await infoContracts(points);
-        for(const id of catalogs){
-          const namespace=id.split('::')[1];
-          const catalog=datasetCatalog(graph,namespace,contracts);
-          if(!catalog)continue;
-          const guide=manuals.get('faq::WORK_WITH_DATASET');
-          const body=guide?`${guide.title} 参见 \`${guide.id}\`。\n\n${catalog}`:catalog;
-          help.push({id,title:namespace+' 数据集目录',body});
-        }
-        for(const id of typeCatalogs){
-          const namespace=id.split('::')[1];
-          const catalog=typeCatalog(graph,namespace,contracts);
-          if(catalog)help.push({id,title:namespace+' 业务类型目录',body:catalog});
-        }
-        for(const id of relationCatalogs){
-          const namespace=id.split('::')[1];
-          const catalog=relationCatalog(graph,namespace,contracts);
-          if(catalog)help.push({id,title:namespace+' 关系目录',body:catalog});
+        const index=await knowledge.ensureIndex(entry);
+        const catalogContracts=contractsForIndex(index,'dari_kg_'+name,args,exec);
+        if(catalogContracts){
+          const {knowledge:graph,canonicalTypeIds}=index;
+          const points:any[]=[
+            ...Object.keys(graph.datasets).map(dataset=>({id:semanticId('datasets/'+encodePart(dataset)),kind:'Dataset',dataset})),
+            ...(catalogs.length?Object.keys(graph.datasets).map(dataset=>({id:dataset,kind:'Dataset',dataset})):[]),
+            ...(typeCatalogs.length?Object.keys(graph.types).map(t=>{
+              const key=semanticId('types/'+encodePart(t));
+              const canonical=canonicalTypeIds?.get(key);
+              return {id:key,kind:'Type',type:canonical?'types/'+encodePart(canonical):key};
+            }):[]),
+            ...(relationCatalogs.length?Object.keys(graph.relations).map(relation=>({id:semanticId('relations/'+encodePart(relation)),kind:'Relation',relation})):[]),
+          ];
+          const contracts=await catalogContracts(points);
+          for(const id of catalogs){
+            const namespace=id.split('::')[1];
+            const catalog=datasetCatalog(graph,namespace,contracts);
+            if(!catalog)continue;
+            const guide=manuals.get('faq::WORK_WITH_DATASET');
+            const body=guide?`${guide.title} 参见 \`${guide.id}\`。\n\n${catalog}`:catalog;
+            help.push({id,title:namespace+' 数据集目录',body});
+          }
+          for(const id of typeCatalogs){
+            const namespace=id.split('::')[1];
+            const catalog=typeCatalog(graph,namespace,contracts);
+            if(catalog)help.push({id,title:namespace+' 业务类型目录',body:catalog});
+          }
+          for(const id of relationCatalogs){
+            const namespace=id.split('::')[1];
+            const catalog=relationCatalog(graph,namespace,contracts);
+            if(catalog)help.push({id,title:namespace+' 关系目录',body:catalog});
+          }
         }
       }
       const helpErrors=manualIds.filter(id=>!help.some(item=>item.id===id)).map(id=>{
@@ -223,15 +231,16 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         return {id,error:'请按 dari-work 目录选择完整的参考或 FAQ 条目 ID（模型目录可用 `help::ic::DATASETS`、`help::ic::TYPES`、`help::ic::RELATIONS`、`help::UNITS`）。'};
       });
       if(!modelIds.length)return {ok:true,data:{items:[],manuals:help,errors:helpErrors}};
-      const {model,data}=await modelInfo(modelIds,exec,infoContracts);
+      const {model,data}=await modelInfo(modelIds,exec,'dari_kg_'+name,args);
       return {ok:true,model,data:{...data,manuals:help,errors:[...(data.errors??[]),...helpErrors]}};
     }
     const entry=knowledge.ensureWorkspace(exec);
     const index=await knowledge.ensureIndex(entry);
+    const indexContracts=contractsForIndex(index,'dari_kg_'+name,args,exec);
     exec.signal?.throwIfAborted();
     if(name==='discover'){
       const data=discoverConcepts(index.knowledge,args);
-      const points=new Map<string,{id:string;kind:string;dataset:string;dimension?:string;measure?:string}>();
+      const points=new Map<string,{id:string;kind:string;dataset?:string;dimension?:string;measure?:string;type?:string;variant?:string}>();
       for(const query of data.queries)for(const result of query.results){
         const dataset=decodeURIComponent(result.dataset.slice('datasets/'.length));
         for(const entry of result.entries){
@@ -244,8 +253,21 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         for(const id of query.datasets){
           points.set(id,{id,kind:'Dataset',dataset:decodeURIComponent(id.slice('datasets/'.length))});
         }
+        for(const cand of query.nearCandidates??[]){
+          if(points.has(cand.id))continue;
+          if(cand.kind==='dataset')points.set(cand.id,{id:cand.id,kind:'Dataset',dataset:decodeURIComponent(cand.id.slice('datasets/'.length))});
+          else if(cand.kind==='type'){
+            const canonical=index.canonicalTypeIds?.get(cand.id);
+            points.set(cand.id,{id:cand.id,kind:'Type',type:canonical?'types/'+encodePart(canonical):cand.id});
+          }else if(cand.kind==='value'){
+            const parts=cand.id.split('/');
+            const baseType=parts.slice(0,2).join('/');
+            const canonical=index.canonicalTypeIds?.get(baseType);
+            points.set(cand.id,{id:cand.id,kind:'Value',type:canonical?'types/'+encodePart(canonical):baseType,variant:decodeURIComponent(parts[3])});
+          }
+        }
       }
-      const contracts=infoContracts&&points.size?await infoContracts([...points.values()]):{};
+      const contracts=indexContracts&&points.size?await indexContracts([...points.values()]):{};
       return {ok:true,model:entry.modelHash,data,contracts};
     }
     return {ok:true,model:entry.modelHash,data:searchPoints(index.knowledge,args)};
@@ -277,7 +299,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         exec.signal?.throwIfAborted();
         try {
           const result = await routesByDatasetSymbol(index.knowledge, raw,
-            contractsFor('dari_kg_routes',raw,exec));
+            contractsForIndex(index,'dari_kg_routes',raw,exec), index.contractModel);
           return {ok:true, model:entry.modelHash, ...result};
         } catch (error) {
           if (!isRouteInputError(error)) throw error;

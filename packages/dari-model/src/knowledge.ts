@@ -1,5 +1,6 @@
-import { isWasmGcArtifact, readBuildInformation } from './service-metadata.ts';
+import { isWasmGcArtifact } from './service-metadata.ts';
 import { fetchWasmGcKnowledge } from './telora-model.ts';
+import type { ModelCheckPort } from '@local/dari-core';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolveSettings, workspaceRootFor } from './config.ts';
@@ -26,6 +27,7 @@ export interface WorkspaceEntry {
   abstractDatasetUnions?: unknown;
   virtualSubDatasets?: unknown;
   relationPaths?: unknown;
+  contractModel?: ModelCheckPort;
   presentationItems?: unknown;
   presentationHash?: string;
   root: string;
@@ -93,17 +95,10 @@ export function createKnowledge({ ctx, log, config, skillContent }: {
     if (existing !== undefined && JSON.stringify(existing.settings) === JSON.stringify(settings)) return existing;
     const bytes = readFileSync(settings.model);
     const wasmGc = isWasmGcArtifact(bytes);
-    const metadata = readBuildInformation(bytes);
     const presentationFile = `${settings.model}.knowledge-items.json`;
     const presentationBytes = existsSync(presentationFile) ? readFileSync(presentationFile) : undefined;
-    if (presentationBytes !== undefined && !wasmGc && !(metadata !== null && Object.hasOwn(metadata, 'ontology.knowledge'))) throw new Error('External knowledge presentation requires initialization-published knowledge');
     const entry: WorkspaceEntry = {
       wasmGc,
-      polymorphicReferences: metadata?.["ontology.polymorphic_references"],
-      abstractDatasetUnions: metadata?.["ontology.abstract_dataset_unions"],
-      virtualSubDatasets: metadata?.["ontology.virtual_subdatasets"],
-      relationPaths: metadata?.["ontology.relation_paths"],
-      ...(metadata !== null && Object.hasOwn(metadata, 'ontology.knowledge') ? { publishedKnowledge: metadata['ontology.knowledge'] } : {}),
       ...(presentationBytes === undefined ? {} : { presentationItems: JSON.parse(presentationBytes.toString('utf8')), presentationHash: createHash('sha256').update(presentationBytes).digest('hex') }),
       root,
       from,
@@ -144,6 +139,7 @@ export function createKnowledge({ ctx, log, config, skillContent }: {
         entry.abstractDatasetUnions ??= payload.abstract_dataset_unions;
         entry.virtualSubDatasets ??= payload.virtual_subdatasets;
         entry.relationPaths ??= payload.relation_paths;
+        entry.contractModel = payload.contractModel;
       }
       const built = await buildRetrievalIndex(entry, sha, log);
       indexes.set(sha, built);

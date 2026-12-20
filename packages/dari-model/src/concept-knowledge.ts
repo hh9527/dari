@@ -328,15 +328,53 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   return {extensions,abstractDatasetUnions,entities:[...matchedEntities].map(([id,matched])=>({id,matched})),datasets,results,unmatched,...(quantUnits.length?{quantUnits}:{})};
 }
 
+function suggestNearCandidates(graph:SemanticGraph,term:string):{id:string;kind:'dataset'|'union'|'type'|'value';fallback:string}[]{
+  if(!/[\p{L}\p{N}]/u.test(term))return [];
+  const expanded=term.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[_::/]+/g,' ');
+  const query=lexicalQuery(expanded);
+  const index=discoveryIndex(graph);
+  const pool:{id:string;kind:'dataset'|'union'|'type'|'value';fallback:string;texts:string[]}[]=[];
+  for(const [name,ds] of Object.entries(graph.datasets)){
+    const id=semanticId('datasets/'+encodePart(name));
+    const names=Array.isArray(ds.names)?ds.names.filter((x):x is string=>typeof x==='string'):[];
+    pool.push({id,kind:'dataset',fallback:name,texts:[name.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' '),...names]});
+  }
+  for(const union of graph.abstractDatasetUnions?.values()??[]){
+    const sym=union.all??union.id;
+    pool.push({id:union.id,kind:'union',fallback:sym,texts:[sym.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[_::]+/g,' '),...union.names]});
+  }
+  for(const name of Object.keys(graph.types)){
+    const id=semanticId('types/'+encodePart(name));
+    const point=index.points.get(id);
+    pool.push({id,kind:'type',fallback:name,texts:[name.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' '),...(point?.names??[])]});
+  }
+  for(const value of index.values){
+    const short=decodeURIComponent(value.id.split('/').at(-1)!);
+    pool.push({id:value.id,kind:'value',fallback:value.id,texts:[short.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' '),...value.names]});
+  }
+  const seen=new Set<string>();
+  return pool
+    .map(item=>({item,score:matchLexical(query,item.texts.map((text,i)=>({field:i===0?'id':'name',text,weight:i===0?2:1}))).score}))
+    .filter(hit=>hit.score>0)
+    .sort((a,b)=>b.score-a.score||compare(a.item.fallback,b.item.fallback))
+    .filter(hit=>{if(seen.has(hit.item.id))return false;seen.add(hit.item.id);return true;})
+    .slice(0,5)
+    .map(({item})=>({id:item.id,kind:item.kind,fallback:item.fallback}));
+}
+
 export function discoverConcepts(graph:SemanticGraph,args:Record<string,unknown>){
-  if(!record(args)||Object.keys(args).some(k=>k!=='queries')||!Array.isArray(args.queries)||!args.queries.length||args.queries.length>12)throw new Error('discover accepts {queries:[{entity:string,member?:[...],value?:[...]}]} with 1..12 queries');
+  if(!record(args)||Object.keys(args).some(k=>!['queries'].includes(k))||!Array.isArray(args.queries)||!args.queries.length||args.queries.length>12)throw new Error('discover accepts {queries:[{entity:string,member?:[...],value?:[...]}]} with 1..12 queries');
   return {queries:args.queries.map(query=>{
     if(!record(query))throw new Error('each discovery query must be an object');
-    return {query,...discoverQuery(graph,query)};
+    const result=discoverQuery(graph,query);
+    const nearCandidates=result.unmatched.entity.length
+      ?unique(result.unmatched.entity.flatMap(term=>suggestNearCandidates(graph,term).map(c=>JSON.stringify(c)))).slice(0,5).map(s=>JSON.parse(s) as {id:string;kind:'dataset'|'union'|'type'|'value';fallback:string})
+      :[];
+    return {query,...result,...(nearCandidates.length?{nearCandidates}:{})};
   })};
 }
 
-export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof discoverConcepts>;contracts?:Record<string,{dataset?:string;parentType?:string;rowType?:string;symbol?:string;type?:string;variants?:string[]}>}){
+export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof discoverConcepts>;contracts?:Record<string,{dataset?:string;parentType?:string;rowType?:string;symbol?:string;type?:string;typeSymbol?:string;variants?:string[]}>}){
   const lines:string[]=[];
   const contracts=value.contracts??{};
   const queries=value.data.queries;
@@ -391,6 +429,34 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
     const fields=extensions.get(id);
     lines.push('- `'+(contract?.dataset??id)+'`'+(type?' · '+type:'')+(fields?' · Extension `'+fields.join('`、`')+'`':''));
   }
-  if(!lines.length)lines.push('未找到匹配项。');
+  const unmatchedParts:string[]=[];
+  for(const q of queries){
+    if(q.unmatched.entity.length)unmatchedParts.push('entity: '+q.unmatched.entity.join(', '));
+    if(q.unmatched.member.length)unmatchedParts.push('member: '+q.unmatched.member.join(', '));
+    if(q.unmatched.value.length)unmatchedParts.push('value: '+q.unmatched.value.join(', '));
+  }
+  const nearSeen=new Set<string>();
+  const nearSymbols:string[]=[];
+  for(const q of queries){
+    for(const cand of q.nearCandidates??[]){
+      const contract=contracts[cand.id];
+      const sym=cand.kind==='dataset'?(contract?.dataset??cand.fallback)
+        :cand.kind==='type'?(contract?.typeSymbol??contract?.symbol??cand.fallback)
+        :cand.kind==='value'?(contract?.symbol??cand.fallback)
+        :cand.fallback;
+      if(nearSeen.has(sym))continue;
+      nearSeen.add(sym);
+      nearSymbols.push('`'+sym+'`');
+    }
+  }
+  if(!lines.length){
+    lines.push('未找到匹配项。');
+    if(unmatchedParts.length)lines.push('未命中项：'+unmatchedParts.join('；'));
+    if(nearSymbols.length)lines.push('相近候选：'+nearSymbols.slice(0,5).join('、'));
+    lines.push('可用 `dari_kg_info({ids:["help::ic::DATASETS"]})` 查看完整目录。');
+  }else if(unmatchedParts.length){
+    lines.push('未命中项：'+unmatchedParts.join('；'));
+    if(nearSymbols.length)lines.push('相近候选：'+nearSymbols.slice(0,5).join('、'));
+  }
   return [{type:'text' as const,text:lines.join('\n')}];
 }

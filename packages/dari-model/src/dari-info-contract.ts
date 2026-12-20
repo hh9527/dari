@@ -101,7 +101,7 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
     for(const r of [...relations,...(model.inheritedRelations??[])]){
      if(!byId.has(r.id)||relations.some(pub=>pub.symbol===r.symbol))byId.set(r.id,r);
     }
-    const navigations:{role:string;peer:string;cardinality:string;relation:string}[]=[];
+    const navigations:{role:string;peer:string;cardinality:string;relation:string;coverage?:{absent:string[];unmodeled:string[]}}[]=[];
     for(const r of byId.values()){
      if(r.from===dataset.id&&r.fromRole)navigations.push({role:r.fromRole,peer:datasetSymbol(r.to),cardinality:r.toCardinality,relation:r.symbol});
      if(r.to===dataset.id&&r.toRole)navigations.push({role:r.toRole,peer:datasetSymbol(r.from),cardinality:r.fromCardinality,relation:r.symbol});
@@ -109,11 +109,35 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
     for(const union of model.abstractDatasetUnions?.values()??[]){
      if(!union.all||!union.members)continue;
      for(const edge of union.relations??[]){
-      if(edge.peer===dataset.id&&edge.toRole)
-       navigations.push({role:edge.toRole,peer:union.all,cardinality:edge.cardinality?.from??'Optional',relation:edge.symbol});
+      if(edge.peer===dataset.id&&edge.toRole){
+       const byMember=new Map(edge.members.map(m=>[m.dataset,m]));
+       const absent:string[]=[],unmodeled:string[]=[];
+       for(const id of union.datasets){
+        const m=byMember.get(id);
+        if(!m)unmodeled.push(datasetSymbol(id));
+        else if(m.absent)absent.push(datasetSymbol(id));
+       }
+       const coverage=absent.length||unmodeled.length?{absent,unmodeled}:undefined;
+       navigations.push({role:edge.toRole,peer:union.all,cardinality:edge.cardinality?.from??'Optional',relation:edge.symbol,...(coverage?{coverage}:{})});
+      }
      }
     }
     navigations.sort((a,b)=>a.role.localeCompare(b.role));
+    const concreteDatasets=datasets.filter(d=>!model.virtualSubDatasets?.has(d.id));
+    const evidenceSeen=new Set<string>();
+    const evidenceTargets:{member:string;role:'subject'|'reference';nullable:boolean;targets:string[]}[]=[];
+    for(const target of dataset.identityTargets??[]){
+     if(target.role!=='subject'&&target.role!=='reference')continue;
+     const targets=[...new Set(concreteDatasets
+      .filter(d=>d.identityKeys?.length===1&&d.identityTargets?.some(t=>t.member===d.identityKeys![0]&&t.role==='record'&&t.logical===target.logical))
+      .map(d=>d.symbol))].sort();
+     if(!targets.length)continue;
+     const key=target.role+'\0'+target.member+'\0'+targets.join(',');
+     if(evidenceSeen.has(key))continue;
+     evidenceSeen.add(key);
+     evidenceTargets.push({member:target.member,role:target.role,nullable:dataset.members[target.member]?.type?.kind==='option',targets});
+    }
+    evidenceTargets.sort((a,b)=>(a.role===b.role?0:a.role==='subject'?-1:1)||a.member.localeCompare(b.member));
     value={...source,...(parentType?{parentType}:{}),
      ...(alignments.length?{alignments}:{}),
      ...(dataset.grainKeys?{grainKeys:dataset.grainKeys}:{}),
@@ -121,6 +145,7 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
      ...(dataset.dimensions?{dimensions:dataset.dimensions}:{}),
      castTargets,members:Object.values(dataset.members).map(memberContract),
      relations:relations.filter(r=>r.from===dataset.id||r.to===dataset.id).map(omitUndefined),
+     ...(evidenceTargets.length?{evidenceTargets}:{}),
      ...(navigations.length?{navigations}:{}),
      ...(directRelations?.length?{directRelations}:{}),
      ...(inheritedRelations?.length?{inheritedRelations}:{})};

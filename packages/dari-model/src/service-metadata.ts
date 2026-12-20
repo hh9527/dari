@@ -37,20 +37,3 @@ export function isWasmGcArtifact(bytes: Uint8Array): boolean {
   });
   return found;
 }
-
-/** Read build information without compiling or instantiating the model. */
-export function readBuildInformation(bytes: Uint8Array): Record<string, unknown> | null {
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  const results = new Map<string, Record<string, unknown>>();
-  scanCustomSections(bytes, (name, payload) => {
-    if (name === 'telora.build.information') {
-      if (results.has(name)) throw new Error(`Duplicate build information section: ${name}`);
-      const data: unknown = JSON.parse(decoder.decode(payload));
-      if (data === null || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid build information');
-      const envelope = data as Record<string, unknown>;
-      if (envelope.version !== 1 || envelope.entries === null || typeof envelope.entries !== 'object' || Array.isArray(envelope.entries)) throw new Error('Unsupported build information contract');
-      results.set(name, envelope.entries as Record<string, unknown>);
-    }
-  });
-  return results.get('telora.build.information') ?? null;
-}
