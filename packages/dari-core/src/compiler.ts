@@ -74,6 +74,31 @@ function expressionHint(n:Node):string|undefined {
  if(n.k==='call'){const args=n.args.map(expressionHint);return args.every((a:unknown)=>a!==undefined)?['unwrap_or','or'].includes(n.name)&&args.length===2?args[0]+' |> '+n.name+'('+args[1]+')':n.name+'('+args.join(', ')+')':undefined;}
  return undefined;
 }
+function groupedProjectionRepair(query:Node,focus:{start:number;end:number}):{reason:string;suggestion:string}|undefined{
+ // The model locates the rejected value. The authored AST retains the keys
+ // and expressions that were replaced by internal columns during lowering.
+ const metadata=new Set(['at','end','sourceStart','keyEnd','displayPath','resolvedType','checkedType','enumVariant']);
+ const expressionKey=(value:Node):string=>JSON.stringify(value,(key,val)=>metadata.has(key)?undefined:val);
+ for(const [index,step] of (query.steps as Node[]).entries()){
+  const project=query.steps[index+1];
+  const keys=step.args?.[0],record=project?.args?.[0];
+  if(step.name!=='group_by'||keys?.k!=='object'||project?.name!=='project'||record?.k!=='object')continue;
+  const field=record.fields.find(({value}:Node)=>(value.sourceStart??value.at)===focus.start&&value.end===focus.end);
+  if(!field)continue;
+  const identity=expressionKey(field.value);
+  const matches=(keys.fields as Node[]).filter(key=>expressionKey(key.value)===identity);
+  if(!matches.length)continue;
+  const aliases=(keys.fields as Node[]).map(key=>key.name).join('、');
+  return {
+   reason:'已声明的分组键为 '+aliases+'，此表达式已用于定义 '+matches.map(key=>key.name).join('、'),
+   suggestion:'在 project 中使用 '+matches.map(key=>field.name+': $.'+key.name).join(' 或 ')+' 引用已声明的分组键',
+  };
+ }
+ for(const input of query.input?.inputs??[]){
+  const repair=groupedProjectionRepair(input,focus);
+  if(repair)return repair;
+ }
+}
 const bool=(n:Node,t:Type)=>{
  if(t.kind==='scalar'&&t.name==='Bool')return;
  const nullable=t.kind==='option'&&t.inner?.name==='Bool',hint=expressionHint(n);
@@ -159,6 +184,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   return {span,fields};
  }
  function formatModelDiagnostic(d:ModelDiagnostic,intent:IntentType,query:Node,focus?:{start:number;end:number}):Fault{
+  const groupingRepair=focus&&d.code==='model-grouping'&&
+   d.message.startsWith('Grouped projection requires a declared group key or a dependent column.')
+   ?groupedProjectionRepair(query,focus):undefined;
   if(intent.source.kind!=='scan'&&focus){
    const leaves=(plan:IntentType):IntentType[]=>plan.source.kind==='scan'?[plan]:plan.source.inputs.flatMap(leaves);
    const matching=leaves(intent).filter(plan=>plan.source.kind==='scan'&&[...plan.source.nodes,...plan.steps].some(item=>{
@@ -196,8 +224,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    .replace(/\b(?:__node_\d+|node_\d+|r\d+)(?:_[A-Za-z0-9_]+)?\b/g,name=>names.get(name)??name)
    .replace(/@local\/(?:\d+\/)+([A-Za-z_][A-Za-z_0-9]*)/g,'$1');
   const message=surface(d.message)!;
-  const reason=surface(d.reason);
-  const suggestion=surface(d.suggestion);
+  const reason=groupingRepair?.reason??surface(d.reason);
+  const suggestion=groupingRepair?.suggestion??surface(d.suggestion);
   const at=focus?.start??query.at,end=focus?.end,expression=focus?source.slice(focus.start,focus.end):undefined;
   if(!d.code){
    if(/\$\.pivot_rank: unknown field/.test(message))return new Fault(message,at,{

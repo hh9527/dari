@@ -244,9 +244,9 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
 }
 
 // 6. Optional end-to-end verification against rebuilt ic-model.wasm + SQLite when available
-const wasmUrl=new URL('../../lab-ontology/dist/ic-model.wasm',import.meta.url);
-if(existsSync(wasmUrl)){
- const bridge=await openModel(wasmUrl.pathname,'Sqlite');
+const wasmPath=process.env.DARI_IC_MODEL_WASM??new URL('../../lab-ontology/dist/ic-model.wasm',import.meta.url).pathname;
+if(existsSync(wasmPath)){
+ const bridge=await openModel(wasmPath,'Sqlite');
  const db=new DatabaseSync(':memory:');
  try{
   const schemaCheck=`data r = query! {
@@ -284,8 +284,18 @@ if(existsSync(wasmUrl)){
    };
    answer tree! { Answer [Table(data = top5)] };
   `;
-  const compiledD6=check(d6PeerAvg,bridge.model,{host:dariHost,contextType:{kind:'schema',fields:{epochMillis:{kind:'scalar',name:'Instant'},timeZone:{kind:'option',inner:{kind:'scalar',name:'String'}}}},contextContractId:'ctx'});
+  const contextOptions={host:dariHost,contextType:{kind:'schema' as const,fields:{epochMillis:{kind:'scalar' as const,name:'Instant'},timeZone:{kind:'option' as const,inner:{kind:'scalar' as const,name:'String'}}}},contextContractId:'ctx'};
+  const compiledD6=check(d6PeerAvg,bridge.model,contextOptions);
   assert.ok(compiledD6);
+  const repeatedBucket=d6PeerAvg.replace('day: $.day','day: time_bucket(smp.ts, BucketUnit::Day, ctx.tz)');
+  const [grouping]=analyze(repeatedBucket,bridge.model,contextOptions).diagnostics;
+  assert.equal(grouping.code,'model-grouping');
+  assert.match(grouping.reason!,/olt、day/);
+  assert.match(grouping.suggestion!,/day: \$\.day/);
+  const differentBucket=d6PeerAvg.replace('day: $.day','day: time_bucket(smp.ts, BucketUnit::Hour, ctx.tz)');
+  const [ungrouped]=analyze(differentBucket,bridge.model,contextOptions).diagnostics;
+  assert.equal(ungrouped.code,'model-grouping');
+  assert.doesNotMatch(ungrouped.suggestion!,/day: \$\.day/);
  }finally{
   db.close();
   await bridge.close();

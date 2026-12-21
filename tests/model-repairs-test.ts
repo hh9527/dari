@@ -75,6 +75,36 @@ const dataset=model.datasets['demo::DeviceKpi'];
 const timeDataset={...dataset,members:{...dataset.members,ts:{
  symbol:'ts',id:'ts',kind:'dimension' as const,owner:dataset.id,type:{kind:'scalar' as const,name:'Instant'},
 }}};
+for(const projected of [false,true]){
+ const bucket=`time_bucket(${projected?'$.ts':'a.ts'}, BucketUnit::Day, TimeZone("Asia/Shanghai"))`;
+ const query=(value:string)=>`data result=query! {
+  from(demo::DeviceKpi as a)
+  ${projected?'|> project({olt:a.name, ts:a.ts, cpu:a.cpu_usage})':''}
+  |> group_by({olt: ${projected?'$.olt':'a.name'}, day: ${bucket}})
+  |> project({olt: $.olt, date: ${value}, daily_rate: avg(${projected?'$.cpu':'a.cpu_usage'})})
+  |> order_by(asc($.date)) |> top(5)
+ }; answer tree! {Answer []};`;
+ for(const value of [bucket,bucket.replace('::Day','::Hour'),bucket.replace('Asia/Shanghai','UTC')]){
+  const source=query(value),start=source.lastIndexOf(value);
+  const span=new SourceOffsets(source).toBytes(start,start+value.length)!;
+  const checker={...model,datasets:{...model.datasets,[dataset.symbol]:timeDataset},check_type(){
+   throw new ModelCheckFailure([{
+    code:'model-grouping',message:'Grouped projection requires a declared group key or a dependent column.',
+    reason:'default reason',suggestion:'default suggestion',
+    locs:[{source:'<input>',start:{offset:span.start},end:{offset:span.end}}],
+   }]);
+  }};
+  const diagnostics=analyze(source,checker).diagnostics;
+  assert.equal(diagnostics.length,1);
+  const [finding]=diagnostics;
+  assert.equal(finding.expression,value);
+  assert.equal(finding.at,start);
+  if(value===bucket){
+   assert.match(finding.suggestion!,/date: \$\.day/);
+   assert.match(finding.reason!,/olt、day/);
+  }else assert.equal(finding.suggestion,'default suggestion');
+ }
+}
 for(const projected of [false,true])for(const unit of ['Hour','Day','Month'])for(const zone of ['TimeZone("UTC")','TimeZone("Etc/UTC")','TimeZone("Asia/Shanghai")','zone']){
  const source=`data zone=TimeZone("UTC");
  data result=query! {
