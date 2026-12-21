@@ -42,3 +42,13 @@ answer tree! {
 ```
 
 `tree!` 负责组织展示。正文引用已求得的标量用 `UseValue(ref = name)`，引用报告用 `UseReport(ref = name)`。检查失败时按 `dari_check` 返回的位置和原因修稿。
+
+## 常用速查
+
+- **连接导航与联合子集**：优先按 `dari_kg_routes` 给出的导航骨架写 `from(T::SOURCE as a) |> connect(deny_none(a->role) as b) |> filter(...)`；与另一张保留了身份键的 `query!` 表按身份关联，直接写 `from(T as f) |> connect(deny_none(other_table) as h) |> project(...)`（单参，不要传字段名双参；连接前通常无需先 `project`，若两表均已 `project` 则除共享身份键外列名不得重名）；只判断存在性不展开行用 `filter(exists(a->role as b, ...))` 或 `filter(exists(other_table))`；选取联合的部分成员写 `from_union!(T, [A::SOURCE, B::SOURCE] as d)`；`project` 后引用列用 `$.列名`
+- **类型化常量与每实体最新采样**：度量/单位字段（如 `Percent`、`Celsius` 等）禁止与裸整数或裸小数直接比较，须显式构造同类常量（如 `$.mem > Percent(80)`、`$.temp > Celsius(60.0)`，底层为 `Float` 时写小数）；取每实体最新采样先 `project` 身份键、时间与指标，再 `top_per({id: $.id}, desc($.ts), 1)`（在 `top_per` 之后再 `filter` 阈值，可确保最新一次缺测不回看更早采样）
+- **上下文与时间窗**：`data ctx = context! { now: Context::Now, tz: Context::ClientTz };`；滚动窗 `rolling_range(ctx.now, days(1))`（半开 `[now-1d, now)`）；自然日 `day_range(date, ctx.tz)`；多窗 `time_window(ctx.now, ctx.tz, {unit: TimeUnit::Day, count: 7, mode: WindowMode::Complete})`；筛选 `filter(in_range(k.ts, window))`；分桶 `time_bucket(k.ts, BucketUnit::Hour, ctx.tz)`
+- **查询上界、排序与单行解包**：每个用于展示的远程 `query!` 须有证明上界（仅被后续 `query!` `connect`/`exists` 引用的中间表无需 `top`；`order_by(asc($.a), desc($.b)) |> fit_to_view()` 用于滑窗展示，`order_by(...) |> top(N)`（`N <= 500`）用于排名与标签表）；`order_by` 的**每个**排序键都必须包 `asc(...)` 或 `desc(...)`。全表汇总 `data summary = query! { from(...) |> group_by({}) |> project({n: count(), d: count_distinct(x.id)}) |> into_one() };` 恒为 1 行，无需 `top`，正文中直接用 `UseValue(ref = summary.n)` 引用字段
+- **字符串拼接与多列图例**：`concat(...)` 不能用在远端 `query! project` 中；多列图例或表格显示标签请建有界 `Table`（`project({value: x.id, a: ..., b: ...}) |> distinct() |> order_by(asc($.value)) |> top(500)`），在 `spec` 中写 `value_labels: {id: $.id.lookup!(labels, ["a", "b"])}`
+- **时间格式、精度与组件**：`data ts_fmt = { time_zone: ctx.tz, date_style: DateStyle::DateTime };`（仅日期用 `DateStyle::Date`）；时间列通过 `formats: {ts: ts_fmt}`（`UseValue` 用 `format = ts_fmt`）格式化；数值小数位用 `spec.precision: 2`（`UseValue` 用 `precision = 2`），`formats` 仅用于时间列。`Table(data = rows, spec = {columns: [$.a, $.b], labels: {a: "A", b: "B"}, precision: 2, formats: {ts: ts_fmt}})`；`LineChart(data = rows, spec = {x: $.ts, value: $.v, series: $.k, value_labels: {...}, x_label: "...", value_label: "...", precision: 2, formats: {ts: ts_fmt}})`
+- **交付形式**：常规问数/趋势查询直接用 `answer tree! { Answer [...] };`；用户明确要求报表/报告时用 `report r = tree! { Report(title = "...") [...] }; answer tree! { Answer [UseReport(ref = r)] };`

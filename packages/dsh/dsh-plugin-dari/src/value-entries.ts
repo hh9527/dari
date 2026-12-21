@@ -13,7 +13,7 @@ export const valueEntries = {
   table: "`data rows = table([{label: \"甲\", value: 1}]);` 声明有限本地表。输入为数组字面量，所有行符合相同的 Schema，字段为逻辑标量或可空逻辑标量。空表须显式标注类型，例如 `data rows: Table(Schema({value: Int})) = table([]);`。",
   input: "`data request: Params = input();` 在顶层读取宿主输入。`input()` 无参数，声明须显式标注 Schema 类型，例如 `type Params = Schema({floor: Float});`。在查询中可直接引用 `request.floor`。",
   round: "`round(value, 2)` 按小数位数舍入。位数须为 0 至 15 的整数字面量，默认 0。普通数值返回 `Float`，支持舍入的量纲数值保留原量纲及度量项。空输入返回 `None`。",
-  concat: "`concat(device, \" / \", port)` 拼接一个或多个 `String`。任一参数为空时返回 `None`。可先用 `port |> unwrap_or(\"未命名端口\")` 按业务含义填补缺项。",
+  concat: "`concat(device, \" / \", port)` 拼接一个或多个 `String`（仅用于本地标量表达式，**不能**在远端 `query!` 的 `project` 中使用）。任一参数为空时返回 `None`。图例或表格需要多列拼接标签时，请投影原始字段并建有界标签表配合 `value_labels: {k: $.k.lookup!(labels, [\"col1\", \"col2\"])}`。",
   case_when: "`case_when(condition, then_value, else_value)` 按非空 `Bool` 选择同类型的分支。任一分支可空时，结果保留可空性。空条件视为不命中时先用 `unwrap_or(False)`。分支可嵌套，远端可用于行投影、分组键和聚合结果。",
   ratio: "`ratio(numerator, denominator)` 计算商，返回 `Option(Ratio)`，按百分比展示。两项须具有相同度量项与兼容量纲（或普通数值），且允许比率运算。输入为空或分母为零时返回 `None`。",
   growth_rate: "`growth_rate(after, before)` 计算 `(after - before) / before`，返回 `Option(Ratio)`，按百分比展示。两项须具有相同度量项与兼容量纲（或普通数值），且允许增长率运算。输入为空或基线非正时返回 `None`。",

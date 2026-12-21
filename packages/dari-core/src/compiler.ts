@@ -2210,6 +2210,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      err(expression,'Display label fallback requires static String');
     const input=lookup.args[1];
     const table=input.k==='ref'&&input.path.length===1?p.bindings.get(input.path[0]):undefined;
+    if(table?.type.kind==='unknown')continue;
+    if(table?.type.kind==='viewport'){
+     err(input,'Display label table '+input.path[0]+' must be a bounded Table (use top(N)), not a Viewport (fit_to_view())');
+     continue;
+    }
     if(table?.type.kind==='table'){
      const maxRows=table.result?.maxRows;
      if(maxRows===undefined||maxRows>MAX_RESULT_ROWS)

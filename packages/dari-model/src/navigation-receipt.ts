@@ -49,15 +49,6 @@ export function renderRoutes(_args:unknown,value:
     const nav=path.fromRole?`导航 \`node->${path.fromRole}\`（组合路径 \`${path.symbol}\`）。`:`组合关系 \`${path.symbol}\`。`;
     lines.push('- '+nav+path.description+' 仅用于按目标分组后去重统计来源，详见 info。','');
   }
-  if(value.referenceBridges?.length){
-    lines.push('### 行证据桥接提示','');
-    for(const bridge of value.referenceBridges){
-      const proj=bridge.nullable?`deny_none(node.${bridge.member})`:`node.${bridge.member}`;
-      const nav=bridge.nextRole?`，可直接沿 \`$->${bridge.nextRole}\` 导航`:'';
-      lines.push(`- 投影 \`${proj}\`（${bridge.role}）携带 \`${bridge.targetSymbol}\` 身份证据${nav}，无需先显式连接中间表。`);
-    }
-    lines.push('');
-  }
   for(let i=0;i<r.paths.length;i++){
     const p=r.paths[i];if(r.paths.length>1)lines.push(`### 路径 ${i+1}`,'');
     if(r.from!==p.nodes[0]&&!p.filters?.some(filter=>filter.endpoint==='from'))lines.push(`起点承载：${label(r.from)} in ${label(p.nodes[0])}`,'');
@@ -92,6 +83,15 @@ export function renderRoutes(_args:unknown,value:
       const dataset=endpoint==='from'?p.nodes[0]:p.nodes.at(-1)!;
       const requested=endpoint==='from'?r.from:r.to;
       lines.push(`  ${label(requested)} 的父数据集为 ${label(dataset)}。在该数据集节点应用 \`${predicate.member} == ${predicate.equals}\`。`);
+    }
+    lines.push('');
+  }
+  if(value.referenceBridges?.length){
+    lines.push('### 行证据桥接提示（仅跨 project 阶段继续导航目标关系时使用；常规单查询请直接用上方路径的导航骨架）','');
+    for(const bridge of value.referenceBridges){
+      const proj=bridge.nullable?`deny_none(node.${bridge.member})`:`node.${bridge.member}`;
+      const nav=bridge.nextRole?`，投影后可沿 \`$->${bridge.nextRole}\` 继续导航`:'（不能直接读取目标字段；需读目标字段请仍沿上方路径 `connect`）';
+      lines.push(`- \`${proj}\`（${bridge.role}）携带 \`${bridge.targetSymbol}\` 身份证据${nav}。`);
     }
     lines.push('');
   }

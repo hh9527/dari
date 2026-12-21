@@ -6,6 +6,7 @@ export type DirectoryMember = {
   observation?: boolean;
   badges?: readonly string[];
   variants?: readonly string[];
+  variantLabels?: Readonly<Record<string, string>>;
   convertTargets?: readonly string[];
 };
 
@@ -16,7 +17,11 @@ export function memberRole(member: Pick<DirectoryMember, 'kind' | 'observation'>
 function inlineMemberHints(member: DirectoryMember): string[] {
   const hints: string[] = [];
   if (member.variants?.length && member.variants.length <= 8) {
-    hints.push('取值 ' + member.variants.map(v => v.split('::').at(-1)!).join(' / '));
+    hints.push('取值 ' + member.variants.map(v => {
+      const name = v.split('::').at(-1)!;
+      const lbl = member.variantLabels?.[name];
+      return lbl && lbl !== name ? `${name}(${lbl})` : name;
+    }).join(' / '));
   }
   if (member.convertTargets?.length) {
     hints.push('可换算 ' + member.convertTargets.join(' / '));

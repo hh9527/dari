@@ -30,7 +30,7 @@ export const operatorGroups = {
     is_empty: "`is_empty(table)` 判断有界结果表是否为空，也可判断已构造的时间区间。",
     or: "`a |> or(b)` 取两个同类型可空值中的首个非空值，返回 `Option(T)`。可用于远端投影和谓词。布尔值 `False` 也属于非空值，逻辑或用 `||`。",
     unwrap_or: "`可选值 |> unwrap_or(默认值)` 给空值指定同类型默认值，只在左侧为空时求默认值。",
-    "lookup!": "`value.lookup!(labels)` 按静态映射查找，返回可选值。组件选择器可写 `$.cls.lookup!(labels) |> unwrap_or(\"其他\")`，键类型须与输入一致且唯一。",
+    "lookup!": "`value.lookup!(labels)` 或 `$.id.lookup!(labels, [\"col1\", \"col2\"])` 按静态映射或有界数据表查找，返回可选值。标签表须为有界 `Table`（`top(N)`，`N <= 500`），不支持 `Viewport`（`fit_to_view()`）。组件选择器可写 `$.cls.lookup!(labels) |> unwrap_or(\"其他\")`，键列为 `value` 或同名字段且与输入类型一致、唯一。",
   },
   '排序方向与文本匹配': {
     asc: "`asc(字段)` 在排序中指定升序。",

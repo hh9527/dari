@@ -1,5 +1,5 @@
 import {encodePart} from './knowledge-graph.ts';
-import {publicSymbols} from './public-symbols.ts';
+import {publicSymbols,resolveUnionFieldType} from './public-symbols.ts';
 import {unionTraits} from './abstract-dataset-unions.ts';
 import {semanticId} from './semantic-id.ts';
 import {resolveIdentityTargetDatasets,sharedTypes,show,type Type} from '@local/dari-core';
@@ -25,11 +25,24 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
    .map(t=>t.name).sort():[];
   return {type:nullable?'Option('+(symbol??show(base))+')':symbol??show(base),...(symbol?{typeSymbol:symbol}:{}),...(base.semantic?{semantic:base.semantic}:{}),...(base.measure?{measure:base.measure}:{}),...(convertTargets.length?{convertTargets}:{}),...(base.presentation?{presentation:base.presentation}:{}),...(base.codec?.operations?{calculations:base.codec.operations}:{}),...(symbol&&base.codec?.variants?{variants:base.codec.variants.map(name=>symbol+'::'+name)}:{}),
    ...(includeLabels&&symbol&&base.kind==="nominal"&&!base.codec?.variants&&base.inner?.kind==="scalar"?{representation:show(base.inner)}:{}),
-   ...(includeLabels&&base.codec?.variantLabels?{variantLabels:base.codec.variantLabels}:{})};
+   ...((includeLabels||(base.codec?.variants&&base.codec.variants.length<=8))&&base.codec?.variantLabels?{variantLabels:base.codec.variantLabels}:{})};
  };
  const memberContract=(m:MemberSymbol)=>({symbol:m.symbol,kind:m.kind,...(m.observation?{observation:true}:{}),
   ...(m.capabilities?{capabilities:m.capabilities}:{}),...typeContract(m.type)});
  return Object.fromEntries(points.map(point=>{
+  if(point.kind==='UnionSet'&&point.symbol){
+   const cast=model.castTargets?.get(point.symbol);
+   if(!cast)return [point.id,{available:false}];
+   const scope=[...model.abstractDatasetUnions?.values()??[]].find(u=>u.rowType===point.symbol&&u.all);
+   const fieldEntry=(field:{name:string;type_name:string},kind:'dimension'|'measure')=>{
+    const resolvedType=resolveUnionFieldType(model,scope,field);
+    const base=resolvedType.match(/^Option\((.+)\)$/)?.[1]??resolvedType;
+    const t=model.types?.[base];
+    const variantLabels=t?.codec?.variants&&t.codec.variants.length<=8&&t.codec.variantLabels?t.codec.variantLabels:undefined;
+    return {name:field.name,kind,type:resolvedType,...(variantLabels?{variantLabels}:{})};
+   };
+   return [point.id,{unionFields:[...cast.dimensions.map(d=>fieldEntry(d,'dimension')),...cast.measures.map(m=>fieldEntry(m,'measure'))]}];
+  }
   if(point.kind==='DatasetSymbol'&&point.symbol){
    const dataset=datasets.find(item=>item.symbol===point.symbol);
    return [point.id,dataset?{knowledgeId:semanticId('datasets/'+encodeURIComponent(dataset.id))}:{available:false}];

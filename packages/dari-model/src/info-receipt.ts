@@ -158,6 +158,15 @@ ${manual.body}`);
         const values=constantsByMember.map(fields=>fields.find(([field])=>field===name)?.[1]);
         if(values.every(value=>value!==undefined))coverage.push('`'+name+'` 有 '+new Set(values).size+' 个不同的成员常量值');
       }
+      const unionFields=(item.dari?.unionFields??[]) as {name:string;kind:string;type:string;variantLabels?:Record<string,string>}[];
+      const fieldNames=new Set(unionFields.map(f=>f.name));
+      const allCovered=unionFields.length>0&&common.every(name=>fieldNames.has(name));
+      const unionFieldLines=unionFields.length?['### 公共字段',...unionFields.map(f=>{
+        const labels=f.variantLabels&&Object.keys(f.variantLabels).length
+          ?' · 取值 '+Object.entries(f.variantLabels).map(([k,v])=>`${k}(${v})`).join(' / ')
+          :'';
+        return `- \`${f.name}\`: \`${f.type}\`${labels}`;
+      })]:[];
       sections.push([`## ${heading} · UnionSet`,'',
         ...(item.facts.rowType?['`'+heading+' : UnionSet('+item.facts.rowType+')`','']:[]),
         item.facts.all
@@ -173,13 +182,14 @@ ${manual.body}`);
           '`+ '+t.symbol+'` 支持 `count(d.'+t.member+')`，实现成员 '+t.datasets.map(id=>
             '`'+(item.facts.datasetSymbols?.[item.facts.datasets.indexOf(id)]??id)+'`').join('、')),
         ...unionMatchLines(item.facts.matches??[],id=>id),
+        ...unionFieldLines,
         '### 成员覆盖',coverage.join('，'),
         ...item.facts.datasets.map((id:string,index:number)=>{
           const symbol=item.facts.datasetSymbols?.[index]??id;
           const constants=(item.facts.constants?.[id]??[]) as [string,string][];
           return '- `'+symbol+'`'+(constants.length?' · '+constants.map(([name,value])=>'`'+name+' = '+value+'`').join('、'):'');
         }),
-        ...(common.length?['全部成员共有 `'+common.join('`、`')+'`']:[]),
+        ...(common.length&&!allCovered?['全部成员共有 `'+common.join('`、`')+'`']:[]),
         ...Object.entries(attributes).filter(([name])=>!common.includes(name)).map(([name,members])=>
           '- `'+name+'` · '+members.map(id=>'`'+id+'`').join('、')),
         ...(relations.length?['','### 关系',...relations]:[])].join('\n'));
@@ -292,13 +302,6 @@ ${manual.body}`);
           const mappings=alignment.fields.map(([target,source]:[string,string])=>'`'+source+'` → `'+target+'`');
           details.push('- 本集字段 → `'+alignment.target+'` 联合字段　'+mappings.join('、'));
         }
-        if(c.evidenceTargets?.length){
-          details.push('', '### 行证据与引用桥接', '');
-          for(const target of c.evidenceTargets as {member:string;role:string;nullable:boolean;targets:string[]}[]){
-            const nullHint=target.nullable?'，可空，投影时须用 `deny_none`':'';
-            details.push('- `'+target.member+'`（'+target.role+nullHint+'）→ 指向 '+target.targets.map(t=>'`'+t+'`').join('、')+'，投影后可沿 `$->role` 直接导航目标关系');
-          }
-        }
         if(c.navigations?.length||facts.relationPaths?.length){
           details.push('', '### 关系导航', '');
           for(const nav of (c.navigations??[]) as {role:string;peer:string;cardinality:string;relation:string;coverage?:{absent:string[];unmodeled:string[]}}[]){
@@ -312,6 +315,13 @@ ${manual.body}`);
           for(const path of facts.relationPaths??[]){
             const targetSymbol=datasets.get('datasets/'+path.to)?.dari?.dataset??path.toSymbol??path.to;
             if(path.fromRole)details.push('- `node->'+path.fromRole+'` → `'+targetSymbol+'`（Many0，组合路径 `'+path.symbol+'`）');
+          }
+        }
+        if(c.evidenceTargets?.length){
+          details.push('', '### 行证据与引用桥接（仅跨 project 阶段继续导航时使用；常规关联请直接用上方关系导航）', '');
+          for(const target of c.evidenceTargets as {member:string;role:string;nullable:boolean;targets:string[]}[]){
+            const nullHint=target.nullable?'，可空，投影时须用 `deny_none`':'';
+            details.push('- `'+target.member+'`（'+target.role+nullHint+'）→ 指向 '+target.targets.map(t=>'`'+t+'`').join('、')+'，投影后可沿 `$->role` 继续导航目标关系（不能直接读取目标字段）');
           }
         }
         if(c.directRelations?.length){

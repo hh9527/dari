@@ -60,6 +60,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         const point:any={id:item.id,kind:item.kind};
         for(const key of ['dataset','dimension','measure','relation'])if(item[key]!==undefined)point[key]=item[key];
         if(item.kind==='Entity')point.datasets=Object.entries(index.knowledge.datasets).filter(([,d])=>Array.isArray(d.subjects)&&d.subjects.some((s:any)=>semanticId(s.entity)===item.id)).map(([id])=>id);
+        if(item.kind==='UnionSet'&&typeof item.facts.rowType==='string')point.symbol=item.facts.rowType;
         if(item.kind==='Type')point.type=item.id;
         if(item.kind==='Value'&&item.id.startsWith('types/')){const parts=item.id.split('/');point.type=parts.slice(0,2).join('/');point.variant=decodeURIComponent(parts[3]);}
         const canonical=point.type&&index.canonicalTypeIds?.get(point.type);
@@ -275,7 +276,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
   const fixed: ToolDefinition[] = [
     {
       name: 'dari_kg_discover',
-      description: 'Find Dataset, Subset, Extension, UnionSet, Trait, Dimension, Measure and Value Type using fuzzy entity, member and named value terms. Use published symbols or verbatim ASCII English vocabulary returned by dari_vocab. An entity term alone returns a summary. Add member or value terms to find properties. Read UnionSet members and coverage with info. Dataset results can show row types and virtual subsets. Copy IDs from the results verbatim into dari_kg_info.',
+      description: 'Find Dataset, Subset, Extension, UnionSet, Trait, Dimension, Measure and Value Type using fuzzy entity, member and named value terms. Use published symbols or verbatim ASCII English vocabulary returned by dari_vocab. An entity term alone returns a summary. Add member or value terms to find properties. Read UnionSet members and coverage with info. Dataset results can show row types and virtual subsets. Copy IDs from the results verbatim into dari_kg_info. Only searches model schema metadata and declared enum variants; never use it to look up concrete database row values (such as specific site or device names).',
       parameters:{type:'object',properties:{queries:{type:'array',minItems:1,maxItems:12,items:{type:'object',properties:{entity:{type:'string',minLength:1,maxLength:200},member:{type:'array',maxItems:12,items:{type:'string',minLength:1,maxLength:200}},value:{type:'array',maxItems:12,items:{type:'string',minLength:1,maxLength:200}}},required:['entity'],additionalProperties:false}}},required:['queries'],additionalProperties:false},
       output:{schema:OBJECT_OUTPUT,render:renderConcepts},
       async execute(raw,exec){return method('discover',check(raw,['queries']),exec);},

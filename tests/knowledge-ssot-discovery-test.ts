@@ -221,7 +221,7 @@ assert.match(catalogText, /demo::Device::SOURCE/);
 
 const devInfo = await infoTool.execute({ids: ['demo::Device::SOURCE']} as never, exec);
 const devText = infoTool.output.render({ids: ['demo::Device::SOURCE']} as never, devInfo as never)[0].text;
-assert.match(devText, /取值 Healthy \/ Degraded \/ Critical/);
+assert.match(devText, /取值 Healthy\(正常\) \/ Degraded\(亚健康\) \/ Critical\(异常\)/);
 assert.match(devText, /可换算 .*GB/);
 assert.match(devText, /需显式 `deny_none`\/`allow_none`/);
 

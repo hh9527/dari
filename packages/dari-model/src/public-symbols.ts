@@ -1,5 +1,38 @@
-import type {ModelCheckPort,Type} from '@local/dari-core';
-import {encodePart} from './knowledge-graph.ts';
+import {show,type ModelCheckPort,type Type} from '@local/dari-core';
+import {encodePart,type UnionSet} from './knowledge-graph.ts';
+
+/** Resolve a UnionSet field's true semantic DARI type from its member datasets instead of raw wire types. */
+export function resolveUnionFieldType(
+  model: ModelCheckPort,
+  scope: UnionSet | undefined,
+  field: {name: string; type_name: string},
+): string {
+  const fallback = field.type_name;
+  if (!scope?.members?.length) return fallback;
+  const datasets = new Map(Object.values(model.datasets).map(d => [d.id, d]));
+  const bases = new Set<string>();
+  let nullable = fallback.startsWith('Option(');
+  for (const branch of scope.members) {
+    if (branch.variants?.find(([key]) => key === field.name)?.[1]?.length) return fallback;
+    const dataset = datasets.get(branch.dataset);
+    const entry = branch.fields.find(([key]) => key === field.name);
+    const constant = branch.constants?.find(([key]) => key === field.name)?.[1];
+    const source = dataset && entry?.[1] ? dataset.members[entry[1]] : undefined;
+    if (!source) {
+      if (!constant) nullable = true;
+      continue;
+    }
+    if (source.type.kind === 'option') nullable = true;
+    const base = source.type.kind === 'option' ? source.type.inner! : source.type;
+    const label = base.displayName
+      ?? Object.keys(model.types ?? {}).find(name => model.types![name] === base)
+      ?? show(base);
+    bases.add(label);
+  }
+  if (bases.size !== 1) return fallback;
+  const [semanticBase] = bases;
+  return nullable ? `Option(${semanticBase})` : semanticBase;
+}
 
 type Source = {dataset:string; member?:string; constant?:string; absent?:boolean};
 type SymbolFacts = {
@@ -56,7 +89,8 @@ export function publicSymbols(model:ModelCheckPort){
     const scope=[...model.abstractDatasetUnions?.values()??[]].find(u=>u.rowType===target&&u.all);
     for(const field of [...cast.dimensions,...cast.measures]){
       const sources:Source[]=[];
-      index.set(target+'::'+field.name,{kind:cast.dimensions.includes(field)?'Dimension':'Measure',type:field.type_name,sources});
+      const resolvedType=resolveUnionFieldType(model,scope,field);
+      index.set(target+'::'+field.name,{kind:cast.dimensions.includes(field)?'Dimension':'Measure',type:resolvedType,sources});
       for(const branch of scope?.members??[]){
         const dataset=datasets.get(branch.dataset);
         if(!dataset)continue;
@@ -69,7 +103,7 @@ export function publicSymbols(model:ModelCheckPort){
         sources.push({dataset:dataset.symbol,...(member?{member}:{}),...(constant?{constant}:{}),...(absent?{absent:true}:{})});
         if(!source||!member||!variants.length)continue;
         const origin=typeName(source.type);
-        const destination=field.type_name.replace(/^Option\((.*)\)$/,'$1');
+        const destination=resolvedType.replace(/^Option\((.*)\)$/,'$1');
         for(const [from,to] of variants){
           const left=origin+'::'+from,right=destination+'::'+to;
           const input=index.get(left),output=index.get(right);

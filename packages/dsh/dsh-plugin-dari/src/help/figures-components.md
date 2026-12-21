@@ -12,4 +12,4 @@
 
 ## 类别与系列标签
 
-枚举默认显示模型发布的名称。`spec.value_labels` 可覆盖表格单元格、分类轴、饼图扇区和系列图例的标签，如 `value_labels: {cls: $.cls.lookup!(class_labels) |> unwrap_or("其他")}`。查找键与输入字段的业务类型一致且唯一。标签使用静态文本，未命中时默认显示原值。分类和系列按原值对齐，同名标签可以同时显示。查找见 `ops::lookup!`。
+枚举默认显示模型发布的名称。`spec.value_labels` 可覆盖表格单元格、分类轴、饼图扇区和系列图例的标签，如 `value_labels: {cls: $.cls.lookup!(class_labels) |> unwrap_or("其他")}` 或多列拼接 `value_labels: {id: $.id.lookup!(labels, ["device", "slot"])}`。标签表须为有界 `Table`（`top(N)`，`N <= 500`），不支持 `Viewport`（`fit_to_view()`）；查找键列为 `value` 或同名字段，与输入字段的业务类型一致且唯一。标签使用静态文本，未命中时默认显示原值。分类和系列按原值对齐，同名标签可以同时显示。查找见 `ops::lookup!`。

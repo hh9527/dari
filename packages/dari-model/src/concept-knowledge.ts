@@ -268,15 +268,15 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   const allUnits=quantUnitsList();
   const quantityAlias:Record<string,string>={bit_rate:'data_rate',byte_rate:'data_rate',data_size_dec:'data_size',data_size_bin:'data_size'};
   const unitQuery=/[\p{L}\p{N}]/u.test(args.entity)?lexicalQuery(args.entity):undefined;
-  const unitQueryMatched=phrase==='quant'?allUnits:unitQuery?allUnits.filter(u=>{
-    const hit=matchLexical(unitQuery,[
-      {field:'name',text:u.name,weight:4},
-      ...(u.quantity?[{field:'quantity',text:u.quantity,weight:3}]:[]),
-      ...(u.quantity&&quantityAlias[u.quantity]?[{field:'quantity',text:quantityAlias[u.quantity],weight:2}]:[]),
-      ...(u.suffix?[{field:'suffix',text:u.suffix,weight:2}]:[]),
-    ]);
-    return hit.score>0;
-  }):[];
+  const unitQueryMatched=props.length>0?[]:phrase==='quant'?allUnits:allUnits.filter(u=>{
+    const targets=[
+      u.name,
+      ...(u.quantity?[u.quantity]:[]),
+      ...(u.quantity&&quantityAlias[u.quantity]?[quantityAlias[u.quantity]]:[]),
+      ...(u.suffix?[u.suffix]:[]),
+    ];
+    return targets.some(t=>normalizeLexical(t)===phrase);
+  });
   const metricMatchedCandidates:Candidate[]=[];
   if(unitQuery&&!matchedEntities.size&&!classificationMatches.length&&!abstractDatasetUnions.length){
     for(const p of index.properties){
