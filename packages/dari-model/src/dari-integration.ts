@@ -24,7 +24,7 @@ export async function createIntegration(options:{model?:string;database?:string;
  let db:DatabaseSync|undefined;
  function prepare(plan:unknown,parameters:unknown[],total=false,bindingTypes?:string[],viewport?:import('@local/dari-core').ViewportSlice){
   const query=bridge.bind(plan,parameters,total,bindingTypes,viewport);
-  if(total||!query.pivot)return query;
+  if(total||!query.pivot||query.pivotPacked)return query;
   const {index,columns,values,max_rows,max_columns}=query.pivot;
   const sql=pivotSql(query.sql,{index,columns,values,maxRows:max_rows,maxColumns:max_columns,rankColumns:query.pivot.rank_columns,rankSql:query.rankSql},
     dialect==='Postgres'?'postgres':dialect==='Uql'?'uql':'sqlite',query.columns.find(column=>column.name===columns)?.type==='String');
