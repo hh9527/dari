@@ -135,20 +135,6 @@ const model: ModelCheckPort = {
   [refUnion.id, refUnion],
   ['demo::RefUnion::ALL', refUnion],
  ]),
- expandUnion(request) {
-  const union = request.id === abstractHub.id ? abstractHub : refUnion;
-  return request.datasets.map(dataset => ({
-   dataset,
-   empty: false,
-   retain: true,
-   decisions: [],
-   edges: request.edges.map(edge => {
-    const rel = union.relations?.find(r => r.symbol === edge.symbol);
-    const m = rel?.members.find(x => x.dataset === dataset);
-    return m ? {dataset, relation: m.relation, reversed: m.reversed, absent: m.absent} : null;
-   }),
-  }));
- },
  check_type(intent, encoded) {
   captured.push(intent);
   const proj = [...intent.steps].reverse().find(s => s.kind === 'project');

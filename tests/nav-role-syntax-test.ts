@@ -74,19 +74,6 @@ const model: ModelCheckPort = {
   dimensions: [{name: 'hub_id', type_name: 'String'}, {name: 'name', type_name: 'String'}],
   measures: [],
  }]]),
- expandUnion(request) {
-  return request.datasets.map(dataset => ({
-   dataset,
-   empty: false,
-   retain: true,
-   decisions: [],
-   edges: request.edges.map(edge => {
-    const rel = abstractUnion.relations!.find(r => r.symbol === edge.symbol);
-    const m = rel?.members.find(x => x.dataset === dataset);
-    return m ? {dataset, relation: m.relation, reversed: m.reversed, absent: m.absent} : null;
-   }),
-  }));
- },
  check_type(intent, encoded) {
   captured.push(intent);
   const proj = [...intent.steps].reverse().find(s => s.kind === 'project');

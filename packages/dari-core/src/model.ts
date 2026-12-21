@@ -107,12 +107,7 @@ export type UnionSet = {
     members?:{dataset:string;traits?:[string,string][];fields:[string,string][];variants?:[string,[string,string][]][];domains?:[string,string[]][];constants?:[string,string][]}[];
     relations?:{symbol:string;peer:string;fromRole?:string;toRole?:string;description?:string;cardinality?:{from:string;to:string};members:{dataset:string;relation?:string;reversed?:boolean;absent?:boolean}[]}[];
 };
-export type UnionTest={op:string;field:string;choices:string[];lhs:number;rhs:number};
-export type UnionRequest={id:string;datasets:string[];tests:UnionTest[];roots:number[];edges:{symbol:string;retain_absent:boolean}[]};
-export type UnionBranch={dataset:string;empty:boolean;retain:boolean;decisions:{index:number;literal:boolean|null}[];
-    edges:({dataset:string;relation?:string;absent?:boolean;reversed?:boolean}|null)[]};
 export type ModelCheckPort = {
-    expandUnion?:(request:UnionRequest)=>UnionBranch[];
     contractId:string;
     implementationId:string;
     types?:Record<string,Type>;

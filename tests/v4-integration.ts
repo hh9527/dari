@@ -301,7 +301,6 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             check(union,bridge.model);
             const proofs=JSON.parse(JSON.stringify(bridge.proofs()));
             bridge.resetProofs();
-            assert.equal(proofs.expansions.length,0);
             assert.equal(proofs.templates.length,1);
             const tpl = proofs.templates[0][1];
             const fullSql = [...(tpl.prefix ?? []), tpl].map(part=>part.sql).join('\n');

@@ -1,5 +1,5 @@
 import {readRelationPaths} from './relation-paths.ts';
-import type {UnionBranch,GroupingDimension,IdentityTarget,IdentityLift} from "../../dari-core/src/model.ts";
+import type {GroupingDimension,IdentityTarget,IdentityLift} from "../../dari-core/src/model.ts";
 import {readUnionSets} from './abstract-dataset-unions.ts';
 import {isWasmGcArtifact} from './service-metadata.ts';
 import {readSubsets} from './virtual-subdatasets.ts';
@@ -110,7 +110,6 @@ async function parseContractModel(
     contract:ModelContractPayload,
     implementationId:string,
     check_type:ModelCheckPort['check_type'],
-    expandUnion:ModelCheckPort['expandUnion'],
     overrides?:{virtualSubDatasets?:unknown;abstractDatasetUnions?:unknown;relationPaths?:unknown},
 ){
     if(contract.abi_version!==MODEL_ABI_VERSION)throw Error('Unsupported model proof ABI '+contract.abi_version);
@@ -219,7 +218,6 @@ async function parseContractModel(
     const model:ModelCheckPort={
         ...(resolvedAbstractDatasetUnions===undefined?{}:{abstractDatasetUnions:readUnionSets(resolvedAbstractDatasetUnions,id=>datasetIds.has(id))}),
         ...(subsets?{virtualSubDatasets:subsets}:{}),
-        expandUnion,
         contractId:contract.contract_id,
         supportsLiteralFalse:contract.supports_literal_false===true,
         identityLifts:contract.datasets.flatMap(dataset=>dataset.identity_lifts??[]),
@@ -296,7 +294,6 @@ export async function fetchWasmGcKnowledge(artifact:string):Promise<WasmGcKnowle
             contract,
             implementationId,
             ()=>{throw Error('Read-only knowledge contractModel cannot execute check_type');},
-            ()=>{throw Error('Read-only knowledge contractModel cannot execute expandUnion');},
             {
                 virtualSubDatasets:payload.virtual_subdatasets,
                 abstractDatasetUnions:payload.abstract_dataset_unions,
@@ -316,7 +313,6 @@ export type ModelProofs = ReturnType<Awaited<ReturnType<typeof buildModelBridge>
 
 async function buildModelBridge(request:RequestModel,implementationId:string,dialect:ModelDialect,
     stats:ModelStats={requests:0,checkMs:[],contractMs:0},close=async()=>{},virtualSubDatasets?:unknown,abstractDatasetUnions?:unknown,relationPaths?:unknown){
-    const expansions=new Map<string,UnionBranch[]>();
     let templates:Map<string,WireTemplate>|undefined;
     const started=performance.now();
     let contract:ModelContractPayload;
@@ -337,7 +333,6 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
                 if(keyColumns&&(new Set(keyColumns).size!==keyColumns.length||keyColumns.some(name=>!Object.hasOwn(fields,name))))throw Error('Invalid model result key');
                 return {element:{kind:'schema',fields},container:checked.container,receipt:checked.receipt,hasTotal:typeof checked.total_sql==='string'&&(checked.container==='table'||checked.container==='viewport'),minRows:typeof checked.min_rows==='number'?checked.min_rows:0,maxRows:checked.pivot?.max_rows??checked.max_rows??undefined,keyColumns,pivot:checked.pivot??undefined,viewport:checked.viewport??undefined,boundaryTie:checked.boundary_tie?{limit:checked.boundary_tie.limit,keys:checked.boundary_tie.keys,displayKeys:checked.boundary_tie.display_keys}:undefined,pivotColumnBound:checked.pivot_column_bound??undefined,plan:{checked,constants:encoded.constants,parameterTypes:encoded.parameterTypes}};
             },
-            ()=>{throw Error('expand_union RPC is retired; union lowering runs inside the model transform');},
             {virtualSubDatasets,abstractDatasetUnions,relationPaths},
         );
     }catch(e){await close();throw e;}
@@ -439,8 +434,8 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             return {sql,rankSql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined,boundary_tie:total?undefined:(checked.boundary_tie??undefined)};
     }
     return {model,bind,stats,contract,codecs,codecModuleSource:contract.codec_module,
-        proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,expansions:[...expansions],templates:[...(templates??[])]};},
-        startProofs(){expansions.clear();templates=new Map();},
+        proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,templates:[...(templates??[])]};},
+        startProofs(){templates=new Map();},
         resetProofs(){templates=undefined;},
         checkWire(intentJson:string):WireTemplate{return request('ontology/model',{method:'transform',input:{intent:JSON.parse(intentJson),dialect}});},
         close};
@@ -451,7 +446,6 @@ export function replayModel(proofs:ModelProofs){
     const templates=new Map(proofs.templates);
     return buildModelBridge((_method,input:any,_origins,digest)=>{
         if(input.method==='contract')return proofs.contract;
-        if(input.method==='expand_union')return new Map(proofs.expansions).get(digest!)??[];
         const template=digest===undefined?undefined:templates.get(digest);
         if(!template)throw Error('Missing checked model template for this intent');
         return template;

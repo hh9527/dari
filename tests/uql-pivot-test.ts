@@ -27,7 +27,6 @@ const integration = await createIntegration({
     },
     implementationId:'pivot-test',
     dialect:'Uql',
-    expansions:[],
     templates:[],
   },
   uql:{
