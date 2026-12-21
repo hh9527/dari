@@ -4,6 +4,7 @@ import {
   type ModelPort, type DatasetSymbol,
 } from '../packages/dari-core/src/index.ts';
 import { dariHost } from '../packages/dari-model/src/dari-host.ts';
+import { readReportPage } from '../packages/dari-model/src/report-archive.ts';
 
 const longId = 'EnterpriseNetworkLTP-EntNetworkElementView-VERY-LONG-PORT-IDENTIFIER-0123456789ABCDEF-99999';
 const rows = Array.from({ length: 45 }, (_, i) => ({
@@ -104,7 +105,8 @@ const src = `
   report rep = tree! {
     Report [
       h1 ["明细报表"],
-      Table(data = list, spec = { title: "报表清单", labels: { id: "编号", score: "得分" } })
+      Table(data = list, spec = { title: "报表清单", labels: { id: "编号", score: "得分" } }),
+      BarChart(data = top2, spec = { title: "报表图表", category: $.id, value: $.score, value_label: "得分" })
     ]
   };
   answer tree! {
@@ -379,6 +381,33 @@ const src = `
   assert.equal(t2.widgetId, 'table-2');
   assert.equal(t2.fetched, 10);
   assert.equal(t2.summary, '共 45 条，展示第 11–20 条');
+}
+
+// 4. Report HTML uses card layout, responsive cleaned SVG, column alignment, and preserves archive
+{
+  const { model } = makeModel();
+  const reportSrc = `
+    data total_count = 42;
+    ${src.replace('Report [', 'Report [\n      p ["汇总 ", UseValue(ref = total_count)],')}
+  `;
+  const prog = check(reportSrc, model, { host: dariHost });
+  const out = resolve(prog, {}, { model, interactiveAnswer: true });
+  const repHtml = out.artifacts['rep.html'];
+  assert.ok(repHtml.includes('class="report-sheet"'));
+  assert.ok(repHtml.includes('class="report-card report-table-card"'));
+  assert.ok(repHtml.includes('class="report-card report-chart-card"'));
+  assert.ok(repHtml.includes('class="report-card-header"'));
+  assert.ok(repHtml.includes('class="table-scroll"'));
+  assert.ok(repHtml.includes('num-col-2'));
+  assert.ok(repHtml.includes('class="dari-ref"'));
+  assert.ok(repHtml.includes('<svg class="chart" preserveAspectRatio="xMidYMid meet"'));
+  const svgTag = repHtml.match(/<svg[^>]*>/)?.[0] ?? '';
+  assert.ok(!/\swidth="/.test(svgTag), 'report SVG should strip hardcoded width');
+  assert.ok(!/\sheight="/.test(svgTag), 'report SVG should strip hardcoded height');
+  assert.ok(repHtml.includes('<script type="text/plain" id="dari-source">'));
+  assert.ok(repHtml.includes('<script type="application/json" id="dari-context">'));
+  const parsed = readReportPage(repHtml);
+  assert.ok(!('error' in parsed), 'report archive should parse cleanly');
 }
 
 console.log('Interactive Answer HTML fragment & Table/Chart viewport slicing tests passed');

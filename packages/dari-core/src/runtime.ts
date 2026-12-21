@@ -499,6 +499,46 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   const tableHtml='<table><thead>'+head+'</thead><tbody>'+body+'</tbody></table>'+(rowCount?'':'<p class="dari-empty">无数据</p>');
   return {tableHtml,rowCount,colCount,summary,title:spec.title};
  }
+ function isInstantFieldType(field:Type|undefined):boolean{
+  const type=field?.kind==='option'?field.inner:field;
+  return type?.name==='Instant'||['EpochMillis','DateTimeUtc','DateTimeTz'].includes(type?.modelLogical??'');
+ }
+ function cleanSvgFallback(svg:string):string{
+  return svg
+   .replace(/<\?xml[\s\S]*?\?>/gi,'')
+   .replace(/<!DOCTYPE[\s\S]*?>/gi,'')
+   .replace(/<script[\s\S]*?<\/script>/gi,'')
+   .replace(/\son[a-z]+\s*=\s*"[^"]*"/gi,'')
+   .replace(/\son[a-z]+\s*=\s*'[^']*'/gi,'')
+   .replace(/(href|xlink:href)\s*=\s*"(?!#)[^"]*"/gi,'')
+   .replace(/(href|xlink:href)\s*=\s*'(?!#)[^']*'/gi,'')
+   .replace(/<svg([^>]*?)\swidth="[^"]*"/i,'<svg$1')
+   .replace(/<svg([^>]*?)\sheight="[^"]*"/i,'<svg$1')
+   .replace('<svg','<svg class="chart" preserveAspectRatio="xMidYMid meet"');
+ }
+ function formatReportTimestamp(iso:string,captured:any):string{
+  const tz=typeof captured?.timeZone==='string'&&captured.timeZone.trim()?captured.timeZone.trim():'UTC';
+  try{
+   const date=new Date(iso);
+   if(!Number.isFinite(date.getTime()))return iso;
+   const parts=new Intl.DateTimeFormat('en-CA',{timeZone:tz,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).formatToParts(date);
+   const get=(k:string)=>parts.find(part=>part.type===k)?.value??'';
+   return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')} (${tz})`;
+  }catch{return iso;}
+ }
+ function buildReportDocument(name:string,report:{title?:string;html:string}):string{
+  const json=(v:unknown)=>JSON.stringify(v).replaceAll('<','\\u003c');
+  const captured=contextLoaded?contextSnapshot:context??null;
+  const archive={version:1,context:{run:runId,batch:runId,sourceHash:createHash('sha256').update(p.source).digest('hex'),startedAt,model:p.model?{hash:p.modelImplementationId,domain:p.modelContractId}:null,captures:[{binding:'context',at:{line:1,column:1},value:captured},{binding:'input',at:{line:1,column:1},value:inputs}],acquisitions}};
+  const source=p.source.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+  const titleText=html(report.title??name);
+  const tsText=html(formatReportTimestamp(startedAt,captured));
+  const topbar='<div class="report-topbar"><span class="report-eyebrow">分析报告</span><span class="report-meta">'+tsText+'</span></div>';
+  const hasLeadingH1=/^<article(?:\s[^>]*)?>\s*<h1[\s>]/i.test(report.html);
+  const header=hasLeadingH1?topbar:'<header class="report-header">'+topbar+'<h1>'+titleText+'</h1></header>';
+  const footer='<footer class="report-footer"><span>生成时间 '+tsText+'</span><span>内含分析源码与执行上下文归档</span></footer>';
+  return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+titleText+'</title><style>'+(p.host?.reportStyle??'')+'</style></head><body><main class="report-sheet">'+header+report.html+footer+'</main>\n<script type="text/plain" id="dari-source">'+source+'</script>\n<script type="application/json" id="dari-context">'+json(archive)+'</script></body></html>';
+ }
  function reportNode(n:Node,numbers:FigureNumbers):string {
   if(n.k==='literal')return html(n.value);
   if(n.k==='if')return (value(n.test)?n.yes:n.no).map((c:Node)=>reportNode(c,numbers)).join('');
@@ -508,12 +548,37 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    const reference=attrs.ref.path.join('.');
    const shown=componentValue(n);recordValue(n,shown);
    const title=n.attrs.find((a:Node)=>a.name==='ref').sourceText??reference;
-   return '<span data-oks-ref="'+html(reference)+'" title="'+html(title)+'">'+html(shown)+'</span>';
+   return '<span class="dari-ref" data-dari-ref="'+html(reference)+'" title="'+html(title)+'">'+html(shown)+'</span>';
   }
   if(n.checkedSpec||n.name==='ColumnChart'){
    const figure=renderChart(n);
    const label=figureLabel(figure.kind,numbers);recordData((figure.kind==='table'?'tables/':'figures/')+(figure.kind==='table'?numbers.tables:numbers.charts),figure.dataText??(figure.kind==='table'?figure.content:''));
-   return '<figure>'+(figure.kind==='table'?figure.html:figure.content)+'<figcaption><span class="item-no">'+label+'</span>'+html(figure.title??'')+'</figcaption></figure>';
+   const titleHtml=figure.title?'<span class="card-title">'+html(figure.title)+'</span>':'';
+   if(figure.kind==='table'){
+    const input=attrs.data?.path?.[0]?p.bindings.get(attrs.data.path[0]):undefined;
+    const classes=['report-table'];
+    if(input?.pivot){
+     classes.push('pivot-table');
+     const pFields=input.result?.element?.fields??{};
+     if(isInstantFieldType(pFields[input.pivot.index]))classes.push('mono-col-1');
+     else if(isNumericFieldType(pFields[input.pivot.index]))classes.push('num-col-1');
+     if(isNumericFieldType(pFields[input.pivot.values]))classes.push('pivot-num');
+    }else{
+     const spec=presentationSpec(n);
+     const fields:Record<string,Type>=n.checkedFields??{};
+     const columns:string[]=spec.columns??Object.keys(fields);
+     columns.slice(0,24).forEach((col,idx)=>{
+      if(isNumericFieldType(fields[col]))classes.push('num-col-'+(idx+1));
+      else if(isInstantFieldType(fields[col]))classes.push('mono-col-'+(idx+1));
+     });
+    }
+    const rawTable=figure.tableHtml??figure.html??'';
+    const styledTableHtml=rawTable.replace(/<table(?=\s|>)/i,'<table class="'+classes.join(' ')+'"');
+    const summaryHtml=figure.summary?'<p>'+html(figure.summary)+'</p>':'';
+    return '<figure class="report-card report-table-card"><figcaption class="report-card-header"><span class="card-heading"><span class="item-no">'+label+'</span>'+titleHtml+'</span>'+summaryHtml+'</figcaption><div class="table-scroll">'+styledTableHtml+'</div></figure>';
+   }
+   const svg=p.host?.cleanChartSvg?p.host.cleanChartSvg(figure.content):cleanSvgFallback(figure.content);
+   return '<figure class="report-card report-chart-card"><figcaption class="report-card-header"><span class="card-heading"><span class="item-no">'+label+'</span>'+titleHtml+'</span></figcaption><div class="report-chart-body">'+svg+'</div></figure>';
   }
   const tag=n.name==='Report'?'article':n.name;
   const attributes=Object.entries(attrs).filter(([key])=>n.name!=='Report'||key!=='title').map(([key,node]:[string,any])=>' '+key+'="'+html(node.value)+'"').join('');
@@ -638,6 +703,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    const summary=tieNote?`${baseSummary}（${tieNote}）`:baseSummary;
    const statistics=execution.tableStatistics&&!input.pivot?tableStatistics(n,dataRows(ref('data'))):'';
    return {...figure,content:summary+'\n\n'+figure.content,
+    summary,tableHtml:figure.html??'',
     html:'<p>'+html(summary)+'</p>'+(figure.html??''),dataText:summary+'\n\n'+(figure.dataText??figure.content)+statistics};
   };
   const pivot=input.pivot;
@@ -751,12 +817,9 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    return text?'*'+text+'*':'';
   }
   if(n.name==='UseReport'){
-   const name=ref('ref'),report=binding(name),json=(v:unknown)=>JSON.stringify(v).replaceAll('<','\\u003c');
+   const name=ref('ref'),report=binding(name);
    includedReports.add('reports/'+name);
-   const captured=contextLoaded?contextSnapshot:context??null;
-   const archive={version:1,context:{run:runId,batch:runId,sourceHash:createHash('sha256').update(p.source).digest('hex'),startedAt,model:p.model?{hash:p.modelImplementationId,domain:p.modelContractId}:null,captures:[{binding:'context',at:{line:1,column:1},value:captured},{binding:'input',at:{line:1,column:1},value:inputs}],acquisitions}};
-   const source=p.source.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
-   artifacts[name+'.html']='<!doctype html><meta charset="utf-8"><title>'+html(report.title??name)+'</title><style>'+(p.host?.reportStyle??'')+'</style>'+report.html+'\n<script type="text/plain" id="dari-source">'+source+'</script>\n<script type="application/json" id="dari-context">'+json(archive)+'</script>';
+   artifacts[name+'.html']=buildReportDocument(name,report);
    const label=display(report.title??name).replace(/([\\`*_\[\]<>|])/g,'\\$1').replace(/\r?\n/g,' ');
    return '['+label+']('+name+'.html)';
   }
@@ -864,12 +927,9 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    return '<span class="dari-value" data-dari-ref="'+html(reference)+'">'+html(shown)+'</span>';
   }
   if(n.name==='UseReport'){
-   const name=ref('ref'),report=binding(name),json=(v:unknown)=>JSON.stringify(v).replaceAll('<','\\u003c');
+   const name=ref('ref'),report=binding(name);
    includedReports.add('reports/'+name);
-   const captured=contextLoaded?contextSnapshot:context??null;
-   const archive={version:1,context:{run:runId,batch:runId,sourceHash:createHash('sha256').update(p.source).digest('hex'),startedAt,model:p.model?{hash:p.modelImplementationId,domain:p.modelContractId}:null,captures:[{binding:'context',at:{line:1,column:1},value:captured},{binding:'input',at:{line:1,column:1},value:inputs}],acquisitions}};
-   const source=p.source.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
-   artifacts[name+'.html']='<!doctype html><meta charset="utf-8"><title>'+html(report.title??name)+'</title><style>'+(p.host?.reportStyle??'')+'</style>'+report.html+'\n<script type="text/plain" id="dari-source">'+source+'</script>\n<script type="application/json" id="dari-context">'+json(archive)+'</script>';
+   artifacts[name+'.html']=buildReportDocument(name,report);
    return '<a class="dari-report-link" href="'+html(name+'.html')+'" target="_blank" rel="noopener noreferrer">'+html(report.title??name)+'</a>';
   }
   if(n.name==='a')return '<a href="'+html(safeHref(String(a.href.value??'')))+'" target="_blank" rel="noopener noreferrer">'+n.children.map((c:Node)=>renderAnswerHtml(c,numbers)).join('')+'</a>';

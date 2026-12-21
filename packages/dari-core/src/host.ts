@@ -24,7 +24,7 @@ export type ChartClientPayload={
  dataColumns:string[];
  dataRows:(string|number|boolean|null)[][];
 };
-export type FigureOutput={kind:'chart'|'table';content:string;html?:string;title?:string;dataText?:string;chartPayload?:ChartClientPayload};
+export type FigureOutput={kind:'chart'|'table';content:string;html?:string;tableHtml?:string;summary?:string;title?:string;dataText?:string;chartPayload?:ChartClientPayload};
 export type HostPort={
  contractId:string;
  types?:Record<string,Type>;
@@ -35,5 +35,6 @@ export type HostPort={
  renderFigure(name:string,spec:Record<string,unknown>,rows:Record<string,unknown>[],fields:Record<string,Type>,nodes?:Record<string,unknown>[]):FigureOutput;
  functions:Record<string,{check(args:Type[],constants:unknown[]):Type;run(args:unknown[]):unknown}>;
  reportStyle:string;
+ cleanChartSvg?(svg:string):string;
  reportHtml?(text:string,artifacts:Record<string,string>):string;
 };

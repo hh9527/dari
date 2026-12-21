@@ -23,65 +23,303 @@ export const cleanChartSvg = (svg: string): string => {
   return cleaned;
 };
 
-/** 报告的样式：全部写在页面里。 */
+const COLUMN_ALIGN_RULES = Array.from({ length: 24 }, (_, i) => {
+  const n = i + 1;
+  return [
+    `.report-table.num-col-${n} th:nth-child(${n}), .report-table.num-col-${n} td:nth-child(${n}) { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }`,
+    `.report-table.mono-col-${n} td:nth-child(${n}) { font-variant-numeric: tabular-nums; white-space: nowrap; color: #475569; }`,
+  ].join('\n');
+}).join('\n');
+
+/** 报告的样式：全部写在页面里，兼顾屏幕纸面感与 A4 打印排版。 */
 export const REPORT_STYLE = `
 :root { color-scheme: light; }
 * { box-sizing: border-box; }
-body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
-       max-width: 880px; margin: 0 auto; padding: 36px 30px 72px; color: #1c2b3a; line-height: 1.75;
-       font-weight: 500; background: #fff; }
-header { border-bottom: 2px solid #1c2b3a; padding-bottom: 16px; margin-bottom: 10px; }
-h1 { font-size: 27px; margin: 0 0 8px; letter-spacing: .2px; }
-.subtitle { font-size: 14px; color: #3d4d5c; margin: 0 0 6px; }
-.meta { color: #8494a5; font-size: 12.5px; }
-nav { background: #f6f9fc; border: 1px solid #e5eaf1; border-radius: 10px; padding: 14px 20px; margin: 26px 0 8px; font-size: 14px; }
-nav .nav-title { font-weight: 600; margin-right: 12px; color: #3d4d5c; }
-nav a { color: #2b6cb0; text-decoration: none; margin-right: 16px; }
-nav a:hover { text-decoration: underline; }
-h2 { font-size: 19px; margin: 40px 0 12px; padding-left: 11px; border-left: 4px solid #5a8cf0; }
-h3 { font-size: 16px; margin: 26px 0 10px; color: #2b3b4a; }
+html, body { margin: 0; padding: 0; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 14.5px;
+  font-weight: 400;
+  line-height: 1.75;
+  color: #334155;
+  background: #f1f5f9;
+  padding: 32px 20px 56px;
+  -webkit-font-smoothing: antialiased;
+}
+.report-sheet {
+  max-width: 940px;
+  margin: 0 auto;
+  padding: 44px 48px 48px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 12px 32px -12px rgba(15, 23, 42, .08);
+}
+.report-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-bottom: 14px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid #e2e8f0;
+}
+.report-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  color: #1d4ed8;
+  background: #eff6ff;
+  border: 1px solid #dbeafe;
+}
+.report-meta {
+  font-size: 12px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+.report-header h1 { margin-top: 0; }
+article { color: #334155; }
+h1 {
+  margin: 0 0 16px;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -.01em;
+  color: #0f172a;
+}
+h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 34px 0 14px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.4;
+  color: #0f172a;
+}
+h2::before {
+  content: "";
+  width: 4px;
+  height: 16px;
+  border-radius: 2px;
+  background: #2563eb;
+  flex-shrink: 0;
+}
+h3 {
+  margin: 24px 0 10px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: #1e293b;
+}
 p { margin: 0 0 12px; }
-ul, ol { margin: 0 0 14px; padding-left: 26px; }
+ul, ol { margin: 0 0 14px; padding-left: 22px; }
 li { margin: 4px 0; }
-blockquote { margin: 0 0 16px; padding: 2px 16px; border-left: 3px solid #d8e0ea; color: #4a5b6c; }
+blockquote {
+  margin: 0 0 16px;
+  padding: 10px 16px;
+  border-left: 3px solid #93c5fd;
+  border-radius: 0 8px 8px 0;
+  background: #f8fafc;
+  color: #475569;
+}
 blockquote p:last-child { margin-bottom: 0; }
-hr { border: none; border-top: 1px solid #e5eaf1; margin: 26px 0; }
-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
-       background: #f2f5f9; border: 1px solid #e5eaf1; border-radius: 4px; padding: 1px 5px; }
-pre { margin: 0 0 16px; padding: 12px 14px; overflow-x: auto; background: #f6f9fc;
-      border: 1px solid #e5eaf1; border-radius: 8px; }
-pre code { background: none; border: none; border-radius: 0; padding: 0; font-size: 12.5px; line-height: 1.65; }
-table { border-collapse: collapse; width: 100%; margin: 6px 0 16px; font-size: 13px; }
-th, td { border: 1px solid #e5eaf1; padding: 6px 10px; text-align: left; vertical-align: top; }
-th { background: #f6f9fc; font-weight: 600; }
-figure { margin: 20px 0 8px; }
-.table-block { margin: 18px 0 22px; }
-.table-block .table-scroll { overflow-x: auto; }
-figure svg.chart { display: block; width: 100%; height: auto; border: 1px solid #e9eef5; border-radius: 10px; background: #fff; }
-figcaption { color: #6b7b8c; font-size: 12.5px; margin-top: 8px; }
-/* 有来源的展示项才戴这枚编号 chip：手打的表没有编号，于是"有没有 chip"就是
-   "这段数字有没有来路"的视觉信号。 */
-.item-no { display: inline-block; padding: 1px 9px; margin-right: 8px; border-radius: 999px;
-           background: #edf3fc; color: #3f5d8f; font-weight: 600; font-size: 12px; letter-spacing: .3px; }
-/* 有来源的数字：正文里带 dari-ref 的 span。半透明浅绿标出"这个数字有来路"，悬停加深并给出
-   引用键与取值路径（title）。背景色在纸上不一定印出来，所以打印样式里补一条下划线兜底。 */
-span[dari-ref] { background: rgba(96, 176, 112, .11); border-radius: 3px; padding: 0 3px; }
-span[dari-ref]:hover { background: rgba(96, 176, 112, .2); }
-.figure-error { border: 1px dashed #e0b4b4; background: #fdf6f6; color: #8a4b4b; border-radius: 8px;
-                padding: 10px 14px; font-size: 13px; margin: 16px 0; }
-footer { margin-top: 52px; padding-top: 16px; border-top: 1px solid #e5eaf1; color: #93a3b4; font-size: 12px; }
-
-/* 打印：报告的"稳定排版"就靠这一段——图与表不跨页、标题不落在页尾、纸上的链接退回普通文字。 */
+hr { border: none; border-top: 1px solid #e2e8f0; margin: 28px 0; }
+a { color: #2563eb; text-decoration: none; }
+a:hover { text-decoration: underline; }
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  color: #0f172a;
+}
+pre {
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+pre code { background: none; border: none; padding: 0; font-size: 12.5px; line-height: 1.65; }
+.dari-ref, span[data-dari-ref], span[dari-ref] {
+  display: inline-block;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+  color: #0f4c5c;
+  background: #edf7f6;
+  border: 1px solid #cde7e5;
+  border-radius: 4px;
+  padding: 0 6px;
+  margin: 0 1px;
+}
+.dari-ref:hover, span[data-dari-ref]:hover, span[dari-ref]:hover {
+  background: #ddf1ef;
+  border-color: #a9d6d2;
+}
+figure { margin: 20px 0 22px; }
+.report-card {
+  margin: 18px 0 24px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #ffffff;
+  overflow: hidden;
+}
+.report-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 16px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 13px;
+  color: #0f172a;
+}
+.card-heading {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.item-no {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #eff6ff;
+  border: 1px solid #dbeafe;
+  color: #1d4ed8;
+  font-weight: 600;
+  font-size: 11.5px;
+  line-height: 1.5;
+  letter-spacing: .02em;
+  white-space: nowrap;
+}
+.card-title { font-weight: 600; color: #0f172a; }
+.report-card-header > p {
+  margin: 0;
+  font-size: 12px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.report-chart-body { padding: 14px 16px 10px; background: #ffffff; }
+figure svg.chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+}
+.table-scroll { overflow-x: auto; width: 100%; }
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #1e293b;
+}
+th, td {
+  padding: 8px 14px;
+  border-bottom: 1px solid #f1f5f9;
+  text-align: left;
+  vertical-align: middle;
+}
+th {
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  white-space: nowrap;
+}
+tbody tr:nth-child(even) td { background: #fafcff; }
+tbody tr:hover td { background: #f1f5f9; }
+tbody tr:last-child td { border-bottom: none; }
+.report-table.pivot-num th:not(:first-child),
+.report-table.pivot-num td:not(:first-child) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+${COLUMN_ALIGN_RULES}
+.report-table-card .table-scroll > p,
+.dari-empty {
+  margin: 0;
+  padding: 16px;
+  text-align: center;
+  font-size: 13px;
+  color: #64748b;
+}
+figcaption { color: #64748b; font-size: 12.5px; }
+.figure-error {
+  border: 1px dashed #e2b4b4;
+  background: #fef2f2;
+  color: #991b1b;
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 13px;
+  margin: 16px 0;
+}
+.report-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 36px;
+  padding-top: 16px;
+  border-top: 1px solid #e2e8f0;
+  font-size: 12px;
+  color: #94a3b8;
+}
+@media (max-width: 720px) {
+  body { background: #ffffff; padding: 0; }
+  .report-sheet { border: none; border-radius: 0; box-shadow: none; padding: 24px 18px 36px; }
+  th, td { padding: 7px 10px; }
+}
 @media print {
-  body { max-width: none; padding: 0; color: #000; }
-  nav { display: none; }
+  @page { margin: 14mm 14mm 16mm; }
+  body {
+    background: #ffffff;
+    padding: 0;
+    color: #0f172a;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .report-sheet {
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+  }
   h2, h3 { break-after: avoid; }
-  figure, table, pre, blockquote { break-inside: avoid; }
+  .report-card, figure, table, pre, blockquote { break-inside: avoid; }
+  tr { break-inside: avoid; }
   a { color: inherit; text-decoration: none; }
-  figure svg.chart { border-color: #ccc; }
-  /* 纸上不保证印背景色，给 chip 一条描边，别让它变成看不见的空白。 */
-  .item-no { background: none; border: 1px solid #b9c6d8; }
-  /* 纸上默认不印背景色：给有来源的数字留一条下划线，标记照样看得见，颜色压淡别抢正文。 */
-  span[dari-ref] { background: none; padding: 0; border-bottom: 1px solid #b9c6d8; }
+  .report-card { border-color: #cbd5e1; }
+  .item-no { border-color: #93c5fd; }
+  .dari-ref, span[data-dari-ref], span[dari-ref] {
+    background: none;
+    border: none;
+    border-bottom: 1px solid #64748b;
+    border-radius: 0;
+    padding: 0 2px;
+  }
 }
 `.trim();
