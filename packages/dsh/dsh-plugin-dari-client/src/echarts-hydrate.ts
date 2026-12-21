@@ -1,0 +1,653 @@
+import * as echarts from 'echarts/core';
+import {
+  BarChart,
+  BoxplotChart,
+  GaugeChart,
+  GraphChart,
+  HeatmapChart,
+  LineChart,
+  PieChart,
+  RadarChart,
+  SankeyChart,
+  ScatterChart,
+} from 'echarts/charts';
+import {
+  DataZoomComponent,
+  GraphicComponent,
+  GridComponent,
+  LegendComponent,
+  MarkLineComponent,
+  TitleComponent,
+  TooltipComponent,
+  VisualMapComponent,
+} from 'echarts/components';
+import { SVGRenderer } from 'echarts/renderers';
+
+echarts.use([
+  BarChart,
+  BoxplotChart,
+  HeatmapChart,
+  LineChart,
+  PieChart,
+  RadarChart,
+  ScatterChart,
+  SankeyChart,
+  GaugeChart,
+  GraphChart,
+  DataZoomComponent,
+  GraphicComponent,
+  GridComponent,
+  LegendComponent,
+  MarkLineComponent,
+  TitleComponent,
+  TooltipComponent,
+  VisualMapComponent,
+  SVGRenderer,
+]);
+
+export interface ChartNumericFormat {
+  suffix?: string;
+  precision?: number;
+  isInt?: boolean;
+  isDuration?: boolean;
+}
+
+export interface ChartTimeFormat {
+  timeZone: string;
+  dateStyle: 'Date' | 'DateTime' | 'Time';
+}
+
+export interface ChartFormatMeta {
+  value?: ChartNumericFormat;
+  second?: ChartNumericFormat;
+  x?: ChartNumericFormat;
+  stackPercent?: boolean;
+  time?: ChartTimeFormat;
+  categoryLabels?: Record<string, string>;
+  seriesLabels?: Record<string, string>;
+  horizontal?: boolean;
+  xType?: string | null;
+  seriesValueAxes?: number[];
+}
+
+export interface ChartClientPayload {
+  kind: string;
+  title?: string;
+  width: number;
+  height: number;
+  option: Record<string, unknown>;
+  format: ChartFormatMeta;
+  dataColumns: string[];
+  dataRows: (string | number | boolean | null)[][];
+}
+
+const wrapSlots = (text: string, capacity: number): string =>
+  text
+    .split('\n')
+    .flatMap((line) => {
+      const chars = [...line];
+      return chars.length === 0
+        ? ['']
+        : Array.from({ length: Math.ceil(chars.length / capacity) }, (_, i) =>
+            chars.slice(i * capacity, (i + 1) * capacity).join(''),
+          );
+    })
+    .join('\n');
+
+const escapeHtml = (value: unknown): string =>
+  String(value ?? '').replace(/[&<>"']/g, (ch) => {
+    switch (ch) {
+      case '&': return '&amp;';
+      case '<': return '&lt;';
+      case '>': return '&gt;';
+      case '"': return '&quot;';
+      case "'": return '&#39;';
+      default: return ch;
+    }
+  });
+
+function formatDuration(ms: number): string {
+  if (ms === 0) return '0ms';
+  const sign = ms < 0 ? '-' : '';
+  let rem = Math.abs(ms);
+  const parts: string[] = [];
+  for (const [unit, suffix] of [
+    [86400000, 'd'],
+    [3600000, 'h'],
+    [60000, 'm'],
+    [1000, 's'],
+    [1, 'ms'],
+  ] as const) {
+    if (rem >= unit) {
+      const q = Math.floor(rem / unit);
+      rem %= unit;
+      parts.push(q + suffix);
+    }
+  }
+  return sign + parts.join(' ');
+}
+
+function formatNumber(value: unknown, meta?: ChartNumericFormat): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value !== 'number') return String(value);
+  if (meta?.isDuration) return formatDuration(value);
+  if (meta?.isInt && !meta.suffix && meta.precision === undefined) return String(value);
+  const digits = meta?.precision ?? 2;
+  const text = new Intl.NumberFormat('en-US', {
+    useGrouping: false,
+    maximumFractionDigits: digits,
+  }).format(value);
+  return (text === '-0' ? '0' : text) + (meta?.suffix ?? '');
+}
+
+const X_ZOOM_KINDS = new Set([
+  'line',
+  'area',
+  'column',
+  'grouped_column',
+  'histogram',
+  'box',
+  'scatter',
+  'heatmap',
+]);
+const Y_ZOOM_KINDS = new Set(['bar', 'grouped_bar']);
+const SLIDER_EXTRA_HEIGHT = 42;
+const SLIDER_EXTRA_WIDTH = 28;
+const INITIAL_BAR_WINDOW = 12;
+
+export function effectiveChartHeight(payload: ChartClientPayload): number {
+  const hasXAxis = Boolean(payload?.option && (payload.option as Record<string, unknown>).xAxis);
+  return X_ZOOM_KINDS.has(payload.kind) && hasXAxis
+    ? payload.height + SLIDER_EXTRA_HEIGHT
+    : payload.height;
+}
+
+const timeFormatCache = new Map<string, Intl.DateTimeFormat>();
+
+function getTimeIntlFormatter(zone: string): Intl.DateTimeFormat {
+  let formatter = timeFormatCache.get(zone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: zone,
+      calendar: 'iso8601',
+      numberingSystem: 'latn',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+      timeZoneName: 'longOffset',
+    });
+    if (timeFormatCache.size >= 64) timeFormatCache.delete(timeFormatCache.keys().next().value!);
+    timeFormatCache.set(zone, formatter);
+  }
+  return formatter;
+}
+
+function createTimeFormatter(meta: ChartTimeFormat): (value: unknown) => string {
+  const zone = meta.timeZone || 'UTC';
+  const style = meta.dateStyle || 'DateTime';
+  const formatter = getTimeIntlFormatter(zone);
+  return (value: unknown): string => {
+    if (value === null || value === undefined) return '';
+    const ms =
+      typeof value === 'number'
+        ? value
+        : Date.parse(String(value).replace(/\[[^\]]+\]$/, ''));
+    if (!Number.isFinite(ms)) return String(value);
+    const parts = Object.fromEntries(formatter.formatToParts(ms).map((p) => [p.type, p.value]));
+    const date = `${parts.year.padStart(4, '0')}-${parts.month}-${parts.day}`;
+    const time = `${parts.hour}:${parts.minute}:${parts.second}`;
+    if (style === 'Date') return date;
+    if (style === 'Time') return time;
+    const offset =
+      parts.timeZoneName === 'GMT' ? '+00:00' : String(parts.timeZoneName || '').replace(/^GMT/, '');
+    return `${date} ${time} ${offset} [${zone}]`;
+  };
+}
+
+function getTimeParts(value: unknown, zone: string): { year: string; month: string; day: string; hour: string; minute: string; second: string; offset: string } | null {
+  if (value === null || value === undefined) return null;
+  const ms =
+    typeof value === 'number'
+      ? value
+      : Date.parse(String(value).replace(/\[[^\]]+\]$/, ''));
+  if (!Number.isFinite(ms)) return null;
+  const formatter = getTimeIntlFormatter(zone || 'UTC');
+  const f = Object.fromEntries(formatter.formatToParts(ms).map((p) => [p.type, p.value]));
+  return {
+    year: f.year.padStart(4, '0'),
+    month: f.month,
+    day: f.day,
+    hour: f.hour,
+    minute: f.minute,
+    second: f.second,
+    offset: f.timeZoneName === 'GMT' ? '+00:00' : String(f.timeZoneName || '').replace(/^GMT/, ''),
+  };
+}
+
+function computeTimeSpan(seriesList: any[], zone: string): { spanMs: number; spansYear: boolean } {
+  let minMs = Infinity;
+  let maxMs = -Infinity;
+  for (const series of seriesList) {
+    if (!series || !Array.isArray(series.data)) continue;
+    for (const point of series.data) {
+      const raw = Array.isArray(point) ? point[0] : point && typeof point === 'object' && Array.isArray(point.value) ? point.value[0] : null;
+      const ms = typeof raw === 'number' ? raw : typeof raw === 'string' ? Date.parse(raw.replace(/\[[^\]]+\]$/, '')) : NaN;
+      if (Number.isFinite(ms)) {
+        if (ms < minMs) minMs = ms;
+        if (ms > maxMs) maxMs = ms;
+      }
+    }
+  }
+  const spanMs = Number.isFinite(minMs) && Number.isFinite(maxMs) ? Math.max(0, maxMs - minMs) : 0;
+  const startYear = Number.isFinite(minMs) ? getTimeParts(minMs, zone)?.year : undefined;
+  const endYear = Number.isFinite(maxMs) ? getTimeParts(maxMs, zone)?.year : undefined;
+  return { spanMs, spansYear: Boolean(startYear && endYear && startYear !== endYear) };
+}
+
+function createAxisTimeFormatter(meta: ChartTimeFormat, spanMs: number, spansYear: boolean): (value: unknown, index?: number) => string {
+  const zone = meta.timeZone || 'UTC';
+  const style = meta.dateStyle || 'DateTime';
+  return (value: unknown, index = 0): string => {
+    const p = getTimeParts(value, zone);
+    if (!p) return String(value ?? '');
+    if (style === 'Date') {
+      return spansYear && (index === 0 || (p.month === '01' && p.day === '01'))
+        ? `${p.year}-${p.month}-${p.day}`
+        : `${p.month}-${p.day}`;
+    }
+    const timeStr = p.second !== '00' ? `${p.hour}:${p.minute}:${p.second}` : `${p.hour}:${p.minute}`;
+    if (style === 'Time') return timeStr;
+    const isMidnight = p.hour === '00' && p.minute === '00' && p.second === '00';
+    const dateStr = spansYear ? `${p.year}-${p.month}-${p.day}` : `${p.month}-${p.day}`;
+    if (spanMs > 48 * 3600_000) {
+      return isMidnight ? dateStr : index === 0 ? `${timeStr}\n${dateStr}` : timeStr;
+    }
+    return index === 0 || isMidnight ? `${timeStr}\n${dateStr}` : timeStr;
+  };
+}
+
+function createCompactTimeFormatter(meta: ChartTimeFormat): (value: unknown) => string {
+  const zone = meta.timeZone || 'UTC';
+  const style = meta.dateStyle || 'DateTime';
+  const formatter = getTimeIntlFormatter(zone);
+  return (value: unknown): string => {
+    if (value === null || value === undefined) return '';
+    const ms =
+      typeof value === 'number'
+        ? value
+        : Date.parse(String(value).replace(/\[[^\]]+\]$/, ''));
+    if (!Number.isFinite(ms)) return String(value);
+    const parts = Object.fromEntries(formatter.formatToParts(ms).map((p) => [p.type, p.value]));
+    if (style === 'Date') return `${parts.year.padStart(4, '0')}-${parts.month}-${parts.day}`;
+    if (style === 'Time') return `${parts.hour}:${parts.minute}:${parts.second}`;
+    return `${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+  };
+}
+
+function asArray<T>(value: T | T[] | undefined): T[] {
+  return Array.isArray(value) ? value : value ? [value] : [];
+}
+
+function cloneOption(value: unknown): any {
+  if (typeof structuredClone === 'function') return structuredClone(value);
+  return JSON.parse(JSON.stringify(value));
+}
+
+export function hydrateChartOption(payload: ChartClientPayload): Record<string, unknown> {
+  const option = cloneOption(payload.option);
+  const fmt = payload.format || {};
+  const catLabels = fmt.categoryLabels || {};
+  const serLabels = fmt.seriesLabels || {};
+  const displayCategory = (name: string) =>
+    Object.prototype.hasOwnProperty.call(catLabels, name) ? catLabels[name] : name;
+  const displaySeries = (name: string) =>
+    Object.prototype.hasOwnProperty.call(serLabels, name) ? serLabels[name] : name;
+
+  const horizontal = Boolean(fmt.horizontal || payload.kind === 'bar' || payload.kind === 'grouped_bar');
+  const valueMeta = fmt.value;
+  const secondMeta = fmt.second;
+  const xMeta = fmt.x;
+  const stackPercent = Boolean(fmt.stackPercent);
+
+  const formatSeriesValue = (v: unknown, yAxisIndex: number): string => {
+    const meta = yAxisIndex === 1 ? secondMeta : stackPercent ? { ...valueMeta, suffix: '%' } : valueMeta;
+    if (Array.isArray(v)) {
+      if ((payload.kind === 'line' || payload.kind === 'area') && fmt.xType !== 'String') {
+        return formatNumber(v[1], meta);
+      }
+      if (payload.kind === 'heatmap') return formatNumber(v[2], meta);
+      return v
+        .map((item, idx) => formatNumber(item, payload.kind === 'scatter' && idx === 0 ? xMeta : meta))
+        .join(', ');
+    }
+    return formatNumber(v, meta);
+  };
+
+  if (option.legend && typeof option.legend === 'object' && !Array.isArray(option.legend)) {
+    option.legend = {
+      ...option.legend,
+      formatter: (name: string) => wrapSlots(displaySeries(name), 12),
+    };
+  }
+
+  const xAxes = asArray<any>(option.xAxis);
+  const yAxes = asArray<any>(option.yAxis);
+
+  for (const axis of xAxes) {
+    if (!axis || typeof axis !== 'object') continue;
+    if (axis.type === 'category') {
+      axis.axisLabel = {
+        ...axis.axisLabel,
+        formatter: (name: string) => wrapSlots(displayCategory(name), horizontal ? 8 : 6),
+      };
+    } else if (axis.type === 'value') {
+      const isValueAxis = payload.kind === 'bar' || payload.kind === 'grouped_bar';
+      const meta = isValueAxis ? (stackPercent ? { ...valueMeta, suffix: '%' } : valueMeta) : xMeta;
+      axis.axisLabel = {
+        ...axis.axisLabel,
+        formatter: (v: number) => formatNumber(v, meta),
+      };
+    }
+  }
+
+  yAxes.forEach((axis, index) => {
+    if (!axis || typeof axis !== 'object') return;
+    if (axis.type === 'category') {
+      const isHeatmap = payload.kind === 'heatmap';
+      axis.axisLabel = {
+        ...axis.axisLabel,
+        formatter: (name: string) =>
+          wrapSlots(isHeatmap ? displaySeries(name) : displayCategory(name), isHeatmap ? 8 : 6),
+      };
+    } else if (axis.type === 'value') {
+      const isSecondary = index === 1;
+      const meta = isSecondary ? secondMeta : stackPercent ? { ...valueMeta, suffix: '%' } : valueMeta;
+      axis.axisLabel = {
+        ...axis.axisLabel,
+        formatter: (v: number) => formatNumber(v, meta),
+      };
+    }
+  });
+
+  const seriesList = asArray<any>(option.series);
+  seriesList.forEach((series, idx) => {
+    if (!series || typeof series !== 'object') return;
+    const yAxisIndex = fmt.seriesValueAxes?.[idx] ?? Number(series.yAxisIndex ?? 0);
+    if (series.type === 'sankey' || series.type === 'graph') {
+      if (series.edgeLabel) {
+        series.edgeLabel = {
+          ...series.edgeLabel,
+          formatter: (params: { data?: { label?: string } }) => params?.data?.label ?? '',
+        };
+      }
+    }
+    if (series.type === 'scatter' && series.label?.show) {
+      series.label = {
+        ...series.label,
+        formatter: (params: { data?: { name?: string } }) => params?.data?.name ?? '',
+      };
+    } else if (series.type === 'pie') {
+      series.label = {
+        ...series.label,
+        formatter: ({ name }: { name: string }) => displayCategory(name),
+      };
+    } else if (!series.label?.formatter) {
+      series.label = {
+        ...series.label,
+        formatter: (params: { value?: unknown }) => formatSeriesValue(params?.value, yAxisIndex),
+      };
+    }
+    if (series.type === 'gauge') {
+      series.detail = {
+        ...series.detail,
+        formatter: (v: number) => formatNumber(v, stackPercent ? { ...valueMeta, suffix: '%' } : valueMeta),
+      };
+    }
+    series.tooltip = {
+      ...series.tooltip,
+      valueFormatter: (v: unknown) => formatSeriesValue(v, yAxisIndex),
+    };
+  });
+
+  option.tooltip = {
+    ...option.tooltip,
+    confine: true,
+    valueFormatter: (v: unknown) =>
+      Array.isArray(v) ? v.map((item) => formatNumber(item, valueMeta)).join(', ') : formatNumber(v, valueMeta),
+  };
+
+  if (fmt.time) {
+    const showTime = createTimeFormatter(fmt.time);
+    const { spanMs, spansYear } = computeTimeSpan(seriesList, fmt.time.timeZone || 'UTC');
+    const axisTimeFormatter = createAxisTimeFormatter(fmt.time, spanMs, spansYear);
+    const zone = fmt.time.timeZone || 'UTC';
+    option.useUTC = true;
+    for (const axis of xAxes) {
+      if (axis?.type === 'time') {
+        const label: Record<string, unknown> = {
+          ...axis.axisLabel,
+          rotate: 0,
+          hideOverlap: true,
+          lineHeight: 16,
+          margin: 8,
+          formatter: axisTimeFormatter,
+        };
+        delete label.interval;
+        axis.axisLabel = label;
+        const currentName = typeof axis.name === 'string' ? axis.name.trim() : '';
+        axis.name = !currentName
+          ? `时间（${zone}）`
+          : currentName.includes(zone)
+            ? currentName
+            : `${currentName}（${zone}）`;
+        axis.nameGap = 44;
+        axis.axisPointer = {
+          ...axis.axisPointer,
+          label: { ...axis.axisPointer?.label, formatter: (p: { value?: unknown }) => showTime(p?.value) },
+        };
+      }
+    }
+    option.tooltip = {
+      ...option.tooltip,
+      trigger: 'axis',
+      confine: true,
+      formatter: (input: unknown) => {
+        const points = asArray<any>(input);
+        if (!points.length) return '';
+        const header = showTime(points[0].axisValue ?? points[0].value?.[0]);
+        return [
+          escapeHtml(header),
+          ...points.map((point: any) => {
+            const item = seriesList[point.seriesIndex];
+            const rawVal = Array.isArray(point.value) ? point.value[1] : point.value;
+            const shown = item?.tooltip?.valueFormatter?.(rawVal) ?? rawVal;
+            return `${escapeHtml(displaySeries(String(point.seriesName ?? '')))}: ${escapeHtml(shown)}`;
+          }),
+        ].join('<br/>');
+      },
+    };
+  }
+
+  if (X_ZOOM_KINDS.has(payload.kind) && xAxes.length > 0) {
+    const catCount = Array.isArray(xAxes[0]?.data) ? xAxes[0].data.length : 0;
+    const isCategoricalBars =
+      payload.kind === 'column' ||
+      payload.kind === 'grouped_column' ||
+      payload.kind === 'histogram' ||
+      payload.kind === 'box';
+    const range =
+      isCategoricalBars && catCount > INITIAL_BAR_WINDOW
+        ? { startValue: 0, endValue: INITIAL_BAR_WINDOW - 1 }
+        : { start: 0, end: 100 };
+    const filterMode = payload.kind === 'line' || payload.kind === 'area' ? 'none' : 'filter';
+    const gridObj =
+      option.grid && typeof option.grid === 'object' && !Array.isArray(option.grid)
+        ? option.grid
+        : {};
+    const baseBottom = typeof gridObj.bottom === 'number' ? gridObj.bottom : 48;
+    const compactTime = fmt.time ? createCompactTimeFormatter(fmt.time) : null;
+    const isTimeAxis = xAxes[0]?.type === 'time' && compactTime !== null;
+    option.grid = {
+      ...gridObj,
+      bottom: isTimeAxis
+        ? Math.max(baseBottom + SLIDER_EXTRA_HEIGHT, 108)
+        : baseBottom + SLIDER_EXTRA_HEIGHT,
+    };
+    const labelFormatter = isTimeAxis
+      ? (value: number | string) => compactTime!(value)
+      : (value: number | string, valueStr?: string) => {
+          const raw =
+            typeof valueStr === 'string' && valueStr
+              ? valueStr
+              : Array.isArray(xAxes[0]?.data) && typeof value === 'number' && xAxes[0].data[value] !== undefined
+                ? String(xAxes[0].data[value])
+                : String(value ?? '');
+          return wrapSlots(displayCategory(raw), 10);
+        };
+    option.dataZoom = [
+      {
+        type: 'inside',
+        xAxisIndex: 0,
+        filterMode,
+        zoomOnMouseWheel: 'ctrl',
+        moveOnMouseMove: true,
+        moveOnMouseWheel: 'shift',
+        ...range,
+      },
+      {
+        type: 'slider',
+        xAxisIndex: 0,
+        filterMode,
+        height: 22,
+        bottom: 8,
+        borderColor: '#dce3ec',
+        fillerColor: 'rgba(90, 140, 240, 0.18)',
+        handleSize: '105%',
+        moveHandleSize: 6,
+        brushSelect: false,
+        labelFormatter,
+        ...range,
+      },
+    ];
+  } else if (Y_ZOOM_KINDS.has(payload.kind) && yAxes.length > 0) {
+    const catCount = Array.isArray(yAxes[0]?.data) ? yAxes[0].data.length : 0;
+    if (catCount > 1) {
+      const range =
+        catCount > INITIAL_BAR_WINDOW
+          ? { startValue: 0, endValue: INITIAL_BAR_WINDOW - 1 }
+          : { start: 0, end: 100 };
+      const gridObj =
+        option.grid && typeof option.grid === 'object' && !Array.isArray(option.grid)
+          ? option.grid
+          : {};
+      const baseRight = typeof gridObj.right === 'number' ? gridObj.right : 36;
+      option.grid = { ...gridObj, right: baseRight + SLIDER_EXTRA_WIDTH };
+      option.dataZoom = [
+        {
+          type: 'inside',
+          yAxisIndex: 0,
+          filterMode: 'filter',
+          zoomOnMouseWheel: 'ctrl',
+          moveOnMouseMove: true,
+          moveOnMouseWheel: 'shift',
+          ...range,
+        },
+        {
+          type: 'slider',
+          yAxisIndex: 0,
+          filterMode: 'filter',
+          right: 6,
+          width: 16,
+          brushSelect: false,
+          showDetail: false,
+          ...range,
+        },
+      ];
+    }
+  }
+
+  option.animation = true;
+  option.animationDuration = 320;
+  option.animationDurationUpdate = 280;
+  return option;
+}
+
+export interface MountedChart {
+  update(payload: ChartClientPayload): boolean;
+  resize(): void;
+  dispose(): void;
+}
+
+export function mountEcharts(el: HTMLElement, payload: ChartClientPayload): MountedChart | null {
+  let chart: echarts.ECharts | null = null;
+  let observer: ResizeObserver | null = null;
+  try {
+    const width = el.clientWidth > 0 ? el.clientWidth : payload.width;
+    const height = effectiveChartHeight(payload);
+    chart = echarts.init(el, undefined, { renderer: 'svg', width, height });
+    chart.setOption(hydrateChartOption(payload), true);
+    if (typeof ResizeObserver === 'function') {
+      observer = new ResizeObserver(() => {
+        try {
+          const nextWidth = el.clientWidth;
+          if (chart && nextWidth > 0) chart.resize({ width: nextWidth });
+        } catch {
+          // ignore resize failures during teardown
+        }
+      });
+      observer.observe(el);
+    }
+    return {
+      update(nextPayload: ChartClientPayload): boolean {
+        try {
+          if (!chart) return false;
+          const nextHeight = effectiveChartHeight(nextPayload);
+          el.style.minHeight = `${nextHeight}px`;
+          chart.setOption(hydrateChartOption(nextPayload), true);
+          const nextWidth = el.clientWidth > 0 ? el.clientWidth : nextPayload.width;
+          chart.resize({ width: nextWidth, height: nextHeight });
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      resize() {
+        try {
+          if (chart && el.clientWidth > 0) chart.resize({ width: el.clientWidth });
+        } catch {
+          // ignore
+        }
+      },
+      dispose() {
+        try {
+          observer?.disconnect();
+        } catch {
+          // ignore
+        }
+        observer = null;
+        try {
+          chart?.dispose();
+        } catch {
+          // ignore
+        }
+        chart = null;
+      },
+    };
+  } catch {
+    try {
+      observer?.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      chart?.dispose();
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+}

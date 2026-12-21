@@ -22,6 +22,9 @@ for (const { dir, source, extra } of packages) {
   const target = join(distRoot, dir);
   const lib = join(target, 'lib');
   if (!existsSync(join(lib, 'index.mjs'))) throw new Error(`missing ${dir} build output; run the plugin build first`);
+  if (dir === 'dsh-plugin-dari-client' && !existsSync(join(lib, 'client.js'))) {
+    throw new Error(`missing ${dir} client build output (lib/client.js); run the plugin build first`);
+  }
   const manifest = JSON.parse(readFileSync(join(root, source, 'package.json'), 'utf8'));
   delete manifest.scripts;
   delete manifest.devDependencies;

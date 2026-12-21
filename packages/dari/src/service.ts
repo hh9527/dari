@@ -1,7 +1,7 @@
 import {createInterface} from 'node:readline';
 import {createHash} from 'node:crypto';
 import {check,show,type Program} from '@local/dari-core';
-import {resolve,resolveTableViewport,validateClientTimeZone} from '@local/dari-core';
+import {resolve,resolveWidgetViewport,validateClientTimeZone} from '@local/dari-core';
 import {renderDiagnostics} from '@local/dari-core';
 import {loadIntegration,argumentsOf} from './load-integration.ts';
 export async function runService(argv:string[]=process.argv.slice(2),makeIntegration?:(flags:Record<string,string>)=>Promise<import('./integration.ts').Integration>):Promise<void>{
@@ -43,7 +43,7 @@ export function createServiceHandler(integration:import('./integration.ts').Inte
     if(request.method==='check' && Object.hasOwn(request,'context'))validateClientTimeZone(p,request.context,request.clientTimeZoneStatus,request.contextPhase==='submit'?'submit':'check');
     if(request.method==='check')result={types:[...p.bindings].filter(([,b])=>!b.internal).map(([name,b])=>({name,type:show(b.type),...(b.kind==='model'?{maxRows:b.result?.maxRows,keyColumns:b.result?.keyColumns}: {})})),warnings:p.warnings.length?renderDiagnostics(p.source,p.warnings,'Warnings'):undefined};
     else if(request.method==='viewport'){
-     result=resolveTableViewport(p,request.inputs??{},{widgetId:request.widgetId,offset:request.offset,windowSize:request.windowSize,tableStatistics:false,model:integration.executor,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextContractId:request.contextContractId});
+     result=resolveWidgetViewport(p,request.inputs??{},{widgetId:request.widgetId,offset:request.offset,windowSize:request.windowSize,tableStatistics:false,model:integration.executor,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextContractId:request.contextContractId});
     }else{
      const run=resolve(p,request.inputs??{},{tableStatistics:request.tableStatistics===true,interactiveAnswer:request.interactiveAnswer===true,model:integration.executor,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextContractId:request.contextContractId});
      result={answer:run.answer,artifacts:run.artifacts,queries:run.queries,dataDocument:run.dataDocument,deliveryId:run.deliveryId,...(request.interactiveAnswer===true?{answerHtml:run.answerHtml,answerWidgets:run.answerWidgets}:{})};

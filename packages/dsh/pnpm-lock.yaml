@@ -59,6 +59,10 @@ importers:
         version: 7.0.2
 
   dsh-plugin-dari-client:
+    dependencies:
+      echarts:
+        specifier: 'catalog:'
+        version: 6.1.0
     devDependencies:
       tsdown:
         specifier: 'catalog:'

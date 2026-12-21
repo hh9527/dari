@@ -170,12 +170,13 @@ try {
       answer tree! {
         Answer [
           h1 ["告警清单"],
-          Table(data = alarms, spec = { title: "当前告警", labels: { csn: "序号", name: "告警名" } })
+          Table(data = alarms, spec = { title: "当前告警", labels: { csn: "序号", name: "告警名" } }),
+          BarChart(data = alarms, spec = { title: "告警序号分布", category: $.name, value: $.csn, value_label: "序号" })
         ]
       };
     `;
     const e2eHtml = buildDeliverableHtml({
-      answerHtml: '<h1>告警清单</h1><section data-dari-widget="table" data-widget-id="table-1"></section>',
+      answerHtml: '<h1>告警清单</h1><section data-dari-widget="table" data-widget-id="table-1"></section><section data-dari-widget="chart" data-widget-id="chart-1"></section>',
       source: e2eSrc,
       deliveryId: 'del-e2e',
       sessionId: 'sess-e2e',
@@ -183,19 +184,34 @@ try {
       context: { epochMillis: 1700000000000, now: '2023-11-14T22:13:20.000Z', timeZone: 'Asia/Shanghai' },
       clientTimeZoneStatus: 'resolved',
       contextContractId: 'dari-context/v2',
-      widgets: [{
-        widgetId: 'table-1',
-        component: 'table',
-        binding: 'alarms',
-        interactive: 'viewport',
-        title: '当前告警',
-        offset: 0,
-        windowSize: 20,
-        maxWindowSize: 100,
-        total: 35,
-        fetched: 20,
-        summary: '共 35 条，展示前 20 条',
-      }],
+      widgets: [
+        {
+          widgetId: 'table-1',
+          component: 'table',
+          binding: 'alarms',
+          interactive: 'viewport',
+          title: '当前告警',
+          offset: 0,
+          windowSize: 10,
+          maxWindowSize: 100,
+          total: 35,
+          fetched: 10,
+          summary: '共 35 条，展示前 10 条',
+        },
+        {
+          widgetId: 'chart-1',
+          component: 'chart',
+          binding: 'alarms',
+          interactive: 'viewport',
+          title: '告警序号分布',
+          offset: 0,
+          windowSize: 100,
+          maxWindowSize: 100,
+          total: 35,
+          fetched: 35,
+          summary: '共 35 条',
+        },
+      ],
       secretKey: k1,
     });
     const mod = await import(pathToFileURL(bundlePath).href);
@@ -224,7 +240,7 @@ try {
         }));
       },
     });
-    mod.apply(strictAgentBase, { interactiveAnswer: true });
+    mod.apply(strictAgentBase, {});
     const strictHydrationBase = makeStrictCtx(new Set(), {
       logger: { info() {} },
       inject(names: string[], fn: (c: any) => void) {
@@ -304,9 +320,35 @@ try {
         windowSize: 20,
       });
       assert.equal(r2.type, 'viewport.result', JSON.stringify(r2));
+      assert.equal(r2.component, 'table');
       assert.equal(r2.fetched, 5);
       assert.equal(r2.summary, '共 35 条，展示第 31–35 条');
       assert.ok(r2.tableHtml.includes('Alarm-35'));
+
+      // Chart viewport pagination + cold recovery
+      e2eHandler.clearCache();
+      const r3 = await rpc({
+        type: 'viewport.update',
+        reqId: 12,
+        attachmentRef: { attachmentId: 'att-e2e', name: 'del-e2e-answer.html', bytes: Buffer.byteLength(e2eHtml) },
+        deliveryId: 'del-e2e',
+        sessionId: 'sess-e2e',
+        widgetId: 'chart-1',
+        offset: 20,
+        windowSize: 10,
+      });
+      assert.equal(r3.type, 'viewport.result', JSON.stringify(r3));
+      assert.equal(r3.component, 'chart');
+      assert.equal(r3.offset, 20);
+      assert.equal(r3.windowSize, 10);
+      assert.equal(r3.total, 35);
+      assert.equal(r3.fetched, 10);
+      assert.equal(r3.summary, '共 35 条，展示第 21–30 条');
+      assert.equal(r3.tableHtml, undefined);
+      assert.ok(r3.chartPayload);
+      assert.equal(r3.chartPayload.dataRows.length, 10);
+      assert.equal(r3.chartPayload.dataRows[0][0], 'Alarm-21');
+      assert.equal(r3.chartPayload.dataRows[9][0], 'Alarm-30');
     } finally {
       e2eWs.close();
       e2eHandler.dispose();

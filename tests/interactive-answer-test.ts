@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {
-  check, resolve, resolveTableViewport, proofTarget,
+  check, resolve, resolveWidgetViewport, resolveTableViewport, proofTarget,
   type ModelPort, type DatasetSymbol,
 } from '../packages/dari-core/src/index.ts';
 import { dariHost } from '../packages/dari-model/src/dari-host.ts';
@@ -113,6 +113,8 @@ const src = `
       p ["完整清单与并列榜单"],
       Table(data = list, spec = { title: "完整清单", labels: { id: "编号", score: "得分" } }),
       Table(data = top2, spec = { title: "前 2 名", labels: { id: "编号", score: "得分" } }),
+      BarChart(data = list, spec = { title: "得分分布", category: $.id, value: $.score, value_label: "得分" }),
+      BarChart(data = top2, spec = { title: "前 2 名得分", category: $.id, value: $.score, value_label: "得分" }),
       UseReport(ref = rep)
     ]
   };
@@ -140,7 +142,7 @@ const src = `
   assert.ok(out.answerHtml.includes(`>${longId}</td>`));
   assert.ok(out.answerHtml.includes('data-align="right"'));
   assert.ok(out.answerHtml.includes('第 2 位按 得分 存在榜单外并列项'));
-  assert.equal(out.answerWidgets?.length, 2);
+  assert.equal(out.answerWidgets?.length, 4);
   assert.deepEqual(out.answerWidgets?.[0], {
     widgetId: 'table-1',
     component: 'table',
@@ -157,9 +159,35 @@ const src = `
   assert.equal(out.answerWidgets?.[1].widgetId, 'table-2');
   assert.equal(out.answerWidgets?.[1].interactive, 'bounded');
   assert.equal(out.answerWidgets?.[1].tieNote, '第 2 位按 得分 存在榜单外并列项');
-  // Initial render executes each distinct viewport slice once (Answer=10, Report=20)
+  // Chart widgets (chart-1 viewport, chart-2 bounded with tie note)
+  const chart1 = out.answerWidgets?.[2]!;
+  assert.equal(chart1.widgetId, 'chart-1');
+  assert.equal(chart1.component, 'chart');
+  assert.equal(chart1.binding, 'list');
+  assert.equal(chart1.interactive, 'viewport');
+  assert.equal(chart1.windowSize, 100);
+  assert.equal(chart1.total, 45);
+  assert.equal(chart1.fetched, 45);
+  assert.ok(chart1.chartPayload);
+  assert.deepEqual(JSON.parse(JSON.stringify(chart1.chartPayload)), chart1.chartPayload);
+  assert.equal(chart1.chartPayload.dataColumns.length, 2);
+  assert.equal(chart1.chartPayload.dataRows.length, 45);
+  assert.ok(out.answerHtml.includes('data-dari-widget="chart"'));
+  assert.ok(out.answerHtml.includes('data-widget-id="chart-1"'));
+  assert.ok(out.answerHtml.includes('<img src="chart_1.svg"'));
+  assert.ok(out.answerHtml.includes('<span class="dari-table-caption">图 1：得分分布</span>'));
+  const chart2 = out.answerWidgets?.[3]!;
+  assert.equal(chart2.widgetId, 'chart-2');
+  assert.equal(chart2.component, 'chart');
+  assert.equal(chart2.interactive, 'bounded');
+  assert.equal(chart2.tieNote, '第 2 位按 得分 存在榜单外并列项');
+  assert.ok(chart2.chartPayload);
+  assert.equal(chart2.chartPayload.dataRows.length, 2);
+  assert.ok(out.answerHtml.includes('<span class="dari-table-caption">图 2：前 2 名得分</span>'));
+  // Initial render executes each distinct viewport slice once (Table Answer=10, Table Report=20, Chart Answer=100)
   assert.equal(execCalls.filter(c => c.kind === 'viewport' && c.limit === 10).length, 1);
   assert.equal(execCalls.filter(c => c.kind === 'viewport' && c.limit === 20).length, 1);
+  assert.equal(execCalls.filter(c => c.kind === 'viewport' && c.limit === 100).length, 1);
   assert.equal(execCalls.filter(c => c.kind === 'bounded').length, 1);
   // Report static Table stays at 20 rows (A4 single-page friendly)
   const repHtml = out.artifacts['rep.html'];
@@ -168,28 +196,72 @@ const src = `
   assert.ok(!repHtml.includes('item-021'));
 }
 
-// 3. resolveTableViewport evaluates ONLY the target viewport table
+// 3. resolveTableViewport / resolveWidgetViewport evaluates ONLY the target viewport widget
 {
   const { model, execCalls } = makeModel();
   const prog = check(src, model, { host: dariHost });
   const page2 = resolveTableViewport(prog, {}, { model, widgetId: 'table-1', offset: 20, windowSize: 10 });
   assert.equal(page2.widgetId, 'table-1');
+  assert.equal(page2.component, 'table');
   assert.equal(page2.offset, 20);
   assert.equal(page2.windowSize, 10);
   assert.equal(page2.total, 45);
   assert.equal(page2.fetched, 10);
   assert.equal(page2.summary, '共 45 条，展示第 21–30 条');
-  assert.ok(page2.tableHtml.includes('item-021'));
-  assert.ok(page2.tableHtml.includes('item-030'));
-  assert.ok(!page2.tableHtml.includes('item-031'));
+  assert.ok(page2.tableHtml?.includes('item-021'));
+  assert.ok(page2.tableHtml?.includes('item-030'));
+  assert.ok(!page2.tableHtml?.includes('item-031'));
   assert.equal(execCalls.length, 1);
   assert.equal(execCalls[0].kind, 'viewport');
 
+  // Chart viewport slice
+  const chartSlice = resolveWidgetViewport(prog, {}, { model, widgetId: 'chart-1', offset: 20, windowSize: 10 });
+  assert.equal(chartSlice.widgetId, 'chart-1');
+  assert.equal(chartSlice.component, 'chart');
+  assert.equal(chartSlice.tableHtml, undefined);
+  assert.ok(chartSlice.chartPayload);
+  assert.deepEqual(JSON.parse(JSON.stringify(chartSlice.chartPayload)), chartSlice.chartPayload);
+  assert.equal(chartSlice.chartPayload.dataRows.length, 10);
+  assert.equal(chartSlice.chartPayload.dataRows[0][0], 'item-021');
+  assert.equal(chartSlice.chartPayload.dataRows[9][0], 'item-030');
+  assert.equal(chartSlice.summary, '共 45 条，展示第 21–30 条');
+  assert.equal(execCalls.length, 2);
+
   // Rejections
   assert.throws(() => resolveTableViewport(prog, {}, { model, widgetId: 'table-2', offset: 0, windowSize: 10 }), /not a viewport table/);
+  assert.throws(() => resolveWidgetViewport(prog, {}, { model, widgetId: 'chart-2', offset: 0, windowSize: 10 }), /not a viewport chart/);
   assert.throws(() => resolveTableViewport(prog, {}, { model, widgetId: 'table-9', offset: 0, windowSize: 10 }), /Unknown interactive table widget/);
+  assert.throws(() => resolveWidgetViewport(prog, {}, { model, widgetId: 'chart-9', offset: 0, windowSize: 10 }), /Unknown interactive widget/);
   assert.throws(() => resolveTableViewport(prog, {}, { model, widgetId: 'table-1', offset: -1, windowSize: 10 }), /non-negative/);
   assert.throws(() => resolveTableViewport(prog, {}, { model, widgetId: 'table-1', offset: 0, windowSize: 101 }), /exceeds max_limit/);
 }
 
-console.log('Interactive Answer HTML fragment & Table viewport slicing tests passed');
+// 4. Server-side continuous time-axis LineChart uses compact horizontal ticks & keeps full timestamp in dataRows
+{
+  const start = Date.UTC(2026, 11, 20, 8, 0, 0);
+  const timeRows = Array.from({ length: 24 }, (_, i) => ({
+    ts: start + i * 3600_000,
+    val: 10 + i,
+  }));
+  const fig = dariHost.renderFigure(
+    'LineChart',
+    { title: '时序趋势', x: 'ts', value: 'val', x_label: '时间', value_label: '速率', formats: { ts: { time_zone: 'UTC', date_style: 'DateTime' } } },
+    timeRows,
+    {
+      ts: { kind: 'scalar', name: 'EpochMillis', semantic: 'Instant' } as any,
+      val: { kind: 'scalar', name: 'Float' },
+    },
+  );
+  assert.equal(fig.kind, 'chart');
+  assert.ok(fig.chartPayload);
+  const xAxis = fig.chartPayload.option.xAxis as any;
+  assert.equal(xAxis.axisLabel.rotate, 0);
+  assert.equal(xAxis.axisLabel.hideOverlap, true);
+  assert.equal(xAxis.axisLabel.interval, undefined);
+  assert.ok(String(xAxis.name).includes('UTC'), String(xAxis.name));
+  assert.ok(fig.chartPayload.height <= 460, `expected compact height <= 460, got ${fig.chartPayload.height}`);
+  assert.ok(!fig.content.includes('[UTC]</text>'), 'SVG ticks should not repeat [UTC] on every tick');
+  assert.ok(String(fig.chartPayload.dataRows[0][0]).includes('2026-12-20 08:00:00 +00:00 [UTC]'));
+}
+
+console.log('Interactive Answer HTML fragment & Table/Chart viewport slicing tests passed');

@@ -171,12 +171,14 @@ export function createViewportHandler(options:{
    reqId:msg.reqId,
    deliveryId:manifest.deliveryId,
    widgetId:slice.widgetId,
+   component:slice.component,
    offset:slice.offset,
    windowSize:slice.windowSize,
    total:slice.total,
    fetched:slice.fetched,
    summary:slice.summary,
-   tableHtml:slice.tableHtml,
+   ...(slice.tableHtml!==undefined?{tableHtml:slice.tableHtml}:{}),
+   ...(slice.chartPayload!==undefined?{chartPayload:slice.chartPayload}:{}),
   };
  }
 

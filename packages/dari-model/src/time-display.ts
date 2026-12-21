@@ -17,6 +17,34 @@ export function validateTimeFormat(type:Type|undefined,format:TimeFormat):void {
 }
 export function embeddedTimeZone(value:unknown):string|undefined {return typeof value==='string'?/\[([^\]]+)\]$/.exec(value)?.[1]:undefined;}
 const cache=new Map<string,Intl.DateTimeFormat>();
+function getZoneFormatter(zone:string):Intl.DateTimeFormat {
+ let formatter=cache.get(zone);
+ if(!formatter){formatter=new Intl.DateTimeFormat('en-CA',{timeZone:zone,calendar:'iso8601',numberingSystem:'latn',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23',timeZoneName:'longOffset'});if(cache.size>=64)cache.delete(cache.keys().next().value!);cache.set(zone,formatter);}
+ return formatter;
+}
+export function timeParts(value:unknown,zone:string):{year:string;month:string;day:string;hour:string;minute:string;second:string;offset:string}|null {
+ if(value===null||value===undefined)return null;
+ const ms=typeof value==='number'?value:Date.parse(String(value).replace(/\[[^\]]+\]$/,''));
+ if(!Number.isFinite(ms))return null;
+ const formatter=getZoneFormatter(zone||'UTC');
+ const f=Object.fromEntries(formatter.formatToParts(ms).map(p=>[p.type,p.value]));
+ return {year:f.year.padStart(4,'0'),month:f.month,day:f.day,hour:f.hour,minute:f.minute,second:f.second,offset:f.timeZoneName==='GMT'?'+00:00':f.timeZoneName.replace(/^GMT/,'')};
+}
+export function formatAxisTime(value:unknown,index:number,format:TimeFormat,spanMs:number,spansYear:boolean):string {
+ const zone=format.time_zone??'UTC';
+ const style=format.date_style??'DateTime';
+ const p=timeParts(value,zone);
+ if(!p)return String(value??'');
+ if(style==='Date')return spansYear&&(index===0||(p.month==='01'&&p.day==='01'))?`${p.year}-${p.month}-${p.day}`:`${p.month}-${p.day}`;
+ const timeStr=p.second!=='00'?`${p.hour}:${p.minute}:${p.second}`:`${p.hour}:${p.minute}`;
+ if(style==='Time')return timeStr;
+ const isMidnight=p.hour==='00'&&p.minute==='00'&&p.second==='00';
+ const dateStr=spansYear?`${p.year}-${p.month}-${p.day}`:`${p.month}-${p.day}`;
+ if(spanMs>48*3600_000){
+  return isMidnight?dateStr:(index===0?`${timeStr}\n${dateStr}`:timeStr);
+ }
+ return (index===0||isMidnight)?`${timeStr}\n${dateStr}`:timeStr;
+}
 export function formatTime(type:Type|undefined,value:unknown,format:TimeFormat={}):unknown {
  validateTimeFormat(type,format);
  if(value===null||value===undefined)return value;
@@ -24,13 +52,10 @@ export function formatTime(type:Type|undefined,value:unknown,format:TimeFormat={
  if(role==='LocalDate')return value;
  const zone=format.time_zone??'UTC';
  const style=format.date_style??'DateTime';
- let formatter=cache.get(zone);
- if(!formatter){formatter=new Intl.DateTimeFormat('en-CA',{timeZone:zone,calendar:'iso8601',numberingSystem:'latn',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23',timeZoneName:'longOffset'});if(cache.size>=64)cache.delete(cache.keys().next().value!);cache.set(zone,formatter);}
- const ms=typeof value==='number'?value:Date.parse(String(value).replace(/\[[^\]]+\]$/,''));
- if(!Number.isFinite(ms))throw Error('Invalid time value for presentation');
- const f=Object.fromEntries(formatter.formatToParts(ms).map(p=>[p.type,p.value]));
- const date=f.year.padStart(4,'0')+'-'+f.month+'-'+f.day,time=f.hour+':'+f.minute+':'+f.second;
- return style==='Date'?date:style==='Time'?time:date+' '+time+' '+(f.timeZoneName==='GMT'?'+00:00':f.timeZoneName.replace(/^GMT/,''))+' ['+zone+']';
+ const p=timeParts(value,zone);
+ if(!p)throw Error('Invalid time value for presentation');
+ const date=p.year+'-'+p.month+'-'+p.day,time=p.hour+':'+p.minute+':'+p.second;
+ return style==='Date'?date:style==='Time'?time:date+' '+time+' '+p.offset+' ['+zone+']';
 }
 export function formatDuration(ms:number):string {
  if(ms===0)return '0ms';

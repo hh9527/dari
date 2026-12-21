@@ -58,6 +58,6 @@ export function createTools({ knowledge, va, timeContext, attachments, approval,
       },
     },
   ];
-  const drafts:{tools:ToolDefinition[];dispose:()=>void;infoContracts?:(points:any[],exec:ToolExec)=>Promise<Record<string,unknown>>} = createDariTools({config:config?.dari,interactiveAnswer:config?.interactiveAnswer===true,knowledge,timeContext,attachments});
+  const drafts:{tools:ToolDefinition[];dispose:()=>void;infoContracts?:(points:any[],exec:ToolExec)=>Promise<Record<string,unknown>>} = createDariTools({config:config?.dari,interactiveAnswer:true,knowledge,timeContext,attachments});
   return Object.assign([...definitions, reportExtractDariTool({knowledge,approval,filePolicy}), removeFileTool({knowledge,approval,filePolicy}), moveEntryTool({knowledge,approval,filePolicy}), ...drafts.tools], { dispose: drafts.dispose, ...(drafts.infoContracts?{infoContracts:drafts.infoContracts}:{}) });
 }

@@ -456,6 +456,9 @@ export const buildOption = (
   const hasLegend = (grouped || seriesNames.length > 1) && spec.kind !== 'pie' && spec.kind !== 'heatmap';
   const frame = chartFrame(spec.title, hasLegend ? seriesNames.map(displaySeries) : [], labelFont, layout.titleFont);
   const horizontal = spec.kind === 'bar';
+  const isContinuousTime =
+    (spec.kind === 'line' || spec.kind === 'area') &&
+    ['Rfc3339', 'DateTimeTz', 'EpochMillis'].includes(spec.x_type ?? '');
   const categoryLines = Math.max(1, ...categories.map(name => wrapSlots(displayCategory(categoryLabel(name)), horizontal ? 8 : 6).split('\n').length));
   const heatmapLines = Math.max(1, ...seriesNames.map(name => wrapSlots(name, 8).split('\n').length));
   const bodyHeight = (horizontal ? Math.max(1, categories.length) * Math.max(frame.row, categoryLines * frame.line + frame.gap)
@@ -463,7 +466,11 @@ export const buildOption = (
     : plotHeight(spec.kind, categories.length, labelFont))
     + (horizontal && grouped ? categories.length * (Math.max(1, seriesNames.length) - 1) * frame.row + Math.max(0, categories.length - 1) * frame.gap : 0);
   const labelSpace = categoryLines * frame.line + (!horizontal && layout.slantTicks ? labelFont * 6 : 0);
-  const bottom = horizontal ? frame.bottom : Math.max(frame.bottom, labelSpace + frame.line * (spec.kind === 'heatmap' ? 4 : 2));
+  const bottom = horizontal
+    ? frame.bottom
+    : isContinuousTime
+      ? Math.max(frame.bottom, frame.line * 4)
+      : Math.max(frame.bottom, labelSpace + frame.line * (spec.kind === 'heatmap' ? 4 : 2));
   const height = Math.ceil(frame.top + bodyHeight + bottom);
   const hasValues = [...points.values()].some((bucket) => bucket.size > 0);
   if (!hasValues) return { option: emptyOption(spec, layout), height };
@@ -718,7 +725,22 @@ export const buildOption = (
   // x 轴：横条图是数值轴（第二维度就挂在它旁边），其余是类别轴或时间轴。
   const continuous = (spec.kind==='line'||spec.kind==='area')&&spec.x_type!==null&&spec.x_type!=='String';
   const baseXAxis = horizontal ? measureAxis : continuous
-    ? { ...categoryAxis, type: (spec.x_type==='Rfc3339'||spec.x_type==='DateTimeTz'||spec.x_type==='EpochMillis'?'time':'value') as 'time'|'value', data: undefined }
+    ? isContinuousTime
+      ? {
+          ...categoryAxis,
+          type: 'time' as const,
+          data: undefined,
+          nameGap: 44,
+          axisLabel: {
+            fontSize: labelFont,
+            color: '#1c2b3a',
+            rotate: 0,
+            lineHeight: 16,
+            margin: 8,
+            hideOverlap: true,
+          },
+        }
+      : { ...categoryAxis, type: 'value' as const, data: undefined }
     : categoryAxis;
 
   // 直方图：一列数值先分箱再按箱画柱。散点表现不了"一组值怎么分布"（三档数据画出来就是三个点），

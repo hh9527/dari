@@ -1,3 +1,5 @@
+import { effectiveChartHeight, mountEcharts, type ChartClientPayload, type MountedChart } from "./echarts-hydrate";
+
 const loader = (window as any).__ModuleLoader__;
 
 loader.load({
@@ -22,7 +24,7 @@ loader.load({
 .dari-html-answer .dari-figure { margin: 10px 0; }
 .dari-html-answer .dari-figure img { max-width: 100%; height: auto; display: block; border-radius: 6px; }
 .dari-html-answer .dari-figure figcaption { margin-top: 4px; font-size: 12px; color: var(--dsw-alias-label-tertiary, #64748b); }
-.dari-table-widget { margin: 10px 0; border: 1px solid var(--dsw-alias-border-l2, #dce3ec); border-radius: 8px; background: var(--dsw-alias-bg-layer-1, #ffffff); overflow: hidden; }
+.dari-table-widget, .dari-chart-widget { margin: 10px 0; border: 1px solid var(--dsw-alias-border-l2, #dce3ec); border-radius: 8px; background: var(--dsw-alias-bg-layer-1, #ffffff); overflow: hidden; }
 .dari-table-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--dsw-alias-border-l1, #e8edf3); background: var(--dsw-alias-bg-layer-2, #f7f9fc); font-size: 12px; }
 .dari-table-header-left { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .dari-table-caption { font-weight: 600; color: var(--dsw-alias-label-primary, #1e293b); }
@@ -36,6 +38,13 @@ loader.load({
 .dari-table-body td:hover { background: var(--dsw-alias-bg-hover, #f1f5f9); }
 .dari-table-body th[data-align="right"], .dari-table-body td[data-align="right"] { text-align: right; font-variant-numeric: tabular-nums; }
 .dari-table-body tbody tr:last-child td { border-bottom: none; }
+.dari-chart-body { padding: 8px 10px; max-width: 100%; overflow-x: auto; }
+.dari-chart-canvas { width: 100%; min-width: 260px; }
+.dari-chart-fallback img { max-width: 100%; height: auto; display: block; border-radius: 4px; }
+.dari-chart-toggle { display: inline-flex; border: 1px solid var(--dsw-alias-border-l2, #cbd5e1); border-radius: 5px; overflow: hidden; }
+.dari-table-controls .dari-chart-toggle button { border: none; border-radius: 0; padding: 2px 8px; background: #ffffff; color: #475569; }
+.dari-table-controls .dari-chart-toggle button + button { border-left: 1px solid var(--dsw-alias-border-l2, #cbd5e1); }
+.dari-table-controls .dari-chart-toggle button[data-active="true"] { background: #1e293b; color: #ffffff; font-weight: 600; }
 .dari-empty { margin: 12px; font-size: 13px; color: var(--dsw-alias-label-tertiary, #64748b); }
 .dari-table-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--dsw-alias-border-l1, #e8edf3); background: var(--dsw-alias-bg-layer-2, #f7f9fc); font-size: 12px; color: var(--dsw-alias-label-secondary, #475569); }
 .dari-table-controls { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
@@ -114,19 +123,28 @@ loader.load({
       }
       sanitizeTree(container);
       const segments: any[] = [];
+      const widgetsById = new Map<string, any>();
+      if (manifest && Array.isArray(manifest.widgets)) {
+        for (const w of manifest.widgets) {
+          if (w && typeof w.widgetId === "string") widgetsById.set(w.widgetId, w);
+        }
+      }
       for (const node of Array.from(container.childNodes || []) as any[]) {
-        if (node.nodeType === 1 && node.getAttribute && node.getAttribute("data-dari-widget") === "table") {
+        const widgetKind = node.nodeType === 1 && node.getAttribute ? node.getAttribute("data-dari-widget") : null;
+        if (widgetKind === "table" || widgetKind === "chart") {
+          const widgetId = node.getAttribute("data-widget-id") || "";
           const captionEl = node.querySelector(".dari-table-caption");
           const summaryEl = node.querySelector('[data-dari-role="summary"]');
           const tieEl = node.querySelector(".dari-tie-badge");
           const bodyEl = node.querySelector('[data-dari-role="body"]');
+          const meta = widgetsById.get(widgetId);
           segments.push({
-            kind: "table",
-            widgetId: node.getAttribute("data-widget-id") || "",
+            kind: widgetKind,
+            widgetId,
             binding: node.getAttribute("data-binding") || "",
             interactive: node.getAttribute("data-interactive") === "viewport" ? "viewport" : "bounded",
             offset: toInt(node.getAttribute("data-offset"), 0),
-            windowSize: Math.max(1, toInt(node.getAttribute("data-window-size"), 10)),
+            windowSize: Math.max(1, toInt(node.getAttribute("data-window-size"), widgetKind === "chart" ? 100 : 10)),
             maxWindowSize: Math.max(1, toInt(node.getAttribute("data-max-window-size"), 100)),
             total: toInt(node.getAttribute("data-total"), 0),
             fetched: toInt(node.getAttribute("data-fetched"), 0),
@@ -134,6 +152,7 @@ loader.load({
             summary: summaryEl ? summaryEl.textContent || "" : "",
             tieNote: tieEl ? tieEl.textContent || "" : "",
             bodyHtml: bodyEl ? bodyEl.innerHTML : "",
+            ...(widgetKind === "chart" && meta && meta.chartPayload ? { chartPayload: meta.chartPayload } : {}),
           });
         } else if (node.nodeType === 1) {
           segments.push({ kind: "html", html: node.outerHTML });
@@ -255,13 +274,298 @@ loader.load({
       return client;
     }
 
-    function windowOptionsFor(maxWindowSize: number, current: number): number[] {
-      const defaults = [10, 20, 50, 100].filter((n) => n <= maxWindowSize);
-      if (!defaults.includes(current) && current >= 1 && current <= maxWindowSize) {
-        defaults.push(current);
+    function windowOptionsFor(maxWindowSize: number, current: number, defaults: number[] = [10, 20, 50, 100]): number[] {
+      const list = defaults.filter((n) => n <= maxWindowSize);
+      if (!list.includes(current) && current >= 1 && current <= maxWindowSize) {
+        list.push(current);
       }
-      if (!defaults.length) defaults.push(Math.max(1, maxWindowSize));
-      return defaults.sort((a, b) => a - b);
+      if (!list.length) list.push(Math.max(1, maxWindowSize));
+      return list.sort((a, b) => a - b);
+    }
+
+    function copyCellText(evt: any, onCopied: () => void): void {
+      const target = evt && evt.target;
+      const td = target && typeof target.closest === "function" ? target.closest("td") : null;
+      if (!td) return;
+      const raw = td.getAttribute("title") || td.textContent || "";
+      if (!raw) return;
+      const nav = (globalThis as any).navigator;
+      if (nav && nav.clipboard && typeof nav.clipboard.writeText === "function") {
+        nav.clipboard.writeText(raw).then(onCopied, () => {});
+      }
+    }
+
+    function DariChartWidget(props: any): any {
+      const seg = props.segment;
+      const manifest = props.manifest;
+      const source = props.source || {};
+      const [offset, setOffset] = React.useState(seg.offset);
+      const [windowSize, setWindowSize] = React.useState(seg.windowSize);
+      const [total, setTotal] = React.useState(seg.total);
+      const [summary, setSummary] = React.useState(seg.summary);
+      const [chartPayload, setChartPayload] = React.useState(seg.chartPayload || null as ChartClientPayload | null);
+      const [viewMode, setViewMode] = React.useState("chart");
+      const [chartFailed, setChartFailed] = React.useState(false);
+      const [loading, setLoading] = React.useState(false);
+      const [notice, setNotice] = React.useState("");
+      const [noticeError, setNoticeError] = React.useState(false);
+      const containerRef = React.useRef ? React.useRef(null as HTMLElement | null) : { current: null as HTMLElement | null };
+      const mountedRef = React.useRef ? React.useRef(null as MountedChart | null) : { current: null as MountedChart | null };
+      const reqCounter = React.useRef ? React.useRef(0) : { current: 0 };
+
+      React.useEffect(() => {
+        if (viewMode !== "chart" || !chartPayload || chartFailed) {
+          if (mountedRef.current) {
+            mountedRef.current.dispose();
+            mountedRef.current = null;
+          }
+          return;
+        }
+        const el = containerRef.current;
+        if (!el) return;
+        if (mountedRef.current) {
+          const ok = mountedRef.current.update(chartPayload);
+          if (!ok) {
+            mountedRef.current.dispose();
+            mountedRef.current = null;
+            setChartFailed(true);
+          }
+          return;
+        }
+        const instance = mountEcharts(el, chartPayload);
+        if (!instance) {
+          setChartFailed(true);
+          return;
+        }
+        mountedRef.current = instance;
+      }, [viewMode, chartPayload, chartFailed]);
+
+      React.useEffect(() => {
+        return () => {
+          if (mountedRef.current) {
+            mountedRef.current.dispose();
+            mountedRef.current = null;
+          }
+        };
+      }, []);
+
+      const canHydrate =
+        seg.interactive === "viewport" &&
+        Boolean(manifest && manifest.deliveryId && manifest.sessionId) &&
+        Boolean(source.attachmentRef && source.wsPath);
+
+      const requestSlice = (nextOffset: number, nextWindowSize: number) => {
+        if (!canHydrate) return;
+        const clampedOffset = Math.max(0, nextOffset);
+        const clampedSize = Math.max(1, Math.min(seg.maxWindowSize, nextWindowSize));
+        const mySeq = ++reqCounter.current;
+        setLoading(true);
+        setNotice("加载中…");
+        setNoticeError(false);
+        getWsClient(source.wsPath)
+          .request({
+            type: "viewport.update",
+            attachmentRef: source.attachmentRef,
+            deliveryId: manifest.deliveryId,
+            sessionId: manifest.sessionId,
+            widgetId: seg.widgetId,
+            offset: clampedOffset,
+            cursor: null,
+            windowSize: clampedSize,
+          })
+          .then((res: any) => {
+            if (mySeq !== reqCounter.current) return;
+            setOffset(res.offset);
+            setWindowSize(res.windowSize);
+            setTotal(res.total);
+            setSummary(res.summary);
+            if (res.chartPayload) {
+              setChartPayload(res.chartPayload);
+              setChartFailed(false);
+            }
+            setLoading(false);
+            setNotice("");
+            setNoticeError(false);
+          })
+          .catch((err: any) => {
+            if (mySeq !== reqCounter.current) return;
+            setLoading(false);
+            setNotice(err && err.message ? err.message : "刷新失败，已保留当前展示");
+            setNoticeError(true);
+          });
+      };
+
+      const totalPages = Math.max(1, Math.ceil(total / Math.max(1, windowSize)));
+      const currentPage = Math.min(totalPages, Math.floor(offset / Math.max(1, windowSize)) + 1);
+      const canPrev = offset > 0 && !loading;
+      const canNext = offset + windowSize < total && !loading;
+      const sizes = windowOptionsFor(seg.maxWindowSize, windowSize, [20, 50, 100]);
+      const hasDataTable = Boolean(chartPayload && Array.isArray(chartPayload.dataColumns) && chartPayload.dataColumns.length > 0);
+      const showControls = hasDataTable || canHydrate;
+
+      let bodyContent: any;
+      if (viewMode === "data" && hasDataTable) {
+        const cols: string[] = chartPayload.dataColumns;
+        const dataRows: any[][] = Array.isArray(chartPayload.dataRows) ? chartPayload.dataRows : [];
+        bodyContent = React.createElement(
+          "div",
+          {
+            className: "dari-table-body",
+            onClick: (evt: any) => copyCellText(evt, () => {
+              setNotice("已复制单元格内容");
+              setNoticeError(false);
+            }),
+          },
+          React.createElement(
+            "table",
+            null,
+            React.createElement(
+              "thead",
+              null,
+              React.createElement("tr", null, ...cols.map((col, i) => React.createElement("th", { key: `c-${i}` }, col))),
+            ),
+            React.createElement(
+              "tbody",
+              null,
+              ...dataRows.map((row, ri) =>
+                React.createElement(
+                  "tr",
+                  { key: `r-${ri}` },
+                  ...cols.map((_, ci) => {
+                    const cellVal = row && row[ci] !== null && row[ci] !== undefined ? String(row[ci]) : "";
+                    const align = typeof (row && row[ci]) === "number" ? "right" : undefined;
+                    return React.createElement(
+                      "td",
+                      { key: `d-${ri}-${ci}`, title: cellVal, "data-align": align },
+                      cellVal,
+                    );
+                  }),
+                ),
+              ),
+            ),
+          ),
+          dataRows.length ? null : React.createElement("p", { className: "dari-empty" }, "无数据"),
+        );
+      } else if (chartPayload && !chartFailed) {
+        bodyContent = React.createElement(
+          "div",
+          { className: "dari-chart-body" },
+          React.createElement("div", {
+            ref: containerRef,
+            className: "dari-chart-canvas",
+            style: { minHeight: `${effectiveChartHeight(chartPayload)}px` },
+          }),
+        );
+      } else {
+        bodyContent = React.createElement("div", {
+          className: "dari-chart-body dari-chart-fallback",
+          dangerouslySetInnerHTML: { __html: seg.bodyHtml },
+        });
+      }
+
+      return React.createElement(
+        "section",
+        {
+          className: "dari-chart-widget",
+          "data-dari-widget": "chart",
+          "data-widget-id": seg.widgetId,
+          "data-interactive": seg.interactive,
+        },
+        React.createElement(
+          "div",
+          { className: "dari-table-header" },
+          React.createElement(
+            "div",
+            { className: "dari-table-header-left" },
+            seg.caption ? React.createElement("span", { className: "dari-table-caption" }, seg.caption) : null,
+            summary ? React.createElement("span", { className: "dari-table-summary" }, summary) : null,
+            seg.tieNote ? React.createElement("span", { className: "dari-tie-badge" }, seg.tieNote) : null,
+          ),
+          showControls
+            ? React.createElement(
+                "div",
+                { className: "dari-table-controls" },
+                hasDataTable
+                  ? React.createElement(
+                      "div",
+                      { className: "dari-chart-toggle" },
+                      React.createElement(
+                        "button",
+                        {
+                          type: "button",
+                          "data-active": viewMode === "chart" ? "true" : "false",
+                          onClick: () => setViewMode("chart"),
+                        },
+                        "图表",
+                      ),
+                      React.createElement(
+                        "button",
+                        {
+                          type: "button",
+                          "data-active": viewMode === "data" ? "true" : "false",
+                          onClick: () => setViewMode("data"),
+                        },
+                        "数据",
+                      ),
+                    )
+                  : null,
+                canHydrate
+                  ? React.createElement(
+                      "button",
+                      {
+                        type: "button",
+                        disabled: !canPrev,
+                        onClick: () => requestSlice(Math.max(0, offset - windowSize), windowSize),
+                      },
+                      "上一页",
+                    )
+                  : null,
+                canHydrate ? React.createElement("span", null, `第 ${currentPage} / ${totalPages} 页`) : null,
+                canHydrate
+                  ? React.createElement(
+                      "button",
+                      {
+                        type: "button",
+                        disabled: !canNext,
+                        onClick: () => requestSlice(offset + windowSize, windowSize),
+                      },
+                      "下一页",
+                    )
+                  : null,
+                canHydrate
+                  ? React.createElement(
+                      "label",
+                      { style: { display: "inline-flex", alignItems: "center", gap: "4px", marginLeft: "6px" } },
+                      "每页",
+                      React.createElement(
+                        "select",
+                        {
+                          value: String(windowSize),
+                          disabled: loading,
+                          onChange: (e: any) => requestSlice(0, Number(e.target.value)),
+                        },
+                        ...sizes.map((size) =>
+                          React.createElement("option", { key: String(size), value: String(size) }, String(size)),
+                        ),
+                      ),
+                    )
+                  : null,
+              )
+            : null,
+        ),
+        bodyContent,
+        notice
+          ? React.createElement(
+              "div",
+              { className: "dari-table-footer" },
+              React.createElement(
+                "span",
+                { className: "dari-table-notice", "data-error": noticeError ? "true" : "false" },
+                notice,
+              ),
+            )
+          : null,
+      );
     }
 
     function DariTableWidget(props: any): any {
@@ -322,21 +626,10 @@ loader.load({
       };
 
       const onBodyClick = (evt: any) => {
-        const target = evt && evt.target;
-        const td = target && typeof target.closest === "function" ? target.closest("td") : null;
-        if (!td) return;
-        const raw = td.getAttribute("title") || td.textContent || "";
-        if (!raw) return;
-        const nav = (globalThis as any).navigator;
-        if (nav && nav.clipboard && typeof nav.clipboard.writeText === "function") {
-          nav.clipboard.writeText(raw).then(
-            () => {
-              setNotice("已复制单元格内容");
-              setNoticeError(false);
-            },
-            () => {},
-          );
-        }
+        copyCellText(evt, () => {
+          setNotice("已复制单元格内容");
+          setNoticeError(false);
+        });
       };
 
       const totalPages = Math.max(1, Math.ceil(total / Math.max(1, windowSize)));
@@ -486,6 +779,14 @@ loader.load({
                 if (seg.kind === "table") {
                   return React.createElement(DariTableWidget, {
                     key: seg.widgetId || `table-${idx}`,
+                    segment: seg,
+                    manifest: parsed.manifest,
+                    source,
+                  });
+                }
+                if (seg.kind === "chart") {
+                  return React.createElement(DariChartWidget, {
+                    key: seg.widgetId || `chart-${idx}`,
                     segment: seg,
                     manifest: parsed.manifest,
                     source,

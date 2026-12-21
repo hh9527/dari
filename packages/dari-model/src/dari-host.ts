@@ -1,6 +1,6 @@
 import {CHART_ROW_ID,toLabel} from './chart/shared.ts';
-import {createTimeRange,sharedTypes,type ComponentContract} from '@local/dari-core';
-import {temporal,timeSemantic,formatTime,embeddedTimeZone,validateTimeFormat,type TimeFormat} from './time-display.ts';
+import {createTimeRange,sharedTypes,type ComponentContract,type ChartClientPayload,type ChartNumericFormat,type ChartTimeFormat} from '@local/dari-core';
+import {temporal,timeSemantic,formatTime,formatAxisTime,timeParts,embeddedTimeZone,validateTimeFormat,type TimeFormat} from './time-display.ts';
 import {formatValue,precision,type Type} from './display-values.ts';
 import {COMPONENT_KINDS,componentSpec} from './chart/components.ts';
 import {parseChartSpec,parseTableSpec,missingColumns,shapeProblem} from './chart/spec.ts';
@@ -108,18 +108,68 @@ function formatChart(option:any,fields:Record<string,Type>,spec:any,digits?:numb
   series.tooltip={...series.tooltip,valueFormatter:display};
  }
 }
-// Keep continuous coordinates as instants; only labels and tooltips use local time.
-export function formatTimeChart(option:any,fields:Record<string,Type>,spec:any,rows:Record<string,unknown>[],formats:Record<string,TimeFormat>){
- const type=fields[spec.x];if(!temporal(type))return;
+function stripJsonFunctions(value:unknown):unknown{
+ if(typeof value==='function'||typeof value==='symbol'||value===undefined)return undefined;
+ if(value===null||typeof value!=='object')return value;
+ if(Array.isArray(value))return value.map(item=>{const cleaned=stripJsonFunctions(item);return cleaned===undefined?null:cleaned;});
+ const out:Record<string,unknown>={};
+ for(const [k,v] of Object.entries(value as Record<string,unknown>)){
+  const cleaned=stripJsonFunctions(v);
+  if(cleaned!==undefined)out[k]=cleaned;
+ }
+ return out;
+}
+function numericFormatMeta(type:Type|undefined,suffixOverride:string|undefined,digits:number|undefined):ChartNumericFormat{
+ const policy=type?presentation(type):undefined;
+ let base=type;
+ while(base?.kind==='option'||base?.kind==='nominal')base=base.inner;
+ const isInt=!policy&&base?.name==='Int';
+ const isDuration=timeSemantic(type)==='Duration';
+ const suffix=suffixOverride??policy?.suffix??'';
+ const prec=digits??policy?.precision;
+ return {
+  ...(suffix?{suffix}:{}),
+  ...(prec!==undefined?{precision:prec}:{}),
+  ...(isInt?{isInt:true}:{}),
+  ...(isDuration?{isDuration:true}:{}),
+ };
+}
+function resolveChartTimeFormat(fields:Record<string,Type>,spec:any,rows:Record<string,unknown>[],formats:Record<string,TimeFormat>):ChartTimeFormat|undefined{
+ const type=fields[spec.x];if(!temporal(type))return undefined;
  const continuous=(spec.kind==='line'||spec.kind==='area')&&['Rfc3339','DateTimeTz','EpochMillis'].includes(spec.x_type);
- if(!continuous)return;
+ if(!continuous)return undefined;
  const supplied=formats[spec.x]??{},zones=new Set(rows.map(row=>embeddedTimeZone(row[spec.x])).filter(Boolean));
  if(!supplied.time_zone&&zones.size>1)throw Error('Mixed DateTimeTz axis zones require an explicit formats.'+spec.x+'.time_zone');
- const format:TimeFormat={...supplied,time_zone:supplied.time_zone??[...zones][0]??'UTC'};
+ return {timeZone:supplied.time_zone??[...zones][0]??'UTC',dateStyle:supplied.date_style??'DateTime'};
+}
+// Keep continuous coordinates as instants; only labels and tooltips use local time.
+export function formatTimeChart(option:any,fields:Record<string,Type>,spec:any,rows:Record<string,unknown>[],formats:Record<string,TimeFormat>,seriesLabels?:Map<string,string>){
+ const resolved=resolveChartTimeFormat(fields,spec,rows,formats);
+ if(!resolved)return;
+ const format:TimeFormat={time_zone:resolved.timeZone,date_style:resolved.dateStyle};
  const show=(v:unknown)=>String(formatTime(scalar('Instant'),v,format)??'');
+ let minMs=Infinity,maxMs=-Infinity;
+ for(const row of rows){
+  const raw=row[spec.x];
+  const ms=typeof raw==='number'?raw:typeof raw==='string'?Date.parse(raw.replace(/\[[^\]]+\]$/,'')):NaN;
+  if(Number.isFinite(ms)){if(ms<minMs)minMs=ms;if(ms>maxMs)maxMs=ms;}
+ }
+ const spanMs=Number.isFinite(minMs)&&Number.isFinite(maxMs)?Math.max(0,maxMs-minMs):0;
+ const startYear=Number.isFinite(minMs)?timeParts(minMs,resolved.timeZone)?.year:undefined;
+ const endYear=Number.isFinite(maxMs)?timeParts(maxMs,resolved.timeZone)?.year:undefined;
+ const spansYear=Boolean(startYear&&endYear&&startYear!==endYear);
+ const axisShow=(v:unknown,idx?:number)=>formatAxisTime(v,idx??0,format,spanMs,spansYear);
  option.useUTC=true;
  const axes=Array.isArray(option.xAxis)?option.xAxis:[option.xAxis];
- for(const axis of axes)if(axis?.type==='time'){axis.axisLabel={...axis.axisLabel,formatter:show};axis.axisPointer={...axis.axisPointer,label:{...axis.axisPointer?.label,formatter:(p:any)=>show(p.value)}};}
+ for(const axis of axes)if(axis?.type==='time'){
+  const label={...axis.axisLabel,rotate:0,hideOverlap:true,lineHeight:16,margin:8,formatter:axisShow};
+  delete label.interval;
+  axis.axisLabel=label;
+  const currentName=typeof axis.name==='string'?axis.name.trim():'';
+  axis.name=!currentName?`时间（${resolved.timeZone}）`:currentName.includes(resolved.timeZone)?currentName:`${currentName}（${resolved.timeZone}）`;
+  axis.nameGap=44;
+  axis.axisPointer={...axis.axisPointer,label:{...axis.axisPointer?.label,formatter:(p:any)=>show(p.value)}};
+ }
  const escape=(v:unknown)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
  const series=Array.isArray(option.series)?option.series:[option.series];
  option.tooltip={...option.tooltip,trigger:'axis',formatter:(input:any)=>{
@@ -128,7 +178,9 @@ export function formatTimeChart(option:any,fields:Record<string,Type>,spec:any,r
   return [escape(header),...points.map((point:any)=>{
    const item=series[point.seriesIndex],value=Array.isArray(point.value)?point.value[1]:point.value;
    const shown=item?.tooltip?.valueFormatter?.(value)??value;
-   return escape(point.seriesName)+': '+escape(shown);
+   const name=String(point.seriesName??'');
+   const displayName=seriesLabels?.get(name)??name;
+   return escape(displayName)+': '+escape(shown);
   })].join('<br/>');
  }};
 }
@@ -225,19 +277,64 @@ const host={
     return text===undefined?[]:[[toLabel(renderRows[i][key]),text] as const];
    }));
   };
+  const categoryLabelMap=chartLabels(parsed.spec.x);
+  const seriesLabelMap=chartLabels(parsed.spec.series);
   const {option,height}=buildOption(renderRows,parsed.spec,nodes,{
-   category:chartLabels(parsed.spec.x), series:chartLabels(parsed.spec.series)
+   category:categoryLabelMap, series:seriesLabelMap
   });
-  formatChart(option,wide.fields,parsed.spec,precision(raw.precision));
-  formatTimeChart(option,wide.fields,parsed.spec,wide.rows,(raw.formats??{}) as Record<string,TimeFormat>);
-  if((option as any).visualMap){const values=renderRows.map(row=>row[parsed.spec.value]).filter((v):v is number=>typeof v==='number');if(values.length)(option as any).visualMap.text=[Math.max(...values),Math.min(...values)].map(v=>String(formatValue({kind:'scalar',name:'Float',presentation:{multiplier:1,suffix:policy?.suffix??parsed.spec.unit??'',precision:policy?.precision}},v,precision(raw.precision))));}
+  const digits=precision(raw.precision);
+  formatChart(option,wide.fields,parsed.spec,digits);
+  const timeFormatMeta=resolveChartTimeFormat(wide.fields,parsed.spec,wide.rows,(raw.formats??{}) as Record<string,TimeFormat>);
+  formatTimeChart(option,wide.fields,parsed.spec,wide.rows,(raw.formats??{}) as Record<string,TimeFormat>,seriesLabelMap);
+  if((option as any).visualMap){const values=renderRows.map(row=>row[parsed.spec.value]).filter((v):v is number=>typeof v==='number');if(values.length)(option as any).visualMap.text=[Math.max(...values),Math.min(...values)].map(v=>String(formatValue({kind:'scalar',name:'Float',presentation:{multiplier:1,suffix:policy?.suffix??parsed.spec.unit??'',precision:policy?.precision}},v,digits)));}
   const used=new Set<string>();
   const collect=(v:unknown):void=>{if(typeof v==='string'&&Object.hasOwn(fields,v))used.add(v);else if(Array.isArray(v))v.forEach(collect);else if(v&&typeof v==='object')Object.values(v).forEach(collect);};
   for(const key of ['x','y','category','series','value','size','source','target','metrics','second','open','close','low','high'])collect(raw[key]);
-  const shown=rows.map(row=>Object.fromEntries([...used].map(key=>{const policy=presentation(fields[key]);const v=row[key];return [key+(policy?.suffix?' ('+policy.suffix+')':''),label(key,v)??(temporal(fields[key])?formatValue(fields[key],v,undefined,(raw.formats as any)?.[key]):policy&&typeof v==='number'?Number((v*policy.multiplier).toPrecision(12)):v)];})));
+  const usedKeys=[...used];
+  const shown=rows.map(row=>Object.fromEntries(usedKeys.map(key=>{const p=presentation(fields[key]);const v=row[key];return [key+(p?.suffix?' ('+p.suffix+')':''),label(key,v)??(temporal(fields[key])?formatValue(fields[key],v,undefined,(raw.formats as any)?.[key]):p&&typeof v==='number'?Number((v*p.multiplier).toPrecision(12)):v)];})));
   const fence='\x60'.repeat(3);
-  const dataText=fence+'csv\n'+csv(shown,[...used].map(key=>key+(presentation(fields[key])?.suffix?' ('+presentation(fields[key])!.suffix+')':'')))+'\n'+fence+(nodes?'\n\n### nodes\n\n'+fence+'csv\n'+csv(nodes)+'\n'+fence:'');
-  return {kind:'chart' as const,dataText,content:embedFigureCsv(renderEchartsSvg(option,CHART_WIDTH,height),{rows,spec:{component:name,...raw,precision:precision(raw.precision),default_precision:2,presentation:Object.fromEntries(Object.entries(fields).flatMap(([key,type])=>{const policy=presentation(type);return policy?[[key,policy]]:[];}))},...(nodes?{nodeRows:nodes}:{})}),title:parsed.spec.title??name};
+  const csvCols=usedKeys.map(key=>key+(presentation(fields[key])?.suffix?' ('+presentation(fields[key])!.suffix+')':''));
+  const dataText=fence+'csv\n'+csv(shown,csvCols)+'\n'+fence+(nodes?'\n\n### nodes\n\n'+fence+'csv\n'+csv(nodes)+'\n'+fence:'');
+  const rawLabels=(raw.labels&&typeof raw.labels==='object'?raw.labels:{}) as Record<string,unknown>;
+  const dataColumns=usedKeys.map(key=>{
+   const custom=rawLabels[key];
+   const baseName=typeof custom==='string'&&custom.trim()?custom.trim():key;
+   const suffix=presentation(fields[key])?.suffix;
+   return suffix&&!baseName.includes(suffix)?`${baseName} (${suffix})`:baseName;
+  });
+  const dataRows=shown.map((row,i)=>csvCols.map(colKey=>{
+   const v=row[colKey];
+   if(v===null||v===undefined)return null;
+   if(typeof v==='string'||typeof v==='number'||typeof v==='boolean')return v;
+   return String(rows[i]?.[colKey]??v);
+  }));
+  const countKind=parsed.spec.kind==='histogram';
+  const valueMeta=countKind?numericFormatMeta(scalar('Int'),'',digits):numericFormatMeta(wide.fields[parsed.spec.value],parsed.spec.stack==='percent'?'%':(policy?.suffix??parsed.spec.unit??''),digits);
+  const secondMeta=parsed.spec.second?numericFormatMeta(wide.fields[parsed.spec.second.value],presentation(wide.fields[parsed.spec.second.value]??scalar('Float'))?.suffix??parsed.spec.second.unit??'',digits):undefined;
+  const xMeta=parsed.spec.kind==='scatter'?numericFormatMeta(wide.fields[parsed.spec.x],presentation(wide.fields[parsed.spec.x]??scalar('Float'))?.suffix??'',digits):undefined;
+  const seriesList=Array.isArray((option as any).series)?(option as any).series:(option as any).series?[(option as any).series]:[];
+  const chartPayload:ChartClientPayload={
+   kind:parsed.spec.kind,
+   ...(parsed.spec.title?{title:parsed.spec.title}:{}),
+   width:CHART_WIDTH,
+   height,
+   option:stripJsonFunctions(option) as Record<string,unknown>,
+   format:{
+    value:valueMeta,
+    ...(secondMeta?{second:secondMeta}:{}),
+    ...(xMeta?{x:xMeta}:{}),
+    ...(parsed.spec.stack==='percent'?{stackPercent:true}:{}),
+    ...(timeFormatMeta?{time:timeFormatMeta}:{}),
+    ...(categoryLabelMap&&categoryLabelMap.size?{categoryLabels:Object.fromEntries(categoryLabelMap)}:{}),
+    ...(seriesLabelMap&&seriesLabelMap.size?{seriesLabels:Object.fromEntries(seriesLabelMap)}:{}),
+    horizontal:parsed.spec.kind==='bar'||parsed.spec.kind==='grouped_bar',
+    xType:parsed.spec.x_type??null,
+    seriesValueAxes:seriesList.map((s:any)=>Number(s?.yAxisIndex??0)),
+   },
+   dataColumns,
+   dataRows,
+  };
+  return {kind:'chart' as const,dataText,chartPayload,content:embedFigureCsv(renderEchartsSvg(option,CHART_WIDTH,height),{rows,spec:{component:name,...raw,precision:digits,default_precision:2,presentation:Object.fromEntries(Object.entries(fields).flatMap(([key,type])=>{const p=presentation(type);return p?[[key,p]]:[];}))},...(nodes?{nodeRows:nodes}:{})}),title:parsed.spec.title??name};
  },
  functions:{
   time_windows:{

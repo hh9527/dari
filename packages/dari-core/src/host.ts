@@ -1,6 +1,30 @@
 import type {ComponentContract} from './components.ts';
 import type {Type} from './compiler.ts';
-export type FigureOutput={kind:'chart'|'table';content:string;html?:string;title?:string;dataText?:string};
+export type ChartNumericFormat={suffix?:string;precision?:number;isInt?:boolean;isDuration?:boolean};
+export type ChartTimeFormat={timeZone:string;dateStyle:'Date'|'DateTime'|'Time'};
+export type ChartFormatMeta={
+ value?:ChartNumericFormat;
+ second?:ChartNumericFormat;
+ x?:ChartNumericFormat;
+ stackPercent?:boolean;
+ time?:ChartTimeFormat;
+ categoryLabels?:Record<string,string>;
+ seriesLabels?:Record<string,string>;
+ horizontal?:boolean;
+ xType?:string|null;
+ seriesValueAxes?:number[];
+};
+export type ChartClientPayload={
+ kind:string;
+ title?:string;
+ width:number;
+ height:number;
+ option:Record<string,unknown>;
+ format:ChartFormatMeta;
+ dataColumns:string[];
+ dataRows:(string|number|boolean|null)[][];
+};
+export type FigureOutput={kind:'chart'|'table';content:string;html?:string;title?:string;dataText?:string;chartPayload?:ChartClientPayload};
 export type HostPort={
  contractId:string;
  types?:Record<string,Type>;

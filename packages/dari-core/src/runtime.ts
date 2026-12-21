@@ -62,16 +62,21 @@ export function validateClientTimeZone(p:Program, context:unknown, status:unknow
  if(diagnostics.length)throw Error(renderDiagnostics(p.source,diagnostics,phase==='check'?'CheckFailed':'SubmitFailed'));
 }
 
-export type AnswerWidgetMeta={widgetId:string;component:'table';binding:string;interactive:'viewport'|'bounded';title?:string;offset:number;windowSize:number;maxWindowSize:number;total:number;fetched:number;summary:string;tieNote?:string};
-export type TableViewportSliceResult={widgetId:string;binding:string;offset:number;windowSize:number;maxWindowSize:number;total:number;fetched:number;summary:string;tableHtml:string};
+export type AnswerWidgetMeta={widgetId:string;component:'table'|'chart';binding:string;interactive:'viewport'|'bounded';title?:string;offset:number;windowSize:number;maxWindowSize:number;total:number;fetched:number;summary:string;tieNote?:string;chartPayload?:import('./host.ts').ChartClientPayload};
+export type WidgetViewportSliceResult={widgetId:string;component:'table'|'chart';binding:string;offset:number;windowSize:number;maxWindowSize:number;total:number;fetched:number;summary:string;tableHtml?:string;chartPayload?:import('./host.ts').ChartClientPayload};
+export type TableViewportSliceResult=WidgetViewportSliceResult;
 type Execution = {tableStatistics?:boolean;interactiveAnswer?:boolean;context?:unknown;clientTimeZoneStatus?:unknown;contextContractId?:string;model?:ModelExecutionPort};
 
 export function resolve(p:Program,inputs:Record<string,unknown>={},execution:Execution={}){
  return runtime(p,inputs,execution).renderAnswer();
 }
 
+export function resolveWidgetViewport(p:Program,inputs:Record<string,unknown>={},execution:Execution&{widgetId:string;offset:number;windowSize:number}):WidgetViewportSliceResult{
+ return runtime(p,inputs,execution).renderWidgetViewport(execution.widgetId,execution.offset,execution.windowSize);
+}
+
 export function resolveTableViewport(p:Program,inputs:Record<string,unknown>={},execution:Execution&{widgetId:string;offset:number;windowSize:number}):TableViewportSliceResult{
- return runtime(p,inputs,execution).renderTableViewport(execution.widgetId,execution.offset,execution.windowSize);
+ return resolveWidgetViewport(p,inputs,execution);
 }
 
 export class DeferredParameter {
@@ -405,6 +410,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
  const figureLabel=(kind:'chart'|'table',numbers:FigureNumbers)=>kind==='table'?'表 '+(++numbers.tables):'图 '+(++numbers.charts);
  const answerWidgets:AnswerWidgetMeta[]=[];
  let tableWidgetIndex=0;
+ let chartWidgetIndex=0;
  const tieKeyLabelFor=(n:Node,key:string):string=>{
   const rawSpec=n.checkedSpec;
   const tableLabel=rawSpec?.labels&&Object.hasOwn(rawSpec.labels,key)?rawSpec.labels[key]:undefined;
@@ -564,10 +570,10 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   }
   return lines.length?'\n\n仅统计已展示的 '+rows.length+' 行，按原始数值计算\n\n'+lines.join('\n'):'';
  }
- function renderChart(n:Node):import('./host.ts').FigureOutput {
+ function renderChart(n:Node,overrideViewport?:import('./model.ts').ViewportSlice):import('./host.ts').FigureOutput {
   const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));const ref=(key:string)=>a[key].path[0];
   const input=p.bindings.get(ref('data'))!;
-  const viewportData=input.viewport?remoteViewport(ref('data'),n.checkedViewport??{limit:Math.min(input.viewport.max_limit,n.name==='Table'?(dataScope==='answer'?10:20):100),offset:0}):undefined;
+  const viewportData=input.viewport?remoteViewport(ref('data'),overrideViewport??n.checkedViewport??{limit:Math.min(input.viewport.max_limit,n.name==='Table'?(dataScope==='answer'?10:20):100),offset:0}):undefined;
   const limit=presentationLimit(n.name,!!input.pivot);
   if(!viewportData){
    for(const key of ['data','nodes'])if(a[key]){const b=p.bindings.get(ref(key));if(b?.result?.maxRows===undefined||b.result.maxRows>limit||(!b.pivot&&binding(ref(key)).length>limit))throw Error('Presentation requires a proven and actual bound <= '+limit);}
@@ -770,6 +776,36 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    }
    const name='chart_'+(++chartSerial);
    artifacts[name+'.svg']=figure.content;
+   if(figure.chartPayload){
+    const bindingName=ref('data');
+    const isViewport=!!input.viewport;
+    const vpSlice=isViewport?(n.checkedViewport??{limit:Math.min(input.viewport!.max_limit,100),offset:0}):undefined;
+    const vpData=isViewport?remoteViewport(bindingName,vpSlice!):undefined;
+    const rows=isViewport?vpData!.rows:binding(bindingName);
+    const total=isViewport?vpData!.total:tableCounts(bindingName).total_count;
+    const fetched=rows.length;
+    const offset=vpSlice?.offset??0;
+    const windowSize=vpSlice?.limit??fetched;
+    const maxWindowSize=isViewport?input.viewport!.max_limit:Math.max(fetched,1);
+    const tie=!isViewport?(rows as any)?.[TABLE_BOUNDARY_TIE] as import('./model.ts').BoundaryTieResult|undefined:undefined;
+    const tieNote=tie?.tied?`第 ${tie.rank} 位按 ${tie.keys.map(key=>tieKeyLabelFor(n,key)).join('、')} 存在榜单外并列项`:undefined;
+    const summary=isViewport
+     ?viewportSummary(fetched,total,offset)
+     :(fetched<total?`共 ${total} 条，展示 ${fetched} 条`:`共 ${total} 条`);
+    const cleanTitle=figure.chartPayload.title;
+    const cleanCaption=label+(cleanTitle?'：'+cleanTitle:'');
+    const widgetId='chart-'+(++chartWidgetIndex);
+    answerWidgets.push({
+     widgetId,component:'chart',binding:bindingName,interactive:isViewport?'viewport':'bounded',
+     ...(cleanTitle?{title:cleanTitle}:{}),offset,windowSize,maxWindowSize,total,fetched,summary,
+     ...(tieNote?{tieNote}:{}),
+     chartPayload:figure.chartPayload,
+    });
+    const badge=tieNote?'<span class="dari-tie-badge">'+html(tieNote)+'</span>':'';
+    return '<section class="dari-chart-widget" data-dari-widget="chart" data-widget-id="'+html(widgetId)+'" data-binding="'+html(bindingName)+'" data-interactive="'+(isViewport?'viewport':'bounded')+'" data-offset="'+offset+'" data-window-size="'+windowSize+'" data-max-window-size="'+maxWindowSize+'" data-total="'+total+'" data-fetched="'+fetched+'">'+
+     '<div class="dari-table-header"><div class="dari-table-header-left"><span class="dari-table-caption">'+html(cleanCaption)+'</span><span class="dari-table-summary" data-dari-role="summary">'+html(summary)+'</span>'+badge+'</div></div>'+
+     '<div class="dari-chart-body" data-dari-role="body"><img src="'+name+'.svg" alt="'+html(caption)+'" /></div></section>';
+   }
    return '<figure class="dari-figure"><img src="'+name+'.svg" alt="'+html(caption)+'" /><figcaption>'+html(caption)+'</figcaption></figure>';
   }
   if(n.name==='br')return '<br />';
@@ -798,40 +834,51 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   const refAttr=n.attrs.find((f:Node)=>f.name==='ref');
   return refAttr?.value?.path?.join('.')??'';
  }
- function findTableWidget(n:Node,targetWidgetId:string,state:{index:number}):Node|undefined{
+ function findWidgetNode(n:Node,targetWidgetId:string,state:{tableIndex:number;chartIndex:number}):{node:Node;component:'table'|'chart'}|undefined{
   if(n.k==='literal')return undefined;
-  if(n.k==='iflet'){const v=value(n.test);const yes=v?.tag==='Some'||v!==null&&v!==undefined&&v?.tag!=='None';if(!yes){for(const c of n.no){const found=findTableWidget(c,targetWidgetId,state);if(found)return found;}return undefined;}scopes.push({[n.name]:v?.tag==='Some'?v.value:v});try{for(const c of n.yes){const found=findTableWidget(c,targetWidgetId,state);if(found)return found;}return undefined;}finally{scopes.pop();}}
-  if(n.k==='if'){const branch=value(n.test)?n.yes:n.no;for(const c of branch){const found=findTableWidget(c,targetWidgetId,state);if(found)return found;}return undefined;}
+  if(n.k==='iflet'){const v=value(n.test);const yes=v?.tag==='Some'||v!==null&&v!==undefined&&v?.tag!=='None';if(!yes){for(const c of n.no){const found=findWidgetNode(c,targetWidgetId,state);if(found)return found;}return undefined;}scopes.push({[n.name]:v?.tag==='Some'?v.value:v});try{for(const c of n.yes){const found=findWidgetNode(c,targetWidgetId,state);if(found)return found;}return undefined;}finally{scopes.pop();}}
+  if(n.k==='if'){const branch=value(n.test)?n.yes:n.no;for(const c of branch){const found=findWidgetNode(c,targetWidgetId,state);if(found)return found;}return undefined;}
   if(n.checkedSpec||n.name==='ColumnChart'){
    const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));
    const input=p.bindings.get(a.data.path[0])!;
    if(n.name==='Table'&&!input.pivot){
-    const widgetId='table-'+(++state.index);
-    if(widgetId===targetWidgetId)return n;
+    const widgetId='table-'+(++state.tableIndex);
+    if(widgetId===targetWidgetId)return {node:n,component:'table'};
+   }else if(n.name!=='Table'&&n.checkedSpec&&p.host){
+    const widgetId='chart-'+(++state.chartIndex);
+    if(widgetId===targetWidgetId)return {node:n,component:'chart'};
    }
    return undefined;
   }
-  for(const c of n.children??[]){const found=findTableWidget(c,targetWidgetId,state);if(found)return found;}
+  for(const c of n.children??[]){const found=findWidgetNode(c,targetWidgetId,state);if(found)return found;}
   return undefined;
  }
- function renderTableViewport(widgetId:string,offset:number,windowSize:number):TableViewportSliceResult{
+ function renderWidgetViewport(widgetId:string,offset:number,windowSize:number):WidgetViewportSliceResult{
   if(!Number.isSafeInteger(offset)||offset<0)throw Error('Viewport offset must be a non-negative integer');
   if(!Number.isSafeInteger(windowSize)||windowSize<1)throw Error('Viewport windowSize must be a positive integer');
   const answerBinding=p.bindings.get(p.answer);
   if(!answerBinding||answerBinding.kind!=='tree')throw Error('Program has no Answer tree');
-  const node=findTableWidget(answerBinding.ast.root,widgetId,{index:0});
-  if(!node)throw Error('Unknown interactive table widget: '+widgetId);
+  const match=findWidgetNode(answerBinding.ast.root,widgetId,{tableIndex:0,chartIndex:0});
+  if(!match)throw Error((widgetId.startsWith('table-')?'Unknown interactive table widget: ':'Unknown interactive widget: ')+widgetId);
+  const {node,component}=match;
   const a=Object.fromEntries(node.attrs.map((f:Node)=>[f.name,f.value]));
   const bindingName=a.data.path[0];
   const input=p.bindings.get(bindingName)!;
-  if(!input.viewport)throw Error('Table widget is not a viewport table: '+widgetId);
+  if(!input.viewport)throw Error((component==='table'?'Table widget is not a viewport table: ':'Chart widget is not a viewport chart: ')+widgetId);
   if(windowSize>input.viewport.max_limit)throw Error('Viewport windowSize exceeds max_limit ('+input.viewport.max_limit+')');
   const vpData=remoteViewport(bindingName,{limit:windowSize,offset});
-  const spec=presentationSpec(node);
-  const tableHtml=renderPlainTableHtml(node,vpData.rows,spec,node.checkedFields);
   const fetched=vpData.rows.length,total=vpData.total;
   const summary=viewportSummary(fetched,total,offset);
-  return {widgetId,binding:bindingName,offset,windowSize,maxWindowSize:input.viewport.max_limit,total,fetched,summary,tableHtml};
+  if(component==='table'){
+   const spec=presentationSpec(node);
+   const tableHtml=renderPlainTableHtml(node,vpData.rows,spec,node.checkedFields);
+   return {widgetId,component:'table',binding:bindingName,offset,windowSize,maxWindowSize:input.viewport.max_limit,total,fetched,summary,tableHtml};
+  }
+  const previous=dataScope;dataScope='answer';
+  let figure:import('./host.ts').FigureOutput;
+  try{figure=renderChart(node,{limit:windowSize,offset});}finally{dataScope=previous;}
+  if(!figure.chartPayload)throw Error('Chart widget did not produce a client payload: '+widgetId);
+  return {widgetId,component:'chart',binding:bindingName,offset,windowSize,maxWindowSize:input.viewport.max_limit,total,fetched,summary,chartPayload:figure.chartPayload};
  }
  function renderAnswer(){
   if(execution.interactiveAnswer){
@@ -844,5 +891,5 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   }
   const answer=binding(p.answer);const dataDocument=['answer',...includedReports].flatMap(scope=>{const values=valueSections.get(scope);return [...(dataSections.get(scope)??[]),...(values?.length?['## '+scope.replace(/^reports\//,'report/')+'/values\n\n'+values.join('\n')]:[])];}).join('\n\n');return {answer,artifacts,queries,dataDocument,deliveryId:runId,values:Object.fromEntries([...cache].filter(([name])=>!p.bindings.get(name)?.internal))};
  }
- return {renderAnswer,renderTableViewport,value};
+ return {renderAnswer,renderWidgetViewport,value};
 }
