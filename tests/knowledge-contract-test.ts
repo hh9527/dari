@@ -57,6 +57,22 @@ assert.match(text,/整机 CPU 利用率/);
 assert.match(text,/板卡 CPU 利用率/);
 assert.match(text,/当前设备台账/);
 
+const crossScope = discoverConcepts(graph, {queries:[
+  {entity:'demo::DeviceBase::ALL',member:['整机 CPU 利用率']},
+  {entity:'MissingEntity',member:['整机 CPU 利用率']},
+  {entity:'demo::DeviceBase::ALL',member:['整机不存在的指标']},
+  {entity:'network',member:['整机 CPU 利用率']},
+  {entity:'整机',member:['利用率']},
+]});
+for(const query of crossScope.queries.slice(0,2)){
+  assert.deepEqual(query.unmatched.member,['整机 CPU 利用率']);
+  assert.deepEqual(query.results.map(r=>[r.dataset,r.outsideScope]),[['datasets/sample',true]]);
+}
+assert.deepEqual(crossScope.queries[2].results,[]);
+assert.deepEqual(crossScope.queries[3].results.map(r=>r.outsideScope),[undefined]);
+assert.ok(crossScope.queries[4].results.some(r=>r.dataset==='datasets/sample'&&r.outsideScope));
+assert.match(renderConcepts({}, {data:crossScope})[0].text,/其他数据集中的指标候选/);
+
 // Matching key names alone cannot establish a reference.
 const scope=(name:string,dataset:string)=>({
   id:`demo::${name}::ALL`,rowType:`demo::${name}`,names:[name],
