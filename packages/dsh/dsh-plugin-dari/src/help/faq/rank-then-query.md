@@ -6,8 +6,8 @@
 data ranked = query! {
     from(demo::Device::SOURCE as d)
     |> project({device: d.id, score: d.score})
-    |> order_by(desc($.score), asc($.device))
-    |> top(10)
+    |> order_by(desc($.score))
+    |> top(10, asc($.device))
 };
 
 data details = query! {
@@ -15,8 +15,8 @@ data details = query! {
     |> project({device: e.device_id, event: e.id, ts: e.ts})
     |> filter(exists(ranked))
     |> order_by(desc($.ts), asc($.event))
-    |> top(50)
+    |> fit_to_view()
 };
 ```
 
-`exists(ranked)` 保留匹配榜单身份的事件，并保持事件粒度。需要带出榜单分数时，可改用 `connect(deny_none(ranked))`，此时模型须能证明榜单匹配键唯一。榜单限行只限定设备数量，明细查询仍需自己的结果上界。见 `ops::top`、`ops::filter`、`faq::INTERMEDIATE_QUERY`。
+`exists(ranked)` 保留匹配榜单身份的事件，并保持事件粒度。需要带出榜单分数时，可改用 `connect(deny_none(ranked))`，此时模型须能证明榜单匹配键唯一。榜单限行只限定设备数量，明细查询仍需自己的结果边界（如示例中的 `fit_to_view()`，由组件按视口适配并报告精确总数）。见 `ops::top`、`ops::fit_to_view`、`ops::filter`、`faq::INTERMEDIATE_QUERY`。

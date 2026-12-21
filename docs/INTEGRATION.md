@@ -82,7 +82,7 @@ const executor: UqlExecutor = {
 
 可用 IC 模型与 IC 数据运行 `node tests/uql-integration.ts /path/to/ic.wasm /path/to/ic.sqlite`：同一模型分别以 SQLite 与 UQL 方言执行 `tests/fixtures/uql` 的稿件，UQL 由测试内的 SQLite 参考执行器产出，两种方言的 `dataDocument` 必须一致，fail-closed 稿件按期望表拒绝。参考执行器只用于对照，不是引擎实现。
 
-`truncate` 的取数和精确计数共享一个只读 PostgreSQL 快照。可将 `DARI_TEST_POSTGRES` 指向独立的空 PostgreSQL 数据库，运行 `node tests/postgres-integration.ts /path/to/ic.wasm`，用小型夹具和 SQLite 对照执行。
+`fit_to_view()` 视口的取数和精确计数共享一个只读 PostgreSQL 快照。可将 `DARI_TEST_POSTGRES` 指向独立的空 PostgreSQL 数据库，运行 `node tests/postgres-integration.ts /path/to/ic.wasm`，用小型夹具和 SQLite 对照执行。
 
 DSH 为每个模型实例顺序处理校验和计划生成。提交按工作区与会话顺序执行，取数和后处理由空闲的执行线程接手。SQLite 来源连接以只读方式打开。插件配置 `dari.maxConcurrentExecutions` 控制同时执行的提交数，取值为 1 至 100。SQLite 默认使用最多 4 个执行线程，并受可用 CPU 数限制。PostgreSQL 默认使用 8 个执行线程，每个活跃提交最多占用一个数据库连接。配置上限时应计入数据源的连接配额和本机资源。
 
@@ -113,7 +113,7 @@ data matches = query! {
   let d = from_union!(ic::AbstractDevice, ic::AbstractDevice::ALL);
   let matched = d |> filter((d.sn == "SN-001") |> unwrap_or(False));
   let output = matched |> project({name: d.name, ip: d.ip, kind: d.resource_kind});
-  output |> order_by(asc(output.name)) |> truncate(20)
+  output |> order_by(asc(output.name)) |> fit_to_view()
 };
 ```
 

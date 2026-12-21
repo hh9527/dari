@@ -51,7 +51,7 @@ SELECT * FROM example WHERE owner = $1 AND active = $2
 
 每段独立绑定，从 1 编号。PostgreSQL 的 `$n` 对应编号 `n`，SQLite 和 UQL 的 `?` 按出现顺序编号。`type` 使用模型参数的存储类型。模型自行生成的常量按绑定值推断类型，无法推断时标为 `Unknown`。
 
-`value` 记录已编码的已知值，包括 `null`。未知值用 `ref` 标明上游查询或外部输入名，有多个依赖时使用名称数组。清单中 `deferred` 列出相应参数编号。执行前须按原稿表达式计算这些值。`truncate` 的总数查询单列为 `result.total`，透视排名随主查询一起生成。
+`value` 记录已编码的已知值，包括 `null`。未知值用 `ref` 标明上游查询或外部输入名，有多个依赖时使用名称数组。清单中 `deferred` 列出相应参数编号。执行前须按原稿表达式计算这些值。`fit_to_view()` 视口的总数查询单列为 `result.total`，透视排名随主查询一起生成。
 
 ## 编辑器
 

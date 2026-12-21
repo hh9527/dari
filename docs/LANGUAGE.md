@@ -55,13 +55,13 @@ data topname = query! {
 
 两个入口都可用 `+ ?TraitB` 保留缺少该能力的成员。用 `dari_kg_info` 查看能力及实现成员。若该能力提供集合 `parts`，首次投影可写 `count(d.parts)`。必选能力返回 `Int`，可选能力返回 `Option(Int)`。缺少能力时结果为空，具备能力且集合为空时返回 0。各集合独立计数，保留输入行粒度。
 
-远端合并显式指定模型发布的公共行类型。各数据集共用筛选条件时，用 `from_union!(Type, [Dataset, ...])`。各分支需要独立筛选时，先绑定各个分支，再用 `union_all!(Type, [a, b, ...])` 合并。已经对齐的同类型分支可先筛选、排名，再合并。沿必选关系展开后，也可对齐当前端点。合并后通过 `project` 选择公共字段。合并保留重复行，最终可按结果列排序并用 `top(N)` 或 `truncate(N)` 限行。
+远端合并显式指定模型发布的公共行类型。各数据集共用筛选条件时，用 `from_union!(Type, [Dataset, ...])`。各分支需要独立筛选时，先绑定各个分支，再用 `union_all!(Type, [a, b, ...])` 合并。已经对齐的同类型分支可先筛选、排名，再合并。沿必选关系展开后，也可对齐当前端点。合并后通过 `project` 选择公共字段。合并保留重复行，最终可按结果列排序，并用 `top(N)` 排名或 `fit_to_view()` 交给展示组件按视口适配。
 
 合并后可用 `group_by({}) |> project({mean: avg(merged.value)})` 在远端计算整体均值，也可以提供分组键计算各组均值。`avg` 对每组的非空输入行等权计算，保留业务类型的均值结果类型。整组没有有效值时返回 `None`。
 
 远端也可以直接对模型源写 `group_by({key: row.field})`，再用 `project({key: grouped.key, n: count()})` 输出分组列与聚合值。`count()` 统计当前组的输入行数，`count(列)` 统计该列非空的输入行。投影保留完整分组键时，模型检查结果给出 `keyColumns`；`[]` 表示整个结果至多一行。结果键的唯一性和返回行数的上界分别检查。
 
-模型发布带域的解析身份，或为公共实体键的每个分类发布唯一名称映射时，可对完整唯一键写 `rows |> lookup_identity(rows.id, rows.domain, "name")`。模型检查两列是否来自该身份及其域，并检查身份目标的台账键。查询保留原排名和行数，未找到台账名称时返回 `None`。可在补名后按结果列排序并用 `top` 或 `truncate` 限制最终返回行数。
+模型发布带域的解析身份，或为公共实体键的每个分类发布唯一名称映射时，可对完整唯一键写 `rows |> lookup_identity(rows.id, rows.domain, "name")`。模型检查两列是否来自该身份及其域，并检查身份目标的台账键。查询保留原排名和行数，未找到台账名称时返回 `None`。可在补名后按结果列排序并用 `top(N)` 或 `fit_to_view()` 控制展示边界。
 
 远端比较参数应使用成员的业务类型。具名包装类型用 `Type(value)` 构造，枚举用 `Type::Variant`，也可引用已具有相应类型的绑定。远端筛选可写 `filter(row.status in [ModelStatus::Fault, ModelStatus::Offline])`。候选列表不能为空，每个值必须与维度的业务类型相同，维度须支持等值筛选。可空维度沿用等值比较的空值规则，例如用 `(row.status in [...]) |> unwrap_or(False)` 表达空值不匹配。
 
@@ -124,7 +124,7 @@ UseValue 的 ref 只接受直接引用，不接受字面量、调用或算术；
 
 ## 行与空值
 
-query! 的 top(n) 和 truncate(n) 产生 Table(S)。into_opt() 将检查期已证明至多一行的表转换为 Option(S)，零行得到 None，一行得到 Some(row)。按业务排序取首行用 order_by(...) |> top(1) |> into_opt()。远端检查沿用原查询的行数证明，执行边界封装可选行。
+query! 的 top(n) 产生 Table(S)，fit_to_view() 产生 Viewport(S)。into_opt() 将检查期已证明至多一行的表转换为 Option(S)，零行得到 None，一行得到 Some(row)。按业务排序取首行用 order_by(...) |> top(1) |> into_opt()。远端检查沿用原查询的行数证明，执行边界封装可选行。
 
 关系端点由同一源节点的完整身份键决定。分组键、直接投影、列改名与排名保留键来源，计算列即使与键同名也不能充当该身份。拥有身份允许沿发布的关系继续查询，行唯一性由粒度单独证明。
 
@@ -140,9 +140,7 @@ query! 的 top(n) 和 truncate(n) 产生 Table(S)。into_opt() 将检查期已�
 
 每个顶层 query! 数据节点必须证明不超过 500 行；普通表格和折线图最多 500 行，透视表和其余图表最多 110 行。已知输入上界时不强制重复 take。into_opt 改变容器类型，不能继续应用表算子。group_by 产生待投影的分组契约，只接受 project 消费；重复分组会给出分组诊断，不伪装成投影位置错误。
 
-`rows |> top_per(rows, desc(rows.ts), 1)` 对模型节点按主体键或身份键排名，对投影结果按唯一完整非空身份排名。`truncate_per` 使用相同分区规则。远端明细或聚合投影后可以接 `top_per`。取每台设备最新采样时，先过滤无效采样，投影设备标识、采样时间、业务排序键和所需值，再按设备分区、采样时间降序取一条，最后全局排序和限行。例如投影包含设备 ID、日期和度量的日聚合后，使用 `daily |> top_per({device: daily.device_id}, desc(daily.rate), asc(daily.day), 1) |> order_by(desc(daily.rate), asc(daily.device_id)) |> top(5)`。分区键和排序键引用当前投影的列。分区内的条数限制作用于每个分区，末尾的全局排序和取数限制远端返回行数。 `top_per` 的结果可继续筛选、投影、分组或再次按当前列分区。最终返回的表仍须满足远端行数上界。
-
-远端 `truncate_per` 使用与 `top_per` 相同的参数。每行带有该组的 `partition_total_count` 和 `partition_fetched_count`。需要证明分区数量有界，末尾的全局排序和限行须覆盖各组返回行数的上界。有限类型域可以提供此证明。分区键对应有界榜单的连接键时，`filter(exists(right))` 或 `connect(deny_none(right))` 也可以提供此证明。
+`rows |> top_per(rows, desc(rows.ts), 1)` 对模型节点按主体键或身份键排名，对投影结果按唯一完整非空身份排名。远端明细或聚合投影后可以接 `top_per`。取每台设备最新采样时，先过滤无效采样，投影设备标识、采样时间、业务排序键和所需值，再按设备分区、采样时间降序取一条，最后全局排序和限行。例如投影包含设备 ID、日期和度量的日聚合后，使用 `daily |> top_per({device: daily.device_id}, desc(daily.rate), 1, asc(daily.day)) |> order_by(desc(daily.rate)) |> top(5, asc(daily.device_id))`。分区键和排序键引用当前投影的列。分区内的条数限制作用于每个分区，末尾的全局排序配合 `top(N)` 或 `fit_to_view()` 控制远端边界。`top_per` 的结果可继续筛选、投影、分组或再次按当前列分区。最终返回的表仍须满足远端行数上界。
 
 
 远端聚合可用末端 `pivot({index: $.hour, columns: $.category, values: $.metric, max_rows: 48, max_columns: 12})`。当前模型检查接受两个非空分组维度和一个度量的投影。结果类型为 `Pivot(Index, Key, Value)`，可直接作为 `Table` 或 `LineChart` 的 `data`，横轴、序列和指标来自 pivot 配置。检查时从有限枚举或显式键筛选证明序列数不超过 `max_columns`。SQLite 在远端分别核验整个结果的行数和序列数，超出任一预算时提交整次失败。图表的行数限制按索引轴计算。
@@ -262,7 +260,7 @@ LineChart / AreaChart 从字段类型推导横轴：三种时刻类型为连续�
 | connect(allow_none(right)) | 完整身份，右键非空且唯一 | 保留全部左行，新增右列为 Option(T) |
 | group_by | Table(S)，分组键有效 | 分组计划，由 project 定义聚合结果 |
 | order_by | 字段具有比较能力 | 保留 Schema 和上界，建立排序契约 |
-| truncate(n) | 已有排序或至多一行，n 为 1..500 | Table(S)，上界为原上界与 n 的较小值 |
+| top(n[, ...tie_breakers]) | 已有排序或至多一行，n 为 1..500 | Table(S)，上界为原上界与 n 的较小值，探测第 n + 1 行边界并列并提供 has_boundary_tie |
 | fit_to_view() | 已有排序或至多一行 | Viewport(S)，交给展示组件自动适配（Table 前 20 条、图表前 100 条），附精确 total_count |
 | into_opt() | 已证明至多一行 | Option(S)，至多一行 |
 | map_opt | Option(S)，有效的 $.field | Option(T)，嵌套可空性归一化 |
@@ -289,7 +287,7 @@ query!、tree! 和 context! 的 ! 标记专用语法。filter、project 和 orde
 
 用 `rows |> order_by(desc(rows.score), asc(rows.id)) |> nth(2) |> into_opt()` 取得第二行。位置从 1 开始，按排序后的行逐行计数。并列时用稳定次键。行数不足时，`nth` 返回空表，`into_opt()` 将它转换为 `None`。
 
-有序结果用 `top(N)`（可写 `top(N, asc($.id))` 将稳定性次键置于 `N` 之后，与 `order_by` 中的业务排序分离）回答排名问题，返回完整的入榜结果。远端执行时 `top(N)` 单次探测第 `N + 1` 行，并严格按 `order_by` 业务键检测榜单边界是否存在并列项；仅存在并列时自动在 `Table` / 图表（及 `dataDocument`）中标注，同时在结果绑定（含 `top(1) |> into_opt()` 及其别名）上提供 `has_boundary_tie`（`Bool`）属性供正文引用。分区排名 `top_per(分区, 业务排序..., N[, 稳定次键...])` 同样支持在 `N` 之后声明稳定次键（兼容写在 `N` 之前）。面向展示的有序清单或图表滑窗推荐在末尾使用 `order_by(...) |> fit_to_view()`，由消费组件自动决定视口大小（`Table` 前 20 条、图表前 100 条），并自动报告精确总数；结果绑定提供 `total_count`（`Int`，无 `fetched_count`）。清单需要同时说明完整规模时，使用末尾的 `truncate(N)`，总数按同一口径在截取前计算。远端模型须证明能提供精确总数。表格自动显示总数和实际展示条数。正文需要引用计数时可用 结果绑定名加计数列，如 `rows.total_count` 或 `rows.fetched_count`，两者均为 `Int`。空结果的两个计数均为 0。`truncate` 后可选列或改名。后续需要筛选、重新分组或重排时用 `top`。
+有序结果用 `top(N)`（可写 `top(N, asc($.id))` 将稳定性次键置于 `N` 之后，与 `order_by` 中的业务排序分离）回答排名问题，返回完整的入榜结果。远端执行时 `top(N)` 单次探测第 `N + 1` 行，并严格按 `order_by` 业务键检测榜单边界是否存在并列项；仅存在并列时自动在 `Table` / 图表（及 `dataDocument`）中标注（标注列名优先使用 `spec.labels` 或图表轴/指标标签的显示名，未声明时回退字段名），同时在结果绑定（含 `top(1) |> into_opt()` 及其别名）上提供 `has_boundary_tie`（`Bool`）属性供正文引用。分区排名 `top_per(分区, 业务排序..., N[, 稳定次键...])` 同样支持在 `N` 之后声明稳定次键（兼容写在 `N` 之前）。面向展示的有序清单或图表滑窗推荐在末尾使用 `order_by(...) |> fit_to_view()`，由消费组件自动决定视口大小（`Table` 前 20 条、图表前 100 条），并自动报告精确总数；结果绑定提供 `total_count`（`Int`，无 `fetched_count`）。
 
 ## 诊断反馈契约
 

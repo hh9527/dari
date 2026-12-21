@@ -6,10 +6,10 @@
 data latest = query! {
     from(demo::Sample::SOURCE as s)
     |> project({device: s.device_id, ts: s.ts, slot: s.slot_id, value: s.value})
-    |> top_per($.device, desc($.ts), asc($.slot), 1)
+    |> top_per($.device, desc($.ts), 1, asc($.slot))
     |> order_by(asc($.device))
-    |> top(50)
+    |> fit_to_view()
 };
 ```
 
-先排名再筛选观测值，得到最新采样中有观测值的设备。先用 `is_some` 筛选观测值再排名，得到每个设备的最新有效采样。示例末尾最多返回 50 个设备。需要返回全部设备时，须能证明设备数满足结果上界，或为完整结果安排可验证的后续处理。见 `ops::top_per`、`ops::filter`。
+先排名再筛选观测值，得到最新采样中有观测值的设备。先用 `is_some` 筛选观测值再排名，得到每个设备的最新有效采样。示例末尾使用 `fit_to_view()` 将完整有序设备清单交给展示组件按视口适配展示并自动报告精确总数；后续需要继续关联或汇总时省略 `fit_to_view()`。见 `ops::top_per`、`ops::fit_to_view`、`ops::filter`。
