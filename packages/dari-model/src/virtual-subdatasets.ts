@@ -12,7 +12,7 @@ export function readSubsets(declarations:unknown,hasDataset:(id:string)=>boolean
         !isRecord(declaration.predicate) || typeof declaration.predicate.member !== 'string' ||
         !/^[A-Za-z_][A-Za-z_0-9]*$/.test(declaration.predicate.member) ||
         typeof declaration.predicate.equals !== 'string' ||
-        !/^[A-Za-z_][A-Za-z_0-9]*(?:::[A-Za-z_][A-Za-z_0-9]*)+$/.test(declaration.predicate.equals) ||
+        !/^(?:true|false|[A-Za-z_][A-Za-z_0-9]*(?:::[A-Za-z_][A-Za-z_0-9]*)+)$/.test(declaration.predicate.equals) ||
         subsets.has(declaration.dataset)) throw new Error('Invalid virtual subdataset declaration');
     subsets.set(declaration.dataset, {dataset:declaration.dataset,parent:declaration.parent,
       predicate:{member:declaration.predicate.member,equals:declaration.predicate.equals}});

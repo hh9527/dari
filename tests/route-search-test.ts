@@ -143,3 +143,17 @@ await assert.rejects(routesByDatasetSymbol(routeGraph,request,async () => { thro
 const failingTool = guidedTools([], knowledge, new Map(), async () => { throw inspectionError; })
   .find(t => t.name === 'dari_kg_routes')!;
 await assert.rejects(failingTool.execute(request as never, exec), error => error === inspectionError);
+
+const {readSubsets} = await import('../packages/dari-model/src/virtual-subdatasets.ts');
+const known = new Set(['port', 'physical_port', 'pon', 'olt']);
+const parsedSubsets = readSubsets([
+  {dataset:'physical_port', parent:'port', predicate:{member:'is_port', equals:'true'}},
+  {dataset:'olt', parent:'pon', predicate:{member:'pon_class', equals:'ic::PonClass::Olt'}},
+], id => known.has(id));
+assert.equal(parsedSubsets.get('physical_port')?.predicate.equals, 'true');
+assert.equal(readSubsets([
+  {dataset:'physical_port', parent:'port', predicate:{member:'is_port', equals:'false'}},
+], id => known.has(id)).get('physical_port')?.predicate.equals, 'false');
+assert.throws(() => readSubsets([
+  {dataset:'physical_port', parent:'port', predicate:{member:'is_port', equals:'foo'}},
+], id => known.has(id)), /Invalid virtual subdataset declaration/);
