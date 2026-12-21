@@ -9,7 +9,7 @@ const db=new DatabaseSync(':memory:');
 try{
  const {model}=createFixtureModel(sqlite(db));
  db.exec("CREATE TABLE devices(id TEXT,name TEXT,tenant TEXT,cpu REAL);INSERT INTO devices VALUES('a','Alpha','t',10),('b','Beta','t',20)");
- const remote=(body:string)=>check(`data result=query_remote! {${body}};answer tree! {Answer [Table(data =result)]};`,model);
+ const remote=(body:string)=>check(`data result=query! {${body}};answer tree! {Answer [Table(data =result)]};`,model);
  assert.throws(()=>remote('let rows=from(demo::DeviceKpi as a);rows'),error=>{
   assert.ok(error instanceof DiagnosticFailure);
   assert.equal(error.diagnostics[0].code,'removed-query-let');

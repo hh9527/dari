@@ -20,7 +20,7 @@ type WireMember={id:string;symbol:string;kind:'dimension'|'measure';logical:stri
 type WireDataset={id:string;symbol:string;row_type?:string|null;identity_keys?:string[]|null;grain_keys?:string[]|null;identity_attributes?:string[]|null;identity_targets?:IdentityTarget[];identity_lifts?:IdentityLift[];dimensions?:GroupingDimension[];members:WireMember[]};
 type Fragment={sql:string;bindings?:any[]|null};
 type Statement=Fragment&{prefix?:Fragment[]|null};
-type WireTemplate=Statement&{pivot_column_bound?:number|null;pivot_rank?:Statement|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;container:'table'|'option';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(ResultColumn&{logical:string;measure?:WireMeasure|null})[];min_rows?:number|null;max_rows:number|null;key_columns?:string[]|null};
+type WireTemplate=Statement&{pivot_column_bound?:number|null;pivot_rank?:Statement|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;viewport?:import('../../dari-core/src/model.ts').ViewportContract|null;container:'table'|'option'|'viewport';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(ResultColumn&{logical:string;measure?:WireMeasure|null})[];min_rows?:number|null;max_rows:number|null;key_columns?:string[]|null};
 export class ModelAbiTimeout extends Error {
     readonly modelAbiOperation: string;
     constructor(operation: string) {
@@ -335,7 +335,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
                 for(const c of checked.columns){const t=parsed.withMeasure(parsed.business(c.logical,c.type),c.measure);fields[c.name]=c.nullable?{kind:'option',inner:t}:t;}
                 const keyColumns=checked.key_columns??undefined;
                 if(keyColumns&&(new Set(keyColumns).size!==keyColumns.length||keyColumns.some(name=>!Object.hasOwn(fields,name))))throw Error('Invalid model result key');
-                return {element:{kind:'schema',fields},container:checked.container,receipt:checked.receipt,hasTotal:typeof checked.total_sql==='string'&&checked.container==='table',minRows:typeof checked.min_rows==='number'?checked.min_rows:0,maxRows:checked.pivot?.max_rows??checked.max_rows??undefined,keyColumns,pivot:checked.pivot??undefined,pivotColumnBound:checked.pivot_column_bound??undefined,plan:{checked,constants:encoded.constants,parameterTypes:encoded.parameterTypes}};
+                return {element:{kind:'schema',fields},container:checked.container,receipt:checked.receipt,hasTotal:typeof checked.total_sql==='string'&&(checked.container==='table'||checked.container==='viewport'),minRows:typeof checked.min_rows==='number'?checked.min_rows:0,maxRows:checked.pivot?.max_rows??checked.max_rows??undefined,keyColumns,pivot:checked.pivot??undefined,viewport:checked.viewport??undefined,pivotColumnBound:checked.pivot_column_bound??undefined,plan:{checked,constants:encoded.constants,parameterTypes:encoded.parameterTypes}};
             },
             (input)=>{
                 const key=JSON.stringify(input);
@@ -348,9 +348,14 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
     }catch(e){await close();throw e;}
     stats.contractMs=performance.now()-started;
     const {model,codecs,resolvedVirtualSubDatasets,resolvedAbstractDatasetUnions,resolvedRelationPaths}=parsed;
-    function bind(plan:unknown,parameters:unknown[],total=false,bindingTypes?:string[]){
+    function bind(plan:unknown,parameters:unknown[],total=false,bindingTypes?:string[],viewport?:import('../../dari-core/src/model.ts').ViewportSlice){
             const {checked,constants,parameterTypes}=plan as {checked:WireTemplate;constants:Map<number,unknown>;parameterTypes:Map<number,Type>};
             const bindings:any[]=[];
+            const vpSlice=!total&&checked.viewport?(viewport??{limit:checked.viewport.default_limit,offset:0}):undefined;
+            if(vpSlice&&checked.viewport){
+                if(!Number.isSafeInteger(vpSlice.limit)||vpSlice.limit<1||vpSlice.limit>checked.viewport.max_limit)throw Error('Viewport limit out of bounds: '+vpSlice.limit);
+                if(!Number.isSafeInteger(vpSlice.offset)||vpSlice.offset<0)throw Error('Viewport offset must be a non-negative integer: '+vpSlice.offset);
+            }
             function append(value:unknown,type?:Type){
                 bindings.push(value);
                 if(!bindingTypes)return;
@@ -368,12 +373,19 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             if(!template)throw Error('Model transform contradicts published total row count capability');
             const positional=dialect==='Uql';
             const pattern=positional
-                ?/'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(?:epoch_)?(\d+)|\?/g
-                :/'(?:''|[^'])*'|"(?:""|[^"])*"|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(\d+)/g;
+                ?/'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(?:epoch_)?(\d+)|:__dari_viewport_(limit|offset)|\?/g
+                :/'(?:''|[^'])*'|"(?:""|[^"])*"|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(\d+)|:__dari_viewport_(limit|offset)/g;
             const bindSql=(template:string, allocated:NonNullable<WireTemplate["bindings"]>):string=>{
                 const positions=new Map<string,number>();
                 let occurrences=0;
-                const sql=template.replace(pattern,(token,constant,parameter)=>{
+                const sql=template.replace(pattern,(token,constant,parameter,viewportParam)=>{
+                if(viewportParam!==undefined){
+                    if(!vpSlice)throw Error('Unexpected viewport parameter in non-viewport query');
+                    const value=viewportParam==='limit'?vpSlice.limit:vpSlice.offset;
+                    append(value,sharedTypes.Int);
+                    positions.set(token,bindings.length);
+                    return dialect==='Postgres'?'$'+bindings.length:'?';
+                }
                 if(constant===undefined&&parameter===undefined){
                     if(!positional||token!=='?')return token;
                     if(occurrences>=allocated.length)throw Error('Model transform contradicts published UQL bindings');

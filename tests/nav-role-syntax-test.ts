@@ -117,7 +117,7 @@ const model: ModelCheckPort = {
 
 const compile = (body: string, decls = '') => {
  captured.length = 0;
- return check(`${decls}\ndata r = query_remote! {${body}};\nanswer tree! { Answer [] };`, model);
+ return check(`${decls}\ndata r = query! {${body}};\nanswer tree! { Answer [] };`, model);
 };
 
 // 1. Star/3-table branching
@@ -185,7 +185,7 @@ const compile = (body: string, decls = '') => {
    |> project({id: $.id, p: $.p, al: al.name})
    |> top(5)
  `, `
-  data right_ports = query_remote! {
+  data right_ports = query! {
    from(demo::Port as p) |> project({port_id: p.port_id, p: p.name})
   };
  `);
@@ -234,7 +234,7 @@ for (const [label, source, code] of [
  ['duplicate-alias-pipeline', 'from(demo::Hub as h) |> connect(deny_none(h->ports) as h) |> count()', 'duplicate-alias'],
  ['duplicate-alias-nested-exists', 'from(demo::Hub as h) |> filter(exists(h->ports as x, exists(x->vlans as x, True))) |> count()', 'duplicate-alias'],
 ] as const) {
- const diag = analyze(`data r = query_remote! {${source}}; answer tree! { Answer [] };`, model);
+ const diag = analyze(`data r = query! {${source}}; answer tree! { Answer [] };`, model);
  assert.ok(diag.diagnostics.some(d => d.code === code), `${label}: expected ${code}, got ${JSON.stringify(diag.diagnostics)}`);
 }
 

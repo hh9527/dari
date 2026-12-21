@@ -31,7 +31,7 @@ for (const policy of ['deny_none', 'allow_none']) {
         `{tenant_id: ${policy}(a.tenant_id)}`
     ]) {
         translated = undefined;
-        const result = analyze(`data result = query_remote! {
+        const result = analyze(`data result = query! {
             from(demo::DeviceKpi as a)
              |> group_by(${key})
              |> project({tenant_id: $.tenant_id, total: count()})

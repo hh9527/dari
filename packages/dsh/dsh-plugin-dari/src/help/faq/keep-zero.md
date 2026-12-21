@@ -3,12 +3,12 @@
 先按实体身份汇总记录，再把每个实体至多一行的计数接回台账。`events` 是已关联到台账身份 `owner` 的记录，`entities` 保留同一完整身份。下面以单列身份为例。
 
 ```dari
-data counts = query_remote! {
+data counts = query! {
     ...
     |> group_by(owner)
     |> project({id: owner.id, n: count()})
 };
-data result = query_remote! {
+data result = query! {
     from(demo::Entity::SOURCE as e)
     |> project({id: e.id})
     |> connect(allow_none(counts) as c)

@@ -42,7 +42,7 @@ INSERT INTO "NetworkDeviceKPI" VALUES
     (2, 1, '2026-02-02T01:00:00Z', 60);`;
 
 function source(filter = '', terminal = 'truncate(4)') {
-    return `data rows = query_remote! {
+    return `data rows = query! {
         union_all!(ic::AbstractDevice, [from(ic::NetworkDevice::SOURCE as a) ${filter}, from(ic::NetworkDevice::SOURCE as b)] as both)
         |> project({id:both.device_id, Name:both.name})
         |> order_by(asc($.Name), asc($.id)) |> ${terminal}
@@ -52,11 +52,11 @@ function source(filter = '', terminal = 'truncate(4)') {
 
 // Swapping the two bound strings changes both the selected rows and their count.
 function membership(op: 'semi_join' | 'anti_join') {
-    return `data rhs = query_remote! {
+    return `data rhs = query! {
         from(ic::NetworkDevice::SOURCE as b)
         |> filter(b.device_name == "Beta") |> project({peer:b.id})
     };
-    data rows = query_remote! {
+    data rows = query! {
         from(ic::NetworkDevice::SOURCE as a)
         |> filter(a.device_name ${op === 'semi_join' ? '!=' : '=='} "Alpha")
         |> project({id:a.id, label:a.device_name})
@@ -65,14 +65,14 @@ function membership(op: 'semi_join' | 'anti_join') {
     }; answer tree! {Answer [Table(data=rows)]};`;
 }
 
-const grouped = `data rows = query_remote! {
+const grouped = `data rows = query! {
     from(ic::NetworkDeviceKpi::SOURCE as a)
     |> group_by({day: time_bucket(a.device_kpi_ts_raw, CalendarUnit::Day)})
     |> project({day: $.day, cpu: avg(a.device_cpu_sample)})
     |> order_by(asc($.day)) |> truncate(5)
 }; answer tree! {Answer [Table(data=rows)]};`;
 
-const paired = `data rows = query_remote! {
+const paired = `data rows = query! {
     from(ic::NetworkDeviceKpi::SOURCE as a)
     |> pair(from(ic::NetworkDeviceKpi::SOURCE as b))
     |> filter(deny_none(a.device_cpu_sample < ic::CpuUtilization(30.0)))
@@ -94,14 +94,14 @@ try {
     integrations.push(await createIntegration({model, database}));
     integrations.push(await createIntegration({model, postgres: scoped.href}));
     for (const [draft, expected] of [
-        [`data rows=query_remote! {
+        [`data rows=query! {
             from(ic::NetworkDevice::SOURCE as a)
             |> filter(a.device_name == "Alpha" ||
                 exists(a->links as l, deny_none(l.physical_link_status == ic::PhysicalLinkStatus::Fault)))
             |> project({id:a.id})
             |> order_by(asc($.id)) |> truncate(5)
         };answer tree! {Answer [Table(data=rows)]};`, /共 2 条/],
-        [`data rows=query_remote! {
+        [`data rows=query! {
             from(ic::ServerKpi::SOURCE as k)
             |> connect(deny_none(k->device) as d)
             |> top_per({device:d.id},desc(k.server_kpi_ts_raw),1)
@@ -110,7 +110,7 @@ try {
             |> project({dev_name:d.name,fan_name:fan.server_fan_name,mem:k.server_memory_sample})
             |> order_by(asc($.dev_name),asc($.fan_name)) |> truncate(100)
         };answer tree! {Answer [Table(data=rows)]};`, /共 2 条[\s\S]*F1[\s\S]*F2/],
-        [`data rows=query_remote! {
+        [`data rows=query! {
             from(ic::ServerDevice::SOURCE as d)
             |> connect(deny_none(d->fans) as f)
             |> project({id:d.id,fan:f.server_fan_name})

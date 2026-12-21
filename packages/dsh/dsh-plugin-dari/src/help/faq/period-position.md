@@ -6,7 +6,7 @@
 
 ```dari
 data ctx = context! { tz: Context::ClientTz };
-data rows = query_remote! {
+data rows = query! {
     from(demo::Sample::SOURCE as a)
     |> group_by({
         day: time_bucket(a.ts, BucketUnit::Day, ctx.tz),
@@ -14,7 +14,7 @@ data rows = query_remote! {
     })
     |> project({day: $.day, hour: $.hour, value: avg(a.metric)})
     |> order_by(asc($.day), asc($.hour))
-    |> truncate(100)
+    |> fit_to_view()
 };
 ```
 

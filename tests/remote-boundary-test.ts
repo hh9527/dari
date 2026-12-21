@@ -21,7 +21,7 @@ function fixture(rows:SqlRow[]){
 
  return {model,trace,run};
 }
-const remote=(n:number,columns='id:a.id,rate:a.rate,phase:a.phase,active:a.active,clock:a.clock,epoch:a.epoch,n:a.n')=>`data raw=query_remote! {from(demo::Device as a) |> project({${columns}}) |> order_by(asc($.id)) |> top(${n})};`;
+const remote=(n:number,columns='id:a.id,rate:a.rate,phase:a.phase,active:a.active,clock:a.clock,epoch:a.epoch,n:a.n')=>`data raw=query! {from(demo::Device as a) |> project({${columns}}) |> order_by(asc($.id)) |> top(${n})};`;
 const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
 {
  const choose=answer('if let Some(row)=raw [UseValue(ref=row.id)] else ["empty"]');
@@ -111,7 +111,7 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
    return {element,container:'table',maxRows:2,receipt:proofTarget(intent,f.model.contractId,encoded),
     plan:{request:'REMOTE_ONLY',columns:[{name:'id',...storage(element.fields!.id)}],max_rows:2}};
   };
-  const source=(members:string,type=target)=>`data rows=query_remote! {
+  const source=(members:string,type=target)=>`data rows=query! {
    from_union!(${type}, ${members} as a)
     |> project({id:a.id})
     |> order_by(asc($.id)) |> top(2)
@@ -153,14 +153,15 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
    return {element,container:'table',maxRows:2,receipt:proofTarget(intent,f.model.contractId,encoded),
     plan:{request:'REMOTE_ONLY',columns:[{name:'id',...storage(element.fields!.id)}],max_rows:2}};
   };
-  const filtered=`data rows=query_remote! {
+  const filtered=`data rows=query! {
    union_all!(demo::DeviceBase, [from(demo::Device as a) |> filter(a.id == "A"), from(demo::Second as b) |> filter(b.n == 1)] as merged)
     |> project({id:merged.id})
     |> order_by(asc($.id)) |> top(2)
   };`+answer('Table(data=rows)');
   assert.deepEqual(f.run(filtered).values.rows,[{id:'A'},{id:'B'}]);
-  assert.throws(()=>check(`data rows=query_remote! {from(demo::Device as a) |> filter(a.id == "A") |> union_all(from(demo::Second)) |> project({id:$.id})};`+answer('Table(data=rows)'),f.model),/Remote union_all requires an explicit row type|union_all/);
-  assert.throws(()=>check(`data rows=query_remote! {from(demo::Device as a) |> filter(a.id == "A") |> cast_as!(demo::DeviceBase)};`+answer('Table(data=rows)'),f.model),/Unknown macro cast_as/);
+  assert.throws(()=>check(`data rows=query_remote! {from(demo::Device as a) |> filter(a.id == "A") |> project({id:a.id})};`+answer('Table(data=rows)'),f.model),/query_remote! has been renamed to query!/);
+  assert.throws(()=>check(`data rows=query! {from(demo::Device as a) |> filter(a.id == "A") |> union_all(from(demo::Second)) |> project({id:$.id})};`+answer('Table(data=rows)'),f.model),/Remote union_all requires an explicit row type|union_all/);
+  assert.throws(()=>check(`data rows=query! {from(demo::Device as a) |> filter(a.id == "A") |> cast_as!(demo::DeviceBase)};`+answer('Table(data=rows)'),f.model),/Unknown macro cast_as/);
   f.model.castTargets.get(target)!.sources=[dataset.symbol];
   assert.throws(()=>check(filtered,f.model),/Dataset demo::Second cannot align to demo::DeviceBase/);
   f.model.check_type=checkUnion;
@@ -169,7 +170,7 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
 {
  const {model}=fixture([]);
  function locations(body:string,expressions:string[]){
-  const source=`data raw=query_remote! {${body}};`+answer('Table(data=raw)');
+  const source=`data raw=query! {${body}};`+answer('Table(data=raw)');
   assert.throws(()=>check(source,model),(error:unknown)=>{
    assert(error instanceof DiagnosticFailure);
    assert.deepEqual(error.diagnostics.map(item=>item.at),expressions.map(expr=>source.indexOf(expr)));
@@ -179,8 +180,8 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
  locations(`from(demo::Device as a)
   |> filter(a.bad_filter == 1) |> project({id:a.bad_field})`,['a.bad_filter','a.bad_field']);
  {
-  const two=`data r1=query_remote! {from(demo::Invalid as i) |> project({id:i.id})};\n`+
-   `data r2=query_remote! {from(demo::Unknown as u) |> project({id:u.id})};`+answer('Table(data=r1)');
+  const two=`data r1=query! {from(demo::Invalid as i) |> project({id:i.id})};\n`+
+   `data r2=query! {from(demo::Unknown as u) |> project({id:u.id})};`+answer('Table(data=r1)');
   assert.throws(()=>check(two,model),(error:unknown)=>{
    assert(error instanceof DiagnosticFailure);
    assert.deepEqual(error.diagnostics.map(item=>item.at),[two.indexOf('from(demo::Invalid as i)'),two.indexOf('from(demo::Unknown as u)')]);
@@ -206,7 +207,7 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
   assert.equal(projection.value.fields.incremented.kind,'binary');
   return {element,maxRows:2,container:'table',receipt:proofTarget(intent,f.model.contractId,encoded),plan:{}};
  };
- const source=`data result=query_remote! {
+ const source=`data result=query! {
   from(demo::Device as a)
    |> project({id:a.id,n:a.n})
    |> order_by(asc($.id)) |> top(2)

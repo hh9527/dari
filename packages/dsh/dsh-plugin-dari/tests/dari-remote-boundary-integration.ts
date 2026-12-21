@@ -9,7 +9,7 @@ const [service,model,database]=process.argv.slice(2).map(p=>resolve(p));
 assert(service&&model&&database,'Pass service, model and database paths');
 const integration=process.argv[5]?resolve(process.argv[5]):fileURLToPath(new URL('../src/dari-integration.ts',import.meta.url));
 const root=mkdtempSync(join(tmpdir(),'remote-boundary-'));
-const source=`data remote=query_remote! {
+const source=`data remote=query! {
  from(ic::device_kpi).as!(a)
  |> project({day:time_bucket(a.device_kpi_ts_raw,CalendarUnit::Day,TimeZone("America/New_York")),cpu:a.cpu_usage}).as!(r)
  |> order_by(desc(r.day)) |> truncate(2)

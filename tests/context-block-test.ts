@@ -28,7 +28,7 @@ assert.throws(()=>resolve(program,{}, {context:{epochMillis:1,timeZone:null}}),/
 assert.throws(()=>resolve(program,{}, {context:{epochMillis:1,timeZone:'Mars/Olympus'}}),/L1:.*Invalid client time zone for Context::ClientTz/);
 for(const [expression,expected] of [
  ['do { let c=context! { t:Context::Now }; c }',/pure calculations/],
- ['do { let q=query_remote! {from(demo::x)}; q }',/pure calculations/],
+ ['do { let q=query! {from(demo::x)}; q }',/pure calculations/],
  ['do { let x=1; let x=2; x }',/Duplicate local/],
  ['do { let x=y; let y=1; x }',/Unknown binding y/],
  ['context! { x: Context::Unknown }',/Context selection/],

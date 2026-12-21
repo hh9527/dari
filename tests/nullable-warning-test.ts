@@ -95,7 +95,7 @@ const permissiveModel: ModelCheckPort = {
 
 function compile(body: string, decl = '') {
  capturedIntents.length = 0;
- return check(`${decl}\ndata res = query_remote! {\n${body}\n};\nanswer tree! { Answer [] };`, permissiveModel);
+ return check(`${decl}\ndata res = query! {\n${body}\n};\nanswer tree! { Answer [] };`, permissiveModel);
 }
 
 // 1. Bare positive nullable predicates emit 0 warnings.
@@ -186,11 +186,11 @@ assert.equal(afterAllow.warnings[0].code, 'nullable-negation-predicate');
 
 // Projected connect(right) defaults to inner_join and emits optional-connect warning; deny_none(right) emits 0 warnings.
 const projBare = check(`
- data rhs = query_remote! {
+ data rhs = query! {
   from(demo::DeviceKpi as b)
    |> project({id: b.device_id, tag: b.opt_tag})
  };
- data res = query_remote! {
+ data res = query! {
   from(demo::DeviceKpi as a)
    |> connect(rhs)
    |> project({id: a.device_id, tag: rhs.tag})
@@ -202,11 +202,11 @@ assert.equal(projBare.warnings.length, 1);
 assert.equal(projBare.warnings[0].code, 'optional-connect');
 
 const projExplicit = check(`
- data rhs = query_remote! {
+ data rhs = query! {
   from(demo::DeviceKpi as b)
    |> project({id: b.device_id, tag: b.opt_tag})
  };
- data res = query_remote! {
+ data res = query! {
   from(demo::DeviceKpi as a)
    |> connect(deny_none(rhs))
    |> project({id: a.device_id, tag: rhs.tag})

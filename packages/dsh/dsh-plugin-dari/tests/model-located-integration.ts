@@ -9,7 +9,7 @@ const artifact=process.argv[2];assert(artifact,'pass an IC DARI model artifact')
 const host=await openModel(artifact);
 try{
  assert.equal(host.contract.abi_version,MODEL_ABI_VERSION);assert.equal(host.contract.datasets.length,50);
- const source=(expr:string,comment='# 中文😀\r\n')=>comment+'data rows=query_remote! {\r\n from(ic::device_kpi).as!(device)\r\n |> project({cpu:'+expr+'}).as!(result)\r\n |> order_by(desc(result.cpu)) |> truncate(2)\r\n};answer tree! {Answer []};';
+ const source=(expr:string,comment='# 中文😀\r\n')=>comment+'data rows=query! {\r\n from(ic::device_kpi).as!(device)\r\n |> project({cpu:'+expr+'}).as!(result)\r\n |> order_by(desc(result.cpu)) |> truncate(2)\r\n};answer tree! {Answer []};';
  const bad=source('device.cpu_usage * 2'),issues=analyze(bad,host.model).diagnostics;
  assert.equal(issues.length,1);assert.equal(issues[0].at,bad.indexOf('device.cpu_usage * 2'));assert.equal(issues[0].end,issues[0].at+'device.cpu_usage * 2'.length);
  assert(issues[0].related?.some(l=>l.source==='ontology/typed_query_protocol'));assert(issues[0].related?.some(l=>l.source==='<input>'));assert(issues[0].suggestion);
@@ -21,7 +21,7 @@ try{
  const original=recorded.wire.steps.find((s:any)=>s.kind==='project').body.fields[0].value;
  const wire=structuredClone(recorded.wire),index=wire.steps.findIndex((s:any)=>s.kind==='project');wire.steps[index].body.fields[0].value.member='not_published';
  assert.throws(()=>host.checkWire(canonicalIntent(wire)),(e:unknown)=>e instanceof ModelCheckFailure&&e.diagnostics.some(d=>/unknown published model member/.test(d.message)));
- const time='# 😀\r\ndata q=query_remote! {let a=from(ic::current_alarm);let r=a |> filter(a.alarm_occur_utc_raw >= "2026-11-01T00:00:00Z") |> project({total:a.alarm_count});r |> order_by(desc(r.total)) |> truncate(1)};answer tree! {Answer []};';
+ const time='# 😀\r\ndata q=query! {let a=from(ic::current_alarm);let r=a |> filter(a.alarm_occur_utc_raw >= "2026-11-01T00:00:00Z") |> project({total:a.alarm_count});r |> order_by(desc(r.total)) |> truncate(1)};answer tree! {Answer []};';
  const d=analyze(time,host.model).diagnostics[0];assert.equal(d.at,time.indexOf('"2026-'));assert.equal(d.end,d.at+'"2026-11-01T00:00:00Z"'.length);assert.match(d.message,/Cannot compare Instant and String/);
  check(good,host.model);assert.equal(original.member,'cpu_usage');
  // Exercise the actual Guest import/codec path, independent key/value spans and recovery.

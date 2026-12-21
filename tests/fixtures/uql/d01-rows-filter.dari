@@ -1,4 +1,4 @@
-data rows = query_remote! {
+data rows = query! {
     let a = from(ic::device);
     let kept = a |> filter(a.device_name != "");
     let output = kept |> project({name: kept.device_name, ip: kept.device_ip_address, cls: kept.device_class});

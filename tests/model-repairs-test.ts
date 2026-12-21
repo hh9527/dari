@@ -41,7 +41,7 @@ function rejected(source:string,message:string,expression?:string,meta?:{code?:s
  assert.equal(result.diagnostics.length,1);
  return result.diagnostics[0];
 }
-const ungrouped='data result=query_remote! {from(demo::DeviceKpi as a) |> project({name:a.name,owner:a.tenant_id,cpu:a.cpu_usage}) |> order_by(desc($.cpu)) |> top(5)};answer tree! {Answer []};';
+const ungrouped='data result=query! {from(demo::DeviceKpi as a) |> project({name:a.name,owner:a.tenant_id,cpu:a.cpu_usage}) |> order_by(desc($.cpu)) |> top(5)};answer tree! {Answer []};';
 const tenantType='types/demo_tenant';
 const missing=rejected(ungrouped,`dimension is not authorized for grouping: node_0_tenant_id (${tenantType})`,'a.tenant_id',{
  code:'model-grouping',
@@ -77,7 +77,7 @@ const timeDataset={...dataset,members:{...dataset.members,ts:{
 }}};
 for(const projected of [false,true])for(const unit of ['Hour','Day','Month'])for(const zone of ['TimeZone("UTC")','TimeZone("Etc/UTC")','TimeZone("Asia/Shanghai")','zone']){
  const source=`data zone=TimeZone("UTC");
- data result=query_remote! {
+ data result=query! {
    from(demo::DeviceKpi as a)
    ${projected?'|> project({ts:a.ts})':''}
    |> project({bucket:time_bucket(${projected?'$.ts':'a.ts'}, BucketUnit::${unit}, ${zone})})
@@ -96,7 +96,7 @@ for(const projected of [false,true])for(const unit of ['Hour','Day','Month'])for
 }
 // Verify explicit UTC fixed-length time_bucket does not allocate an unused parameter slot.
 {
- const source=`data result=query_remote! {
+ const source=`data result=query! {
   from(demo::DeviceKpi as a)
   |> project({bucket:time_bucket(a.ts, BucketUnit::Hour, TimeZone("UTC"))})
   |> filter($.bucket >= Instant("2026-01-01T00:00:00Z"))
@@ -110,7 +110,7 @@ for(const projected of [false,true])for(const unit of ['Hour','Day','Month'])for
  }};
  assert.match(analyze(source,checker).diagnostics[0].message,new RegExp(stop));
 }
-const identityAggregate='data result=query_remote! {from(demo::DeviceKpi as a) |> group_by(a) |> project({n:count(),peak:max(a.device_id)}) |> order_by(desc($.n)) |> top(5)};answer tree! {Answer []};';
+const identityAggregate='data result=query! {from(demo::DeviceKpi as a) |> group_by(a) |> project({n:count(),peak:max(a.device_id)}) |> order_by(desc($.n)) |> top(5)};answer tree! {Answer []};';
 assert.equal(analyze(identityAggregate,model).diagnostics[0].code,'identity-aggregate-key');
 let checkedIdentity=false;
 const identityModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
@@ -132,7 +132,7 @@ const identityModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
 }};
 analyze(identityAggregate,identityModel);
 assert(checkedIdentity);
-const relatedProjection=`data result=query_remote! {
+const relatedProjection=`data result=query! {
  from(demo::DeviceKpi as np)
   |> connect(np->peer as nd)
   |> group_by(np)
@@ -150,7 +150,7 @@ const relatedModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
  checkedRelatedProjection=true;
  throw new Error('test stops after checking the translated plan');
 }};
-const compoundIdentityProj=`data result=query_remote! {
+const compoundIdentityProj=`data result=query! {
  from(demo::DeviceKpi as np)
   |> group_by(np)
   |> project({id:np,n:count()})
@@ -179,12 +179,12 @@ const partitionModel={...model,check_type(intent,encoded){
  return {element:{kind:'schema' as const,fields},container:'table' as const,maxRows:limit.count,
   receipt:proofTarget(intent,model.contractId,encoded),plan:{}};
 }};
-const joinedPartition=`data ranked=query_remote! {
+const joinedPartition=`data ranked=query! {
  from(demo::DeviceKpi as b)
   |> project({ranked_device:b.device_id})
   |> order_by(asc($.ranked_device)) |> top(5)
 };
-data rows=query_remote! {
+data rows=query! {
  from(demo::DeviceKpi as a)
   |> project({device:a.device_id})
   |> connect(allow_none(ranked))
@@ -206,7 +206,7 @@ const nullableKeyModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
   capabilities:{projectable:false,groupable:true,filters:[],orderable:true}
  }}
 }}};
-const nullableGroup='data result=query_remote! {from(demo::DeviceKpi as a) |> filter(is_some(a.tenant_id)) |> group_by({owner:a.tenant_id}) |> project({owner:$.owner,n:count()})};answer tree! {Answer []};';
+const nullableGroup='data result=query! {from(demo::DeviceKpi as a) |> filter(is_some(a.tenant_id)) |> group_by({owner:a.tenant_id}) |> project({owner:$.owner,n:count()})};answer tree! {Answer []};';
 const [nullableFinding]=analyze(nullableGroup,nullableKeyModel).diagnostics;
 assert.equal(nullableFinding.code,'model-filter-operation');
 assert.equal(nullableGroup.slice(nullableFinding.at,nullableFinding.end),'is_some(a.tenant_id)');
@@ -221,7 +221,7 @@ for(const unrelated of [
  assert.equal(finding.suggestion,undefined);
 }
 
-const missingGroup='data result=query_remote! {from(demo::DeviceKpi as a) |> project({n:count()})};answer tree! {Answer []};';
+const missingGroup='data result=query! {from(demo::DeviceKpi as a) |> project({n:count()})};answer tree! {Answer []};';
 const [aggregateFinding]=analyze(missingGroup,model).diagnostics;
 assert.equal(aggregateFinding.code,'remote-aggregate-group-by');
 assert.equal(missingGroup.slice(aggregateFinding.at,aggregateFinding.end),'count()');
@@ -231,7 +231,7 @@ const localNullable=analyze(localNullableSource,model).diagnostics[0];
 assert.equal(localNullable.code,'nullable-predicate');
 assert.equal(localNullable.at,localNullableSource.indexOf('picked == 1'));
 assert.match(localNullable.suggestion!,/unwrap_or/);
-const optional='data picked:Option(demo::TenantId)=None;data result=query_remote! {from(demo::DeviceKpi as a) |> filter(a.name == "A") |> filter(a.tenant_id == picked) |> project({name:a.name}) |> order_by(asc($.name)) |> top(5)};answer tree! {Answer []};';
+const optional='data picked:Option(demo::TenantId)=None;data result=query! {from(demo::DeviceKpi as a) |> filter(a.name == "A") |> filter(a.tenant_id == picked) |> project({name:a.name}) |> order_by(asc($.name)) |> top(5)};answer tree! {Answer []};';
 const structuredOptional=rejected(
  optional.replace('filter(a.tenant_id == picked)','filter(deny_none(a.tenant_id == picked))'),
  'Nullable filter parameter requires explicit (comparison) |> unwrap_or(False) or True',
@@ -269,7 +269,7 @@ assert.match(aggregate.message,/demo::Peer/);
 assert.match(aggregate.reason!,/demo::Peer/);
 assert.match(aggregate.suggestion!,/group_by.*count_distinct.*exists/);
 
-const scopeQuery=(steps:string)=>`data result=query_remote! {
+const scopeQuery=(steps:string)=>`data result=query! {
  from(demo::DeviceKpi as a) |> ${steps}
 };answer tree! {Answer []};`;
 const probe='filter(exists(a->peer as peer, peer.name == "B"))';
@@ -311,9 +311,9 @@ function capturePeerPlan(source:string){
  return plan;
 }
 for(const predicate of ['exists(selected)', 'exists(selected) && True', '!exists(selected)', 'exists(selected) || b.name == "B"']){
- const projectedPeer=`data selected=query_remote! {from(demo::DeviceKpi as c) |> project({id:c.device_id})};
+ const projectedPeer=`data selected=query! {from(demo::DeviceKpi as c) |> project({id:c.device_id})};
 `+scopeQuery(`filter(exists(a->peer as b, ${predicate})) |> project({name:a.name})`);
- const explicitProjectedPeer=`data selected=query_remote! {from(demo::DeviceKpi as c) |> project({id:c.device_id})};
+ const explicitProjectedPeer=`data selected=query! {from(demo::DeviceKpi as c) |> project({id:c.device_id})};
 `+scopeQuery(`filter(exists(a->peer as b, ${predicate})) |> project({name:a.name})`);
  assert.deepEqual(capturePeerPlan(projectedPeer),capturePeerPlan(explicitProjectedPeer));
 }
@@ -323,12 +323,12 @@ if(existsSync(wasmPath)){
  const bridge=await openModel(wasmPath,'Sqlite');
  try{
   const e2eCases:[string,string,RegExp?][]=[
-   ['remote-row-bound','data r = query_remote! { from(ic::NetworkDevice::SOURCE as d) |> project({ id: d.id, name: d.device_name }) }; answer tree! { Answer [] };',/500/],
-   ['business-ordering','data r = query_remote! { from(ic::NetworkDevice::SOURCE as d) |> project({ id: d.id, ip: d.device_ip_address_ipv4 }) |> order_by(asc($.ip)) |> top(5) }; answer tree! { Answer [] };',/order_by_itag|排序/],
-   ['model-filter-operation','data r = query_remote! { from(ic::NetworkDevice::SOURCE as d) |> filter(in_subnet(d.device_name, "10.0.0.0/8")) |> project({ id: d.id }) |> order_by(asc($.id)) |> top(5) }; answer tree! { Answer [] };',/in_subnet|IPv4/],
-   ['relation-grain','data r = query_remote! { from(ic::NetworkDevice::SOURCE as d) |> connect(d->ap_kpis as k) |> connect(d->fans as f) |> group_by(d) |> project({ id: d.id, m: avg(k.hw_ap_eth_port_down_rate_mean) }) |> order_by(desc($.m)) |> top(5) }; answer tree! { Answer [] };',/group_by|主键/],
-   ['model-grouping','data r = query_remote! { from(ic::NetworkDevice::SOURCE as d) |> group_by({ manu: d.manufacturer }) |> project({ manu: d.manufacturer, name: d.device_name, n: count() }) |> top(5) }; answer tree! { Answer [] };',/group_by|唯一决定/],
-   ['pivot-aggregate','data r = query_remote! { from(ic::NetworkDevice::SOURCE as d) |> project({ manu: d.manufacturer, name: d.device_name, id: d.id }) |> pivot({ index: $.name, columns: $.manu, values: $.id, max_rows: 10, max_columns: 10 }) }; answer tree! { Answer [] };',/pivot|聚合/],
+   ['remote-row-bound','data r = query! { from(ic::NetworkDevice::SOURCE as d) |> project({ id: d.id, name: d.device_name }) }; answer tree! { Answer [] };',/500/],
+   ['business-ordering','data r = query! { from(ic::NetworkDevice::SOURCE as d) |> project({ id: d.id, ip: d.device_ip_address_ipv4 }) |> order_by(asc($.ip)) |> top(5) }; answer tree! { Answer [] };',/order_by_itag|排序/],
+   ['model-filter-operation','data r = query! { from(ic::NetworkDevice::SOURCE as d) |> filter(in_subnet(d.device_name, "10.0.0.0/8")) |> project({ id: d.id }) |> order_by(asc($.id)) |> top(5) }; answer tree! { Answer [] };',/in_subnet|IPv4/],
+   ['relation-grain','data r = query! { from(ic::NetworkDevice::SOURCE as d) |> connect(d->ap_kpis as k) |> connect(d->fans as f) |> group_by(d) |> project({ id: d.id, m: avg(k.hw_ap_eth_port_down_rate_mean) }) |> order_by(desc($.m)) |> top(5) }; answer tree! { Answer [] };',/group_by|主键/],
+   ['model-grouping','data r = query! { from(ic::NetworkDevice::SOURCE as d) |> group_by({ manu: d.manufacturer }) |> project({ manu: d.manufacturer, name: d.device_name, n: count() }) |> top(5) }; answer tree! { Answer [] };',/group_by|唯一决定/],
+   ['pivot-aggregate','data r = query! { from(ic::NetworkDevice::SOURCE as d) |> project({ manu: d.manufacturer, name: d.device_name, id: d.id }) |> pivot({ index: $.name, columns: $.manu, values: $.id, max_rows: 10, max_columns: 10 }) }; answer tree! { Answer [] };',/pivot|聚合/],
   ];
   for(const [expectedCode,src,pattern] of e2eCases){
    const found=analyze(src,bridge.model).diagnostics;

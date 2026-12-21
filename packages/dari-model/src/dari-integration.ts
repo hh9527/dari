@@ -22,16 +22,16 @@ export async function createIntegration(options:{model?:string;database?:string;
  const postgres=connectionString&&!options.checkOnly?openPostgres(connectionString):undefined;
  const checker:ModelCheckPort=bridge.model;
  let db:DatabaseSync|undefined;
- function prepare(plan:unknown,parameters:unknown[],total=false,bindingTypes?:string[]){
-  const query=bridge.bind(plan,parameters,total,bindingTypes);
+ function prepare(plan:unknown,parameters:unknown[],total=false,bindingTypes?:string[],viewport?:import('@local/dari-core').ViewportSlice){
+  const query=bridge.bind(plan,parameters,total,bindingTypes,viewport);
   if(total||!query.pivot)return query;
   const {index,columns,values,max_rows,max_columns}=query.pivot;
   const sql=pivotSql(query.sql,{index,columns,values,maxRows:max_rows,maxColumns:max_columns,rankColumns:query.pivot.rank_columns,rankSql:query.rankSql},
     dialect==='Postgres'?'postgres':dialect==='Uql'?'uql':'sqlite',query.columns.find(column=>column.name===columns)?.type==='String');
   return {...query,sql};
  }
- const executor:ModelExecutionPort={contractId:checker.contractId,implementationId:checker.implementationId,execute(plan,parameters,includeTotal){
-  const query=prepare(plan,parameters);
+ const executor:ModelExecutionPort={contractId:checker.contractId,implementationId:checker.implementationId,execute(plan,parameters,includeTotal,viewport){
+  const query=prepare(plan,parameters,false,undefined,viewport);
   if(uql&&!query.pivot){
    const page=uql.read(query,includeTotal?prepare(plan,parameters,true):undefined);
    return {rows:page.rows,columns:query.columns,max_rows:query.max_rows,total:page.total};

@@ -4,7 +4,7 @@
 
 ## 分析稿
 
-`data` 声明可缓存数据节点，`let` 命名节点内部计划；`query_remote!` 由模型 check_type 证明，`tree!` 编排展现。上界、字段、业务类型、可空性、图表映射在检查期验证；执行绑定已经检查的参数化 SQL。
+`data` 声明可缓存数据节点，`let` 命名节点内部计划；`query!` 由模型 check_type 证明，`tree!` 编排展现。上界、字段、业务类型、可空性、图表映射在检查期验证；执行绑定已经检查的参数化 SQL。
 
 `dari_check({src_path})` 检查完整分析稿，返回文本诊断、位置和适用的修复建议；`dari_submit({src_path})` 检查并执行，发布附件并投递唯一 Answer。`dari_renew_context({src_path})` 更新会话时间快照。行为纪律见 [rules.md](src/help/rules.md)，语言和图表写法见 [dari.md](src/help/dari.md) 与 [dari-figures.md](src/help/dari-figures.md)。
 
@@ -58,7 +58,7 @@ DARI 位于 `vendors/dari` Git submodule，父仓提交固定其精确版本。�
 
 DARI 集成要求 `dari-model/v4` 契约和 Telora publication v4 / Guest ABI 43。worker 内的 Node WebAssembly 引擎直接实例化零导入制品，支持内嵌服务快照及自包含服务初始化。请求使用 TLI1 结构化输入，通过 `run-service-located` 进入模型，不解析嵌套业务 JSON。每次请求重置服务与可变全局，trap 后从初始化快照恢复；超过宿主期限则终止 worker。
 
-query_remote! 的来源范围经请求一起导入。模型 codec 或领域检查返回的输入 subject 会直接定位到 DARI 表达式，模型规则位置作为相关来源保留。模型对实际收到的 intent 计算规范摘要，宿主继续校验步骤消费凭据和输出类型。
+query! 的来源范围经请求一起导入。模型 codec 或领域检查返回的输入 subject 会直接定位到 DARI 表达式，模型规则位置作为相关来源保留。模型对实际收到的 intent 计算规范摘要，宿主继续校验步骤消费凭据和输出类型。
 
 隔离验收命令：
 
@@ -71,6 +71,6 @@ node tests/model-located-integration.ts /path/to/ic-dari.wasm
 
 ## 远端执行与本地后处理
 
-DARI 的 query_remote! 由可信集成适配器执行已证明的计划；IC 适配器按需只读打开业务 SQLite，并注册模型所需的地区分桶函数。CLI/service 的 options.database 来自 --database。检查阶段只获取模型契约，不打开业务数据库。
+DARI 的 query! 由可信集成适配器执行已证明的计划；IC 适配器按需只读打开业务 SQLite，并注册模型所需的地区分桶函数。CLI/service 的 options.database 来自 --database。检查阶段只获取模型契约，不打开业务数据库。
 
 远端结果按节点复用。远端每阶段最多 500 行，普通表格和折线图最多 500 行，透视表和其余图表最多 110 行，执行时核对实际行数。

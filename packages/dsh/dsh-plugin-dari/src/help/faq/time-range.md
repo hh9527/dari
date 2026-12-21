@@ -19,7 +19,7 @@ data window = time_window(
 
 ## 日历区间
 
-在顶层 `data` 或纯 `do` 中准备 `TimeRange`，在 `query_remote!` 中用 `in_range` 过滤：
+在顶层 `data` 或纯 `do` 中准备 `TimeRange`，在 `query!` 中用 `in_range` 过滤：
 
 ```dari
 data ctx = context! { now: Context::Now, tz: Context::ClientTz };

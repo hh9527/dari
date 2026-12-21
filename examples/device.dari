@@ -2,7 +2,7 @@
 type Params = Schema({floor: Float});
 data request: Params = input();
 
-data highest = query_remote! {
+data highest = query! {
     from(demo::DeviceKpi as a)
       |> filter(a.cpu_usage > request.floor)
       |> project({device: a.device_id, cpu: a.cpu_usage})

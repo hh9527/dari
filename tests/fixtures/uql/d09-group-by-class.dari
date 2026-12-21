@@ -1,4 +1,4 @@
-data rows = query_remote! {
+data rows = query! {
     let a = from(ic::device);
     let grouped = a |> project({cls: a.device_class, comm: a.device_commu_state, n: a.device_count});
     grouped

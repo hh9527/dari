@@ -92,7 +92,7 @@ const model: ModelPort = {
 const pivotSrc = `
 data lbls = table([{port: "p1", name: "Port-1"}]);
 data h_lbls = table([{hour: "h1", label: "06:00"}]);
-data p = query_remote! {
+data p = query! {
   from(Sample as s)
     |> filter(starts_with_exact(s.id, "SW-"))
     |> group_by({hour: s.hour, port: s.port})
@@ -116,7 +116,7 @@ assert.match(pivotRes.answer, /\| 06:00 \| 42 \|/);
 assert.match(pivotRes.answer, /\| hour \| Port-1 \|/);
 
 assert.throws(
-  () => check(`data q = query_remote! { from(Sample as s) |> project({id: s.id}) |> top(5) }; answer tree! { Answer [] };`, model),
+  () => check(`data q = query! { from(Sample as s) |> project({id: s.id}) |> top(5) }; answer tree! { Answer [] };`, model),
   /id: expected ic::DevId, got String; unexpected column wrong \(Int\)/,
 );
 
@@ -257,7 +257,7 @@ assert.match(renderInfo({}, {data: {items: [{id: 'ic::MB', kind: 'Type', facts: 
   const remoteSrc = `
     data ctx = context! { now: Context::Now, tz: Context::ClientTz };
     data win = rolling_range(ctx.now, days(7));
-    data rows = query_remote! {
+    data rows = query! {
       from(demo::Kpi as k)
         |> filter(in_range(k.ts_epoch, win))
         |> filter(in_range(k.ts_utc, time_window(ctx.now, TimeZone("UTC"), {unit: TimeUnit::Hour, count: 24, mode: WindowMode::Complete})))
@@ -284,7 +284,7 @@ assert.match(renderInfo({}, {data: {items: [{id: 'ic::MB', kind: 'Type', facts: 
   assert.equal(groupStep?.body?.fields?.[0]?.value?.unit, 'Hour');
   // Projected time_bucket on EpochMillis column lowers to utc_bucket for telora instant_utc conversion:
   check(`
-    data rows = query_remote! {
+    data rows = query! {
       from(demo::Kpi as k)
         |> project({hour: time_bucket(k.ts_epoch, BucketUnit::Hour)}) |> top(24)
     };
@@ -353,7 +353,7 @@ assert.match(renderInfo({}, {data: {items: [{id: 'ic::MB', kind: 'Type', facts: 
     },
   };
   const qSrc = `
-    data rows = query_remote! {
+    data rows = query! {
       from(demo::Storage as s)
         |> filter(s.cap < TB(1) && s.usage > Percent(80) && s.speed != s.bw && (s.cap in [GB(500), TB(1)]))
         |> project({cap: s.cap})

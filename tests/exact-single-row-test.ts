@@ -91,9 +91,9 @@ function makeExec(rowsByTag: (plan: any) => Record<string, any>[]): ModelExecuti
 // 1. Terminal scalar count(), count($.col), count_distinct($.col) -> Int
 {
  const prog = check(`
-  data n_all = query_remote! { from(demo::DeviceKpi) |> count() };
-  data n_col = query_remote! { from(demo::DeviceKpi) |> count($.device_id) };
-  data n_dist = query_remote! { from(demo::DeviceKpi) |> count_distinct($.device_id) };
+  data n_all = query! { from(demo::DeviceKpi) |> count() };
+  data n_col = query! { from(demo::DeviceKpi) |> count($.device_id) };
+  data n_dist = query! { from(demo::DeviceKpi) |> count_distinct($.device_id) };
   answer tree! { Answer [ p [ UseValue(ref = n_all), " / ", UseValue(ref = n_col), " / ", UseValue(ref = n_dist) ] ] };
  `, exactModel);
  assert.equal(prog.bindings.get('n_all')?.type.name, 'Int');
@@ -114,7 +114,7 @@ function makeExec(rowsByTag: (plan: any) => Record<string, any>[]): ModelExecuti
 // 2. group_by({}) |> project({ total: count(), avg_cpu: avg($.cpu_usage) }) |> into_one() -> Schema
 {
  const prog = check(`
-  data summary = query_remote! {
+  data summary = query! {
    from(demo::DeviceKpi) |> group_by({}) |> project({
     total: count(),
     avg_cpu: avg($.cpu_usage)
@@ -141,10 +141,10 @@ function makeExec(rowsByTag: (plan: any) => Record<string, any>[]): ModelExecuti
  assert.equal(res.values.total, 5);
 }
 
-// 3. Standalone rows |> into_one() outside query_remote!
+// 3. Standalone rows |> into_one() outside query!
 {
  const prog = check(`
-  data tbl = query_remote! {
+  data tbl = query! {
    from(demo::DeviceKpi) |> group_by({}) |> project({ n: count() })
   };
   data row = tbl |> into_one();
@@ -162,29 +162,29 @@ function makeExec(rowsByTag: (plan: any) => Record<string, any>[]): ModelExecuti
 
 // 4. Reject into_one() on 0..=1 queries (top(1), HAVING filter, deny_none(avg), nth(2)) and >1 rows
 for (const bad of [
- `data x = query_remote! { from(demo::DeviceKpi) |> project({ id: $.device_id }) |> order_by(asc($.id)) |> top(1) |> into_one() }; answer tree! { Answer [] };`,
- `data x = query_remote! { from(demo::DeviceKpi) |> group_by({}) |> project({ n: count() }) |> filter($.n > 0) |> into_one() }; answer tree! { Answer [] };`,
- `data x = query_remote! { from(demo::DeviceKpi) |> group_by({}) |> project({ a: deny_none(avg($.cpu_usage)) }) |> into_one() }; answer tree! { Answer [] };`,
- `data x = query_remote! { from(demo::DeviceKpi) |> group_by({}) |> project({ n: count() }) |> nth(2) |> into_one() }; answer tree! { Answer [] };`,
- `data x = query_remote! { from(demo::DeviceKpi) |> project({ id: $.device_id }) |> order_by(asc($.id)) |> top(5) |> into_one() }; answer tree! { Answer [] };`,
+ `data x = query! { from(demo::DeviceKpi) |> project({ id: $.device_id }) |> order_by(asc($.id)) |> top(1) |> into_one() }; answer tree! { Answer [] };`,
+ `data x = query! { from(demo::DeviceKpi) |> group_by({}) |> project({ n: count() }) |> filter($.n > 0) |> into_one() }; answer tree! { Answer [] };`,
+ `data x = query! { from(demo::DeviceKpi) |> group_by({}) |> project({ a: deny_none(avg($.cpu_usage)) }) |> into_one() }; answer tree! { Answer [] };`,
+ `data x = query! { from(demo::DeviceKpi) |> group_by({}) |> project({ n: count() }) |> nth(2) |> into_one() }; answer tree! { Answer [] };`,
+ `data x = query! { from(demo::DeviceKpi) |> project({ id: $.device_id }) |> order_by(asc($.id)) |> top(5) |> into_one() }; answer tree! { Answer [] };`,
 ]) {
  assert.throws(() => check(bad, exactModel), /into_one requires a proven exact bound 1\.\.=1/);
 }
 
 // 5. Reject count() following into_one / count() / truncate, and multi-arg count()
 assert.throws(
- () => check(`data x = query_remote! { from(demo::DeviceKpi) |> count() |> count() }; answer tree! { Answer [] };`, exactModel),
+ () => check(`data x = query! { from(demo::DeviceKpi) |> count() |> count() }; answer tree! { Answer [] };`, exactModel),
  /count and count_distinct return Int directly/
 );
 assert.throws(
- () => check(`data x = query_remote! { from(demo::DeviceKpi) |> count($.device_id, $.name) }; answer tree! { Answer [] };`, exactModel),
+ () => check(`data x = query! { from(demo::DeviceKpi) |> count($.device_id, $.name) }; answer tree! { Answer [] };`, exactModel),
  /count accepts at most one column argument/
 );
 
 // 6. Runtime contract violation: model returns 0 rows despite claiming minRows=1, maxRows=1
 {
  const prog = check(`
-  data summary = query_remote! { from(demo::DeviceKpi) |> group_by({}) |> project({ n: count() }) |> into_one() };
+  data summary = query! { from(demo::DeviceKpi) |> group_by({}) |> project({ n: count() }) |> into_one() };
   answer tree! { Answer [ UseValue(ref = summary.n) ] };
  `, exactModel);
  assert.throws(

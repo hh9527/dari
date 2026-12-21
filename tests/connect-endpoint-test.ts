@@ -23,7 +23,7 @@ const model:ModelCheckPort={
  },
  check_type(){throw new Error('The invalid connection should fail before model checking');},
 };
-const legacySource=`data rows = query_remote! {
+const legacySource=`data rows = query! {
  from(demo::Hub as hub) |> connect(hub->lefts as left) |> connect(demo::right)
 };`;
 assert.throws(()=>check(legacySource,model),error=>{
@@ -33,7 +33,7 @@ assert.throws(()=>check(legacySource,model),error=>{
  return true;
 });
 
-const wrongRoleSource=`data rows = query_remote! {
+const wrongRoleSource=`data rows = query! {
  from(demo::Hub as hub) |> connect(hub->lefts as left) |> connect(left->rights as right)
 };`;
 assert.throws(()=>check(wrongRoleSource,model),error=>{
@@ -44,10 +44,10 @@ assert.throws(()=>check(wrongRoleSource,model),error=>{
  return true;
 });
 
-const explicitSource=`data right = query_remote! {
+const explicitSource=`data right = query! {
  from(demo::Left)
 };
-data rows = query_remote! {
+data rows = query! {
  from(demo::Hub as hub)
   |> connect(hub->rights, right as r)
   |> project({name: r.name}) |> top(1)

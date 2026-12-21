@@ -24,7 +24,7 @@ const model:ModelPort = {
   return {rows:[],columns:Object.entries(fields).map(([name,t])=>({name,type:t.name,nullable:false})),max_rows:(plan as {max_rows:number}|undefined)?.max_rows??48,pivot:payload};
  }
 };
-const source=`data hourly=query_remote! {
+const source=`data hourly=query! {
  from(Sample as a)
   |> filter(${Array.from({length:12},(_,i)=>'a.device == "d'+i+'"').join(' || ')})
   |> project({hour:a.hour,device:a.device,rate:a.rate})

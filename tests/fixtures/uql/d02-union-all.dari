@@ -1,4 +1,4 @@
-data rows = query_remote! {
+data rows = query! {
     let a = from(ic::NetworkDevice::SOURCE);
     let b = from(ic::NetworkDevice::SOURCE);
     let both = union_all!(ic::AbstractDevice, [a, b]);

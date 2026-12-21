@@ -1,4 +1,4 @@
-data rows = query_remote! {
+data rows = query! {
     let a = from(ic::device_kpi);
     let grouped = a |> project({week: time_bucket(a.device_kpi_ts_raw, CalendarUnit::Week), cpu: a.cpu_usage});
     grouped |> order_by(asc(grouped.week)) |> truncate(5)

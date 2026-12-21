@@ -34,7 +34,7 @@ function advanceStage(stage:Stage,operation:Node,expands=false):Stage {
 }
 function requiresInput(stage:Stage,hasInput:boolean,operation:Node):boolean {
  const name=operation.name;
- if(['into_opt','into_one','into_scalar'].includes(name))return false;
+ if(['into_opt','into_one','into_scalar','fit_to_view'].includes(name))return false;
  // Counted selection is rendered with its output projection so both results
  // use the same counted input. Other closed plans compose as ordinary inputs.
  if(stage.closed)return stage.limit?.name!=='truncate'||name!=='project'||!hasInput;
@@ -125,7 +125,7 @@ function mapChildren(n:Node,expression:(node:Node)=>Node):Node{
 export function resolvePlanNames(block:Node,_report?:(diagnostic:Diagnostic)=>void):Node{
  if(block.k!=='query'||block.loweredBindings||block.resolvedNames)return block;
  const names=new Map<string,string>();let next=0;
- const bindIn=(scope:Map<string,string>,name:string,at?:number)=>{if(scope.has(name))_report?.({at:at??block.at,message:'Duplicate alias '+name+' in query_remote!',stage:'type',severity:'error',code:'duplicate-alias',suggestion:'同一条流式查询或嵌套 exists 内请使用不同的 as 别名。'});const id='@local/'+block.at+'/'+next+++'/'+name;scope.set(name,id);return id;};
+ const bindIn=(scope:Map<string,string>,name:string,at?:number)=>{if(scope.has(name))_report?.({at:at??block.at,message:'Duplicate alias '+name+' in query!',stage:'type',severity:'error',code:'duplicate-alias',suggestion:'同一条流式查询或嵌套 exists 内请使用不同的 as 别名。'});const id='@local/'+block.at+'/'+next+++'/'+name;scope.set(name,id);return id;};
  const bind=(name:string,at?:number)=>bindIn(names,name,at);
  function resolveNode(n:Node,scope:Map<string,string>):Node{
   if(n.k==='ref'){const id=scope.get(n.path[0]);return id?{...n,path:[id,...n.path.slice(1)],displayPath:n.displayPath??n.path}:n;}
@@ -209,7 +209,7 @@ export function composeRemotePlans(declarations:Node[],warn:(name:string,d:Diagn
   });
   if(inputs.size)dependencies.set(declaration,inputs);
   if(!query||duplicate||declaration.declarationKind!=='data'||declaration.annotation)continue;
-  if(!['into_opt','into_one','count','count_distinct','pivot'].includes(value.steps.at(-1)?.name))plans.set(name,declaration);
+  if(!['into_opt','into_one','fit_to_view','count','count_distinct','pivot'].includes(value.steps.at(-1)?.name))plans.set(name,declaration);
  }
  const outputs=declarations.filter(d=>!consumed.has(d)||materialized.has(d));
  return outputs.map(d=>{
@@ -771,7 +771,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    const [target,list]=start.args;
    if(start.args.length!==2||target.k!=='ref'||target.path.length!==1||
       list.k!=='array'||list.items.length<2)
-    fail(start,'Use union_all!(Type, [branch_a, branch_b, ...]) in query_remote!');
+    fail(start,'Use union_all!(Type, [branch_a, branch_b, ...]) in query!');
    const tryAlignExistenceBranch=(input:Relation,branch:Node,target:Node):Node|undefined=>{
     if(input.input?.kind!=='identity_join'||input.stage.limit||input.stage.closed||input.stage.grouped||input.stage.expanded||input.dataset.counts)return;
     const frames:{node:Node;steps:Node[]}[]=[];
@@ -852,7 +852,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     if(input.stage.grouped)
      return {reason:'该分支已按分组聚合，丢失了源数据集的行粒度身份。',suggestion:'在合并前保留源数据集粒度与筛选，union_all! 合并后再统一 group_by 和 project。'};
     if(input.stage.limit||input.dataset.counts)
-     return {reason:'该分支已包含 top / truncate / nth 限行或计数操作，不再处于源身份粒度。',suggestion:'先合并各分支，再对合并后的结果排序和限行。'};
+     return {reason:'该分支已包含 top / nth / fit_to_view 限行或视口操作，不再处于源身份粒度。',suggestion:'先合并各分支，再对合并后的结果排序和限行。'};
     if(input.input?.kind==='identity_join'||(input.input?.kind==='regroup'&&branchHasExistence)){
      if(branchHasExistence)
       return {
@@ -903,7 +903,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    const a=alias(start.at);relation={kind:'relation',bindings:[{k:'let',name:a.path[0],value:start,at:start.at}],start:a,steps:[],stage:{},scope:new Map(),row:a,dataset:alignedType?{...sourceDataset,alignedType}:sourceDataset,key:{}};
   }else if(start.k==='call'&&start.name==='project')relation=apply(inputForProjection(start),start);
   else if(start.k==='call'&&start.name==='union_all')
-   fail(start,'Use union_all!(Type, [branch_a, branch_b, ...]) in query_remote!');
+   fail(start,'Use union_all!(Type, [branch_a, branch_b, ...]) in query!');
   else if(start.k==='call'&&(sets.has(start.name)||start.name==='pair'))fail(start,start.name+' requires a pipeline input; use left |> '+start.name+'(right'+')');
   else fail(start,'A relation plan starts with a bound relation, from(...) or an unambiguous project({...})');
   if(binding){

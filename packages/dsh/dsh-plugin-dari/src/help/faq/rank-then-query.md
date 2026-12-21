@@ -3,14 +3,14 @@
 先计算完整口径下的榜单，再在第二个远端查询中以榜单的设备身份筛选明细。以下示例假设两份数据集发布了共同的完整设备身份，榜单每设备一行。
 
 ```dari
-data ranked = query_remote! {
+data ranked = query! {
     from(demo::Device::SOURCE as d)
     |> project({device: d.id, score: d.score})
     |> order_by(desc($.score), asc($.device))
     |> top(10)
 };
 
-data details = query_remote! {
+data details = query! {
     from(demo::Event::SOURCE as e)
     |> project({device: e.device_id, event: e.id, ts: e.ts})
     |> filter(exists(ranked))

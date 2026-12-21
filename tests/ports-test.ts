@@ -9,7 +9,7 @@ const db=new DatabaseSync(':memory:');
 const {model,stats}=createFixtureModel(sqlite(db));
 const {execute,...checker}=model;
 const executor={contractId:model.contractId,implementationId:model.implementationId,execute};
-const source='data rows=query_remote! {from(demo::DeviceKpi as d) |> project({name:d.name,cpu:d.cpu_usage}) |> order_by(desc($.cpu)) |> top(2)};answer tree! {Answer [Table(data=rows)]};';
+const source='data rows=query! {from(demo::DeviceKpi as d) |> project({name:d.name,cpu:d.cpu_usage}) |> order_by(desc($.cpu)) |> top(2)};answer tree! {Answer [Table(data=rows)]};';
 const p=check(source,checker);assert.equal(stats.checks,1);assert.equal(stats.executions,0);assert(!('execute'in checker));
 try{
  db.exec("CREATE TABLE devices(id TEXT,name TEXT,cpu REAL,tenant TEXT);INSERT INTO devices VALUES('a','A',10,'x'),('b','B',50,'x')");

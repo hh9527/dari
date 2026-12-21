@@ -173,7 +173,7 @@ const model: ModelCheckPort = {
 
 const compile = (body: string, decls = '') => {
  captured.length = 0;
- return check(`${decls}\ndata r = query_remote! {${body}};\nanswer tree! { Answer [] };`, model);
+ return check(`${decls}\ndata r = query! {${body}};\nanswer tree! { Answer [] };`, model);
 };
 
 // 1. filter + renamed single identity key -> $->role and exists($->role as ...)

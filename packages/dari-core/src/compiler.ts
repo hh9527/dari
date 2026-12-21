@@ -23,7 +23,7 @@ import {primaryCodecs} from './primary-codecs.ts';
 import type {HostPort} from './host.ts';
 export const editorFunctions=[
  'from','from_union!','union_all!','project','filter','group_by','order_by','asc','desc',
- 'nth','top','truncate','into_opt','into_one','connect','exists','pair',
+ 'nth','top','truncate','into_opt','into_one','fit_to_view','connect','exists','pair',
  'distinct','top_per','wide_per','truncate_per','pivot','include_empty',
  'input','table','count','count_distinct','count_if','sum','avg','min','max','lookup!','convert!','unwrap_or','or',
  'deny_none','allow_none','is_some','is_none','is_empty','map_opt','ratio','growth_rate','difference',
@@ -33,7 +33,7 @@ export const editorFunctions=[
  ...Object.keys(calendarFunctions)
 ];
 export type Type={kind:string;name?:string;modelLogical?:string;wireStorage?:string;displayName?:string;semantic?:string;conversionUnit?:{quantity:string;scale:number};measure?:{metric:string;quant:string};presentation?:{multiplier:number;suffix:string;precision?:number};meanResult?:Type;inner?:Type;fields?:Record<string,Type>;input?:Type;output?:Type;codec?:import('./model.ts').ValueCodec};
-export type Binding={internal?:boolean;type:Type;ast:Node;kind:string;modelPlan?:unknown;pivot?:import('./model.ts').PivotOptions;includeTotal?:boolean;parameters?:Node[];result?:ResultContract};
+export type Binding={internal?:boolean;type:Type;ast:Node;kind:string;modelPlan?:unknown;pivot?:import('./model.ts').PivotOptions;viewport?:import('./model.ts').ViewportContract;includeTotal?:boolean;parameters?:Node[];result?:ResultContract};
 export type CheckedReference={at:number;path:string[];type:Type;rootType:Type;symbol?:string};
 export type CheckedTreeNode={at:number;name:string;contract?:ComponentContract;attributes:{at:number;name:string;type?:Type}[]};
 export type Program={treeNodes:CheckedTreeNode[];references:CheckedReference[];types:Map<string,Type>;bindings:Map<string,Binding>;answer:string;source:string;warnings:import('./diagnostics.ts').Diagnostic[];model?:ModelPort;modelContractId?:string;modelImplementationId?:string;contextType?:Type;contextContractId?:string;host?:HostPort};
@@ -48,8 +48,8 @@ export const contextSelectors:Readonly<Record<string,{key:string;type:Type;descr
 export const optional=(t:Type):Type=>t.kind==='option'?t:{kind:'option',inner:t};
 export const present=(t:Type):Type=>t.kind==='option'?t.inner!:t;
 const numeric=(type:Type):boolean=>{let t=present(type);if(t.codec?.variants||t.name?.startsWith('Reference('))return false;while(t.kind==='nominal')t=t.inner!;return t.name==='Int'||t.name==='Float';};
-export function show(t:Type):string{if(t.kind==='pivot')return 'Pivot('+['index','key','value'].map(key=>show(t.fields![key])).join(', ')+')';if(t.kind==='schema')return 'Schema({'+Object.entries(t.fields!).map(([n,t])=>n+': '+show(t)).join(', ')+'})';if(t.kind==='array')return 'Array('+(t.inner?show(t.inner):'?')+')';if(['option','table'].includes(t.kind))return (t.kind==='option'?'Option':'Table')+'('+show(t.inner!)+')';return t.displayName??t.name??t.kind;}
-export const same=(a:Type,b:Type):boolean=>a.kind===b.kind&&((a.kind==='schema'||a.kind==='pivot')?Object.keys(a.fields!).length===Object.keys(b.fields!).length&&Object.entries(a.fields!).every(([k,t])=>!!b.fields![k]&&same(t,b.fields![k])):a.kind==='option'||a.kind==='table'?same(a.inner!,b.inner!):a.name===b.name);
+export function show(t:Type):string{if(t.kind==='pivot')return 'Pivot('+['index','key','value'].map(key=>show(t.fields![key])).join(', ')+')';if(t.kind==='schema')return 'Schema({'+Object.entries(t.fields!).map(([n,t])=>n+': '+show(t)).join(', ')+'})';if(t.kind==='array')return 'Array('+(t.inner?show(t.inner):'?')+')';if(['option','table','viewport'].includes(t.kind))return (t.kind==='option'?'Option':t.kind==='viewport'?'Viewport':'Table')+'('+show(t.inner!)+')';return t.displayName??t.name??t.kind;}
+export const same=(a:Type,b:Type):boolean=>a.kind===b.kind&&((a.kind==='schema'||a.kind==='pivot')?Object.keys(a.fields!).length===Object.keys(b.fields!).length&&Object.entries(a.fields!).every(([k,t])=>!!b.fields![k]&&same(t,b.fields![k])):a.kind==='option'||a.kind==='table'||a.kind==='viewport'?same(a.inner!,b.inner!):a.name===b.name);
 const err=(n:Node,message:string,details:FaultDetails={}):never=>{throw new Fault(message,n.at,{...(n.k==='call'?{expression:expressionHint(n)}:{}),...details});};
 export function projectionType(input:Type,path:readonly string[]):Type {
  let current=input,shortCircuit=false;
@@ -283,6 +283,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   if(n.k==='ref'&&n.path.length===2&&['fetched_count','total_count'].includes(n.path[1])){
    const targetType=Object.hasOwn(env,n.path[0])?env[n.path[0]]:p.bindings.get(n.path[0])?.type;
    if(targetType?.kind==='table')return n.resolvedType=scalar('Int');
+   if(targetType?.kind==='viewport'){
+    if(n.path[1]==='total_count')return n.resolvedType=scalar('Int');
+    err(n,'fetched_count is unavailable on Viewport; each consuming widget chooses its own viewport budget',{
+     code:'viewport-fetched-count',
+     reason:'Viewport 代表视口策略，不同组件可按不同预算读取同一查询',
+     suggestion:'用 '+n.path[0]+'.total_count 读取背后的精确原始行数'
+    });
+   }
   }
   if(n.k==='projection')err(n,'$.field requires an input row context; use it in figure settings or map_opt');
   if(n.k==='nav')err(n,'Relation navigation ->'+n.role+' cannot be used as a scalar value',{code:'nav-in-expression',end:n.end,suggestion:'关系导航 ->'+n.role+' 只能写在 connect(...) 或 filter(exists(...)) 中。'});
@@ -294,7 +302,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    for(const binding of n.bindings){if(names.has(binding.name))err(binding,'Duplicate local binding '+binding.name);const t=infer(binding.value,local);names.add(binding.name);local[binding.name]=t;p.references.push({at:binding.at,path:[binding.name],type:t,rootType:t});}
    return n.resolvedType=infer(n.result,local);
   }
-  if(n.k==='field'){const base=infer(n.base,env);if(base.kind==='table'&&['fetched_count','total_count'].includes(n.field))return n.resolvedType=scalar('Int');if(!['schema','range'].includes(base.kind))err(n,'Cannot access '+n.field+' on '+show(base));return base.fields![n.field];}
+  if(n.k==='field'){const base=infer(n.base,env);if(base.kind==='table'&&['fetched_count','total_count'].includes(n.field))return n.resolvedType=scalar('Int');if(base.kind==='viewport'){if(n.field==='total_count')return n.resolvedType=scalar('Int');if(n.field==='fetched_count')err(n,'fetched_count is unavailable on Viewport; each consuming widget chooses its own viewport budget',{code:'viewport-fetched-count'});}if(!['schema','range'].includes(base.kind))err(n,'Cannot access '+n.field+' on '+show(base));return base.fields![n.field];}
   if(n.k==='literal')return scalar(n.literal);
   if(n.k==='array'){
    if(!n.items.length)err(n,'Cannot infer the element type of an empty array');
@@ -305,7 +313,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    return {kind:'array',inner};
   }
   if(n.k==='object'){const fields:Record<string,Type>=Object.create(null);settle(n.fields,(f:Node)=>{if(Object.hasOwn(fields,f.name))err(f,'Duplicate field '+f.name);fields[f.name]=infer(f.value,env);});return{kind:'schema',fields};}
-  if(n.k==='ref'){const v=variant(n);if(v){n.enumVariant=v;n.resolvedType=v.type;return v.type;}const [name,...path]=n.path;let t=env[name]??p.bindings.get(name)?.type;if(!t&&failed.has(name))throw new UpstreamTypeUnavailable();if(!t&&path.length&&env.out)err(n,'Unknown binding '+(n.displayPath??n.path)[0]+' after projection',{code:'projected-scope',reason:'project 后的字段属于新的结果；distinct 后也应通过当前结果名称访问',suggestion:'在 project 之后统一用 $.列名 引用当前结果字段；若需在后续 query_remote! 中继续使用，先声明为顶层 data。'});if(!t){
+  if(n.k==='ref'){const v=variant(n);if(v){n.enumVariant=v;n.resolvedType=v.type;return v.type;}const [name,...path]=n.path;let t=env[name]??p.bindings.get(name)?.type;if(!t&&failed.has(name))throw new UpstreamTypeUnavailable();if(!t&&path.length&&env.out)err(n,'Unknown binding '+(n.displayPath??n.path)[0]+' after projection',{code:'projected-scope',reason:'project 后的字段属于新的结果；distinct 后也应通过当前结果名称访问',suggestion:'在 project 之后统一用 $.列名 引用当前结果字段；若需在后续 query! 中继续使用，先声明为顶层 data。'});if(!t){
    const spelling=(n.displayPath??n.path)[0];
    const visible=[...new Set([...Object.keys(env).filter(name=>!/^r\d+$/.test(name)),...[...p.bindings].filter(([,b])=>!b.internal).map(([name])=>name)])].slice(0,8);
    err(n,'Unknown binding '+spelling+(visible.length?'; available bindings: '+visible.join(', '):''),{
@@ -532,10 +540,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(n.name==='pivot')err(n,'pivot requires a remote query pipeline',{
     code:'plan-operator-context',
     reason:'pivot 消费远端计划中已投影的行。',
-    suggestion:'在 query_remote! 内写 rows |> pivot({...})。用 dari_kg_info 点读 ops::pivot 查看完整参数。'
+    suggestion:'在 query! 内写 rows |> pivot({...})。用 dari_kg_info 点读 ops::pivot 查看完整参数。'
    });
-   if(['into_opt','into_one','count','truncate','nth','top','filter','project','order_by','group_by','distinct','from','join','union','union_all','intersect','except'].includes(n.name)){
-    err(n,n.name+' requires a query pipeline context',{code:'plan-operator-context',reason:n.name+' 是关系计划算子，不是顶层标量函数',suggestion:n.name==='into_opt'?'在原查询的末尾对已证明至多一行的表使用 into_opt()。若要从多行中选首行，先按业务口径 order_by(...) |> top(1)。':n.name==='into_one'?'在原查询的末尾对已证明恒为一行的表使用 into_one()（例如 group_by({}) |> project({...}) |> into_one()）。':n.name==='count'?'在 query_remote! 块内对查询管道使用 |> count()，或在 project({...}) 内使用 count()。':'在 query_remote! 块内组合模型查询计划。'});
+   if(['into_opt','into_one','fit_to_view','count','truncate','nth','top','filter','project','order_by','group_by','distinct','from','join','union','union_all','intersect','except'].includes(n.name)){
+    err(n,n.name+' requires a query pipeline context',{code:'plan-operator-context',reason:n.name+' 是关系计划算子，不是顶层标量函数',suggestion:n.name==='into_opt'?'在原查询的末尾对已证明至多一行的表使用 into_opt()。若要从多行中选首行，先按业务口径 order_by(...) |> top(1)。':n.name==='into_one'?'在原查询的末尾对已证明恒为一行的表使用 into_one()（例如 group_by({}) |> project({...}) |> into_one()）。':n.name==='fit_to_view'?'在 query! 管道末尾对已排序的查询使用 |> fit_to_view()，交给 Table 或图表组件按视口自动适配展示（表格前 20 条、图表前 100 条）。':n.name==='count'?'在 query! 块内对查询管道使用 |> count()，或在 project({...}) 内使用 count()。':'在 query! 块内组合模型查询计划。'});
    }
    const matches=[...p.types].filter(([name,t])=>name.endsWith('::'+n.name)&&t.kind==='nominal'&&!t.codec?.variants);
    if(matches.length===1&&n.args.length===1)err(n,'Unknown constructor '+n.name,{
@@ -1101,7 +1109,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   for(const binding of n.bindings){
    if(binding.name==='out'||aliases.has(binding.name))err(binding,'Duplicate or reserved node alias '+binding.name);
    const call=binding.value;
-   if(call.k!=='call'||call.name!=='from'||call.args.length!==1||call.args[0].k!=='ref'||call.args[0].path.length!==1)err(binding,'from requires an exported static Dataset symbol in query_remote!');
+   if(call.k!=='call'||call.name!=='from'||call.args.length!==1||call.args[0].k!=='ref'||call.args[0].path.length!==1)err(binding,'from requires an exported static Dataset symbol in query!');
    const symbol=call.args[0].path[0],dataset=findDataset(model!,symbol);
    if(!dataset)return err(call.args[0],'Unknown model Dataset symbol '+symbol);
    const index=nodes.length;aliases.set(binding.name,index);const node={kind:'node' as const,index,id:'node_'+index,dataset};nodes.push(node);modelLocations.set(node,call.args[0]);
@@ -1896,6 +1904,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }else if(step.name==='truncate'||step.name==='top'){
     if(step.args.length!==1||step.args[0].k!=='literal'||!Number.isInteger(step.args[0].value)||step.args[0].value<1||step.args[0].value>MAX_RESULT_ROWS)err(step,step.name+' requires a static integer 1..500');
     steps.push({kind:'take',count:step.args[0].value});
+   }else if(step.name==='fit_to_view'){
+    if(step!==n.steps.at(-1))err(step,'fit_to_view() must be the final query operation');
+    if(step.args.length!==0)err(step,'fit_to_view() takes no arguments; viewport size is governed automatically by the consuming component');
+    steps.push({kind:'viewport'});
    }else if(step.name==='group_by'){
     err(step,'group_by requires named keys or a bound identity with a grouped projection',{
      code:'remote-group-by-composition',end:step.end,
@@ -2111,7 +2123,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   if(n.invalid)throw new UpstreamTypeUnavailable();
   if(p.host&&n.name==='ColumnChart')err(n,'Unknown component '+n.name+'; available figure components: '+p.host.components.join(', '));
   const attrs:Record<string,Node>=Object.create(null);for(const a of n.attrs){if(Object.hasOwn(attrs,a.name))err(a,'Duplicate attribute '+a.name);attrs[a.name]=a.value;}
+  function extractViewportSlice(spec:Record<string,any>,data:Binding,specNode:Node):{limit:number;offset:number}|undefined {
+   if(Object.hasOwn(spec,'page_size')||Object.hasOwn(spec,'page'))
+    err(specNode,'page_size and page are not configurable in spec; fit_to_view() automatically fits Table to 20 rows and charts to 100 rows');
+   if(!data.viewport)return undefined;
+   return {limit:Math.min(data.viewport.max_limit,n.name==='Table'?20:100),offset:0};
+  }
   function presentationBound(key:string,binding:Binding):Fault|undefined {
+   if(key==='data'&&binding.viewport)return;
    const limit=presentationLimit(n.name,!!binding.pivot);
    const maxRows=binding.result?.maxRows;
    if(maxRows!==undefined&&maxRows<=limit)return;
@@ -2121,7 +2140,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     code:'presentation-bound',
     reason:name+' '+current+'，此组件最多接收 '+limit+' 行',
     suggestion:binding.modelPlan!==undefined
-     ?'调整远端节点 '+name+'，按任务口径聚合，或排序后取所需条数。需要完整总量时，用同一筛选口径另做库内聚合'
+     ?'调整远端节点 '+name+'：按任务口径聚合，或用 order_by(...) |> fit_to_view() 交给组件按视口滑窗展示（自动报精确总数），需要业务排名时用 order_by(...) |> top(n)'
      :'调整展现输入 '+name+'，按任务口径聚合，或在最后需要本地处理的节点排序并取所需条数'
    });
   }
@@ -2172,7 +2191,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(ref?.k!=='ref'||ref.path.length!==1)err(ref??n,key+' requires a Table declaration reference');
     const data=p.bindings.get(ref.path[0]);
     if(!data&&failed.has(ref.path[0]))throw new UpstreamTypeUnavailable();
-    if((data?.type.kind!=='table'&&!(key==='data'&&n.name==='LineChart'&&data?.type.kind==='pivot'))||data.type.inner?.kind!=='schema'){
+    if((data?.type.kind!=='table'&&!(key==='data'&&data?.type.kind==='viewport')&&!(key==='data'&&n.name==='LineChart'&&data?.type.kind==='pivot'))||data.type.inner?.kind!=='schema'){
      if(key==='data'&&data?.pivot)
       err(ref,n.name+' cannot use Pivot input',pivotLineDetails(data.pivot,ref.path[0]));
      err(ref,key+' requires Table(Schema) or a LineChart pivot');
@@ -2195,10 +2214,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(nodes){const nodesBound=presentationBound('nodes',nodes);if(nodesBound)finding(nodesBound);}
    const specification=attrs.spec??{k:'object',at:n.at,fields:Object.entries(attrs).filter(([key])=>!['data','nodes'].includes(key)).map(([name,value])=>({k:'field',name,value,at:value.at}))};
    const spec=figureSpec(specification,fields,n,env,pivotAxes);
+   const viewport=extractViewportSlice(spec,data,attrs.spec??n);
    if(pivotAxes)Object.assign(spec,pivotAxes.axes);
    try{p.host.checkFigure(n.name,spec,fields,nodes?.type.inner!.fields);}catch(e){finding(new Fault((e as Error).message,attrs.spec?.at??n.at));}
    if(diagnostics.hasErrors(checkpoint))throw new UpstreamTypeUnavailable();
    n.checkedSpec=spec;n.checkedFields=fields;
+   if(viewport)n.checkedViewport=viewport;
    if(n.name==='Table')checkTableTotal(n,attrs.data);
    n.checkedPaths=Object.keys(fields).filter(key=>!Object.hasOwn(data.type.inner!.fields!,key)).map(key=>key.split('.'));return {kind:'figure'};
   }
@@ -2220,9 +2241,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   for(const a of signature[n.name])if(builtinComponents[n.name].attributes[a].required&&!attrs[a])err(n,'Missing attribute '+a+' on '+n.name);
   const lookup=(a:string)=>{const v=attrs[a];if(v?.k!=='ref'||v.path.length!==1)err(v??n,a+' requires a declaration reference');const b=p.bindings.get(v.path[0]);if(!b&&failed.has(v.path[0]))throw new UpstreamTypeUnavailable();if(!b)err(v,'Unknown declaration '+v.path[0]);attributeType(a,b!.type);return b!;};
   if(['Table','ColumnChart'].includes(n.name)){const bound=presentationBound('data',lookup('data'));if(bound)throw bound;}
-  if(['Table','ColumnChart'].includes(n.name)){const b=lookup('data');if(b.type.kind!=='table'||b.type.inner!.kind!=='schema')err(attrs.data,'Expected Schema rows');for(const a of n.name==='ColumnChart'?['x','value']:[]){if(attrs[a].k!=='projection')err(attrs[a],'Use $.field to select a row field');const t=checkedProjection(attrs[a],b.type.inner!);let numeric=present(t);while(numeric.kind==='nominal')numeric=numeric.inner!;if(a==='value'&&!['Int','Float'].includes(numeric.name??''))err(attrs[a],'Chart value must be numeric or a newtype with numeric representation');}}
+  if(['Table','ColumnChart'].includes(n.name)){const b=lookup('data');if((b.type.kind!=='table'&&b.type.kind!=='viewport')||b.type.inner!.kind!=='schema')err(attrs.data,'Expected Schema rows');if(n.name==='ColumnChart'&&b.viewport)n.checkedViewport={limit:Math.min(b.viewport.max_limit,100),offset:0};for(const a of n.name==='ColumnChart'?['x','value']:[]){if(attrs[a].k!=='projection')err(attrs[a],'Use $.field to select a row field');const t=checkedProjection(attrs[a],b.type.inner!);let numeric=present(t);while(numeric.kind==='nominal')numeric=numeric.inner!;if(a==='value'&&!['Int','Float'].includes(numeric.name??''))err(attrs[a],'Chart value must be numeric or a newtype with numeric representation');}}
   if(n.name==='Table'){
-   const rowFields=lookup('data').type.inner!.fields!,fields={...rowFields},spec=attrs.spec?figureSpec(attrs.spec,fields,n,env):{};
+   const data=lookup('data'),rowFields=data.type.inner!.fields!,fields={...rowFields},spec=attrs.spec?figureSpec(attrs.spec,fields,n,env):{};
+   const viewport=extractViewportSlice(spec,data,attrs.spec??n);
    for(const key of Object.keys(spec))if(!['columns','labels','title','precision','formats','value_labels'].includes(key))err(n,'Unknown Table option '+key);
    const columns=spec.columns??Object.keys(fields);
    if(!Array.isArray(columns)||columns.some((key:unknown)=>typeof key!=='string'||!Object.hasOwn(fields,key as string)))err(n,'Table columns must reference existing fields');
@@ -2231,6 +2253,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(spec.precision!==undefined)try{precision(spec.precision);}catch(e){err(n,(e as Error).message);}
    n.checkedPaths=Object.keys(fields).filter(key=>!Object.hasOwn(rowFields,key)).map(key=>key.split('.'));
    n.checkedSpec=spec;n.checkedFields=fields;
+   if(viewport)n.checkedViewport=viewport;
    checkTableTotal(n,attrs.data);
   }
   if(n.name==='UseReport'&&lookup('ref').type.kind!=='report')err(n,'UseReport requires report');
@@ -2396,7 +2419,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const counted=!!countedStep;
    if(counted&&!shape.hasTotal)err(countedStep,'truncate requires model support for an exact total; use top for a ranked result');
    const take=intent.steps.find(s=>s.kind==='take');
-   if(shape.container!=='table')err(d,'Model result container does not match the authored query');
+   const viewportStep=intent.steps.find(s=>s.kind==='viewport');
+   if(viewportStep){
+    if(conversion)err(conversion,'Cannot apply '+conversion.name+' after fit_to_view()');
+    if(shape.container!=='viewport'||!shape.viewport||!shape.hasTotal||!Number.isSafeInteger(shape.viewport.default_limit)||!Number.isSafeInteger(shape.viewport.max_limit)||shape.viewport.default_limit<1||shape.viewport.default_limit>shape.viewport.max_limit||shape.viewport.max_limit>MAX_RESULT_ROWS)err(modelLocations.get(viewportStep)??d,'Model returned an invalid viewport contract');
+   }else if(shape.container!=='table')err(d,'Model result container does not match the authored query');
    if(conversion?.name==='into_opt'){
     if(shape.pivot)err(conversion,'into_opt requires Table(Schema)');
     requireOptionalRowBound(conversion,shape.maxRows);
@@ -2414,7 +2441,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     err(d,'Remote execution requires a proven result bound <= '+MAX_RESULT_ROWS,{
      code:'query-bound',
      reason:(d.owner??d.name)+' '+status+'。本地下游不能限制远端取数',
-     suggestion:'在远端阶段结束前按业务口径建立上界，例如 order_by(...) |> top(n)，n <= '+MAX_RESULT_ROWS
+     suggestion:'在远端阶段结束前按业务口径建立上界：展示有序清单或图表滑窗可用 order_by(...) |> fit_to_view()；需要业务排名用 order_by(...) |> top(n)（n <= '+MAX_RESULT_ROWS+'）'
     });
    }
    if(intent.steps.some(s=>s.kind==='order_by')){let key='_dari_remote_order';while(Object.hasOwn(shape.element.fields!,key))key+='_';modelOrdering=[{key,direction:'asc'}];}
@@ -2437,7 +2464,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const wanted=type(d.annotation);
    if(!compatible(wanted,t!))err(d,'Declaration annotation expects '+show(wanted)+'; got '+show(t!),mismatchDetails(wanted,t!));
    if(wanted.kind==='option'&&t!.name==='None')t=wanted;
-  }if(d.editorBinding){const b=d.editorBinding;p.references.push({at:b.nameAt??b.at,path:[b.displayName??b.name],type:t!,rootType:t!});}p.bindings.set(d.name,{internal:!!d.internal,type:t!,ast:d.value,kind,modelPlan:modelShape?.plan,pivot:modelShape?.pivot,includeTotal:kind==='model'&&d.value.steps.some((step:Node)=>step.name==='truncate'),parameters,result:(modelShape?{element:modelShape.element,container:t!.kind==='option'?'option':'table',minRows:modelShape.minRows,maxRows:modelShape.maxRows,keyColumns:modelShape.keyColumns,ordering:modelOrdering}:kind==='literal_table'?{element:t!.inner!,container:'table',minRows:d.value.args[0].items.length,maxRows:d.value.args[0].items.length,ordering:[]}:undefined)});
+  }if(d.editorBinding){const b=d.editorBinding;p.references.push({at:b.nameAt??b.at,path:[b.displayName??b.name],type:t!,rootType:t!});}p.bindings.set(d.name,{internal:!!d.internal,type:t!,ast:d.value,kind,modelPlan:modelShape?.plan,pivot:modelShape?.pivot,viewport:modelShape?.viewport,includeTotal:kind==='model'&&(!!modelShape?.viewport||d.value.steps.some((step:Node)=>step.name==='truncate')),parameters,result:(modelShape?{element:modelShape.element,container:t!.kind==='option'?'option':t!.kind==='viewport'?'viewport':'table',minRows:modelShape.minRows,maxRows:modelShape.maxRows,keyColumns:modelShape.keyColumns,ordering:modelOrdering}:kind==='literal_table'?{element:t!.inner!,container:'table',minRows:d.value.args[0].items.length,maxRows:d.value.args[0].items.length,ordering:[]}:undefined)});
   }catch(error){finding(error);if(!p.bindings.has(d.name)&&!p.types.has(d.name))failed.add(d.name);}
  }
  if(diagnostics.hasErrors()&&!partial)throw new DiagnosticFailure(source,diagnostics.list(),p.warnings);

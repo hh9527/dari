@@ -20,9 +20,16 @@ for (const name of ['semi_join', 'anti_join', 'inner_join', 'left_join']) {
   assert(!manuals.has('ops::' + name));
   assert(!skill.includes(name));
 }
-assert.equal(canonicalManualId('help::NULL_BOUNDS'), 'syntax::query_remote!');
+assert.equal(canonicalManualId('help::NULL_BOUNDS'), 'syntax::query!');
+assert.equal(canonicalManualId('syntax::query_remote!'), 'syntax::query!');
+assert(!manuals.has('syntax::query_remote!'));
+assert(manuals.has('syntax::query!'));
 assert.equal(canonicalManualId('help/remote-relations'), 'ops::connect');
-assert.match(manuals.get('ops::truncate')!.body, /faq::INTERMEDIATE_QUERY/);
+assert(!manuals.has('ops::fit_to_viewport'));
+assert(!manuals.has('ops::viewport'));
+assert(!manuals.has('ops::truncate'));
+assert(!manuals.has('ops::truncate_per'));
+assert.match(manuals.get('ops::fit_to_view')!.body, /faq::INTERMEDIATE_QUERY/);
 assert.match(manuals.get('ops::time_bucket')!.body, /HourOfDay/);
 assert.match(skill, /help::ic::DATASETS/);
 assert.doesNotMatch(skill.replaceAll('help::ic::DATASETS',''), /help::|query_local!|每个顶层/);

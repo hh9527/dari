@@ -1,4 +1,4 @@
-data rows = query_remote! {
+data rows = query! {
     let frame = from(ic::NetworkFrame::SOURCE);
     let device = from(ic::NetworkDevice::SOURCE);
     let projected = frame |> connect(deny_none(ic::FRAME_BELONGS_TO_NETWORK_DEVICE),frame,device)

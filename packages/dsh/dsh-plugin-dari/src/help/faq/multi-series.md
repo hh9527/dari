@@ -2,7 +2,7 @@
 
 ## 怎样从按接口和时间分组的结果绘制多条趋势线？
 
-按横轴和序列键分组，投影两轴与一个指标，再用 `pivot` 生成多序列趋势。全量展示和按窗口选线的语法见 `ops::pivot`，展示上界见 `syntax::query_remote!`。
+按横轴和序列键分组，投影两轴与一个指标，再用 `pivot` 生成多序列趋势。全量展示和按窗口选线的语法见 `ops::pivot`，展示上界见 `syntax::query!`。
 
 接口趋势可用接口 ID 标识序列，再用 `value_labels: {port: $.port.lookup!(picked, ["device", "iface"])}` 显示「设备 / 接口」。`picked` 是有界标签表，将接口 ID 投影为唯一、非空的 `value`，设备和接口名为非空文本列。省略列名数组时读取 `label` 列。
 

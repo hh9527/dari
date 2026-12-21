@@ -16,12 +16,12 @@ devices
 两侧投影指向同一实体的引用。参照侧只保留所需的匹配键，重名对象可对应多个归属，重复键也只判一次存在性。
 
 ```dari
-data targets = query_remote! {
+data targets = query! {
     from(...)
     |> ...
     |> project({key: deny_none($.owner_id)})
 };
-data rows = query_remote! {
+data rows = query! {
     from(demo::Candidate::SOURCE as c)
     |> project({owner: deny_none(c.owner_id), name: c.name})
     |> filter(exists(targets))

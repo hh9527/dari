@@ -133,6 +133,32 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
  const acquisitions:{binding:string;kind:'remote';parameters:unknown[];startedAt:string;elapsedMillis:number;rowCount:number}[]=[];
  const tableTotals=new Map<string,number>();
  const remoteRows=new Map<string,SqlRow[]>();
+ const viewportRows=new Map<string,{rows:SqlRow[];total:number;viewport:import('./model.ts').ViewportSlice}>();
+ function remoteViewport(name:string,viewport:import('./model.ts').ViewportSlice){
+  const b=p.bindings.get(name)!,vp=b.viewport!;
+  const key=name+':'+viewport.limit+':'+viewport.offset;
+  const cached=viewportRows.get(key);if(cached)return cached;
+  if(!Number.isSafeInteger(viewport.limit)||viewport.limit<1||viewport.limit>vp.max_limit)throw Error('Viewport limit out of bounds: '+name);
+  if(!Number.isSafeInteger(viewport.offset)||viewport.offset<0)throw Error('Viewport offset must be non-negative: '+name);
+  const parameters=b.parameters!.map(value),startedAt=new Date().toISOString(),start=performance.now();queries++;
+  const result=model!.execute(b.modelPlan,parameters,true,viewport);
+  const wire=b.result!.element;
+  const expected=Object.entries(wire.fields!).map(([name,t])=>({name,...storage(t)}));
+  if(!result||!Array.isArray(result.rows)||!Array.isArray(result.columns)||result.max_rows===undefined||!Number.isInteger(result.max_rows)||result.max_rows<0||result.max_rows>vp.max_limit||result.columns.length!==expected.length||result.columns.some((c,i)=>c.name!==expected[i].name||c.type!==expected[i].type||c.nullable!==expected[i].nullable))throw Error('Model transform contradicts published viewport type/bound: '+name);
+  const total=result.total;
+  if(total===undefined||!Number.isSafeInteger(total)||total<0||result.rows.length>viewport.limit||result.rows.length!==Math.min(viewport.limit,Math.max(0,total-viewport.offset)))throw Error('Model transform contradicts published viewport total row count: '+name);
+  tableTotals.set(name,total);
+  const fields=wire.fields!;
+  for(const row of result.rows)if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==expected.length||Object.keys(row).some(key=>!Object.hasOwn(fields,key)))throw Error('Model result Schema does not match the published fields: '+name);
+  const rows=attachTableCounts(result.rows.map((row,index)=>decodeRemoteRow(name,wire,row,index+1)),total);
+  acquisitions.push({binding:name,kind:'remote',parameters,startedAt,elapsedMillis:performance.now()-start,rowCount:rows.length});
+  const entry={rows,total,viewport};viewportRows.set(key,entry);return entry;
+ }
+ function viewportTotal(name:string):number {
+  const cached=tableTotals.get(name);if(cached!==undefined)return cached;
+  const b=p.bindings.get(name)!;
+  return remoteViewport(name,{limit:b.viewport!.default_limit,offset:0}).total;
+ }
  function remote(name:string):SqlRow[]{
   const cached=remoteRows.get(name);if(cached)return cached;
   const b=p.bindings.get(name)!,bound=b.result?.maxRows;
@@ -228,6 +254,9 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    if(scope&&Array.isArray(scope[n.path[0]])){
     const target=scope[n.path[0]];
     return ((target as any)[TABLE_COUNTS]??{fetched_count:target.length,total_count:target.length})[n.path[1] as 'fetched_count'|'total_count'];
+   }
+   if(!scope&&p.bindings.get(n.path[0])?.type.kind==='viewport'&&n.path[1]==='total_count'){
+    return viewportTotal(n.path[0]);
    }
    if(!scope&&p.bindings.get(n.path[0])?.type.kind==='table'){
     return tableCounts(n.path[0])[n.path[1] as 'fetched_count'|'total_count'];
@@ -457,17 +486,36 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
  }
  function renderChart(n:Node):import('./host.ts').FigureOutput {
   const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));const ref=(key:string)=>a[key].path[0];
-  const limit=presentationLimit(n.name,!!p.bindings.get(ref('data'))?.pivot);
-  for(const key of ['data','nodes'])if(a[key]){const b=p.bindings.get(ref(key));if(b?.result?.maxRows===undefined||b.result.maxRows>limit||(!b.pivot&&binding(ref(key)).length>limit))throw Error('Presentation requires a proven and actual bound <= '+limit);}
+  const input=p.bindings.get(ref('data'))!;
+  const viewportData=input.viewport?remoteViewport(ref('data'),n.checkedViewport??{limit:Math.min(input.viewport.max_limit,n.name==='Table'?20:100),offset:0}):undefined;
+  const limit=presentationLimit(n.name,!!input.pivot);
+  if(!viewportData){
+   for(const key of ['data','nodes'])if(a[key]){const b=p.bindings.get(ref(key));if(b?.result?.maxRows===undefined||b.result.maxRows>limit||(!b.pivot&&binding(ref(key)).length>limit))throw Error('Presentation requires a proven and actual bound <= '+limit);}
+  }else if(viewportData.rows.length>viewportData.viewport.limit||viewportData.viewport.limit>input.viewport!.max_limit){
+   throw Error('Viewport presentation exceeds viewport bound');
+  }
+  const dataRows=(name:string)=>viewportData&&name===ref('data')?viewportData.rows:binding(name);
   const withTotal=(figure:import('./host.ts').FigureOutput):import('./host.ts').FigureOutput=>{
-   if(figure.kind!=='table')return figure;
-   const {fetched_count,total_count}=tableCounts(ref('data'));
-   const summary=fetched_count<total_count?`共 ${total_count} 条，展示 ${fetched_count} 条`:`共 ${total_count} 条`;
-   const statistics=execution.tableStatistics&&!input.pivot?tableStatistics(n,binding(ref('data'))):'';
+   if(figure.kind!=='table'){
+    if(!viewportData)return figure;
+    const fetched=viewportData.rows.length,total=viewportData.total,offset=viewportData.viewport.offset;
+    const summary=offset===0
+     ?(fetched<total?`共 ${total} 条，展示前 ${fetched} 条`:`共 ${total} 条`)
+     :(fetched>0?`共 ${total} 条，展示第 ${offset+1}–${offset+fetched} 条`:`共 ${total} 条（第 ${offset+1} 条起无数据）`);
+    return {...figure,title:figure.title?figure.title+'（'+summary+'）':summary,dataText:summary+'\n\n'+(figure.dataText??'')};
+   }
+   const fetched_count=viewportData?viewportData.rows.length:tableCounts(ref('data')).fetched_count;
+   const total_count=viewportData?viewportData.total:tableCounts(ref('data')).total_count;
+   const offset=viewportData?viewportData.viewport.offset:0;
+   const summary=viewportData
+    ?offset===0
+     ?(fetched_count<total_count?`共 ${total_count} 条，展示前 ${fetched_count} 条`:`共 ${total_count} 条`)
+     :(fetched_count>0?`共 ${total_count} 条，展示第 ${offset+1}–${offset+fetched_count} 条`:`共 ${total_count} 条（第 ${offset+1} 条起无数据）`)
+    :(fetched_count<total_count?`共 ${total_count} 条，展示 ${fetched_count} 条`:`共 ${total_count} 条`);
+   const statistics=execution.tableStatistics&&!input.pivot?tableStatistics(n,dataRows(ref('data'))):'';
    return {...figure,content:summary+'\n\n'+figure.content,
     html:'<p>'+html(summary)+'</p>'+(figure.html??''),dataText:summary+'\n\n'+(figure.dataText??figure.content)+statistics};
   };
-  const input=p.bindings.get(ref('data'))!;
   const pivot=input.pivot;
   if(pivot&&n.name==='Table'){
    const {index,columns,values}=pivot;
@@ -512,7 +560,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    return withTotal({kind:'table',content,html:tableHtml+(rows.length?'':'<p>无数据</p>'),title:spec.title,dataText:fence+'csv\n'+csv+'\n'+fence});
   }
   if(n.checkedSpec&&p.host){
-   const rows=(name:string)=>binding(name).map((row:any)=>Object.fromEntries(Object.entries(row).map(([k,v]:[string,any])=>[k,v&&typeof v==='object'&&typeof v.tag==='string'?display(v):v])));
+   const rows=(name:string)=>dataRows(name).map((row:any)=>Object.fromEntries(Object.entries(row).map(([k,v]:[string,any])=>[k,v&&typeof v==='object'&&typeof v.tag==='string'?display(v):v])));
    // Resolve inputs outside the rendering catch: an upstream failure keeps its own location.
    const data=rows(ref('data')).map((row:any)=>({...row,...Object.fromEntries((n.checkedPaths??[]).map((path:string[])=>[path.join('.'),readProjection(row,path)]))})),nodes=a.nodes?rows(ref('nodes')):undefined;
    if(pivot){
@@ -532,7 +580,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   }
   const field=(key:string)=>{const projection=a[key],contract=projection.checkedType,row=p.bindings.get(ref('data'))!.result!.element;if(contract?.kind!=='projection'||!same(contract.input,row)||!same(contract.output,projectionType(row,projection.path)))throw Error('Field projection does not match its checked row contract');return projection.path.join('.');};
   if(n.name==='Table'){
-   const spec=presentationSpec(n),fields=n.checkedFields,rows=binding(ref('data')),columns=spec.columns??Object.keys(fields),labels=spec.labels??{};
+   const spec=presentationSpec(n),fields=n.checkedFields,rows=dataRows(ref('data')),columns=spec.columns??Object.keys(fields),labels=spec.labels??{};
    const cell=(row:SqlRow,key:string)=>{
     const mapping=Object.hasOwn(spec.value_labels??{},key)?spec.value_labels[key]:undefined;
     const input=Object.hasOwn(row,key)?row[key]:readProjection(row,key.split('.'));
@@ -545,7 +593,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    return withTotal({kind:'table',content,html:tableHtml+(rows.length?'':'<p>无数据</p>'),title:spec.title});
   }
   if(n.name==='ColumnChart'){
-   const rows=binding(ref('data')).map((row:any)=>({...row,...Object.fromEntries(['x','value'].map(key=>[a[key].path.join('.'),readProjection(row,a[key].path)]))})),x=field('x'),y=field('value'),width=Math.max(320,rows.length*80),height=240,max=Math.max(1,...rows.map((r:any)=>Number(r[y]??0)));
+   const rows=dataRows(ref('data')).map((row:any)=>({...row,...Object.fromEntries(['x','value'].map(key=>[a[key].path.join('.'),readProjection(row,a[key].path)]))})),x=field('x'),y=field('value'),width=Math.max(320,rows.length*80),height=240,max=Math.max(1,...rows.map((r:any)=>Number(r[y]??0)));
    const bars=rows.map((r:any,i:number)=>{const h=Math.max(0,Number(r[y]??0))/max*170;return `<rect x="${i*80+20}" y="${190-h}" width="45" height="${h}" fill="#3977b8"/><text x="${i*80+20}" y="210">${html(r[x])}</text>`;}).join('');
    return {kind:'chart' as const,content:`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><metadata>${html(JSON.stringify({spec:{x,y},data:rows}))}</metadata>${bars}</svg>`};
   }

@@ -129,7 +129,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
  const pathUsage='Pass the path of an existing .dari file inside the workspace in src_path. Relative and absolute paths are accepted. Example: { "src_path": "/path/of/source.dari" }.';
  const pathParameters={type:'object' as const,properties:{src_path:{type:'string' as const,description:pathUsage}},required:['src_path'],additionalProperties:false};
  const tools:ToolDefinition[]=[...(['check','resolve'] as const).map(method=>({
-  name:'dari_'+(method==='resolve'?'submit':method),description:pathUsage+' '+(method==='check'?'Check the complete .dari file without reading business rows. Uses external model type proof for query_remote! and internal proof for tree!.':'正式交付完整分析稿，执行并向用户展示 Answer。成功即完成本次交付，空结果同样有效。若无法直接展示，原样转发返回的 Answer。'),
+  name:'dari_'+(method==='resolve'?'submit':method),description:pathUsage+' '+(method==='check'?'Check the complete .dari file without reading business rows. Uses external model type proof for query! and internal proof for tree!.':'正式交付完整分析稿，执行并向用户展示 Answer。成功即完成本次交付，空结果同样有效。若无法直接展示，原样转发返回的 Answer。'),
   parameters:pathParameters,output,
   async execute(args:{src_path:string},exec:ToolExec){
    if(Object.keys(args).some(k=>k!=='src_path'))throw Error('Only src_path is accepted');

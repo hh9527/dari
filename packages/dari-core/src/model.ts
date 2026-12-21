@@ -52,10 +52,13 @@ export type QueryExprType =
     {kind:'binary';op:string;left:QueryExprType;right:QueryExprType} |
     {kind:'unary';op:string;value:QueryExprType};
 export type PivotOptions = {index:string;columns:string;values:string;max_rows:number;max_columns:number;rank_columns?:'SumDescKeyAsc'|'WindowMeasureDescKeyAsc'|'FirstLastDeclineDescKeyAsc'};
+export type ViewportContract = {default_limit:number;max_limit:number};
+export type ViewportSlice = {limit:number;offset:number};
 export type QueryOperation =
     {kind:'include_empty'} |
     {kind:'cast_as';target:string;node?:number;traits?:string[];optionalTraits?:string[];keepKeys?:{name:string;value:QueryExprType}[]} |
     {kind:'pivot';options:PivotOptions} |
+    {kind:'viewport'} |
     {kind:'identity_join';minCount?:number;relation?:string;marker?:string;keys:{left:string;right:string}[];mode:'semi_join'|'anti_join'|'inner_join'|'left_join'|'expand'|'expand_optional';stripPeers?:boolean} |
     {kind:'exists';parent?:number;embedded?:true;relation:RelationSymbol;from:number;to:number;predicate:QueryExprType;minCount?:number} |
     {kind:'connect';relation:RelationSymbol;from:number;to:number;required?:boolean;allowMissing?:boolean} |
@@ -78,7 +81,7 @@ export type InputSource =
     {kind:'union_all';inputs:IntentType[]};
 export type IntentType = {source:ScanSource|InputSource;steps:(QueryOperation&{id:string})[]};
 export type ProofReceipt={contractId:string;inputDigest:string;consumedStepIds:string[]};
-export type ModelShape = {element:Type;container:'table'|'option';minRows?:number;maxRows?:number;keyColumns?:readonly string[];pivot?:PivotOptions;pivotColumnBound?:number};
+export type ModelShape = {element:Type;container:'table'|'option'|'viewport';minRows?:number;maxRows?:number;keyColumns?:readonly string[];pivot?:PivotOptions;pivotColumnBound?:number;viewport?:ViewportContract};
 export type CheckedIntent = ModelShape & {plan:unknown;receipt:ProofReceipt;hasTotal?:boolean};
 export type ResultColumn = {name:string;type:string;nullable:boolean};
 export type Subset = {
@@ -129,7 +132,7 @@ export type RemoteResult={rows:SqlRow[];columns:ResultColumn[];max_rows?:number;
 export type ModelExecutionPort={
     contractId:string;
     implementationId:string;
-    execute(plan:unknown,parameters:unknown[],includeTotal?:boolean):RemoteResult;
+    execute(plan:unknown,parameters:unknown[],includeTotal?:boolean,viewport?:ViewportSlice):RemoteResult;
 };
 export function findDataset(model:ModelCheckPort,symbol:string):DatasetSymbol|undefined {
     if(Object.hasOwn(model.datasets,symbol))return model.datasets[symbol];
@@ -234,7 +237,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'nth':case 'take':body={count:step.count};break;
                 case 'count_distinct':body={column:step.column};break;
                 case 'lookup_identity':body={identity:step.identity,domain:step.domain,label:step.label};break;
-                case 'distinct':case 'include_empty':body={};break;
+                case 'distinct':case 'include_empty':case 'viewport':body={};break;
                 case 'pivot':body=mark(step.options,step.options);break;
                 default:throw Error('Unsupported model operation '+(step as {kind:string}).kind);
             }

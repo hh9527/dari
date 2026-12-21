@@ -8,7 +8,7 @@
 
 类别标签逐项显示，长名称和图例按完整文本换行，渲染层按换行数预留空间。单序列图和宽表多序列保留输入行，允许标签重复。显式长表序列、Heatmap 和 RadarChart 要求坐标唯一。Sankey 和 NetworkGraph 逐行保留平行边，NetworkGraph 要求节点 id 唯一。Histogram 分桶、BoxPlot 计算分布统计，堆叠图按声明加总。
 
-图表和 Table 接受空结果并显示“无数据”，Table 保留表头。`spec` 的结构和字段选择在检查期确定，所选字段须存在于输入行。Table 的 `columns: [$.label, $.n]` 决定列顺序，也接受 `["label", "n"]`。裸标识 `[label, n]` 表示静态绑定引用。`labels: {label: "类别", n: "数值"}` 覆盖表头。显示格式见 `syntax::formats`。
+图表和 Table 接受空结果并显示“无数据”，Table 保留表头。`spec` 的结构和字段选择在检查期确定，所选字段须存在于输入行。Table 的 `columns: [$.label, $.n]` 决定列顺序，也接受 `["label", "n"]`。裸标识 `[label, n]` 表示静态绑定引用。`labels: {label: "类别", n: "数值"}` 覆盖表头。显示格式见 `syntax::formats`。输入为 `fit_to_view()` 结果时，组件按视口自动适配展示（`Table` 前 20 条、图表前 100 条），无需在 `spec` 中指定页大小，并自动标注当前展示条数与精确总数。
 
 ## 类别与系列标签
 

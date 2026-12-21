@@ -10,13 +10,13 @@ import {routesByDatasetSymbol} from '../packages/dari-model/src/dataset-routes.t
 import {collectProgrammedKnowledge} from '../packages/dari-model/src/programmed-knowledge.ts';
 import {derivePublishedKnowledge} from '../packages/dari-model/src/published-knowledge.ts';
 import {check, ModelCheckFailure, type EncodedIntent} from '@local/dari-core';
-const draft = `data second = query_remote! {
+const draft = `data second = query! {
     from(ic::NetworkDevice::SOURCE as b) |> filter(b.device_name != "Beta") |> project({peer:b.id})
 };
-data third = query_remote! {
+data third = query! {
     from(ic::NetworkDevice::SOURCE as c) |> filter(c.device_name != "Gamma") |> project({other:c.id})
 };
-data rows = query_remote! {
+data rows = query! {
     from(ic::NetworkDevice::SOURCE as a)
     |> filter(a.device_name == "Alpha") |> project({id:a.id, label:a.device_name})
     |> filter(exists(second))
@@ -58,8 +58,8 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             assert.deepEqual(new Set(references), new Set(declarations));
         }
 
-        const query = (body: string, decls = '') => `${decls}\ndata rows=query_remote! {${body}}; answer tree! {Answer [Table(data=rows)]};`;
-        const idsDecl = `data ids = query_remote! {
+        const query = (body: string, decls = '') => `${decls}\ndata rows=query! {${body}}; answer tree! {Answer [Table(data=rows)]};`;
+        const idsDecl = `data ids = query! {
             from(ic::NetworkDeviceKpi::SOURCE as k) |> project({id:k.device_kpi_res_id}) |> distinct()
         };`;
         const observations = query(`
@@ -73,7 +73,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             check(observations.replace('filter(exists(ids))',`filter(${condition})`),bridge.model);
         }
         assert.throws(() => check(observations.replace('cpu:avg(k.device_cpu_sample)','cpu:avg(k.device_cpu_sample),bad:k.device_cpu_sample'),bridge.model), /does not determine|grouped|group/i);
-        const devicesDecl = `data devices = query_remote! {
+        const devicesDecl = `data devices = query! {
             from_union!(ic::AbstractDevice,ic::AbstractDevice::ALL as dev)
             |> filter(deny_none(dev.vendor == "Huawei"))
         };`;
@@ -102,9 +102,9 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             check(publicJoin,bridge.model);
         }
         const xyzDecls = `
-            data x = query_remote! { from_union!(ic::AbstractDevice,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]) };
-            data y = query_remote! { from_union!(ic::AbstractDevice,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]) };
-            data z = query_remote! { from_union!(ic::AbstractDevice,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]) };`;
+            data x = query! { from_union!(ic::AbstractDevice,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]) };
+            data y = query! { from_union!(ic::AbstractDevice,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]) };
+            data z = query! { from_union!(ic::AbstractDevice,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]) };`;
         const bridgeJoin=query(`
             from(ic::CurrentAlarm::SOURCE as a)
             |> connect(deny_none(a->main_device), x as rx)
@@ -118,7 +118,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             assert.equal(intent.source.inputs[0].source.kind,'identity_join');
             return bridge.model.check_type(intent,input);
         }});
-        const avgRxDecl = `data avg_rx = query_remote! {
+        const avgRxDecl = `data avg_rx = query! {
             from(ic::PonOnuKpi::SOURCE as k)
             |> group_by(k)
             |> project({key:k.res_id,power:avg(k.onu_hw_optics_rx_power)})
@@ -287,7 +287,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         assert.deepEqual(count.bindings, [...head, 44]);
 
         if (dialect === 'Sqlite') {
-            const union = `data rows=query_remote! {
+            const union = `data rows=query! {
                 from_union!(ic::AbstractDevice,ic::AbstractDevice::ALL as d)
                 |> filter(d.resource_kind == ic::ResourceKind::Server || d.resource_kind == ic::ResourceKind::Storage)
                 |> project({id:d.device_id})
@@ -417,12 +417,12 @@ const directory = mkdtempSync(join(tmpdir(), 'dari-sql-'));
 try {
     writeFileSync(join(directory, 'cases.txt'), 'queries.dari\n');
     writeFileSync(join(directory, 'queries.dari'), `
-        data prev_data = query_remote! {
+        data prev_data = query! {
             from(ic::Tenant::SOURCE as t)
             |> group_by({}) |> project({n:count()}) |> into_opt()
         };
         data total = map_opt(prev_data, $.n);
-        data result = query_remote! {
+        data result = query! {
             from(ic::Tenant::SOURCE as t)
             |> group_by({key:t.tenant_id})
             |> project({key:$.key, share:ratio(count(),total)})

@@ -1,4 +1,4 @@
-data rows = query_remote! {
+data rows = query! {
     let a = from(ic::device_kpi);
     let b = from(ic::device_kpi);
     let combined = a |> pair(b) |> group_by({before:a,after:b});

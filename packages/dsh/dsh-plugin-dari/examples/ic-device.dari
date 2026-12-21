@@ -1,4 +1,4 @@
-data highest = query_remote! {
+data highest = query! {
     let samples = from(ic::NetworkDeviceKpi::SOURCE);
     let grouped = samples |> group_by(samples);
     let output = grouped |> project({device: grouped.device_kpi_res_id, cpu: max(samples.device_cpu_sample)});

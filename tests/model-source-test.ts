@@ -5,7 +5,7 @@ import {SourceOffsets,canonicalIntent} from '../packages/dari-core/src/source.ts
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
 import {LanguageServer} from '../packages/dari/src/lsp/server.ts';
 const {model}=createFixtureModel();
-const source='# 中文😀\r\ndata rows=query_remote! {\r\n from(demo::DeviceKpi as device)\r\n |> project({label:device.name,cpu:device.cpu_usage})\r\n |> order_by(desc($.cpu)) |> top(2)\r\n};answer tree! {Answer []};';
+const source='# 中文😀\r\ndata rows=query! {\r\n from(demo::DeviceKpi as device)\r\n |> project({label:device.name,cpu:device.cpu_usage})\r\n |> order_by(desc($.cpu)) |> top(2)\r\n};answer tree! {Answer []};';
 let recorded:ReturnType<typeof encodeIntent>;
 check(source,{...model,check_type(intent,encoded){recorded=encoded;return model.check_type(intent,encoded);}});
 const offsets=new SourceOffsets(source),wire:any=recorded!.wire;
@@ -25,7 +25,7 @@ const notes:any[]=[];const server=new LanguageServer({checker:failure},(method,p
 server.handle('textDocument/didOpen',{textDocument:{uri:'file:///source.dari',text:source,version:1}});
 const ds=notes.at(-1).params.diagnostics;assert.equal(ds.length,2);assert.equal(ds[0].range.end.character-ds[0].range.start.character,'device.name'.length);assert.deepEqual(ds[0].data.modelLocations,[input]);
 const bad={...model,check_type(){throw new ModelCheckFailure([{message:'invalid location',locs:[{source:'<input>',start:{offset:2},end:{offset:3}}]}]);}};
-assert.equal(analyze(source,bad).diagnostics[0].at,source.indexOf('query_remote!'));
+assert.equal(analyze(source,bad).diagnostics[0].at,source.indexOf('query!'));
 assert.equal(offsets.toChars({start:2,end:3}),undefined);assert.equal(offsets.toChars({start:0,end:0}),undefined);
 assert.deepEqual(new SourceOffsets('abc').toChars({start:0,end:1}),{start:0,end:1});
 assert.equal(canonicalIntent({z:1,a:{z:2,a:'中\r\n😀'}}),'\u007b"a":{"a":"中\\r\\n😀","z":2},"z":1}');

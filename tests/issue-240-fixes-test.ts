@@ -92,7 +92,7 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
 {
  let capturedEncoded:any;
  const model=makePort({}, {}, undefined, (_intent,encoded)=>{capturedEncoded=encoded;});
- const src=`data res = query_remote! {
+ const src=`data res = query! {
   from(demo::Device as d)
    |> project({id: d.id, name: d.name})
    |> filter(ends_with($.id, "0"))
@@ -152,7 +152,7 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
 {
  const model=makePort();
  const src=`
-  data truncated = query_remote! {
+  data truncated = query! {
    from(demo::Device as d)
     |> project({id: d.id}) |> order_by(asc($.id)) |> truncate(3)
   };
@@ -181,36 +181,36 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
   ['demo::Device::ALL',{id:'demo::Device::ALL',rowType:'demo::AbstractDevice',datasets:['demo::Device'],members:[{dataset:'demo::Device',symbol:'demo::Device'}],relations:[{symbol:'demo::DEV_ALERT',fromRole:'alerts',toRole:'device',peer:'ds/alert',cardinality:{from:'One',to:'Many0'},members:[{dataset:'demo::Device',relation:'demo::DEV_ALERT'}]}]}],
  ]));
 
- // 5a. truncate_per docs & error suggestions
- assert.match(valueEntries.truncate_per,/partition_total_count/);
- assert.match(valueEntries.truncate_per,/\{key: rows\.col\}/);
- const truncErr=analyze(`data r = query_remote! {
+ // 5a. truncate_per removed from docs; explicit usage still gets error suggestions
+ assert.equal(valueEntries.truncate_per,undefined);
+ assert.match(valueEntries.fit_to_view,/fit_to_view\(\)/);
+ const truncErr=analyze(`data r = query! {
   from(demo::Device) |> project({id: $.id})
    |> truncate_per({id: $.id}, 5)
  }; answer tree! { Answer [Table(data = r)] };`,model);
  assert.match(truncErr.diagnostics[0].suggestion??'',/\{key: rows\.col\}/);
 
  // 5b. legacy relation connect & union_all! peer connect diagnostics
- const uProjConnect1=analyze(`data r = query_remote! {
+ const uProjConnect1=analyze(`data r = query! {
   from(demo::Device) |> project({id: $.id})
    |> connect(demo::DEV_ALERT)
  }; answer tree! { Answer [Table(data = r)] };`,model);
  assert.equal(uProjConnect1.diagnostics[0].code,'removed-relation-connect');
  assert.match(uProjConnect1.diagnostics[0].suggestion??'',/node->role/);
 
- const uProjConnect3=analyze(`data u = query_remote! {
+ const uProjConnect3=analyze(`data u = query! {
   union_all!(demo::AbstractDevice, [from(demo::Device)]) |> project({id: $.id})
  };
- data r = query_remote! {
+ data r = query! {
   from(demo::Alert as al) |> connect(al->device, u as d) |> project({id: al.alert_id})
  }; answer tree! { Answer [Table(data = r)] };`,model);
  assert.ok(['projected-connect-relation','relation-endpoint-mismatch'].includes(uProjConnect3.diagnostics[0].code??''));
 
  // 5c. union_all! branch with cross-query exists (blocked from alignment by distinct)
- const unionExists=analyze(`data peer = query_remote! {
+ const unionExists=analyze(`data peer = query! {
   from(demo::Alert) |> project({device_id: $.device_id})
  };
- data r = query_remote! {
+ data r = query! {
   union_all!(demo::AbstractDevice, [
    from(demo::Device as a) |> filter(exists(a.id, peer.device_id)) |> distinct(),
    from(demo::Device)
@@ -220,10 +220,10 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
  assert.match(unionExists.diagnostics[0].suggestion??'',/into_opt \+ map_opt/);
 
  // 5d. UnionSet allow_none suggestion
- const unionAllowNone=analyze(`data u = query_remote! {
+ const unionAllowNone=analyze(`data u = query! {
   from_union!(demo::AbstractDevice, demo::Device::ALL)
  };
- data r = query_remote! {
+ data r = query! {
   from(demo::Alert as a)
    |> connect(allow_none(a->device), u as dev) |> project({id: a.alert_id})
  }; answer tree! { Answer [Table(data = r)] };`,model);
@@ -232,10 +232,10 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
 
  // 5e. Inlined data plan error keeps original planOwner asset
  const spanReport=analyze(`
-  data base = query_remote! {
+  data base = query! {
    from(demo::Device as a) |> project({id: a.id}) |> filter(a.id == "x")
   };
-  data traffic = query_remote! {
+  data traffic = query! {
    from(base) |> project({id: $.id})
   };
   answer tree! { Answer [Table(data = traffic)] };
@@ -249,7 +249,7 @@ if(existsSync(wasmUrl)){
  const bridge=await openModel(wasmUrl.pathname,'Sqlite');
  const db=new DatabaseSync(':memory:');
  try{
-  const schemaCheck=`data r = query_remote! {
+  const schemaCheck=`data r = query! {
    from(ic::NetworkDevice::SOURCE) |> project({mfg: $.manufacturer, name: $.device_name})
     |> group_by({mfg: $.mfg}) |> project({
      mfg: $.mfg,
@@ -260,7 +260,7 @@ if(existsSync(wasmUrl)){
   const compiled=check(schemaCheck,bridge.model);
   assert.ok(compiled);
   // Check allow_none + avg grain failure message from ic-model.wasm
-  const grainErr=analyze(`data r = query_remote! {
+  const grainErr=analyze(`data r = query! {
    from(ic::NetworkDevice::SOURCE as d)
     |> connect(allow_none(d->kpis) as k)
     |> connect(allow_none(d->ports) as p)
@@ -274,7 +274,7 @@ if(existsSync(wasmUrl)){
   const d6PeerAvg=`
    data ctx = context! { now: Context::Now, tz: Context::ClientTz };
    data window = rolling_range(ctx.now, days(7));
-   data top5 = query_remote! {
+   data top5 = query! {
     from(ic::PonDevice::OLT as olt)
      |> connect(deny_none(olt->kpis) as smp)
      |> filter(in_range(smp.ts, window))
@@ -313,23 +313,23 @@ if(existsSync(wasmUrl)){
  assert.match(badMacro.diagnostics[0].message,/Unknown postfix macro foo/);
 
  // 7a. exists-column suggestion (out-of-scope node column inside exists)
- const existsColErr=analyze(`data ids = query_remote! {
+ const existsColErr=analyze(`data ids = query! {
   from(demo::Alert) |> project({device_id: $.device_id})
  };
- data r = query_remote! {
+ data r = query! {
   from(demo::Device as d) |> filter(exists(wrong.id, ids.device_id)) |> project({id: $.id})
  }; answer tree! { Answer [Table(data = r)] };`,ctxModel);
  assert.equal(existsColErr.diagnostics[0].code,'exists-column');
  assert.match(existsColErr.diagnostics[0].suggestion??'',/\$\.列名|project/);
 
  // 7b. unknown-binding hint
- const selfRefErr=analyze(`data r = query_remote! {
+ const selfRefErr=analyze(`data r = query! {
   from(demo::Device) |> filter(k.id == "x") |> project({id: $.id})
  }; answer tree! { Answer [Table(data = r)] };`,ctxModel);
  assert.equal(selfRefErr.diagnostics[0].code,'unknown-binding');
 
  // 7c. unknown-cast-target suggestion
- const badCastErr=analyze(`data r = query_remote! {
+ const badCastErr=analyze(`data r = query! {
   union_all!(demo::Device, [from(demo::Device), from(demo::Device)]) |> project({id: $.id})
  }; answer tree! { Answer [Table(data = r)] };`,ctxModel);
  assert.equal(badCastErr.diagnostics[0].code,'unknown-cast-target');

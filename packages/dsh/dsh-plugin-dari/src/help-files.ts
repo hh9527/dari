@@ -7,7 +7,7 @@ import rules from './help/rules.md';
 import search from './help/search.md';
 import binding from './help/let.md';
 import alias from './help/as.md';
-import query from './help/query-remote.md';
+import query from './help/query.md';
 import components from './help/figures-components.md';
 import formats from './help/figures-formats.md';
 import delivery from './help/delivery.md';
@@ -35,7 +35,7 @@ export interface Manual {
 const syntax = {
   'syntax::let': binding,
   'syntax::as': alias,
-  'syntax::query_remote!': query,
+  'syntax::query!': query,
   'syntax::tree!': delivery,
   'syntax::spec': components,
   'syntax::formats': formats,
@@ -70,7 +70,8 @@ const redirects = new Map([
   ['help::REMOTE_GROUPING', 'ops::group_by'], ['help::REMOTE_IDENTITY', 'faq::GROUP_BY_ENTITY'],
   ['help::REMOTE_RELATIONS', 'ops::connect'], ['help::REMOTE_RESULTS', 'ops::project'],
   ['help::REMOTE_TIME', 'faq::COMPARE_PERIODS'], ['help::TIME', 'faq::TIME_RANGE'],
-  ['help::TIME_DIMENSION', 'ops::time_bucket'], ['help::NULL_BOUNDS', 'syntax::query_remote!'],
+  ['help::TIME_DIMENSION', 'ops::time_bucket'], ['help::NULL_BOUNDS', 'syntax::query!'],
+  ['syntax::query_remote!', 'syntax::query!'],
   ['help::WORK_WITH_NONE', 'faq::NULL_PREDICATE'], ['help::DELIVERY', 'syntax::tree!'],
   ['help::FIGURES_COMPONENTS', 'syntax::spec'], ['help::FIGURES_FORMATS', 'syntax::formats'],
   ['help::FIGURES_SERIES', 'faq::MULTI_SERIES'], ['ops::as!', 'syntax::as'],

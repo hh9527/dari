@@ -79,7 +79,7 @@ function compile(source: string) {
 
 // 1. Single-pipeline scan -> filter($.col) -> project({.. $.col}) -> order_by(asc($.col)) -> top(5)
 const scanProg = compile(`
-data res = query_remote! {
+data res = query! {
  from(demo::DeviceKpi)
   |> filter($.opt_tag == "x")
   |> project({id: $.device_id, name: $.name})
@@ -94,7 +94,7 @@ assert.deepEqual(capturedIntents[0].steps.map(s => s.kind), ['filter', 'project'
 
 // 2. Shorthand group_by($.name) + project({name: $.name, n: count(), hi: count_if($.opt_tag == "x")}) + filter + order_by($.n)
 const grpProg = compile(`
-data res = query_remote! {
+data res = query! {
  from(demo::DeviceKpi)
   |> group_by($.name)
   |> project({name: $.name, n: count(), hi: count_if($.opt_tag == "x")})
@@ -109,7 +109,7 @@ assert.equal(grpProg.bindings.get('res')?.type?.inner?.fields?.hi?.name, 'Int');
 
 // 3. Explicit group_by({k: $.device_id}) + measure avg($.cpu_usage) inside the same pipeline
 const avgProg = compile(`
-data res = query_remote! {
+data res = query! {
  from(demo::DeviceKpi)
   |> group_by({k: $.device_id})
   |> project({k: $.k, peak: avg($.cpu_usage)})
@@ -123,12 +123,12 @@ assert.equal(avgProg.bindings.get('res')?.type?.inner?.fields?.peak?.name, 'Floa
 
 // 4. Row lineage survives project({id: $.device_id}) into top-level data rhs for exists($.device_id, rhs.id) and connect(rhs)
 const joinProg = compile(`
-data rhs = query_remote! {
+data rhs = query! {
  from(demo::DeviceKpi)
   |> filter($.opt_tag == "hit")
   |> project({id: $.device_id})
 };
-data res = query_remote! {
+data res = query! {
  from(demo::DeviceKpi)
   |> filter(exists($.device_id, rhs.id))
   |> connect(deny_none(rhs))
@@ -142,7 +142,7 @@ assert.deepEqual(joinProg.warnings, []);
 
 // 5. Connect cursor advances to peer for $.member while keeping explicit left binding usable
 const peerProg = compile(`
-data res = query_remote! {
+data res = query! {
  from(demo::DeviceKpi as a)
    |> connect(a->req_peer as p)
    |> filter($.opt_tag == "ok")
@@ -154,10 +154,10 @@ answer tree! { Answer [] };
 `);
 assert.deepEqual(peerProg.warnings, []);
 
-// 6. Local expressions outside query_remote! still reject $.col
+// 6. Local expressions outside query! still reject $.col
 assert.throws(() => compile(`
 data bad = $.name;
 answer tree! { Answer [] };
 `), /\$\.field requires an input row context/);
 
-console.log('Cursor $.col selector across query_remote! pipelines passed');
+console.log('Cursor $.col selector across query! pipelines passed');

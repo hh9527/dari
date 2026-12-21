@@ -18,7 +18,7 @@ const selector='data rows=table([{name:"A",value:1}]);answer tree! {Answer [Tabl
 assert(ask('completion',selector,selector.indexOf('$.')+2).items.some((i:any)=>i.label==='value'));
 const emoji='data title="中文😀";data a=missing;answer tree! {Answer []};';open(emoji);assert.equal(notifications.at(-1).params.diagnostics[0].range.start.character,emoji.indexOf('missing'));
 server.handle('textDocument/didChange',{textDocument:{uri,version:2},contentChanges:[{range:{start:{line:0,character:emoji.indexOf('missing')},end:{line:0,character:emoji.indexOf('missing')+7}},text:'1'}]});assert.equal(notifications.at(-1).params.diagnostics.length,0);
-const remote='data rows=query_remote! {from(demo::DeviceKpi as d) |> project({name:d.name}) |> order_by(asc($.name)) |> top(1)};answer tree! {Answer []};';open(remote);assert(notifications.at(-1).params.diagnostics.some((d:any)=>d.code==='model-unavailable'&&d.severity===2));
+const remote='data rows=query! {from(demo::DeviceKpi as d) |> project({name:d.name}) |> order_by(asc($.name)) |> top(1)};answer tree! {Answer []};';open(remote);assert(notifications.at(-1).params.diagnostics.some((d:any)=>d.code==='model-unavailable'&&d.severity===2));
 const {model}=createFixtureModel();const location={uri:'file:///model/catalog.txt',range:{start:{line:0,character:0},end:{line:0,character:4}}};const remoteServer=new LanguageServer({checker:model,symbols:{'demo::DeviceKpi.name':location}});remoteServer.handle('textDocument/didOpen',{textDocument:{uri,text:remote,version:1}});assert.equal(model.implementationId,'dari-fixture-implementation-v2');
 assert.deepEqual(remoteServer.handle('textDocument/definition',{textDocument:{uri},position:positionAt(remote,remote.indexOf('d.name')+2)}),location);
 const remoteIncomplete=remote.replace('d.name','d.');remoteServer.handle('textDocument/didChange',{textDocument:{uri,version:2},contentChanges:[{text:remoteIncomplete}]});
@@ -107,7 +107,7 @@ function unionEditor(method:string,source:string,at:number):any{
 const editorItems=unionEditor('completion','',0).items.map((item:{label:string})=>item.label);
 for(const label of ['pivot','include_empty','truncate','truncate_per','count','calendar_period',unionSymbol,castType])assert(editorItems.includes(label),label);
 assert(!editorItems.includes('take'));
-const unionSource=(members:string)=>'data rows=query_remote! {from_union!('+castType+', '+(members||unionSymbol)+' as d) |> project({name:d.})};answer tree! {Answer []};';
+const unionSource=(members:string)=>'data rows=query! {from_union!('+castType+', '+(members||unionSymbol)+' as d) |> project({name:d.})};answer tree! {Answer []};';
 for(const [members,expected] of [['','Option(String)'],['[demo::DeviceKpi]','String'],['[demo::SECOND]',undefined]]){
  const source=unionSource(members);
  const result=unionEditor('completion',source,source.indexOf('name:d.')+7);
