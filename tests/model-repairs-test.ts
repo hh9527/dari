@@ -433,6 +433,65 @@ answer tree! { Answer [] };`,bridge.model).diagnostics;
   assert.match(multiNodeUnknown[0].reason!,/tenant_name/);
   assert.match(multiNodeUnknown[0].reason!,/main_tenant_id/);
   console.log('Issue #260 unknown-model-member diagnostic tests passed');
+
+  // Issue #261: multi-path exists is proved & lowered natively inside lab-ontology.
+  const ys021Src=`data site_links = query! {
+ from(ic::PhysicalLink::SOURCE as l)
+ |> filter(exists(l->endpoint_sites as s, s.site_name == "江州总部"))
+ |> filter((l.physical_link_a_ne_name != l.physical_link_z_ne_name) |> unwrap_or(False))
+ |> project({ link_id: l.physical_link_id, a_ne: l.physical_link_a_ne_name, z_ne: l.physical_link_z_ne_name })
+ |> order_by(asc($.link_id))
+ |> top(10)
+};
+answer tree! { Answer [] };`;
+  const ys021Res=analyze(ys021Src,bridge.model);
+  assert.equal(ys021Res.diagnostics.length,0,`YS021 unexpected diagnostics: ${JSON.stringify(ys021Res.diagnostics)}`);
+  const ys021Prog=check(ys021Src,bridge.model);
+  const ys021SiteParams=[...((ys021Prog.bindings.get('site_links') as any)?.modelPlan?.constants?.values()??[])].filter((c:any)=>c==='江州总部');
+  assert.equal(ys021SiteParams.length,1,`YS021 should not duplicate site_name constant slots: ${JSON.stringify(ys021SiteParams)}`);
+
+  const negMultipathSrc=`data other_links = query! {
+ from(ic::PhysicalLink::SOURCE as l)
+ |> filter(!exists(l->endpoint_sites as s, s.site_name == "江州总部"))
+ |> project({ link_id: l.physical_link_id })
+ |> order_by(asc($.link_id))
+ |> top(5)
+};
+answer tree! { Answer [] };`;
+  assert.deepEqual(analyze(negMultipathSrc,bridge.model).diagnostics,[]);
+
+  const alarmSitesSrc=`data site_alarms = query! {
+ from(ic::CurrentAlarm::SOURCE as a)
+ |> filter(exists(a->main_device_sites as s, s.site_name == "江州总部"))
+ |> project({ csn: a.alarm_csn })
+ |> order_by(asc($.csn))
+ |> top(5)
+};
+answer tree! { Answer [] };`;
+  assert.deepEqual(analyze(alarmSitesSrc,bridge.model).diagnostics,[]);
+
+  const multipathCountDiags=analyze(`data bad = query! {
+ from(ic::PhysicalLink::SOURCE as l)
+ |> filter(exists(l->endpoint_sites as s, s.site_name == "江州总部", 2))
+ |> project({ link_id: l.physical_link_id })
+ |> order_by(asc($.link_id))
+ |> top(5)
+};
+answer tree! { Answer [] };`,bridge.model).diagnostics;
+  assert.equal(multipathCountDiags.length,1,`multipathCountDiags: ${JSON.stringify(multipathCountDiags)}`);
+  assert.equal(multipathCountDiags[0].code,'model-exists-multipath-count');
+
+  const multipathConnectDiags=analyze(`data bad = query! {
+ from(ic::PhysicalLink::SOURCE as l)
+ |> connect(deny_none(l->endpoint_sites) as s)
+ |> project({ link_id: l.physical_link_id, site_id: s.site_id })
+ |> top(5)
+};
+answer tree! { Answer [] };`,bridge.model).diagnostics;
+  assert.equal(multipathConnectDiags.length,1,`multipathConnectDiags: ${JSON.stringify(multipathConnectDiags)}`);
+  assert.equal(multipathConnectDiags[0].code,'multipath-connect-usage');
+  assert.match(multipathConnectDiags[0].suggestion!,/filter\(exists\(/);
+  console.log('Issue #261 multi-path exists (model-side proof) tests passed');
  }finally{
   await bridge.close();
  }

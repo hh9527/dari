@@ -1535,7 +1535,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(step.args.length!==(step.name==='exists'?(minCount?5:4):3)||relation.k!=='ref'||relation.path.length!==1||from.k!=='ref'||from.path.length!==1||to.k!=='ref'||to.path.length!==1)err(step,step.name+' requires a published Relation symbol and two bound nodes'+(step.name==='exists'?' followed by a peer predicate':''));
     const declared=model!.relations?.[relation.path[0]],a=aliases.get(from.path[0]),b=aliases.get(to.path[0]);
     if(!declared)err(relation,'Unknown published Relation symbol '+relation.path[0]);
-    if(declared?.paths)err(step,'A multi-path connection requires deny_none and grouping with a distinct count of the complete source key');
+    if(declared?.paths&&step.name==='connect')err(step,'A multi-path connection requires deny_none and grouping with a distinct count of the complete source key',{
+     code:'multipath-connect-usage',end:step.end,
+     reason:'组合多路径关系 '+declared.symbol+' 会沿多条路径扇出，不能直接作为普通 connect 使用。',
+     suggestion:'若仅需按目标条件筛选来源行，请改用 filter(exists('+(step.navHint??'node->role')+', ...))；若需按目标分组计数，请用 connect(deny_none(...)) 后按目标 group_by 并对来源完整键 count_distinct。'
+    });
     if(a===undefined||b===undefined)err(step,'connect endpoints must be declared model nodes');
     const actualFrom=nodes[a!].dataset;
     const actualTo=nodes[b!].dataset;

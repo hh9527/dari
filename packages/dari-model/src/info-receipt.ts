@@ -194,8 +194,10 @@ ${manual.body}`);
         `- \`${c.from}\` → \`${c.to}\`，每条来源记录可匹配${matchCount(c.toCardinality)}目标记录`,
         `- 反向遍历时，每条目标记录可匹配${matchCount(c.fromCardinality)}来源记录`,
         ...navLines,
-        ...(paths.length?['使用 `connect(deny_none(source->'+(c.fromRole??'role')+'))` 展开路径，按目标分组后对来源完整单列键使用 `count_distinct`。',
-          ...paths.map(([a,b])=>'- `'+a+'` → `'+b+'`')]:[])].join("\n"));
+        ...(paths.length?[
+          '筛选来源行使用 `filter(exists(source->'+(c.fromRole??'role')+' as target, ...))`（支持 `!exists`，不展开行）；按目标分组计数使用 `connect(deny_none(source->'+(c.fromRole??'role')+') as target)`，按目标分组后对来源完整单列键使用 `count_distinct`。',
+          ...paths.map(([a,b])=>'- `'+a+'` → `'+b+'`')
+        ]:[])].join("\n"));
       continue;
     }
     const declaration=publicDeclaration(item,heading);
@@ -248,7 +250,8 @@ ${manual.body}`);
         }
 
         for(const path of facts.relationPaths??[]){
-          details.push('- 组合关系 `'+path.symbol+'`。'+path.description+' 可用 info 查看来源去重条件。');
+          const role=path.fromRole??'role';
+          details.push('- 组合关系 `'+path.symbol+'`。'+path.description+' 筛选来源行用 `filter(exists(source->'+role+' as target, ...))`（支持 `!exists`），按目标分组计数用 `connect(deny_none(source->'+role+') as target)` 后对来源完整单列键 `count_distinct`。');
         }
         if(facts.kind==='Event')details.push('每行是一条事件记录。');
         const grainKeys:readonly string[] = c.grainKeys??[];
