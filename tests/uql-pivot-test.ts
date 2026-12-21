@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import {MODEL_ABI_VERSION} from '@local/dari-core';
+import {createIntegration} from '../packages/dari-model/src/dari-integration.ts';
+
+const hour = {name:'hour', type:'Int', nullable:false};
+const device = {name:'device', type:'String', nullable:false};
+const rate = {name:'rate', type:'Int', nullable:false};
+const columns = [hour, device, rate];
+const max_rows = 48;
+const plan = {
+  checked: {
+    sql:'SELECT hour, device, rate FROM samples',
+    bindings:[],
+    columns,
+    pivot:{index:'hour', columns:'device', values:'rate', max_rows, max_columns:12},
+  },
+  constants:new Map(),
+  parameterTypes:new Map(),
+};
+let packed: Record<string, unknown>[] = [];
+const integration = await createIntegration({
+  dialect:'Uql',
+  proofs:{
+    contract:{
+      abi_version:MODEL_ABI_VERSION, contract_id:'pivot-test', datasets:[], relations:[], types:[],
+      codec_module:'export const createCodecs=()=>({}), presentations={}, semantics={};',
+    },
+    implementationId:'pivot-test',
+    dialect:'Uql',
+    expansions:[],
+    templates:[],
+  },
+  uql:{
+    read:() => ({rows:packed}),
+    close:async () => {},
+  },
+});
+
+try {
+  const execute = () => integration.executor.execute(plan, []);
+  const empty = {rows:[], columns, max_rows, pivot:[]};
+  assert.deepEqual(execute(), empty);
+  packed = [{pivot_index:null, row_count:0, column_count:0, null_axes:0, duplicate_coordinates:0}];
+  assert.deepEqual(execute(), empty);
+
+  const populated = {pivot_index:10, row_count:1, column_count:1, null_axes:0, duplicate_coordinates:0, k0:'d0', v0:0};
+  packed = [populated];
+  assert.deepEqual(execute(), {...empty, pivot:[{index:10, cells:[['d0', 0]]}]});
+  packed = [{...populated, row_count:49}];
+  assert.throws(execute, /Pivot index exceeds max_rows/);
+  packed = [{...populated, duplicate_coordinates:1}];
+  assert.throws(execute, /Pivot requires unique coordinates/);
+} finally {
+  await integration.close();
+}
