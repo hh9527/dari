@@ -6,18 +6,18 @@
 
 ## 统一语义
 
-DARI 用有类型、有上界的流水线组织数据与展现。type 定义类型，data 声明可缓存节点，节点引用建立 DAG。let 命名节点内的计划片段和表达式。执行从 answer 按需展开，query_remote! 组织模型查询，tree! 编排展现。
+DARI 用有类型、有上界的流水线组织数据与展现。type 定义类型，data 声明可缓存节点，节点引用建立 DAG。let 命名节点内的计划片段和表达式。执行从 answer 按需展开，query! 组织模型查询，tree! 编排展现。
 
-query_remote! 由模型适配器执行，结果每次运行按节点缓存。每个实际执行的远端阶段必须证明最多 500 行，普通表格和折线图最多 500 行，透视表和其余图表最多 110 行。
+query! 由模型适配器执行，结果每次运行按节点缓存。每个实际执行的远端阶段必须证明最多 500 行，普通表格和折线图最多 500 行，透视表和其余图表最多 110 行。
 
-关系处理遵循有类型约束的 SQL 语义。query_remote! 内 let 使用不可变、按声明顺序的词法作用域，支持同名 shadow：先在旧作用域中求右侧的类型与计划，再发布新绑定。新绑定可以有不同 Schema，已绑定的分支仍引用原来的计划。project 从输入成员推导输出 Schema，以绑定的名称引用结果列，没有凭空出现的行变量。单输入 project 可根据成员引用确定输入，多输入必须显式声明 join 或模型 Relation。先筛选源行再聚合与先聚合再筛选结果是不同计划，编译器保留作者表达的顺序。
+关系处理遵循有类型约束的 SQL 语义。query! 内 let 使用不可变、按声明顺序的词法作用域，支持同名 shadow：先在旧作用域中求右侧的类型与计划，再发布新绑定。新绑定可以有不同 Schema，已绑定的分支仍引用原来的计划。project 从输入成员推导输出 Schema，以绑定的名称引用结果列，没有凭空出现的行变量。单输入 project 可根据成员引用确定输入，多输入必须显式声明 join 或模型 Relation。先筛选源行再聚合与先聚合再筛选结果是不同计划，编译器保留作者表达的顺序。
 
-后置宏 `.as!(name)` 是表达式位置的绑定语法糖，遵循与 let 相同的顺序 shadow 规则，绑定后仍返回原计划。query_remote! 的筛选、投影等计划都可用它命名，后续步骤使用新绑定。模型关系遍历中，`connect(Relation)` 从当前节点推导对端 Dataset，后置绑定命名新对端；连续 connect 从最新节点继续，表达式仍携带整个关系计划。let 绑定整个计划，成员投影可使用各节点名称。关系方向、可空性与行粒度由模型证明，自关联使用 `connect(Relation, from_node, to_node)`，两个节点分别用 from(Dataset) 声明，参数顺序对应 Relation 发布的 from/to；管道输入可以是任一端，方向不由节点变量名推测。
+后置宏 `.as!(name)` 是表达式位置的绑定语法糖，遵循与 let 相同的顺序 shadow 规则，绑定后仍返回原计划。query! 的筛选、投影等计划都可用它命名，后续步骤使用新绑定。模型关系遍历中，`connect(Relation)` 从当前节点推导对端 Dataset，后置绑定命名新对端；连续 connect 从最新节点继续，表达式仍携带整个关系计划。let 绑定整个计划，成员投影可使用各节点名称。关系方向、可空性与行粒度由模型证明，自关联使用 `connect(Relation, from_node, to_node)`，两个节点分别用 from(Dataset) 声明，参数顺序对应 Relation 发布的 from/to；管道输入可以是任一端，方向不由节点变量名推测。
 
 源节点与处理后的计划推荐使用不同名称，例如 `let rows = from(Dataset).as!(a) |> filter(a.field < value);`。若写成 `let a = from(Dataset).as!(a) |> ...;`，外层 let 在右侧处理完后遮蔽同名后置绑定，检查器给出语义警告；后置绑定在右侧也没有引用时，警告同时标明未使用。该警告不限制独立 let 或管道步骤之间的正常 shadow。
 
 ```telora
-data rows = query_remote! {
+data rows = query! {
     let linked = from(demo::device_kpi).as!(a)
         |> connect(demo::relations::device_kpi_of_device).as!(b);
     let output = linked |> project({device: b.device_name, cpu: a.cpu_usage});
@@ -28,7 +28,7 @@ data rows = query_remote! {
 顶层声明按节点职责区分。data name = expr; 声明数据，允许显式类型注解；report name = tree! { Report [...] }; 声明报告；answer tree! { Answer [...] }; 声明唯一交付根节点。report、answer 的根组件必须与声明匹配，data 的结果必须是数据类型。type 声明类型，let 仅在节点内部命名计划片段或有限表达式。所有具名节点共享同一名称空间。
 
 ```text
-data topname = query_remote! {
+data topname = query! {
     let a = from(demo::current_alarm);
     let selected = a |> filter(a.alarm_occur_utc_raw >= wins[0].start.epoch_millis
         && a.alarm_occur_utc_raw < wins[1].end.epoch_millis);
@@ -37,13 +37,13 @@ data topname = query_remote! {
 };
 ```
 
-正式数据入口为 input、context 和模型 query_remote!。context 的 Schema 由宿主在检查时提供，执行时提供相同契约的值；本次执行首次使用时固定快照，语言不隐式猜测上下文字段或客户端时区。
+正式数据入口为 input、context 和模型 query!。context 的 Schema 由宿主在检查时提供，执行时提供相同契约的值；本次执行首次使用时固定快照，语言不隐式猜测上下文字段或客户端时区。
 
 宿主可将 contextContractId 与检查结果绑定，执行时必须携带相同身份；输入和 context 不接受 Schema 未声明的字段。上下文字段及身份由集成方声明。
 
 ## 证明契约
 
-模型通过 check_type 证明 query_remote!，返回输出 Schema、上界和已验证的参数化计划。模型不支持的组合在相关算子位置报错。运行时绑定参数、执行已证明的计划并检查结果。交付上界与计算成本分别由模型和后端约束。
+模型通过 check_type 证明 query!，返回输出 Schema、上界和已验证的参数化计划。模型不支持的组合在相关算子位置报错。运行时绑定参数、执行已证明的计划并检查结果。交付上界与计算成本分别由模型和后端约束。
 
 模型成员、计划结构和投影在检查期确定；阈值等数据值可在执行期绑定。编译计划核对模型签发的输入摘要和完整步骤消费凭据，并记录模型发布的 contractId 与具体执行制品的 implementationId；resolve 执行前同时核对两者。公共符号由模型发布，宿主只建立索引。
 
@@ -70,7 +70,7 @@ data topname = query_remote! {
 远端按封闭枚举分类统计，并按数量降序展示完整分组。枚举能证明结果符合展示上界时，可省略 `take`。需要取前 N 且数量可能并列时，追加模型发布的稳定排序键。饼图直接使用查询结果。分类标签在图表的 `spec.value_labels` 中映射。
 
 ```dari
-data class_rows = query_remote! {
+data class_rows = query! {
     let a = from(demo::Items);
     let grouped = a |> group_by({cls: a.category});
     let output = grouped |> project({cls: grouped.cls, total: count()});
@@ -105,13 +105,13 @@ $.field 是组件中的受限字段投影语法。检查器记录输入 Schema �
 
 模型 property 的字段映射表达稳定的领域含义，例如数据库编码到业务 enum；lookup 表达本次任务的标签、分组或显示映射。跨任务共享的业务映射应进入模型，不在各分析稿里重复定义。lookup 编译为 SQL CASE 是执行位置选择，不把其结果变成模型的领域定义；tree! 只消费已经准备好的值。
 
-`query_remote!` 中的计算字段与具名成员比较，例如 `a.class == Kind::Olt`，只接受同一业务类型；模型利用该字段的映射将条件下推为 raw 的 IN 集合判断。投影仍生成 CASE，半封闭映射保留 Unknown 和 NULL 的区别。raw 与语义类型不能直接比较。分类映射不授予排序能力：远端和本地语义分类均需独立声明业务顺序，raw 按自身类型排序。具体字段映射由模型集成发布。
+`query!` 中的计算字段与具名成员比较，例如 `a.class == Kind::Olt`，只接受同一业务类型；模型利用该字段的映射将条件下推为 raw 的 IN 集合判断。投影仍生成 CASE，半封闭映射保留 Unknown 和 NULL 的区别。raw 与语义类型不能直接比较。分类映射不授予排序能力：远端和本地语义分类均需独立声明业务顺序，raw 按自身类型排序。具体字段映射由模型集成发布。
 
 ## 空值默认值与标量引用
 
 `&&` 和 `||` 接受 `Bool` 和 `Option(Bool)`。两个操作数均为 `Bool` 时结果为 `Bool`，任一操作数可空时结果为 `Option(Bool)`。按 SQL 三值逻辑，`False && unknown` 为 `False`，`True || unknown` 为 `True`。`filter` 和 `if` 要求 `Bool`，可用 `unwrap_or` 显式处理未知结果。
 
-`value |> unwrap_or(default_expr)` 接收 Option(T) 和同一业务类型的 T，结果为 T。只有值为空时才求值默认表达式。query_remote! 的行级维度条件支持显式默认值：`filter((a.tenant_id == selected_tenant) |> unwrap_or(False))`。可空参数为 None 时比较结果为空，由 False 默认值排除该行；True 默认值则接受未知条件。None 不会取消筛选。参数保留业务类型与内部 codec，模型负责检查；聚合度量阈值仍要求非空参数。
+`value |> unwrap_or(default_expr)` 接收 Option(T) 和同一业务类型的 T，结果为 T。只有值为空时才求值默认表达式。query! 的行级维度条件支持显式默认值：`filter((a.tenant_id == selected_tenant) |> unwrap_or(False))`。可空参数为 None 时比较结果为空，由 False 默认值排除该行；True 默认值则接受未知条件。None 不会取消筛选。参数保留业务类型与内部 codec，模型负责检查；聚合度量阈值仍要求非空参数。
 
 `left |> or(right)` 接受同一业务类型的两个 `Option(T)`，返回 `Option(T)`。左侧为 None 时才取右侧。两个来源都为空时结果仍为空。远端明细投影可以用它合并关联产生的可空列。SQL 后端将该表达式下推为 `COALESCE`。
 
@@ -124,7 +124,7 @@ UseValue 的 ref 只接受直接引用，不接受字面量、调用或算术；
 
 ## 行与空值
 
-query_remote! 的 top(n) 和 truncate(n) 产生 Table(S)。into_opt() 将检查期已证明至多一行的表转换为 Option(S)，零行得到 None，一行得到 Some(row)。按业务排序取首行用 order_by(...) |> top(1) |> into_opt()。远端检查沿用原查询的行数证明，执行边界封装可选行。
+query! 的 top(n) 和 truncate(n) 产生 Table(S)。into_opt() 将检查期已证明至多一行的表转换为 Option(S)，零行得到 None，一行得到 Some(row)。按业务排序取首行用 order_by(...) |> top(1) |> into_opt()。远端检查沿用原查询的行数证明，执行边界封装可选行。
 
 关系端点由同一源节点的完整身份键决定。分组键、直接投影、列改名与排名保留键来源，计算列即使与键同名也不能充当该身份。拥有身份允许沿发布的关系继续查询，行唯一性由粒度单独证明。
 
@@ -138,7 +138,7 @@ query_remote! 的 top(n) 和 truncate(n) 产生 Table(S)。into_opt() 将检查�
 
 行数上界沿计划传播：映射与筛选不扩大输入上界，连接采用乘积上界，左连接计入缺行保留，无分组聚合至多一行，take 取输入上界与参数的较小值。映射、筛选和 take 保留内部排序键；分组与聚合使旧顺序失效。连续两次 order_by 明确报错，多个排序条件放在同一次调用，例如 `order_by(desc(output.rank), asc(output.name))`，按参数顺序依次破除并列；take 后的 order_by 是独立重排。SQL 的内部排序列不会交付给作者，子查询别名使用阶段编号。
 
-每个顶层 query_remote! 数据节点必须证明不超过 500 行；普通表格和折线图最多 500 行，透视表和其余图表最多 110 行。已知输入上界时不强制重复 take。into_opt 改变容器类型，不能继续应用表算子。group_by 产生待投影的分组契约，只接受 project 消费；重复分组会给出分组诊断，不伪装成投影位置错误。
+每个顶层 query! 数据节点必须证明不超过 500 行；普通表格和折线图最多 500 行，透视表和其余图表最多 110 行。已知输入上界时不强制重复 take。into_opt 改变容器类型，不能继续应用表算子。group_by 产生待投影的分组契约，只接受 project 消费；重复分组会给出分组诊断，不伪装成投影位置错误。
 
 `rows |> top_per(rows, desc(rows.ts), 1)` 对模型节点按主体键或身份键排名，对投影结果按唯一完整非空身份排名。`truncate_per` 使用相同分区规则。远端明细或聚合投影后可以接 `top_per`。取每台设备最新采样时，先过滤无效采样，投影设备标识、采样时间、业务排序键和所需值，再按设备分区、采样时间降序取一条，最后全局排序和限行。例如投影包含设备 ID、日期和度量的日聚合后，使用 `daily |> top_per({device: daily.device_id}, desc(daily.rate), asc(daily.day), 1) |> order_by(desc(daily.rate), asc(daily.device_id)) |> top(5)`。分区键和排序键引用当前投影的列。分区内的条数限制作用于每个分区，末尾的全局排序和取数限制远端返回行数。 `top_per` 的结果可继续筛选、投影、分组或再次按当前列分区。最终返回的表仍须满足远端行数上界。
 
@@ -161,19 +161,19 @@ if let Some(name) = value 在 tree! 分支中收窄 Option(T) 为 T。name 只�
 
 ## 完整输入上的关系组合
 
-每个顶层 query_remote! 节点在 check 时必须证明至多 500 行，包括未使用的查询。普通表格和折线图最多 500 行，透视表和其余图表最多 110 行，并满足组件类型与空数据规则。
+每个顶层 query! 节点在 check 时必须证明至多 500 行，包括未使用的查询。普通表格和折线图最多 500 行，透视表和其余图表最多 110 行，并满足组件类型与空数据规则。
 
-有限标量包含文本 contains/not_contains/starts_with/ends_with、IPv4 in_subnet/not_in_subnet、整数余数和可选行 map_opt 投影。表常量通过 table([...]) 构造；空表需 Table(Schema) 注解。模型参数仍由模型生成 codec 解析；query_remote! 对发布了相应网段筛选能力的 IPv4 维度支持 in_subnet 和 not_in_subnet，CIDR 字符串字面量由模型在检查时验证。
+有限标量包含文本 contains/not_contains/starts_with/ends_with、IPv4 in_subnet/not_in_subnet、整数余数和可选行 map_opt 投影。表常量通过 table([...]) 构造；空表需 Table(Schema) 注解。模型参数仍由模型生成 codec 解析；query! 对发布了相应网段筛选能力的 IPv4 维度支持 in_subnet 和 not_in_subnet，CIDR 字符串字面量由模型在检查时验证。
 
 ### 关系绑定与管道组合
 
-先前用 `data selected = query_remote! { ... };` 定义的普通远端表可直接在后续 `query_remote!` 内作为管道输入或关联对象。只供远端组合时，计划保留完整结果与身份。显式的排序和限行仍然生效。交给表格或取值时另行检查返回上界。
+先前用 `data selected = query! { ... };` 定义的普通远端表可直接在后续 `query!` 内作为管道输入或关联对象。只供远端组合时，计划保留完整结果与身份。显式的排序和限行仍然生效。交给表格或取值时另行检查返回上界。
 
 let 和后置 .as! 声明关系绑定。模型节点和派生结果可按完整身份匹配。左侧允许使用模型发布的可空所属对象引用。连接的空值策略决定未匹配行的保留与排除。完整键逐项相等才匹配，任一分量为空时 `exists` 为假，`!exists` 为真。用 `connect(deny_none(right))` 取右列，用 `filter(exists(right))` 或 `filter(!exists(right))` 按完整身份筛选。跨端点用 `connect(deny_none(Relation), right)` 或 `filter(exists(Relation, right))`。合并分支使用 union_all!(Type, [a, b])。
 
 分组后的行数上界由模型证明。有限键域可为分组数提供上界。
 
-query_remote! 的两期对齐写为 left |> pair(right)。普通关联使用 input |> connect(Relation).as!(peer)，显式端点使用 input |> connect(Relation, from_node, to_node)，后者也可用 .as! 命名当前端点。Relation 的 from/to 顺序决定显式端点顺序。没有隐式 out；投影结果用 let result = ... 或 .as!(result) 命名，后续引用 result.field。显式 let out 是普通绑定。
+query! 的两期对齐写为 left |> pair(right)。普通关联使用 input |> connect(Relation).as!(peer)，显式端点使用 input |> connect(Relation, from_node, to_node)，后者也可用 .as! 命名当前端点。Relation 的 from/to 顺序决定显式端点顺序。没有隐式 out；投影结果用 let result = ... 或 .as!(result) 命名，后续引用 result.field。显式 let out 是普通绑定。
 
 连接可能未匹配时，在关系参数上声明策略。 `connect(allow_none(Relation))` 保留未匹配行，对端身份键可空。 `connect(deny_none(Relation))` 排除未匹配行，对端身份键非空。判断是否可能未匹配时，检查当前方向的基数和上游节点的可空性。
 
@@ -193,7 +193,7 @@ query_remote! 的两期对齐写为 left |> pair(right)。普通关联使用 inp
 
 ### 模型查询中的空值筛选
 
-query_remote! 的行级 filter 支持 is_some(node.optional_dimension) 与 is_none(node.optional_dimension)，分别按 SQL 的非 NULL / NULL 语义下推，支持与其他维度条件通过 && / || 组合。参数必须是模型发布的可空、可筛选维度成员；聚合度量不作为行级空值筛选对象。空字符串属于非 NULL 值，不会被 is_some 排除。
+query! 的行级 filter 支持 is_some(node.optional_dimension) 与 is_none(node.optional_dimension)，分别按 SQL 的非 NULL / NULL 语义下推，支持与其他维度条件通过 && / || 组合。参数必须是模型发布的可空、可筛选维度成员；聚合度量不作为行级空值筛选对象。空字符串属于非 NULL 值，不会被 is_some 排除。
 
 ```text
 f |> filter(is_some(f.frame__manufacturer))
@@ -204,7 +204,7 @@ f |> filter(is_some(f.frame__manufacturer))
 
 project({field:deny_none(expr)}) 在声明输出列时同时声明非空约束：expr 必须为 Option(T)，该列输出为 T；任一标记列的投影结果为空时，整行被排除。普通投影保持原可空性。deny_none 只允许位于投影字段最外层，不作为一般函数或分支类型收窄机制。
 
-query_remote! 将非空投影交给模型校验并执行。筛除发生在投影结果形成后，空字符串仍是非空值。
+query! 将非空投影交给模型校验并执行。筛除发生在投影结果形成后，空字符串仍是非空值。
 
 ```text
 let result = r |> project({name:r.name,manufacturer:deny_none(r.manufacturer)});
@@ -247,7 +247,7 @@ answer tree! { Answer [
 
 LineChart / AreaChart 从字段类型推导横轴：三种时刻类型为连续时间轴，LocalDate / String 为类别轴，普通数值为数值轴。需要显式选择时使用 x_axis: Axis::Time / Category / Value；Time 要求时刻类型，Value 要求数值。轴标签、axis pointer、tooltip 与交付数据采用同一时间格式；原始输入仍保留在 SVG 元数据。DateTimeTz 连续轴包含不同地区时必须显式指定统一 time_zone。类别轴的格式若把不同瞬时值压成同一标签会报错，避免图表悄悄合并数据。
 
-`date_of(instant, zone)` 计算 LocalDate；单参数 `date_of(zoned)` 要求 DateTimeTz，使用其自带地区。date_of 与日期区间运算用于前序 data/do；行级日历聚合在 query_remote! 使用 calendar_bucket。地区分桶键保持 DateTimeUtc，表格或图表通过 formats 显示对应地区的日期；无需把分组键降成 String。地区日可能为 23 / 25 小时，不能用固定 86400000 毫秒代替日历日期推进。
+`date_of(instant, zone)` 计算 LocalDate；单参数 `date_of(zoned)` 要求 DateTimeTz，使用其自带地区。date_of 与日期区间运算用于前序 data/do；行级日历聚合在 query! 使用 calendar_bucket。地区分桶键保持 DateTimeUtc，表格或图表通过 formats 显示对应地区的日期；无需把分组键降成 String。地区日可能为 23 / 25 小时，不能用固定 86400000 毫秒代替日历日期推进。
 
 ## 类型化查询组合
 
@@ -263,6 +263,7 @@ LineChart / AreaChart 从字段类型推导横轴：三种时刻类型为连续�
 | group_by | Table(S)，分组键有效 | 分组计划，由 project 定义聚合结果 |
 | order_by | 字段具有比较能力 | 保留 Schema 和上界，建立排序契约 |
 | truncate(n) | 已有排序或至多一行，n 为 1..500 | Table(S)，上界为原上界与 n 的较小值 |
+| fit_to_view() | 已有排序或至多一行 | Viewport(S)，交给展示组件自动适配（Table 前 20 条、图表前 100 条），附精确 total_count |
 | into_opt() | 已证明至多一行 | Option(S)，至多一行 |
 | map_opt | Option(S)，有效的 $.field | Option(T)，嵌套可空性归一化 |
 
@@ -272,9 +273,9 @@ filter 中的 is_some 只产生谓词，不隐式改变字段类型。需要非�
 
 ## 显式环境交互入口
 
-query_remote! { ... } 与 context! { ... } 是具有专门语义的宏入口。context! 只能直接初始化顶层 data，选择项为 Context::Now 和 Context::ClientTz；同次 resolve 共享宿主快照。query_remote! 在检查期申请模型证明，执行期绑定参数取数。! 标记特殊语法或语义结构，不等同于立即执行或副作用。
+query! { ... } 与 context! { ... } 是具有专门语义的宏入口。context! 只能直接初始化顶层 data，选择项为 Context::Now 和 Context::ClientTz；同次 resolve 共享宿主快照。query! 在检查期申请模型证明，执行期绑定参数取数。! 标记特殊语法或语义结构，不等同于立即执行或副作用。
 
-`data x = do { let a = ...; a };` 表达局部纯计算。let 不可变、按依赖顺序声明、仅块内可见，末尾表达式决定返回类型。do 可以嵌套或引用数据节点，不能嵌入 context!/query_remote!/tree! 或输入、取数入口；关系处理放在独立 query_remote! 数据节点中。缓存边界由顶层 data 决定，do 不创建缓存节点。
+`data x = do { let a = ...; a };` 表达局部纯计算。let 不可变、按依赖顺序声明、仅块内可见，末尾表达式决定返回类型。do 可以嵌套或引用数据节点，不能嵌入 context!/query!/tree! 或输入、取数入口；关系处理放在独立 query! 数据节点中。缓存边界由顶层 data 决定，do 不创建缓存节点。
 
 图表及 Table 直接内联在 answer 或 report 的 tree! 中。answer 中图表生成 SVG 附件及 Markdown 图片引用，Table 输出 Markdown；report 中图表及表格嵌入 HTML。两处保留 spec 与最终展示输入数据，分别渲染，不共享渲染缓存；引用同一 data 节点仍共享单次 resolve 内的数据结果。
 
@@ -284,11 +285,11 @@ query_remote! { ... } 与 context! { ... } 是具有专门语义的宏入口。c
 
 数值展示默认最多两位小数并去掉末尾零，Int 保留完整整数。Percent(12) 与 Ratio(0.12) 显示为 12%。模型可通过 @quantity::display_precision(n) 发布可继承的默认精度；显式配置优先于模型默认，模型默认优先于系统默认。图表和 Table 使用 spec.precision，正文使用 UseValue(ref = prepared, precision = 3)，n 为 0..12 的静态整数。精度只影响轴刻度、标签、提示框、正文与表格显示，不改查询、排序、几何值和 SVG 内嵌原始输入。
 
-query_remote!、tree! 和 context! 的 ! 标记专用语法。filter、project 和 order_by 使用管道算子的调用形式。
+query!、tree! 和 context! 的 ! 标记专用语法。filter、project 和 order_by 使用管道算子的调用形式。
 
 用 `rows |> order_by(desc(rows.score), asc(rows.id)) |> nth(2) |> into_opt()` 取得第二行。位置从 1 开始，按排序后的行逐行计数。并列时用稳定次键。行数不足时，`nth` 返回空表，`into_opt()` 将它转换为 `None`。
 
-有序结果用 `top(N)` 回答排名问题，返回完整的入榜结果。清单需要同时说明完整规模时，使用末尾的 `truncate(N)`，总数按同一口径在截取前计算。远端模型须证明能提供精确总数。表格自动显示总数和实际展示条数。正文需要引用计数时可用 结果绑定名加计数列，如 `rows.total_count` 或 `rows.fetched_count`，两者均为 `Int`。空结果的两个计数均为 0。`truncate` 后可选列或改名。后续需要筛选、重新分组或重排时用 `top`。
+有序结果用 `top(N)` 回答排名问题，返回完整的入榜结果。面向展示的有序清单或图表滑窗推荐在末尾使用 `order_by(...) |> fit_to_view()`，由消费组件自动决定视口大小（`Table` 前 20 条、图表前 100 条），并自动报告精确总数；结果绑定提供 `total_count`（`Int`，无 `fetched_count`）。清单需要同时说明完整规模时，使用末尾的 `truncate(N)`，总数按同一口径在截取前计算。远端模型须证明能提供精确总数。表格自动显示总数和实际展示条数。正文需要引用计数时可用 结果绑定名加计数列，如 `rows.total_count` 或 `rows.fetched_count`，两者均为 `Int`。空结果的两个计数均为 0。`truncate` 后可选列或改名。后续需要筛选、重新分组或重排时用 `top`。
 
 ## 诊断反馈契约
 
@@ -302,7 +303,7 @@ query_remote!、tree! 和 context! 的 ! 标记专用语法。filter、project �
 
 ## 可组合日历准备
 
-日历准备在顶层 data 或纯 do 块中完成，生成的标量端点可以传给 query_remote!。当前实现不在 SQL 行表达式中展开这些日历准备函数；固定时长分桶与批量分割仍属于 RFC 0008 的后续范围。
+日历准备在顶层 data 或纯 do 块中完成，生成的标量端点可以传给 query!。当前实现不在 SQL 行表达式中展开这些日历准备函数；固定时长分桶与批量分割仍属于 RFC 0008 的后续范围。
 
 ```telora
 data ctx = context! { now: Context::Now, tz: Context::ClientTz };
@@ -342,17 +343,17 @@ instant 接受 EpochMillis / DateTimeUtc / DateTimeTz。这些日历准备函数
 
 `utc_bucket(value, CalendarUnit::Day)` 接受 DateTimeUtc，返回 DateTimeUtc；Option(DateTimeUtc) 输入保留 Option。单位必须直接使用静态 CalendarUnit 枚举成员，支持 Year/Quarter/Month/Week/Day。周固定从周一 UTC 00:00 开始，桶起点用于分组和排序。当前接口不接受时区、字符串单位或隐式 EpochMillis 转换。
 
-模型 query_remote! 在投影中把分桶维度与模型度量一起声明，维度作为分组键，度量使用模型已经发布的聚合规则：
+模型 query! 在投影中把分桶维度与模型度量一起声明，维度作为分组键，度量使用模型已经发布的聚合规则：
 
 ```telora
-data rows = query_remote! {
+data rows = query! {
     let a = from(demo::device_kpi);
     let grouped = a |> project({day: utc_bucket(a.device_kpi_ts_raw, CalendarUnit::Day), cpu: a.cpu_usage});
     grouped |> order_by(asc(grouped.day)) |> top(100)
 };
 ```
 
-query_remote! 在投影中接受直接 DateTimeUtc 维度，或 `utc_bucket(to_datetime_utc(a.epoch), CalendarUnit::Day)` 这样的显式 EpochMillis 转换后分桶；也支持单独投影 `to_datetime_utc(a.epoch)`。转换的源必须为直接 EpochMillis/DateTimeUtc 维度，结果保持 DateTimeUtc 及来源可空性。通过已投影字段排序。模型检查权限、类型与聚合语义，再生成原生 SQL 分组；不在宿主取回原始行后分组。示例中的 demo 符号示意模型契约，具体能力由集成方发布。
+query! 在投影中接受直接 DateTimeUtc 维度，或 `utc_bucket(to_datetime_utc(a.epoch), CalendarUnit::Day)` 这样的显式 EpochMillis 转换后分桶；也支持单独投影 `to_datetime_utc(a.epoch)`。转换的源必须为直接 EpochMillis/DateTimeUtc 维度，结果保持 DateTimeUtc 及来源可空性。通过已投影字段排序。模型检查权限、类型与聚合语义，再生成原生 SQL 分组；不在宿主取回原始行后分组。示例中的 demo 符号示意模型契约，具体能力由集成方发布。
 
 utc_bucket 不补齐没有记录的桶，不改变业务度量的聚合能力；本地 UDF 与模型 SQL 使用相同 UTC 周期定义。地区日历分桶见下节；固定时长分桶尚未提供。
 
@@ -362,7 +363,7 @@ utc_bucket 不补齐没有记录的桶，不改变业务度量的聚合能力；
 
 ```telora
 data ctx = context! { tz: Context::ClientTz };
-data daily = query_remote! {
+data daily = query! {
     let a = from(demo::device_kpi);
     let grouped = a |> project({
         day: calendar_bucket(a.device_kpi_ts_raw, CalendarUnit::Day, ctx.tz),
@@ -374,7 +375,7 @@ data daily = query_remote! {
 
 EpochMillis 来源写成 `calendar_bucket(to_datetime_utc(a.epoch), CalendarUnit::Day, ctx.tz)`。固定地区也使用地区身份，如 `data zone = TimeZone("America/New_York");`，不接受裸 String 或隐式 UtcOffset。示例使用 `America/New_York` 演示语法；实际地区应来自用户要求或上下文，不能从示例推定。地区桶与 UTC 桶都返回桶键的 UTC 表达；展示时用 formats 指定地区与日期样式，无需变更桶键类型。
 
-query_remote! 第一版的 zone 是类型化参数，来自顶层 data；模型成员中的普通 String 时区字段尚未自动提升为 TimeZone。检查期由模型证明时间类型、单位和时区参数契约，执行期绑定实际地区 ID。SQLite 适配固定注册 dari_calendar_bucket，PostgreSQL 使用原生三参数 date_trunc；UQL 不支持此算子。执行侧不另行选择语义或回退固定偏移。
+query! 第一版的 zone 是类型化参数，来自顶层 data；模型成员中的普通 String 时区字段尚未自动提升为 TimeZone。检查期由模型证明时间类型、单位和时区参数契约，执行期绑定实际地区 ID。SQLite 适配固定注册 dari_calendar_bucket，PostgreSQL 使用原生三参数 date_trunc；UQL 不支持此算子。执行侧不另行选择语义或回退固定偏移。
 
 桶键的本地午夜解释与 PostgreSQL 对齐：重复午夜选择较后的瞬时值，不存在的午夜按跳变前偏移解释。它是日历分组的规范键；判断日期区间的覆盖边界仍使用 DateRange/at_zone 的区间契约，不能把特殊跳变日的桶键直接视为最早事件边界。无效地区 ID 报错，不回退服务器时区或 UTC。SQLite 使用宿主 Intl/IANA 数据，规则版本随运行环境固定；升级时区数据后应重新检查并计算结果。
 

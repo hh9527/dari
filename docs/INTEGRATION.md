@@ -109,7 +109,7 @@ Dari 将 `from_union!` 和 `union_all!` 的模型类型对齐编入远端意图�
 使用 `from_union!(ic::AbstractDevice, ic::AbstractDevice::ALL)` 选择全部成员，或用 `from_union!(ic::AbstractDevice, [ic::NetworkDevice::SOURCE, ic::ServerDevice::SOURCE])` 选择子集。筛选可引用每个选中成员均具备筛选映射的公共属性。投影选择公共属性，排序和限行作用于合并结果。
 
 ```dari
-data matches = query_remote! {
+data matches = query! {
   let d = from_union!(ic::AbstractDevice, ic::AbstractDevice::ALL);
   let matched = d |> filter((d.sn == "SN-001") |> unwrap_or(False));
   let output = matched |> project({name: d.name, ip: d.ip, kind: d.resource_kind});
