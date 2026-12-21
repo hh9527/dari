@@ -1091,6 +1091,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   let currentOutputNulls=new Map<string,boolean>();
   let preGroupOutputNulls=new Map<string,boolean>();
   let currentOutputTypes=new Map<string,Type>();
+  let lastGroupKeyExprs=new Map<string,string>();
+  const exprAstKey=(value:Node):string=>
+   JSON.stringify(value,(key,val)=>key==='at'||key==='end'||key==='sourceStart'?undefined:val);
   if(branches){
    if(n.input.kind==='regroup'||n.input.kind==='lookup_identity'){
     currentOutputNulls=new Map(intentNullability.get(branches[0]));
@@ -1620,6 +1623,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }else if(branches&&['group_by','project'].includes(step.name)){
     const [record]=step.args;
     if(step.name==='group_by'&&step.args.length===1&&record.k==='ref'&&record.path.length===1&&record.path[0]==='out'){
+     lastGroupKeyExprs=new Map();
      const args=(record.identityScope??[]).map((name:string)=>({kind:'output' as const,name}));
      const value:QueryExprType={kind:'call',name:'identity',args};
      modelLocations.set(value,record);
@@ -1628,6 +1632,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     }
     if(step.args.length!==1||record.k!=='object')err(step,step.name+' requires a record');
     const fields:Record<string,QueryExprType>=Object.create(null);
+    const afterGroupBy=step.name==='project'&&steps.at(-1)?.kind==='group_by';
+    const nextGroupKeyExprs=step.name==='group_by'?new Map<string,string>():lastGroupKeyExprs;
     const groupKey=(value:Node):QueryExprType=>{
      if(n.input&&n.input.kind!=='union_all'&&value.dimensionNullKey){
       const call:QueryExprType={kind:'call',name:value.name,args:value.args.map(expression)};
@@ -1637,6 +1643,15 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      return expression(value);
     };
     const aggregate=(value:Node):QueryExprType=>{
+     const isAggCall=value.k==='call'&&['sum','avg','min','max','count','count_distinct','count_if'].includes(value.name);
+     if(afterGroupBy&&!isAggCall){
+      const matchedKey=lastGroupKeyExprs.get(exprAstKey(value));
+      if(matchedKey!==undefined){
+       const outRef:QueryExprType={kind:'output',name:matchedKey};
+       modelLocations.set(outRef,value);
+       return outRef;
+      }
+     }
      if(value.k==='call'&&value.name==='convert!'){
       const target=conversionTarget(value);
       const result:QueryExprType={kind:'convert',value:aggregate(value.args[0]),target:target.modelLogical??target.name!};
@@ -1683,6 +1698,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      if(operand?.k==='object')err(operand,'Expected a single projected column, not a key record');
      if(step.name==='group_by'&&!operand&&value.k==='call'&&value.name==='fixed_bucket')
       err(value,'fixed_bucket returns an optional key. Use deny_none to exclude missing and out-of-window rows or allow_none to group them together');
+     if(step.name==='group_by'){
+      const astKey=exprAstKey(operand??value);
+      if(!nextGroupKeyExprs.has(astKey))nextGroupKeyExprs.set(astKey,name);
+     }
      const inner=step.name==='project'?aggregate(operand??value):groupKey(operand??value);
      if(operand&&value.name==='deny_none'){
       const required:QueryExprType={kind:'call',name:'deny_none',args:[inner]};
@@ -1690,7 +1709,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       fields[name]=required;
      }else fields[name]=inner;
     });
-    if(step.name==='group_by')preGroupOutputNulls=new Map(currentOutputNulls);
+    if(step.name==='group_by'){
+     preGroupOutputNulls=new Map(currentOutputNulls);
+     lastGroupKeyExprs=nextGroupKeyExprs;
+    }else{
+     lastGroupKeyExprs=new Map();
+    }
     const nextNulls=new Map<string,boolean>();
     const nextTypes=new Map<string,Type>();
     for(const [name,expr] of Object.entries(fields)){

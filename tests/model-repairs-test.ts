@@ -6,6 +6,7 @@ import {modelErrorText} from '../packages/dari-core/src/diagnostics.ts';
 import {ModelCheckFailure,parseModelDiagnostic,proofTarget} from '../packages/dari-core/src/model.ts';
 import {SourceOffsets} from '../packages/dari-core/src/source.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
+import {sharedTypes} from '../packages/dari-core/src/shared-types.ts';
 import {openModel} from '../packages/dari-model/src/index.ts';
 const {model}=createFixtureModel();
 const fixedText='answer tree! {Answer [h1 ["最近 7 天"],p ["超过 80%"]]};';
@@ -345,6 +346,61 @@ if(existsSync(wasmPath)){
    if(pattern)assert.match(diag.suggestion,pattern,`${expectedCode}: ${diag.suggestion}`);
   }
   console.log('IC model e2e structured diagnostics (6 real model codes) passed');
+
+  // Issue #258: computed group_by key rewritten in project (with ctx.tz) passes cleanly,
+  // and genuine undetermined column diagnostics never leak group_input_* or __dari_key_*.
+  const ctxOpts={contextType:{kind:'schema' as const,fields:{epochMillis:sharedTypes.Instant,timeZone:{kind:'option' as const,inner:{kind:'scalar' as const,name:'String'}}}}};
+  const r598Src=`data ctx = context! { tz: Context::ClientTz };
+data daily = query! {
+ from(ic::PonDeviceKpi::SOURCE as k)
+ |> connect(deny_none(k->device) as d)
+ |> group_by({ olt: d.pon_name, day: time_bucket(k.ts, BucketUnit::Day, ctx.tz) })
+ |> project({ olt: d.pon_name, day: time_bucket(k.ts, BucketUnit::Day, ctx.tz), daily_rate: avg(k.ne_unreachable_rate) })
+ |> order_by(desc($.daily_rate))
+ |> top(5)
+};
+answer tree! { Answer [] };`;
+  const r598Res=analyze(r598Src,bridge.model,ctxOpts);
+  assert.equal(r598Res.diagnostics.length,0,`R598 unexpected diagnostics: ${JSON.stringify(r598Res.diagnostics)}`);
+  const r598Prog=check(r598Src,bridge.model,ctxOpts);
+  const r598TzParams=((r598Prog.bindings.get('daily') as any)?.parameters??[]).filter((p:any)=>p.resolvedType?.name==='TimeZone');
+  assert.equal(r598TzParams.length,1,`R598 should not duplicate ctx.tz parameter slots: ${JSON.stringify(r598TzParams)}`);
+
+  const ys049Src=`data ctx = context! { tz: Context::ClientTz };
+data base = query! {
+ from(ic::PonDeviceKpi::SOURCE as k)
+ |> project({ ts: k.ts, rate: k.ne_unreachable_rate })
+};
+data hourly = query! {
+ from(base as b)
+ |> group_by({ hour: time_bucket(b.ts, BucketUnit::Hour, ctx.tz) })
+ |> project({ hour: time_bucket(b.ts, BucketUnit::Hour, ctx.tz), n: count() })
+ |> order_by(asc($.hour))
+ |> top(5)
+};
+answer tree! { Answer [] };`;
+  const ys049Res=analyze(ys049Src,bridge.model,ctxOpts);
+  assert.equal(ys049Res.diagnostics.length,0,`YS049 unexpected diagnostics: ${JSON.stringify(ys049Res.diagnostics)}`);
+
+  const badRawTsSrc=`data ctx = context! { tz: Context::ClientTz };
+data bad = query! {
+ from(ic::PonDeviceKpi::SOURCE as k)
+ |> group_by({ day: time_bucket(k.ts, BucketUnit::Day, ctx.tz) })
+ |> project({ raw_ts: k.ts, n: count() })
+ |> top(5)
+};
+answer tree! { Answer [] };`;
+  const badRawTsDiags=analyze(badRawTsSrc,bridge.model,ctxOpts).diagnostics;
+  assert.equal(badRawTsDiags.length,1,`badRawTs: ${JSON.stringify(badRawTsDiags)}`);
+  assert.equal(badRawTsDiags[0].code,'model-grouping');
+  for(const text of [badRawTsDiags[0].message,badRawTsDiags[0].reason,badRawTsDiags[0].suggestion]){
+   assert.ok(text&&!text.includes('group_input_'),`leaked group_input_: ${text}`);
+   assert.ok(text&&!text.includes('__dari_key_'),`leaked __dari_key_: ${text}`);
+  }
+  assert.match(badRawTsDiags[0].reason!,/day/);
+  assert.match(badRawTsDiags[0].reason!,/ts/);
+  assert.match(badRawTsDiags[0].suggestion!,/\$\.day/);
+  console.log('Issue #258 computed group_by key projection & clean diagnostic tests passed');
  }finally{
   await bridge.close();
  }

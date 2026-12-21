@@ -51,7 +51,7 @@ export const operatorGroups = {
     day_range: "`day_range(date, zone)` 按给定 `TimeZone` 构造单个当地自然日 `[当日零点, 次日零点)` 的半开 `TimeRange`，自动遵循夏令时规则。",
     time_window: "`time_window(ctx.now, zone, {unit: TimeUnit::Hour, count: 24, mode: WindowMode::Complete})` 直接返回连续多窗合并后的整段半开 `TimeRange`，适合直接传入 `in_range(ts, window)`。",
     time_windows: "`time_windows(ctx.now, zone, {unit: TimeUnit::Hour, count: 24, mode: WindowMode::Complete})` 返回由早到晚的窗口数组，每项包含 `label`、`zone`、`start`（`Instant`）、`end`（`Instant`）与 `range`（`TimeRange`）。TimeUnit 支持 Minute、Hour、Day、Week、Month、Quarter、Year；Complete 取已结束窗口，Current 包含当前窗口，Rolling 以当前时刻为终点。见 `faq::TIME_RANGE`。",
-    time_bucket: "`time_bucket(t, BucketUnit::Hour, zone)` 接受 `Instant` 和静态 `BucketUnit`，`zone` 为非空 `TimeZone`，省略时按 UTC 分桶。Year、Quarter、Month、Week、Day、Hour 返回桶起点 `Instant`（周一为周起点），Raw 返回原时刻。HourOfDay、DayOfWeek、MonthOfYear 返回 Int（0..23、1..7、1..12）。输入可空时保留可空性。见 `faq::PERIOD_POSITION`。",
+    time_bucket: "`time_bucket(t, BucketUnit::Hour, zone)` 接受 `Instant` 和静态 `BucketUnit`，`zone` 为非空 `TimeZone`，省略时按 UTC 分桶。Year、Quarter、Month、Week、Day、Hour 返回桶起点 `Instant`（周一为周起点），Raw 返回原时刻。HourOfDay、DayOfWeek、MonthOfYear 返回 Int（0..23、1..7、1..12）。输入可空时保留可空性。用于 `group_by` 计算分组键时，建议在 `project` 中直接引用键名，例如 `group_by({day: time_bucket(k.ts, BucketUnit::Day, ctx.tz)}) |> project({day: $.day, n: count()})`。见 `faq::PERIOD_POSITION`。",
     fixed_bucket: "`fixed_bucket(t, start, hours(1), 24)` 从非空 `Instant` `start` 起按固定 `Duration` 分桶，窗口数为正整数字面量。返回可空 `Instant` 桶起点，空值与窗外时刻返回 None，`deny_none` 后至多 24 个桶。",
     date_of: "`date_of(instant, zone)` 取得 `Instant` 在指定 `TimeZone` 下的 `LocalDate`。",
     calendar_floor: "`calendar_floor(date, unit)` 取得日期所在日历周期的起点。",
