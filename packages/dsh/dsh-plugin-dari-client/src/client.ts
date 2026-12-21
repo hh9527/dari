@@ -11,6 +11,48 @@ loader.load({
     // this kind; `label` names the producer and is shown verbatim above the content.
     const SOURCE_KIND = "push-to-user";
     const NODE_KIND = "push-to-user";
+    const STYLE_ATTR = "data-dari-interactive-styles";
+
+    const WIDGET_CSS = `
+.dari-html-answer { line-height: 1.6; word-break: break-word; }
+.dari-html-answer h1, .dari-html-answer h2, .dari-html-answer h3 { margin: 12px 0 8px; line-height: 1.35; }
+.dari-html-answer p { margin: 6px 0; }
+.dari-html-answer ul, .dari-html-answer ol { margin: 6px 0; padding-left: 20px; }
+.dari-html-answer .dari-value { font-weight: 600; font-variant-numeric: tabular-nums; }
+.dari-html-answer .dari-figure { margin: 10px 0; }
+.dari-html-answer .dari-figure img { max-width: 100%; height: auto; display: block; border-radius: 6px; }
+.dari-html-answer .dari-figure figcaption { margin-top: 4px; font-size: 12px; color: var(--dsw-alias-label-tertiary, #64748b); }
+.dari-table-widget { margin: 10px 0; border: 1px solid var(--dsw-alias-border-l2, #dce3ec); border-radius: 8px; background: var(--dsw-alias-bg-layer-1, #ffffff); overflow: hidden; }
+.dari-table-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--dsw-alias-border-l1, #e8edf3); background: var(--dsw-alias-bg-layer-2, #f7f9fc); font-size: 12px; }
+.dari-table-header-left { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.dari-table-caption { font-weight: 600; color: var(--dsw-alias-label-primary, #1e293b); }
+.dari-table-summary { color: var(--dsw-alias-label-secondary, #475569); }
+.dari-tie-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 11px; color: #9a3412; background: #ffedd5; border: 1px solid #fed7aa; }
+.dari-table-body { overflow-x: auto; max-width: 100%; }
+.dari-table-body table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.dari-table-body th, .dari-table-body td { padding: 6px 10px; border-bottom: 1px solid var(--dsw-alias-border-l1, #edf1f5); text-align: left; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dari-table-body th { font-weight: 600; background: var(--dsw-alias-bg-layer-2, #f8fafc); color: var(--dsw-alias-label-primary, #334155); }
+.dari-table-body td { cursor: pointer; }
+.dari-table-body td:hover { background: var(--dsw-alias-bg-hover, #f1f5f9); }
+.dari-table-body th[data-align="right"], .dari-table-body td[data-align="right"] { text-align: right; font-variant-numeric: tabular-nums; }
+.dari-table-body tbody tr:last-child td { border-bottom: none; }
+.dari-empty { margin: 12px; font-size: 13px; color: var(--dsw-alias-label-tertiary, #64748b); }
+.dari-table-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--dsw-alias-border-l1, #e8edf3); background: var(--dsw-alias-bg-layer-2, #f7f9fc); font-size: 12px; color: var(--dsw-alias-label-secondary, #475569); }
+.dari-table-controls { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
+.dari-table-controls button, .dari-table-controls select { font-size: 12px; padding: 2px 8px; border-radius: 5px; border: 1px solid var(--dsw-alias-border-l2, #cbd5e1); background: #ffffff; color: #1e293b; cursor: pointer; }
+.dari-table-controls button:disabled { opacity: 0.45; cursor: not-allowed; }
+.dari-table-notice { font-size: 12px; color: var(--dsw-alias-label-tertiary, #64748b); }
+.dari-table-notice[data-error="true"] { color: #b91c1c; }
+`;
+
+    function ensureStyles(): void {
+      if (typeof document === "undefined" || !document.head) return;
+      if (document.head.querySelector(`style[${STYLE_ATTR}]`)) return;
+      const style = document.createElement("style");
+      style.setAttribute(STYLE_ATTR, "1");
+      style.textContent = WIDGET_CSS;
+      document.head.appendChild(style);
+    }
 
     const textOf = (event: any): string => {
       const content = event && event.data && event.data.content;
@@ -28,36 +70,443 @@ loader.load({
 
     const labelOf = (source: Record<string, any>): string => {
       if (typeof source.label === "string" && source.label.trim() !== "") return source.label.trim();
-      // No hard-coded product name: an unlabeled producer still names its own source kind.
       return typeof source.kind === "string" && source.kind !== "" ? source.kind : "";
     };
+
+    function sanitizeTree(root: Element): void {
+      const scripts = root.querySelectorAll ? root.querySelectorAll("script") : [];
+      for (const el of Array.from(scripts)) el.remove();
+      const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+      for (const el of Array.from(all)) {
+        for (const attr of Array.from(el.attributes || [])) {
+          const name = attr.name.toLowerCase();
+          if (name.startsWith("on")) {
+            el.removeAttribute(attr.name);
+            continue;
+          }
+          if ((name === "href" || name === "src") && /^\s*javascript:/i.test(attr.value)) {
+            el.removeAttribute(attr.name);
+          }
+        }
+      }
+    }
+
+    function toInt(value: string | null, fallback: number): number {
+      const n = Number(value);
+      return Number.isSafeInteger(n) && n >= 0 ? n : fallback;
+    }
+
+    function parseDeliverableHtml(rawHtml: string): { manifest: any; segments: any[] } {
+      const ParserCtor = (globalThis as any).DOMParser;
+      if (typeof ParserCtor !== "function") {
+        return { manifest: null, segments: [{ kind: "html", html: rawHtml }] };
+      }
+      const doc = new ParserCtor().parseFromString(`<div>${rawHtml}</div>`, "text/html");
+      const container = doc.body && doc.body.firstElementChild ? doc.body.firstElementChild : doc.body;
+      let manifest: any = null;
+      const manifestEl = container.querySelector('script[data-dari-delivery]');
+      if (manifestEl && manifestEl.textContent) {
+        try {
+          manifest = JSON.parse(manifestEl.textContent);
+        } catch {
+          manifest = null;
+        }
+      }
+      sanitizeTree(container);
+      const segments: any[] = [];
+      for (const node of Array.from(container.childNodes || []) as any[]) {
+        if (node.nodeType === 1 && node.getAttribute && node.getAttribute("data-dari-widget") === "table") {
+          const captionEl = node.querySelector(".dari-table-caption");
+          const summaryEl = node.querySelector('[data-dari-role="summary"]');
+          const tieEl = node.querySelector(".dari-tie-badge");
+          const bodyEl = node.querySelector('[data-dari-role="body"]');
+          segments.push({
+            kind: "table",
+            widgetId: node.getAttribute("data-widget-id") || "",
+            binding: node.getAttribute("data-binding") || "",
+            interactive: node.getAttribute("data-interactive") === "viewport" ? "viewport" : "bounded",
+            offset: toInt(node.getAttribute("data-offset"), 0),
+            windowSize: Math.max(1, toInt(node.getAttribute("data-window-size"), 10)),
+            maxWindowSize: Math.max(1, toInt(node.getAttribute("data-max-window-size"), 100)),
+            total: toInt(node.getAttribute("data-total"), 0),
+            fetched: toInt(node.getAttribute("data-fetched"), 0),
+            caption: captionEl ? captionEl.textContent || "" : "",
+            summary: summaryEl ? summaryEl.textContent || "" : "",
+            tieNote: tieEl ? tieEl.textContent || "" : "",
+            bodyHtml: bodyEl ? bodyEl.innerHTML : "",
+          });
+        } else if (node.nodeType === 1) {
+          segments.push({ kind: "html", html: node.outerHTML });
+        } else if (node.nodeType === 3 && node.textContent && node.textContent.trim()) {
+          segments.push({ kind: "text", text: node.textContent });
+        }
+      }
+      return { manifest, segments };
+    }
+
+    const wsPools = new Map<string, any>();
+    let nextReqId = 1;
+
+    function getWsClient(wsPath: string): any {
+      const existing = wsPools.get(wsPath);
+      if (existing) return existing;
+      const pending = new Map<string, { resolve: (v: any) => void; reject: (e: Error) => void; timer: any }>();
+      let socket: any = null;
+      let opening: Promise<any> | null = null;
+
+      const failAll = (reason: Error) => {
+        for (const [, task] of pending) {
+          clearTimeout(task.timer);
+          task.reject(reason);
+        }
+        pending.clear();
+      };
+
+      const resolveWsUrl = (): string => {
+        const base = new URL(wsPath, window.location.href);
+        if (base.origin !== window.location.origin) {
+          throw new Error("WebSocket 地址必须同源");
+        }
+        base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
+        return base.href;
+      };
+
+      const ensureOpen = (): Promise<any> => {
+        const WsCtor = (globalThis as any).WebSocket;
+        if (typeof WsCtor !== "function") {
+          return Promise.reject(new Error("当前浏览器不支持 WebSocket"));
+        }
+        if (socket && socket.readyState === 1) return Promise.resolve(socket);
+        if (opening) return opening;
+        let url: string;
+        try {
+          url = resolveWsUrl();
+        } catch (err) {
+          return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+        }
+        opening = new Promise((resolve, reject) => {
+          const ws = new WsCtor(url);
+          socket = ws;
+          let settled = false;
+          ws.onopen = () => {
+            settled = true;
+            opening = null;
+            resolve(ws);
+          };
+          ws.onmessage = (evt: any) => {
+            let msg: any;
+            try {
+              msg = JSON.parse(String(evt.data));
+            } catch {
+              return;
+            }
+            const key = String(msg && msg.reqId);
+            const task = pending.get(key);
+            if (!task) return;
+            pending.delete(key);
+            clearTimeout(task.timer);
+            if (msg.type === "viewport.error") {
+              task.reject(new Error(msg.error || "查询失败"));
+            } else {
+              task.resolve(msg);
+            }
+          };
+          ws.onerror = () => {
+            if (!settled) {
+              settled = true;
+              opening = null;
+              reject(new Error("无法连接实时查询通道"));
+            }
+          };
+          ws.onclose = () => {
+            if (socket === ws) socket = null;
+            opening = null;
+            if (!settled) {
+              settled = true;
+              reject(new Error("实时查询连接已关闭"));
+            }
+            failAll(new Error("实时查询连接已断开"));
+          };
+        });
+        return opening;
+      };
+
+      const client = {
+        async request(payload: Record<string, any>): Promise<any> {
+          const ws = await ensureOpen();
+          const reqId = nextReqId++;
+          return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+              pending.delete(String(reqId));
+              reject(new Error("查询响应超时"));
+            }, 20000);
+            pending.set(String(reqId), { resolve, reject, timer });
+            try {
+              ws.send(JSON.stringify({ ...payload, reqId }));
+            } catch (err) {
+              clearTimeout(timer);
+              pending.delete(String(reqId));
+              reject(err instanceof Error ? err : new Error(String(err)));
+            }
+          });
+        },
+      };
+      wsPools.set(wsPath, client);
+      return client;
+    }
+
+    function windowOptionsFor(maxWindowSize: number, current: number): number[] {
+      const defaults = [10, 20, 50, 100].filter((n) => n <= maxWindowSize);
+      if (!defaults.includes(current) && current >= 1 && current <= maxWindowSize) {
+        defaults.push(current);
+      }
+      if (!defaults.length) defaults.push(Math.max(1, maxWindowSize));
+      return defaults.sort((a, b) => a - b);
+    }
+
+    function DariTableWidget(props: any): any {
+      const seg = props.segment;
+      const manifest = props.manifest;
+      const source = props.source || {};
+      const [offset, setOffset] = React.useState(seg.offset);
+      const [windowSize, setWindowSize] = React.useState(seg.windowSize);
+      const [total, setTotal] = React.useState(seg.total);
+      const [summary, setSummary] = React.useState(seg.summary);
+      const [bodyHtml, setBodyHtml] = React.useState(seg.bodyHtml);
+      const [loading, setLoading] = React.useState(false);
+      const [notice, setNotice] = React.useState("");
+      const [noticeError, setNoticeError] = React.useState(false);
+      const reqCounter = React.useRef ? React.useRef(0) : { current: 0 };
+
+      const canHydrate =
+        seg.interactive === "viewport" &&
+        Boolean(manifest && manifest.deliveryId && manifest.sessionId) &&
+        Boolean(source.attachmentRef && source.wsPath);
+
+      const requestSlice = (nextOffset: number, nextWindowSize: number) => {
+        if (!canHydrate) return;
+        const clampedOffset = Math.max(0, nextOffset);
+        const clampedSize = Math.max(1, Math.min(seg.maxWindowSize, nextWindowSize));
+        const mySeq = ++reqCounter.current;
+        setLoading(true);
+        setNotice("加载中…");
+        setNoticeError(false);
+        getWsClient(source.wsPath)
+          .request({
+            type: "viewport.update",
+            attachmentRef: source.attachmentRef,
+            deliveryId: manifest.deliveryId,
+            sessionId: manifest.sessionId,
+            widgetId: seg.widgetId,
+            offset: clampedOffset,
+            cursor: null,
+            windowSize: clampedSize,
+          })
+          .then((res: any) => {
+            if (mySeq !== reqCounter.current) return;
+            setOffset(res.offset);
+            setWindowSize(res.windowSize);
+            setTotal(res.total);
+            setSummary(res.summary);
+            setBodyHtml(res.tableHtml);
+            setLoading(false);
+            setNotice("");
+            setNoticeError(false);
+          })
+          .catch((err: any) => {
+            if (mySeq !== reqCounter.current) return;
+            setLoading(false);
+            setNotice(err && err.message ? err.message : "刷新失败，已保留当前展示");
+            setNoticeError(true);
+          });
+      };
+
+      const onBodyClick = (evt: any) => {
+        const target = evt && evt.target;
+        const td = target && typeof target.closest === "function" ? target.closest("td") : null;
+        if (!td) return;
+        const raw = td.getAttribute("title") || td.textContent || "";
+        if (!raw) return;
+        const nav = (globalThis as any).navigator;
+        if (nav && nav.clipboard && typeof nav.clipboard.writeText === "function") {
+          nav.clipboard.writeText(raw).then(
+            () => {
+              setNotice("已复制单元格内容");
+              setNoticeError(false);
+            },
+            () => {},
+          );
+        }
+      };
+
+      const totalPages = Math.max(1, Math.ceil(total / Math.max(1, windowSize)));
+      const currentPage = Math.min(totalPages, Math.floor(offset / Math.max(1, windowSize)) + 1);
+      const canPrev = offset > 0 && !loading;
+      const canNext = offset + windowSize < total && !loading;
+      const sizes = windowOptionsFor(seg.maxWindowSize, windowSize);
+
+      return React.createElement(
+        "section",
+        {
+          className: "dari-table-widget",
+          "data-dari-widget": "table",
+          "data-widget-id": seg.widgetId,
+          "data-interactive": seg.interactive,
+        },
+        React.createElement(
+          "div",
+          { className: "dari-table-header" },
+          React.createElement(
+            "div",
+            { className: "dari-table-header-left" },
+            seg.caption ? React.createElement("span", { className: "dari-table-caption" }, seg.caption) : null,
+            summary ? React.createElement("span", { className: "dari-table-summary" }, summary) : null,
+            seg.tieNote ? React.createElement("span", { className: "dari-tie-badge" }, seg.tieNote) : null,
+          ),
+          canHydrate
+            ? React.createElement(
+                "div",
+                { className: "dari-table-controls" },
+                React.createElement(
+                  "button",
+                  {
+                    type: "button",
+                    disabled: !canPrev,
+                    onClick: () => requestSlice(Math.max(0, offset - windowSize), windowSize),
+                  },
+                  "上一页",
+                ),
+                React.createElement("span", null, `第 ${currentPage} / ${totalPages} 页`),
+                React.createElement(
+                  "button",
+                  {
+                    type: "button",
+                    disabled: !canNext,
+                    onClick: () => requestSlice(offset + windowSize, windowSize),
+                  },
+                  "下一页",
+                ),
+                React.createElement(
+                  "label",
+                  { style: { display: "inline-flex", alignItems: "center", gap: "4px", marginLeft: "6px" } },
+                  "每页",
+                  React.createElement(
+                    "select",
+                    {
+                      value: String(windowSize),
+                      disabled: loading,
+                      onChange: (e: any) => requestSlice(0, Number(e.target.value)),
+                    },
+                    ...sizes.map((size) =>
+                      React.createElement("option", { key: String(size), value: String(size) }, String(size)),
+                    ),
+                  ),
+                ),
+              )
+            : null,
+        ),
+        React.createElement("div", {
+          className: "dari-table-body",
+          onClick: onBodyClick,
+          dangerouslySetInnerHTML: { __html: bodyHtml },
+        }),
+        notice
+          ? React.createElement(
+              "div",
+              { className: "dari-table-footer" },
+              React.createElement(
+                "span",
+                { className: "dari-table-notice", "data-error": noticeError ? "true" : "false" },
+                notice,
+              ),
+            )
+          : null,
+      );
+    }
 
     function MarkdownMessageView(props: any): any {
       const data = props && props.node && props.node.data ? props.node.data : {};
       const inline = typeof data.text === "string" ? data.text : "";
-      const [loaded,setLoaded] = React.useState(null);
-      const [problem,setProblem] = React.useState("");
+      const source = data.source && typeof data.source === "object" ? data.source : {};
+      const isHtml = source.format === "html";
+      const [loaded, setLoaded] = React.useState(null);
+      const [problem, setProblem] = React.useState("");
+
       React.useEffect(() => {
-        if(!data.source?.href)return;
-        const controller = new AbortController();setLoaded(null);setProblem("");
+        if (isHtml) ensureStyles();
+        if (!source.href) return;
+        const controller = new AbortController();
+        setLoaded(null);
+        setProblem("");
         let url: URL;
         try {
-          const reference = new URL(data.source.href,window.location.href);
+          const reference = new URL(source.href, window.location.href);
           // file: names a host file; the browser reads it through DSH's authenticated endpoint.
-          if(reference.protocol === "file:") {
-            if(reference.hostname && reference.hostname !== "localhost")throw Error("Remote file host");
-            url = new URL("api/file",window.location.href);
-            url.searchParams.set("path",decodeURIComponent(reference.pathname));
+          if (reference.protocol === "file:") {
+            if (reference.hostname && reference.hostname !== "localhost") throw Error("Remote file host");
+            url = new URL("api/file", window.location.href);
+            url.searchParams.set("path", decodeURIComponent(reference.pathname));
           } else url = reference;
-        }catch {setProblem("无法加载交付：附件地址无效");return;}
-        if(url.origin !== window.location.origin){setProblem("无法加载交付：附件必须同源");return;}
-        fetch(url.href,{credentials:"same-origin",signal:controller.signal}).then(response=>{if(!response.ok)throw Error("HTTP "+response.status);return response.text();}).then(setLoaded).catch(error=>{if(!controller.signal.aborted)setProblem("交付加载失败："+error.message);});
-        return ()=>controller.abort();
-      },[data.source?.href]);
-      const text = Boolean(data.source?.href) ? problem || loaded || "正在加载交付…" : inline;
-      const source = data.source && typeof data.source === "object" ? data.source : {};
+        } catch {
+          setProblem("无法加载交付：附件地址无效");
+          return;
+        }
+        if (url.origin !== window.location.origin) {
+          setProblem("无法加载交付：附件必须同源");
+          return;
+        }
+        fetch(url.href, { credentials: "same-origin", signal: controller.signal })
+          .then((response) => {
+            if (!response.ok) throw Error("HTTP " + response.status);
+            return response.text();
+          })
+          .then(setLoaded)
+          .catch((error) => {
+            if (!controller.signal.aborted) setProblem("交付加载失败：" + error.message);
+          });
+        return () => controller.abort();
+      }, [source.href, isHtml]);
+
       const label = labelOf(source);
       const labelled = label !== "" && label !== SOURCE_KIND;
+      let body: any;
+      if (isHtml) {
+        if (problem) {
+          body = React.createElement("div", { className: "dari-table-notice", "data-error": "true" }, problem);
+        } else {
+          const rawHtml = Boolean(source.href) ? loaded : inline;
+          if (rawHtml === null) {
+            body = React.createElement("div", { className: "dari-table-notice" }, "正在加载交付…");
+          } else {
+            const parsed = parseDeliverableHtml(rawHtml);
+            body = React.createElement(
+              "div",
+              { className: "dari-html-answer" },
+              ...parsed.segments.map((seg: any, idx: number) => {
+                if (seg.kind === "table") {
+                  return React.createElement(DariTableWidget, {
+                    key: seg.widgetId || `table-${idx}`,
+                    segment: seg,
+                    manifest: parsed.manifest,
+                    source,
+                  });
+                }
+                if (seg.kind === "text") {
+                  return React.createElement("span", { key: `t-${idx}` }, seg.text);
+                }
+                return React.createElement("div", {
+                  key: `h-${idx}`,
+                  dangerouslySetInnerHTML: { __html: seg.html },
+                });
+              }),
+            );
+          }
+        }
+      } else {
+        const text = Boolean(source.href) ? problem || loaded || "正在加载交付…" : inline;
+        body = React.createElement(MarkdownText, { text });
+      }
+
       return React.createElement(
         "div",
         { style: { maxWidth: "100%", marginBottom: "14px" } },
@@ -85,7 +534,7 @@ loader.load({
                 label,
               )
             : null,
-          React.createElement(MarkdownText, { text }),
+          body,
         ),
       );
     }

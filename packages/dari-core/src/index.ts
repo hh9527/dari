@@ -1,6 +1,7 @@
 export {editorFunctions,builtinTypes,contextSelectors,check,analyze,show,same,optional,present,projectionType} from './compiler.ts';
 export type {Type,Program,Binding,CheckOptions,CheckedReference} from './compiler.ts';
-export {resolve,queryParameters,DeferredParameter,validateClientTimeZone} from './runtime.ts';
+export {resolve,resolveTableViewport,queryParameters,DeferredParameter,validateClientTimeZone} from './runtime.ts';
+export type {AnswerWidgetMeta,TableViewportSliceResult} from './runtime.ts';
 export type {DatabasePort,SqlRow} from './database.ts';
 export type {ModelPort,ModelCheckPort,ModelExecutionPort,DatasetSymbol,MemberSymbol,RelationSymbol,IntentType,CheckedIntent,ModelShape,ProofReceipt,EncodedIntent,RemoteResult,ValueCodec,ViewportContract,ViewportSlice,BoundaryTieContract,BoundaryTieResult} from './model.ts';
 export {storage,MODEL_ABI_VERSION,encodeIntent,proofTarget,verifyReceipt} from './model.ts';

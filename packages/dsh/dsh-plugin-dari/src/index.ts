@@ -9,7 +9,7 @@ export { renderMarkdown } from '@local/dari-model';
 
 import { parentPort, workerData } from 'node:worker_threads';
 import { createServiceHandler, runService } from '@local/dari/service';
-import { createIntegration, ModelAbiTimeout } from '@local/dari-model';
+import { createIntegration, installWebHydration, ModelAbiTimeout } from '@local/dari-model';
 import { createKnowledge } from '@local/dari-model';
 import { loadUqlExecutor } from '@local/dari-model';
 import type { ModelDialect } from '@local/dari-model';
@@ -23,7 +23,7 @@ import { installVocabularyHelper } from './va-helper.ts';
 import type { LogFn, PluginContext } from '@local/dari-model';
 import type { PluginConfig } from '@local/dari-model';
 
-export const inject = ['tools', 'systemPrompt'];
+export const inject: string[] = [];
 
 export function apply(ctx: PluginContext, config: PluginConfig = {}): void {
   const log: LogFn = (message) => {
@@ -36,40 +36,58 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): void {
     }
   };
 
-  const manuals = createManuals();
-  const skillContent = config.vocabularyHelper ? undefined : createSkillContent(manuals);
-  const knowledge = createKnowledge({ ctx, log, config, skillContent });
-  ctx.effect(() => knowledge.dispose);
-  if (config.vocabularyHelper === true) {
-    installVocabularyHelper({ ctx, knowledge, log, config });
+  if (config.webHydration === true) {
+    const mount = (webCtx: PluginContext) => {
+      installWebHydration({ ctx: webCtx, config, log });
+    };
+    if (typeof ctx.inject === 'function') {
+      ctx.inject(['webServer', 'attachments'], mount);
+    } else {
+      mount(ctx);
+    }
     return;
   }
 
-  ctx.systemPrompt?.suppressRuntimeContext?.();
-  const timeContext = createTimeContext({ ctx, log });
-  timeContext.install();
+  const mountAgent = (agentCtx: PluginContext) => {
+    const manuals = createManuals();
+    const skillContent = config.vocabularyHelper ? undefined : createSkillContent(manuals);
+    const knowledge = createKnowledge({ ctx: agentCtx, log, config, skillContent });
+    agentCtx.effect(() => knowledge.dispose);
+    if (config.vocabularyHelper === true) {
+      installVocabularyHelper({ ctx: agentCtx, knowledge, log, config });
+      return;
+    }
 
-  const va = createVaRuntime({ ctx, log, config });
+    agentCtx.systemPrompt?.suppressRuntimeContext?.();
+    const timeContext = createTimeContext({ ctx: agentCtx, log });
+    timeContext.install();
 
-  const definitions = createTools({ knowledge, va, timeContext, log, config, attachments:()=>ctx.get('attachments'), approval:()=>ctx.get('approval'), filePolicy:()=>ctx.get('sandboxPolicy') });
-  ctx.effect(() => definitions.dispose);
-  for (const definition of guidedTools(definitions, knowledge, manuals, definitions.infoContracts)) {
-    const wrapped = {
-      ...definition,
-      async execute(raw: never, exec: Parameters<typeof definition.execute>[1]) {
-        return sanitizeLosslessJson(await definition.execute(raw, exec));
-      },
-    };
-    const dispose = ctx.tools.register(wrapped);
-    if (typeof dispose === 'function') ctx.effect(() => dispose);
+    const va = createVaRuntime({ ctx: agentCtx, log, config });
+
+    const definitions = createTools({ knowledge, va, timeContext, log, config, attachments:()=>agentCtx.get('attachments'), approval:()=>agentCtx.get('approval'), filePolicy:()=>agentCtx.get('sandboxPolicy') });
+    agentCtx.effect(() => definitions.dispose);
+    for (const definition of guidedTools(definitions, knowledge, manuals, definitions.infoContracts)) {
+      const wrapped = {
+        ...definition,
+        async execute(raw: never, exec: Parameters<typeof definition.execute>[1]) {
+          return sanitizeLosslessJson(await definition.execute(raw, exec));
+        },
+      };
+      const dispose = agentCtx.tools?.register(wrapped);
+      if (typeof dispose === 'function') agentCtx.effect(() => dispose);
+    }
+  };
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['tools', 'systemPrompt'], mountAgent);
+  } else {
+    mountAgent(ctx);
   }
-
 }
 
 // Finite host capabilities consumed by the isolated DARI service.
 export {dariHost} from '@local/dari-model';
 
-export {createIntegration} from '@local/dari-model';
+export {createIntegration,createViewportHandler,acceptWebSocketUpgrade,installWebHydration} from '@local/dari-model';
 
 // 同一个 bundle 既是 DSH 插件，也是它拉起的 DARI service；由环境变量区分角色。
 if (process.env.DARI_SERVICE === '1') {

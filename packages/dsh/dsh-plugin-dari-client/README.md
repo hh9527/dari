@@ -19,13 +19,17 @@ agent.inject({
 | --- | --- |
 | `source.kind` | 必须是 `push-to-user`，客户端据此认领该消息 |
 | `source.label` | 可选，显示在卡片左上角的来源名；缺省时回退到 `source.kind` |
-| `source.href` | 可选，Markdown 附件的 file URL 或同源 HTTP(S) URL；file URL 由 pathToFileURL 生成，经 DSH 鉴权的 api/file 通道读取，重载会话时重新读取 |
-| `content` | 合法 DSH 文本块；无 `href` 时按 Markdown 展示，有 `href` 时作为简短交付通知进入模型上下文 |
+| `source.format` | 可选；缺省按 Markdown 渲染，为 `html` 时按自包含 HTML 片段嵌入并启用 Table 岛屿原地注水 |
+| `source.href` | 可选，Markdown 或自包含 HTML 交付附件的 file URL 或同源 HTTP(S) URL；file URL 由 pathToFileURL 生成，经 DSH 鉴权的 api/file 通道读取，重载会话时重新读取 |
+| `source.attachmentRef` | 可选（`format: 'html'` 时提供），DSH 附件引用，供服务端 WebSocket 注水端点安全回读原始交付文件 |
+| `source.wsPath` | 可选（`format: 'html'` 时提供），同源 WebSocket 路径（如 `/api/dari/ws`），仅用于 `fit_to_view()` 表格翻页与调整窗口大小 |
+| `content` | 合法 DSH 文本块；无 `href` 时直接展示，有 `href` 时作为简短交付通知进入模型上下文 |
 
 ## 行为
 
 - 模型侧：普通 user 消息，正文进入上下文；外置模式的附件内容由客户端加载
 - 外置模式：同源请求携带会话凭据；显示加载与失败状态，失败不回退为另一份正文
+- HTML 交付与注水：`format: 'html'` 时，首屏直接展示落盘 HTML 片段中的静态内容与首屏表格（不依赖后端数据源即可回看）；客户端移除 `<script>` 与内联事件后原地注水 `data-dari-widget="table"` 岛屿，支持点击单元格复制完整值；`fit_to_view()` 表格在用户首次翻页或调整每页条数时按需连接同源 WebSocket 发送 `viewport.update`，失败时保留当前表格并给出温和提示
 - 界面侧：淡色卡片、来源标签、圆角背景，不折叠
 - 没有这类消息的会话里不渲染任何内容
 

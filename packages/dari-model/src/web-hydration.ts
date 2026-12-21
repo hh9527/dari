@@ -1,0 +1,247 @@
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {availableParallelism} from 'node:os';
+import type {IncomingMessage} from 'node:http';
+import type {Duplex} from 'node:stream';
+import {resolveSettings,type PluginConfig} from './config.ts';
+import {resolveDialect} from './dialect.ts';
+import {ExecutionPool} from './execution-pool.ts';
+import {isRecord,type AttachmentsService,type FileAttachmentRef,type LogFn,type PluginContext} from './host.ts';
+import {PluginWorker} from './plugin-worker.ts';
+import {loadUqlExecutorFactory} from './uql-executor.ts';
+import {loadOrCreateDeliveryKey,parseDeliverableHtml,type ParsedDeliverable} from './delivery-html.ts';
+import {acceptWebSocketUpgrade,type WsConnection} from './ws-server.ts';
+
+export const DARI_WS_PATH='/api/dari/ws';
+const MAX_DELIVERABLE_BYTES=16*1024*1024;
+const MAX_LRU_ENTRIES=32;
+
+export interface ViewportUpdateMessage{
+ type:'viewport.update';
+ reqId:number|string;
+ attachmentRef:FileAttachmentRef;
+ deliveryId:string;
+ sessionId:string;
+ widgetId:string;
+ offset:number;
+ cursor?:string|null;
+ windowSize:number;
+}
+
+export interface WebHydrationHandle{
+ dispose():void;
+ clearCache():void;
+}
+
+function isValidAttachmentRef(value:unknown):value is FileAttachmentRef{
+ return isRecord(value)
+  &&typeof value.attachmentId==='string'&&value.attachmentId.length>0&&value.attachmentId.length<=256
+  &&typeof value.name==='string'&&value.name.length>0&&value.name.length<=256
+  &&typeof value.bytes==='number'&&Number.isSafeInteger(value.bytes)&&value.bytes>=0&&value.bytes<=MAX_DELIVERABLE_BYTES;
+}
+
+function validateUpdateMessage(raw:unknown):ViewportUpdateMessage{
+ if(!isRecord(raw)||raw.type!=='viewport.update')throw Error('Unsupported message type');
+ if(typeof raw.reqId!=='number'&&typeof raw.reqId!=='string')throw Error('reqId must be a number or string');
+ if(!isValidAttachmentRef(raw.attachmentRef))throw Error('Invalid attachmentRef');
+ if(typeof raw.deliveryId!=='string'||!raw.deliveryId)throw Error('Invalid deliveryId');
+ if(typeof raw.sessionId!=='string'||!raw.sessionId)throw Error('Invalid sessionId');
+ if(typeof raw.widgetId!=='string'||!raw.widgetId)throw Error('Invalid widgetId');
+ if(typeof raw.offset!=='number'||!Number.isSafeInteger(raw.offset)||raw.offset<0)throw Error('offset must be a non-negative integer');
+ if(typeof raw.windowSize!=='number'||!Number.isSafeInteger(raw.windowSize)||raw.windowSize<1)throw Error('windowSize must be a positive integer');
+ if(raw.cursor!==undefined&&raw.cursor!==null&&typeof raw.cursor!=='string')throw Error('cursor must be a string or null');
+ return raw as unknown as ViewportUpdateMessage;
+}
+
+async function readAttachmentText(attachments:AttachmentsService,ref:FileAttachmentRef,signal?:AbortSignal):Promise<string>{
+ if(typeof attachments.readFileStream==='function'){
+  const chunks:Buffer[]=[];
+  let total=0;
+  for await(const chunk of attachments.readFileStream(ref,signal)){
+   const buf=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
+   total+=buf.length;
+   if(total>MAX_DELIVERABLE_BYTES)throw Error('Deliverable HTML exceeds maximum size');
+   chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+ }
+ const hostPath=attachments.fileHostPath(ref);
+ if(!hostPath)throw Error('Attachment store cannot read deliverable file');
+ const data=readFileSync(hostPath);
+ if(data.length>MAX_DELIVERABLE_BYTES)throw Error('Deliverable HTML exceeds maximum size');
+ return data.toString('utf8');
+}
+
+export function createViewportHandler(options:{
+ attachments:()=>AttachmentsService|undefined;
+ config?:PluginConfig;
+ secretKey?:Buffer;
+ log?:LogFn;
+}){
+ const secretKey=options.secretKey??loadOrCreateDeliveryKey();
+ const c=options.config?.dari??{};
+ const postgresEnv=c.postgresEnv;
+ const dialect=resolveDialect({dialect:c.dialect,postgres:!!postgresEnv});
+ const remote={postgresEnv,dialect,uqlExecutor:c.uqlExecutor};
+ const needsDataFile=!postgresEnv&&dialect!=='Uql';
+ const maxConcurrentExecutions=c.maxConcurrentExecutions??(postgresEnv?8:Math.min(4,availableParallelism()));
+ const execution=new ExecutionPool(maxConcurrentExecutions,onClose=>new PluginWorker('',remote,onClose,true));
+ const models=new Map<string,PluginWorker>();
+ const cache=new Map<string,ParsedDeliverable>();
+ let closed=false;
+
+ function getModelWorker(modelPath:string){
+  if(closed)throw Error('Web hydration service disposed');
+  const modelHash=createHash('sha256').update(readFileSync(modelPath)).digest('hex');
+  const key=JSON.stringify([modelHash,dialect]);
+  let worker=models.get(key);
+  if(!worker){
+   if(models.size>=2){
+    const idle=[...models.values()].find(candidate=>candidate.idle);
+    if(!idle)throw Error('DARI model workers are busy');
+    idle.close();
+   }
+   worker=new PluginWorker(modelPath,remote,()=>{if(models.get(key)===worker)models.delete(key);});
+  }
+  models.delete(key);
+  models.set(key,worker);
+  return {worker,modelHash};
+ }
+
+ async function loadDeliverable(ref:FileAttachmentRef):Promise<ParsedDeliverable>{
+  const cached=cache.get(ref.attachmentId);
+  if(cached){
+   cache.delete(ref.attachmentId);
+   cache.set(ref.attachmentId,cached);
+   return cached;
+  }
+  const attachments=options.attachments();
+  if(!attachments)throw Error('Attachments service unavailable');
+  const rawHtml=await readAttachmentText(attachments,ref);
+  const parsed=parseDeliverableHtml(rawHtml,secretKey);
+  if(cache.size>=MAX_LRU_ENTRIES)cache.delete(cache.keys().next().value!);
+  cache.set(ref.attachmentId,parsed);
+  return parsed;
+ }
+
+ async function handleViewportUpdate(msg:ViewportUpdateMessage):Promise<Record<string,unknown>>{
+  const parsed=await loadDeliverable(msg.attachmentRef);
+  const {manifest,source}=parsed;
+  if(manifest.deliveryId!==msg.deliveryId)throw Error('Deliverable deliveryId mismatch');
+  if(manifest.sessionId!==msg.sessionId)throw Error('Deliverable sessionId mismatch');
+  const widget=manifest.widgets.find(w=>w.widgetId===msg.widgetId);
+  if(!widget)throw Error('Unknown widgetId: '+msg.widgetId);
+  if(widget.interactive!=='viewport')throw Error('Widget is not viewport-interactive: '+msg.widgetId);
+  if(msg.windowSize>widget.maxWindowSize){
+   throw Error('windowSize exceeds maxWindowSize ('+widget.maxWindowSize+')');
+  }
+  const settings=resolveSettings(manifest.workspaceRoot,options.config);
+  if(!settings.model)throw Error('Workspace has no configured DARI model');
+  if(needsDataFile&&!settings.dataFile)throw Error('Workspace has no configured DARI dataFile');
+  if(dialect==='Uql'){
+   if(!c.uqlExecutor)throw Error('UQL dialect requires a UQL executor');
+   await loadUqlExecutorFactory(c.uqlExecutor);
+  }
+  const {worker,modelHash}=getModelWorker(settings.model);
+  if(manifest.model?.modelHash&&manifest.model.modelHash!==modelHash){
+   throw Error('Model has changed since this answer was delivered');
+  }
+  const proofs=await worker.request({
+   method:'prepare',
+   source,
+   context:manifest.context,
+   clientTimeZoneStatus:manifest.clientTimeZoneStatus,
+   contextPhase:'submit',
+  });
+  const slice=await execution.request({
+   method:'viewport',
+   proofs,
+   model:settings.model,
+   database:needsDataFile?settings.dataFile:undefined,
+   source,
+   context:manifest.context,
+   clientTimeZoneStatus:manifest.clientTimeZoneStatus,
+   contextContractId:manifest.contextContractId,
+   widgetId:msg.widgetId,
+   offset:msg.offset,
+   windowSize:msg.windowSize,
+  });
+  return {
+   type:'viewport.result',
+   reqId:msg.reqId,
+   deliveryId:manifest.deliveryId,
+   widgetId:slice.widgetId,
+   offset:slice.offset,
+   windowSize:slice.windowSize,
+   total:slice.total,
+   fetched:slice.fetched,
+   summary:slice.summary,
+   tableHtml:slice.tableHtml,
+  };
+ }
+
+ async function onMessage(text:string,conn:WsConnection):Promise<void>{
+  let reqId:number|string|null=null;
+  let deliveryId:string|undefined;
+  let widgetId:string|undefined;
+  try{
+   const parsed=JSON.parse(text);
+   if(isRecord(parsed)){
+    if(typeof parsed.reqId==='number'||typeof parsed.reqId==='string')reqId=parsed.reqId;
+    if(typeof parsed.deliveryId==='string')deliveryId=parsed.deliveryId;
+    if(typeof parsed.widgetId==='string')widgetId=parsed.widgetId;
+   }
+   const msg=validateUpdateMessage(parsed);
+   const result=await handleViewportUpdate(msg);
+   if(!conn.closed)conn.sendJson(result);
+  }catch(error){
+   const message=error instanceof Error?error.message:String(error);
+   options.log?.('[dari-hydration] '+message);
+   if(!conn.closed){
+    conn.sendJson({type:'viewport.error',reqId,deliveryId,widgetId,error:message});
+   }
+  }
+ }
+
+ return {
+  onMessage,
+  clearCache(){cache.clear();},
+  dispose(){
+   closed=true;
+   cache.clear();
+   for(const model of models.values())model.close();
+   models.clear();
+   execution.close();
+  },
+ };
+}
+
+export function installWebHydration(options:{
+ ctx:PluginContext;
+ config?:PluginConfig;
+ secretKey?:Buffer;
+ log?:LogFn;
+ wsPath?:string;
+}):WebHydrationHandle{
+ const webServer=options.ctx.webServer??options.ctx.get('webServer');
+ if(!webServer)throw Error('webServer service unavailable for DARI WebSocket hydration');
+ const handler=createViewportHandler({
+  attachments:()=>options.ctx.attachments??options.ctx.get('attachments'),
+  config:options.config,
+  secretKey:options.secretKey,
+  log:options.log,
+ });
+ const disposeRoute=webServer.registerUpgrade({
+  path:options.wsPath??DARI_WS_PATH,
+  auth:'required',
+  handler(req:IncomingMessage,socket:Duplex,head:Buffer){
+   acceptWebSocketUpgrade(req,socket,head,{onMessage:handler.onMessage});
+  },
+ });
+ const dispose=()=>{
+  try{disposeRoute?.();}catch{}
+  handler.dispose();
+ };
+ options.ctx.effect(()=>dispose);
+ return {dispose,clearCache:handler.clearCache};
+}

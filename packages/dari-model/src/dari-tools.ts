@@ -7,13 +7,17 @@ import {createInterface} from 'node:readline';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import type {PluginConfig} from './config.ts';
 import type {Knowledge} from './knowledge.ts';
-import type {AttachmentsService,ToolDefinition,ToolExec} from './host.ts';
+import type {AttachmentsService,FileAttachmentRef,ToolDefinition,ToolExec} from './host.ts';
 import type {TimeContext} from './time-context.ts';
 import {loadUqlExecutorFactory} from './uql-executor.ts';
 import {resolveDialect} from './dialect.ts';
+import {buildDeliverableHtml,loadOrCreateDeliveryKey} from './delivery-html.ts';
 
 
-export function createDariTools(options:{config:PluginConfig['dari'];knowledge:Knowledge;timeContext:TimeContext;attachments?:()=>AttachmentsService|undefined}){
+export function createDariTools(options:{config:PluginConfig['dari'];interactiveAnswer?:boolean;deliveryKey?:Buffer;knowledge:Knowledge;timeContext:TimeContext;attachments?:()=>AttachmentsService|undefined}){
+ const interactiveAnswer=options.interactiveAnswer===true;
+ let cachedDeliveryKey=options.deliveryKey;
+ const deliveryKey=()=>cachedDeliveryKey??=loadOrCreateDeliveryKey();
  const workers=new Map<string,{child:ChildProcessWithoutNullStreams;request:(value:unknown,toolCall?:ModelToolCall)=>Promise<any>}>();
  const contexts=new Map<string,{now:string;epochMillis:number}>();
  let closed=false;
@@ -144,18 +148,51 @@ export function createDariTools(options:{config:PluginConfig['dari'];knowledge:K
    const env=environment(exec);
    if(!env.entry.settings.dataFile&&needsDataFile)throw Error('DARI requires the workspace dataFile');
    if(env.entry.settings.requireRunApproval)throw Error('DARI execution is unavailable when requireRunApproval is enabled');
-   const request={method,tableStatistics:true,source:source(env.entry.root,args.src_path),context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus,contextContractId:'dari-context/v2'};
+   const request={method,tableStatistics:true,interactiveAnswer,source:source(env.entry.root,args.src_path),context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus,contextContractId:'dari-context/v2'};
    const result=await submit(env,request,exec.signal,toolCall);
    exec.signal?.throwIfAborted();
    if(typeof result.dataDocument!=='string'||typeof result.deliveryId!=='string')throw Error('DARI service must provide deliveryId and dataDocument');
-   const links=new Map<string,string>(),fileUrls=new Map<string,string>(),artifacts=result.artifacts as Record<string,string>;
-   const publish=async(name:string,content:string)=>{const attachments=options.attachments?.();if(!attachments)throw Error('Attachments service unavailable');const file=await attachments.saveFile({name,data:Buffer.from(content)});const path=attachments.fileHostPath(file);if(!path)throw Error('Attachment has no displayable path');fileUrls.set(name,pathToFileURL(path).href);links.set(name,encodeURI(path).replaceAll('(','%28').replaceAll(')','%29').replaceAll('#','%23').replaceAll('?','%3F'));};
+   const links=new Map<string,string>(),fileUrls=new Map<string,string>(),apiPaths=new Map<string,string>(),artifacts=result.artifacts as Record<string,string>;
+   const publish=async(name:string,content:string):Promise<FileAttachmentRef>=>{const attachments=options.attachments?.();if(!attachments)throw Error('Attachments service unavailable');const file=await attachments.saveFile({name,data:Buffer.from(content)});const path=attachments.fileHostPath(file);if(!path)throw Error('Attachment has no displayable path');fileUrls.set(name,pathToFileURL(path).href);apiPaths.set(name,'/api/file?path='+encodeURIComponent(path));links.set(name,encodeURI(path).replaceAll('(','%28').replaceAll(')','%29').replaceAll('#','%23').replaceAll('?','%3F'));return file;};
    for(const [name,content]of Object.entries(artifacts))if(name.endsWith('.svg'))await publish(name,content);
    for(const [name,content]of Object.entries(artifacts))if(name.endsWith('.html')){let html=content;for(const [file,url]of links)html=html.replaceAll('src="'+file+'"','src="'+url.replaceAll('&','&amp;').replaceAll('"','&quot;')+'"');await publish(name,html);}
-   let answer=result.answer as string;for(const [file,url]of links)answer=answer.replaceAll(']('+file+')',']('+url+')');
    const agent=exec.agent as {inject?:(message:unknown)=>void}|undefined;
-   if(typeof agent?.inject!=='function')return {text:'Answer delivery unavailable; forward the following Markdown verbatim:\n\n'+answer};
    const deliveryId=result.deliveryId;
+   if(interactiveAnswer&&typeof result.answerHtml==='string'){
+    let answerHtml=result.answerHtml as string;
+    for(const [file,apiPath]of apiPaths){
+     const safe=apiPath.replaceAll('&','&amp;').replaceAll('"','&quot;');
+     answerHtml=answerHtml.replaceAll('src="'+file+'"','src="'+safe+'"').replaceAll('href="'+file+'"','href="'+safe+'"');
+    }
+    if(typeof agent?.inject!=='function'){
+     let answer=result.answer as string;for(const [file,url]of links)answer=answer.replaceAll(']('+file+')',']('+url+')');
+     return {text:'Answer delivery unavailable; forward the following HTML verbatim:\n\n'+answerHtml};
+    }
+    const deliverableHtml=buildDeliverableHtml({
+     answerHtml,
+     source:request.source,
+     deliveryId,
+     sessionId:exec.agent!.session!.id!,
+     workspaceRoot:env.entry.root,
+     context:env.context,
+     clientTimeZoneStatus:env.clientTimeZoneStatus,
+     contextContractId:'dari-context/v2',
+     model:{modelHash:env.entry.modelHash},
+     widgets:Array.isArray(result.answerWidgets)?result.answerWidgets:[],
+     secretKey:deliveryKey(),
+    });
+    await publish(deliveryId+'-data.md',result.dataDocument);
+    const savedAnswer=await publish(deliveryId+'-answer.html',deliverableHtml);
+    const messageId=deliveryId;
+    agent.inject({
+     id:messageId,role:'user',
+     source:{kind:'push-to-user',label:'dari',format:'html',href:fileUrls.get(deliveryId+'-answer.html')!,attachmentRef:savedAnswer,wsPath:'/api/dari/ws'},
+     content:[{type:'text',text:'Answer delivered: '+deliveryId}],
+    });
+    return {text:'Succeed\n-------\n- answer message: '+messageId+'\nAnswer 已展示，无需复述。本次交付已完成，空结果同样有效。请勿改稿或追加核查。\n\n'+result.dataDocument};
+   }
+   let answer=result.answer as string;for(const [file,url]of links)answer=answer.replaceAll(']('+file+')',']('+url+')');
+   if(typeof agent?.inject!=='function')return {text:'Answer delivery unavailable; forward the following Markdown verbatim:\n\n'+answer};
    await publish(deliveryId+'-data.md',result.dataDocument);
    await publish(deliveryId+'-answer.md',answer);
    const messageId=deliveryId;agent.inject({id:messageId,role:'user',source:{kind:'push-to-user',label:'dari',href:fileUrls.get(deliveryId+'-answer.md')!},content:[{type:'text',text:'Answer delivered: '+deliveryId}]});

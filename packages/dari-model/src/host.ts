@@ -33,7 +33,18 @@ export interface RenderBlock {
 export interface FileAttachmentRef { attachmentId:string; name:string; bytes:number }
 export interface AttachmentsService {
   saveFile(input:{data:Uint8Array;name?:string}):Promise<FileAttachmentRef>;
+  readFileStream?(ref:FileAttachmentRef,signal?:AbortSignal):AsyncIterable<Uint8Array>;
   fileHostPath(ref:FileAttachmentRef):string|undefined;
+}
+
+export interface WebUpgradeRouteLike {
+  path: string;
+  handler: (req: any, socket: any, head: Buffer, peer?: any) => void | Promise<void>;
+  auth?: 'required' | 'anonymous' | 'deny';
+}
+
+export interface WebServerServiceLike {
+  registerUpgrade(route: WebUpgradeRouteLike): () => void;
 }
 
 /** 自带技能：注册进 skills 服务时用的形状。 */
@@ -141,6 +152,7 @@ export interface PluginContext {
   get(name: 'sandboxPolicy'): import('./remove-file.ts').FilePolicyService | undefined;
   get(name: 'approval'): ApprovalService | undefined;
   get(name: 'attachments'): AttachmentsService | undefined;
+  get(name: 'webServer'): WebServerServiceLike | undefined;
   get(name: 'skills'): SkillsService | undefined;
   get(name: 'subagents'): SubagentsService | undefined;
   get(name: string): unknown;
@@ -155,7 +167,9 @@ export interface PluginContext {
     next: () => Promise<PromptAssembly>,
   ) => Promise<PromptAssembly>): Disposable;
   effect(effect: () => unknown): void;
-  tools: ToolsService;
+  tools?: ToolsService;
+  webServer?: WebServerServiceLike;
+  attachments?: AttachmentsService;
   systemPrompt?: SystemPromptService | null;
 }
 

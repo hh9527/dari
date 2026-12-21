@@ -550,7 +550,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     suggestion:'在 query! 内写 rows |> pivot({...})。用 dari_kg_info 点读 ops::pivot 查看完整参数。'
    });
    if(['into_opt','into_one','fit_to_view','count','truncate','nth','top','filter','project','order_by','group_by','distinct','from','join','union','union_all','intersect','except'].includes(n.name)){
-    err(n,n.name+' requires a query pipeline context',{code:'plan-operator-context',reason:n.name+' 是关系计划算子，不是顶层标量函数',suggestion:n.name==='into_opt'?'在原查询的末尾对已证明至多一行的表使用 into_opt()。若要从多行中选首行，先按业务口径 order_by(...) |> top(1)。':n.name==='into_one'?'在原查询的末尾对已证明恒为一行的表使用 into_one()（例如 group_by({}) |> project({...}) |> into_one()）。':n.name==='fit_to_view'?'在 query! 管道末尾对已排序的查询使用 |> fit_to_view()，交给 Table 或图表组件按视口自动适配展示（表格前 20 条、图表前 100 条）。':n.name==='count'?'在 query! 块内对查询管道使用 |> count()，或在 project({...}) 内使用 count()。':'在 query! 块内组合模型查询计划。'});
+    err(n,n.name+' requires a query pipeline context',{code:'plan-operator-context',reason:n.name+' 是关系计划算子，不是顶层标量函数',suggestion:n.name==='into_opt'?'在原查询的末尾对已证明至多一行的表使用 into_opt()。若要从多行中选首行，先按业务口径 order_by(...) |> top(1)。':n.name==='into_one'?'在原查询的末尾对已证明恒为一行的表使用 into_one()（例如 group_by({}) |> project({...}) |> into_one()）。':n.name==='fit_to_view'?'在 query! 管道末尾对已排序的查询使用 |> fit_to_view()，交给 Table 或图表组件按视口自动适配展示（表格前 10 条、图表前 100 条）。':n.name==='count'?'在 query! 块内对查询管道使用 |> count()，或在 project({...}) 内使用 count()。':'在 query! 块内组合模型查询计划。'});
    }
    const matches=[...p.types].filter(([name,t])=>name.endsWith('::'+n.name)&&t.kind==='nominal'&&!t.codec?.variants);
    if(matches.length===1&&n.args.length===1)err(n,'Unknown constructor '+n.name,{
@@ -2145,7 +2145,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(Object.hasOwn(spec,'page_size')||Object.hasOwn(spec,'page'))
     err(specNode,'page_size and page are not configurable in spec; fit_to_view() automatically fits Table to 20 rows and charts to 100 rows');
    if(!data.viewport)return undefined;
-   return {limit:Math.min(data.viewport.max_limit,n.name==='Table'?20:100),offset:0};
+   return {limit:Math.min(data.viewport.max_limit,n.name==='Table'?10:100),offset:0};
   }
   function presentationBound(key:string,binding:Binding):Fault|undefined {
    if(key==='data'&&binding.viewport)return;

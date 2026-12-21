@@ -34,6 +34,10 @@ export interface DataSeerDeclaration {
 export interface PluginConfig extends DataSeerDeclaration {
   /** `dialect` 缺省由 `postgresEnv` 推导；`uqlExecutor` 是导出 openUqlExecutor 的模块路径，供 uql 方言执行 */
   dari?: { service?:string; integration?:string; postgresEnv?:string; maxConcurrentExecutions?:number; dialect?:RemoteDialect; uqlExecutor?:string };
+  /** 开启后 `dari_submit` 交付自包含 HTML 片段并携带 Table 岛屿注水元数据（默认关闭，兼容 next-agent）。 */
+  interactiveAnswer?: boolean;
+  /** 仅在 profile 级开启，挂载 `/api/dari/ws` WebSocket 视口注水端点。 */
+  webHydration?: boolean;
   vocabularyHelper?: boolean;
   vaPreset?: string;
   vaReasoningEffort?: string;

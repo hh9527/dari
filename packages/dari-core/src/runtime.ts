@@ -62,10 +62,16 @@ export function validateClientTimeZone(p:Program, context:unknown, status:unknow
  if(diagnostics.length)throw Error(renderDiagnostics(p.source,diagnostics,phase==='check'?'CheckFailed':'SubmitFailed'));
 }
 
-type Execution = {tableStatistics?:boolean;context?:unknown;clientTimeZoneStatus?:unknown;contextContractId?:string;model?:ModelExecutionPort};
+export type AnswerWidgetMeta={widgetId:string;component:'table';binding:string;interactive:'viewport'|'bounded';title?:string;offset:number;windowSize:number;maxWindowSize:number;total:number;fetched:number;summary:string;tieNote?:string};
+export type TableViewportSliceResult={widgetId:string;binding:string;offset:number;windowSize:number;maxWindowSize:number;total:number;fetched:number;summary:string;tableHtml:string};
+type Execution = {tableStatistics?:boolean;interactiveAnswer?:boolean;context?:unknown;clientTimeZoneStatus?:unknown;contextContractId?:string;model?:ModelExecutionPort};
 
 export function resolve(p:Program,inputs:Record<string,unknown>={},execution:Execution={}){
  return runtime(p,inputs,execution).renderAnswer();
+}
+
+export function resolveTableViewport(p:Program,inputs:Record<string,unknown>={},execution:Execution&{widgetId:string;offset:number;windowSize:number}):TableViewportSliceResult{
+ return runtime(p,inputs,execution).renderTableViewport(execution.widgetId,execution.offset,execution.windowSize);
 }
 
 export class DeferredParameter {
@@ -397,6 +403,59 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
  type FigureNumbers={charts:number;tables:number};
  const answerNumbers:FigureNumbers={charts:0,tables:0};
  const figureLabel=(kind:'chart'|'table',numbers:FigureNumbers)=>kind==='table'?'表 '+(++numbers.tables):'图 '+(++numbers.charts);
+ const answerWidgets:AnswerWidgetMeta[]=[];
+ let tableWidgetIndex=0;
+ const tieKeyLabelFor=(n:Node,key:string):string=>{
+  const rawSpec=n.checkedSpec;
+  const tableLabel=rawSpec?.labels&&Object.hasOwn(rawSpec.labels,key)?rawSpec.labels[key]:undefined;
+  if(typeof tableLabel==='string'&&tableLabel.trim())return tableLabel.trim();
+  if(rawSpec?.value===key&&typeof rawSpec.value_label==='string'&&rawSpec.value_label.trim())return rawSpec.value_label.trim();
+  if(rawSpec?.x===key&&typeof rawSpec.x_label==='string'&&rawSpec.x_label.trim())return rawSpec.x_label.trim();
+  if(rawSpec?.y===key&&typeof rawSpec.y_label==='string'&&rawSpec.y_label.trim())return rawSpec.y_label.trim();
+  if(Array.isArray(rawSpec?.metrics)){
+   const matched=rawSpec.metrics.find((m:any)=>m?.value===key&&typeof m.label==='string'&&m.label.trim());
+   if(matched)return matched.label.trim();
+  }
+  if(Array.isArray(rawSpec?.series)){
+   const matched=rawSpec.series.find((s:any)=>s?.value===key&&typeof s.label==='string'&&s.label.trim());
+   if(matched)return matched.label.trim();
+  }
+  return key;
+ };
+ function viewportSummary(fetched:number,total:number,offset:number):string{
+  return offset===0
+   ?(fetched<total?`共 ${total} 条，展示前 ${fetched} 条`:`共 ${total} 条`)
+   :(fetched>0?`共 ${total} 条，展示第 ${offset+1}–${offset+fetched} 条`:`共 ${total} 条（第 ${offset+1} 条起无数据）`);
+ }
+ function renderPlainTableHtml(n:Node,rows:SqlRow[],spec:any,fields:Record<string,Type>):string{
+  const columns:string[]=spec.columns??Object.keys(fields);
+  const labels:Record<string,string>=spec.labels??{};
+  const cell=(row:SqlRow,key:string)=>{
+   const mapping=Object.hasOwn(spec.value_labels??{},key)?spec.value_labels[key]:undefined;
+   const input=Object.hasOwn(row,key)?row[key]:readProjection(row,key.split('.'));
+   const identity=input&&typeof input==='object'&&'tag' in input?display(input):input;
+   const value=mapping?.entries.find(([k]:[unknown,string])=>k===identity)?.[1]
+    ??mapping?.fallback??presented(fields[key],input,spec.precision,spec.formats?.[key]);
+   return value==null?'':display(value);
+  };
+  const numericColumn=(key:string)=>{
+   const field=fields[key];
+   const type=field?.kind==='option'?field.inner:field;
+   if(type?.kind==='scalar'&&(type.name==='Int'||type.name==='Float'))return true;
+   if(type?.presentation)return true;
+   return false;
+  };
+  const head='<tr>'+columns.map((key:string)=>{
+   const align=numericColumn(key)?' data-align="right"':'';
+   return '<th'+align+'>'+html(labels[key]??key)+'</th>';
+  }).join('')+'</tr>';
+  const body=rows.map((row:SqlRow)=>'<tr>'+columns.map((key:string)=>{
+   const align=numericColumn(key)?' data-align="right"':'';
+   const text=cell(row,key);
+   return '<td'+align+' title="'+html(text)+'">'+html(text)+'</td>';
+  }).join('')+'</tr>').join('');
+  return '<table><thead>'+head+'</thead><tbody>'+body+'</tbody></table>'+(rows.length?'':'<p class="dari-empty">无数据</p>');
+ }
  function reportNode(n:Node,numbers:FigureNumbers):string {
   if(n.k==='literal')return html(n.value);
   if(n.k==='if')return (value(n.test)?n.yes:n.no).map((c:Node)=>reportNode(c,numbers)).join('');
@@ -508,7 +567,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
  function renderChart(n:Node):import('./host.ts').FigureOutput {
   const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));const ref=(key:string)=>a[key].path[0];
   const input=p.bindings.get(ref('data'))!;
-  const viewportData=input.viewport?remoteViewport(ref('data'),n.checkedViewport??{limit:Math.min(input.viewport.max_limit,n.name==='Table'?20:100),offset:0}):undefined;
+  const viewportData=input.viewport?remoteViewport(ref('data'),n.checkedViewport??{limit:Math.min(input.viewport.max_limit,n.name==='Table'?10:100),offset:0}):undefined;
   const limit=presentationLimit(n.name,!!input.pivot);
   if(!viewportData){
    for(const key of ['data','nodes'])if(a[key]){const b=p.bindings.get(ref(key));if(b?.result?.maxRows===undefined||b.result.maxRows>limit||(!b.pivot&&binding(ref(key)).length>limit))throw Error('Presentation requires a proven and actual bound <= '+limit);}
@@ -518,42 +577,20 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   const dataRows=(name:string)=>viewportData&&name===ref('data')?viewportData.rows:binding(name);
   const withTotal=(figure:import('./host.ts').FigureOutput):import('./host.ts').FigureOutput=>{
    const tie=!viewportData?(dataRows(ref('data')) as any)?.[TABLE_BOUNDARY_TIE] as import('./model.ts').BoundaryTieResult|undefined:undefined;
-   const rawSpec=n.checkedSpec;
-   const tieKeyLabel=(key:string):string=>{
-    const tableLabel=rawSpec?.labels&&Object.hasOwn(rawSpec.labels,key)?rawSpec.labels[key]:undefined;
-    if(typeof tableLabel==='string'&&tableLabel.trim())return tableLabel.trim();
-    if(rawSpec?.value===key&&typeof rawSpec.value_label==='string'&&rawSpec.value_label.trim())return rawSpec.value_label.trim();
-    if(rawSpec?.x===key&&typeof rawSpec.x_label==='string'&&rawSpec.x_label.trim())return rawSpec.x_label.trim();
-    if(rawSpec?.y===key&&typeof rawSpec.y_label==='string'&&rawSpec.y_label.trim())return rawSpec.y_label.trim();
-    if(Array.isArray(rawSpec?.metrics)){
-     const matched=rawSpec.metrics.find((m:any)=>m?.value===key&&typeof m.label==='string'&&m.label.trim());
-     if(matched)return matched.label.trim();
-    }
-    if(Array.isArray(rawSpec?.series)){
-     const matched=rawSpec.series.find((s:any)=>s?.value===key&&typeof s.label==='string'&&s.label.trim());
-     if(matched)return matched.label.trim();
-    }
-    return key;
-   };
-   const tieNote=tie?.tied?`第 ${tie.rank} 位按 ${tie.keys.map(tieKeyLabel).join('、')} 存在榜单外并列项`:'';
+   const tieNote=tie?.tied?`第 ${tie.rank} 位按 ${tie.keys.map(key=>tieKeyLabelFor(n,key)).join('、')} 存在榜单外并列项`:'';
    if(figure.kind!=='table'){
     if(!viewportData){
      if(!tieNote)return figure;
      return {...figure,title:figure.title?figure.title+'（'+tieNote+'）':tieNote,dataText:tieNote+'\n\n'+(figure.dataText??'')};
     }
-    const fetched=viewportData.rows.length,total=viewportData.total,offset=viewportData.viewport.offset;
-    const summary=offset===0
-     ?(fetched<total?`共 ${total} 条，展示前 ${fetched} 条`:`共 ${total} 条`)
-     :(fetched>0?`共 ${total} 条，展示第 ${offset+1}–${offset+fetched} 条`:`共 ${total} 条（第 ${offset+1} 条起无数据）`);
+    const summary=viewportSummary(viewportData.rows.length,viewportData.total,viewportData.viewport.offset);
     return {...figure,title:figure.title?figure.title+'（'+summary+'）':summary,dataText:summary+'\n\n'+(figure.dataText??'')};
    }
    const fetched_count=viewportData?viewportData.rows.length:tableCounts(ref('data')).fetched_count;
    const total_count=viewportData?viewportData.total:tableCounts(ref('data')).total_count;
    const offset=viewportData?viewportData.viewport.offset:0;
    const baseSummary=viewportData
-    ?offset===0
-     ?(fetched_count<total_count?`共 ${total_count} 条，展示前 ${fetched_count} 条`:`共 ${total_count} 条`)
-     :(fetched_count>0?`共 ${total_count} 条，展示第 ${offset+1}–${offset+fetched_count} 条`:`共 ${total_count} 条（第 ${offset+1} 条起无数据）`)
+    ?viewportSummary(fetched_count,total_count,offset)
     :(fetched_count<total_count?`共 ${total_count} 条，展示 ${fetched_count} 条`:`共 ${total_count} 条`);
    const summary=tieNote?`${baseSummary}（${tieNote}）`:baseSummary;
    const statistics=execution.tableStatistics&&!input.pivot?tableStatistics(n,dataRows(ref('data'))):'';
@@ -682,8 +719,130 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   }
   const s=children();return /^h[123]$/.test(n.name)?'#'.repeat(Number(n.name[1]))+' '+s:n.name==='strong'?'**'+s+'**':n.name==='em'?'*'+s+'*':s;
  }
- function renderAnswer(){
- const answer=binding(p.answer);const dataDocument=['answer',...includedReports].flatMap(scope=>{const values=valueSections.get(scope);return [...(dataSections.get(scope)??[]),...(values?.length?['## '+scope.replace(/^reports\//,'report/')+'/values\n\n'+values.join('\n')]:[])];}).join('\n\n');return {answer,artifacts,queries,dataDocument,deliveryId:runId,values:Object.fromEntries([...cache].filter(([name])=>!p.bindings.get(name)?.internal))};
+ function safeHref(raw:string):string{
+  const trimmed=raw.trim();
+  if(/^(https?:|mailto:|#|\/)/i.test(trimmed))return trimmed.replaceAll(' ','%20').replaceAll('(','%28').replaceAll(')','%29');
+  return '#';
  }
- return {renderAnswer,value};
+ function renderAnswerHtml(n:Node,numbers:FigureNumbers):string{
+  if(n.k==='literal')return html(n.value);
+  if(n.k==='iflet'){const v=value(n.test);const yes=v?.tag==='Some'||v!==null&&v!==undefined&&v?.tag!=='None';if(!yes)return n.no.map((c:Node)=>renderAnswerHtml(c,numbers)).join('');scopes.push({[n.name]:v?.tag==='Some'?v.value:v});try{return n.yes.map((c:Node)=>renderAnswerHtml(c,numbers)).join('');}finally{scopes.pop();}}
+  if(n.k==='if')return (value(n.test)?n.yes:n.no).map((c:Node)=>renderAnswerHtml(c,numbers)).join('');
+  const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));
+  const ref=(key:string)=>a[key].path[0];
+  if(n.checkedSpec||n.name==='ColumnChart'){
+   const input=p.bindings.get(ref('data'))!;
+   const isPlainTable=n.name==='Table'&&!input.pivot;
+   const figure=renderChart(n);
+   const label=figureLabel(figure.kind,numbers),caption=label+(figure.title?'：'+figure.title:'');
+   recordData((figure.kind==='table'?'tables/':'figures/')+(figure.kind==='table'?numbers.tables:numbers.charts),figure.dataText??(figure.kind==='table'?figure.content:''));
+   if(isPlainTable){
+    const bindingName=ref('data');
+    const isViewport=!!input.viewport;
+    const vpSlice=isViewport?(n.checkedViewport??{limit:Math.min(input.viewport!.max_limit,10),offset:0}):undefined;
+    const vpData=isViewport?remoteViewport(bindingName,vpSlice!):undefined;
+    const rows=isViewport?vpData!.rows:binding(bindingName);
+    const total=isViewport?vpData!.total:tableCounts(bindingName).total_count;
+    const fetched=rows.length;
+    const offset=vpSlice?.offset??0;
+    const windowSize=vpSlice?.limit??fetched;
+    const maxWindowSize=isViewport?input.viewport!.max_limit:Math.max(fetched,1);
+    const tie=!isViewport?(rows as any)?.[TABLE_BOUNDARY_TIE] as import('./model.ts').BoundaryTieResult|undefined:undefined;
+    const tieNote=tie?.tied?`第 ${tie.rank} 位按 ${tie.keys.map(key=>tieKeyLabelFor(n,key)).join('、')} 存在榜单外并列项`:undefined;
+    const summary=isViewport
+     ?viewportSummary(fetched,total,offset)
+     :(fetched<total?`共 ${total} 条，展示 ${fetched} 条`:`共 ${total} 条`);
+    const spec=presentationSpec(n);
+    const tableHtml=renderPlainTableHtml(n,rows,spec,n.checkedFields);
+    const widgetId='table-'+(++tableWidgetIndex);
+    answerWidgets.push({
+     widgetId,component:'table',binding:bindingName,interactive:isViewport?'viewport':'bounded',
+     ...(figure.title?{title:figure.title}:{}),offset,windowSize,maxWindowSize,total,fetched,summary,
+     ...(tieNote?{tieNote}:{}),
+    });
+    const badge=tieNote?'<span class="dari-tie-badge">'+html(tieNote)+'</span>':'';
+    return '<section class="dari-table-widget" data-dari-widget="table" data-widget-id="'+html(widgetId)+'" data-binding="'+html(bindingName)+'" data-interactive="'+(isViewport?'viewport':'bounded')+'" data-offset="'+offset+'" data-window-size="'+windowSize+'" data-max-window-size="'+maxWindowSize+'" data-total="'+total+'" data-fetched="'+fetched+'">'+
+     '<div class="dari-table-header"><span class="dari-table-caption">'+html(caption)+'</span><span class="dari-table-summary" data-dari-role="summary">'+html(summary)+'</span>'+badge+'</div>'+
+     '<div class="dari-table-body" data-dari-role="body">'+tableHtml+'</div></section>';
+   }
+   if(figure.kind==='table'){
+    return '<figure class="dari-figure dari-pivot-table"><figcaption>'+html(caption)+'</figcaption>'+(figure.html??'')+'</figure>';
+   }
+   const name='chart_'+(++chartSerial);
+   artifacts[name+'.svg']=figure.content;
+   return '<figure class="dari-figure"><img src="'+name+'.svg" alt="'+html(caption)+'" /><figcaption>'+html(caption)+'</figcaption></figure>';
+  }
+  if(n.name==='br')return '<br />';
+  if(n.name==='hr')return '<hr />';
+  if(n.name==='UseValue'){
+   const reference=attrsRef(n);
+   const shown=componentValue(n);recordValue(n,shown);
+   return '<span class="dari-value" data-dari-ref="'+html(reference)+'">'+html(shown)+'</span>';
+  }
+  if(n.name==='UseReport'){
+   const name=ref('ref'),report=binding(name),json=(v:unknown)=>JSON.stringify(v).replaceAll('<','\\u003c');
+   includedReports.add('reports/'+name);
+   const captured=contextLoaded?contextSnapshot:context??null;
+   const archive={version:1,context:{run:runId,batch:runId,sourceHash:createHash('sha256').update(p.source).digest('hex'),startedAt,model:p.model?{hash:p.modelImplementationId,domain:p.modelContractId}:null,captures:[{binding:'context',at:{line:1,column:1},value:captured},{binding:'input',at:{line:1,column:1},value:inputs}],acquisitions}};
+   const source=p.source.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+   artifacts[name+'.html']='<!doctype html><meta charset="utf-8"><title>'+html(report.title??name)+'</title><style>'+(p.host?.reportStyle??'')+'</style>'+report.html+'\n<script type="text/plain" id="dari-source">'+source+'</script>\n<script type="application/json" id="dari-context">'+json(archive)+'</script>';
+   return '<a class="dari-report-link" href="'+html(name+'.html')+'" target="_blank" rel="noopener noreferrer">'+html(report.title??name)+'</a>';
+  }
+  if(n.name==='a')return '<a href="'+html(safeHref(String(a.href.value??'')))+'" target="_blank" rel="noopener noreferrer">'+n.children.map((c:Node)=>renderAnswerHtml(c,numbers)).join('')+'</a>';
+  const body=n.children.map((c:Node)=>renderAnswerHtml(c,numbers)).join('');
+  if(n.name==='Answer')return body;
+  if(/^(h[123]|p|ul|ol|li|blockquote|pre|code|strong|em|span)$/.test(n.name))return '<'+n.name+'>'+body+'</'+n.name+'>';
+  return body;
+ }
+ function attrsRef(n:Node):string{
+  const refAttr=n.attrs.find((f:Node)=>f.name==='ref');
+  return refAttr?.value?.path?.join('.')??'';
+ }
+ function findTableWidget(n:Node,targetWidgetId:string,state:{index:number}):Node|undefined{
+  if(n.k==='literal')return undefined;
+  if(n.k==='iflet'){const v=value(n.test);const yes=v?.tag==='Some'||v!==null&&v!==undefined&&v?.tag!=='None';if(!yes){for(const c of n.no){const found=findTableWidget(c,targetWidgetId,state);if(found)return found;}return undefined;}scopes.push({[n.name]:v?.tag==='Some'?v.value:v});try{for(const c of n.yes){const found=findTableWidget(c,targetWidgetId,state);if(found)return found;}return undefined;}finally{scopes.pop();}}
+  if(n.k==='if'){const branch=value(n.test)?n.yes:n.no;for(const c of branch){const found=findTableWidget(c,targetWidgetId,state);if(found)return found;}return undefined;}
+  if(n.checkedSpec||n.name==='ColumnChart'){
+   const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));
+   const input=p.bindings.get(a.data.path[0])!;
+   if(n.name==='Table'&&!input.pivot){
+    const widgetId='table-'+(++state.index);
+    if(widgetId===targetWidgetId)return n;
+   }
+   return undefined;
+  }
+  for(const c of n.children??[]){const found=findTableWidget(c,targetWidgetId,state);if(found)return found;}
+  return undefined;
+ }
+ function renderTableViewport(widgetId:string,offset:number,windowSize:number):TableViewportSliceResult{
+  if(!Number.isSafeInteger(offset)||offset<0)throw Error('Viewport offset must be a non-negative integer');
+  if(!Number.isSafeInteger(windowSize)||windowSize<1)throw Error('Viewport windowSize must be a positive integer');
+  const answerBinding=p.bindings.get(p.answer);
+  if(!answerBinding||answerBinding.kind!=='tree')throw Error('Program has no Answer tree');
+  const node=findTableWidget(answerBinding.ast.root,widgetId,{index:0});
+  if(!node)throw Error('Unknown interactive table widget: '+widgetId);
+  const a=Object.fromEntries(node.attrs.map((f:Node)=>[f.name,f.value]));
+  const bindingName=a.data.path[0];
+  const input=p.bindings.get(bindingName)!;
+  if(!input.viewport)throw Error('Table widget is not a viewport table: '+widgetId);
+  if(windowSize>input.viewport.max_limit)throw Error('Viewport windowSize exceeds max_limit ('+input.viewport.max_limit+')');
+  const vpData=remoteViewport(bindingName,{limit:windowSize,offset});
+  const spec=presentationSpec(node);
+  const tableHtml=renderPlainTableHtml(node,vpData.rows,spec,node.checkedFields);
+  const fetched=vpData.rows.length,total=vpData.total;
+  const summary=viewportSummary(fetched,total,offset);
+  return {widgetId,binding:bindingName,offset,windowSize,maxWindowSize:input.viewport.max_limit,total,fetched,summary,tableHtml};
+ }
+ function renderAnswer(){
+  if(execution.interactiveAnswer){
+   const answerBinding=p.bindings.get(p.answer)!;
+   const previous=dataScope;dataScope='answer';
+   let answerHtml='';
+   try{answerHtml=renderAnswerHtml(answerBinding.ast.root,answerNumbers);}finally{dataScope=previous;}
+   const dataDocument=['answer',...includedReports].flatMap(scope=>{const values=valueSections.get(scope);return [...(dataSections.get(scope)??[]),...(values?.length?['## '+scope.replace(/^reports\//,'report/')+'/values\n\n'+values.join('\n')]:[])];}).join('\n\n');
+   return {answer:answerHtml,answerHtml,answerWidgets,artifacts,queries,dataDocument,deliveryId:runId,values:Object.fromEntries([...cache].filter(([name])=>!p.bindings.get(name)?.internal))};
+  }
+  const answer=binding(p.answer);const dataDocument=['answer',...includedReports].flatMap(scope=>{const values=valueSections.get(scope);return [...(dataSections.get(scope)??[]),...(values?.length?['## '+scope.replace(/^reports\//,'report/')+'/values\n\n'+values.join('\n')]:[])];}).join('\n\n');return {answer,artifacts,queries,dataDocument,deliveryId:runId,values:Object.fromEntries([...cache].filter(([name])=>!p.bindings.get(name)?.internal))};
+ }
+ return {renderAnswer,renderTableViewport,value};
 }

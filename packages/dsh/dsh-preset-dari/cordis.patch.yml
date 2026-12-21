@@ -37,7 +37,8 @@
             name: "@deepseek-ai/dsh-tool-skill"
           - id: dari
             name: "@local/dsh-plugin-dari"
-            config: {}
+            config:
+              interactiveAnswer: true
           # 长会话必须压缩上下文：整卷跑下来会到 300k 量级。
           - id: compaction
             name: cordis:group
@@ -69,6 +70,13 @@
             name: "@local/dsh-plugin-dari"
             config:
               vocabularyHelper: true
+
+# 浏览器端 Answer 表格视口注水端点（/api/dari/ws），复用 DSH webServer 鉴权。
+- insert:
+    - id: dari-web-hydration
+      name: "@local/dsh-plugin-dari"
+      config:
+        webHydration: true
 
 # 新会话默认落在 Dari 问数上；用户选择过的 preset 优先级更高。
 - id: agent-preset-registry
