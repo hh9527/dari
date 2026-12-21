@@ -5,7 +5,7 @@ import type {Type} from './compiler.ts';
 import {canonicalIntent,type InputOrigin,type SourceEvidence} from './source.ts';
 import type {ModelLocation} from './syntax.ts';
 import {createHash} from 'node:crypto';
-export const MODEL_ABI_VERSION='dari-model/v4';
+export const MODEL_ABI_VERSION='dari-model/v5';
 
 export type ValueCodec={variantLabels?:Readonly<Record<string,string>>;variants?:readonly string[];order?:readonly string[];operations?:readonly string[];parse(value:unknown):unknown;encode(value:unknown):unknown;decode(value:unknown):unknown};
 

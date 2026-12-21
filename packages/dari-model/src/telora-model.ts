@@ -1,3 +1,4 @@
+import {buildCodecArtifacts,type CodecDescriptors} from './codec-descriptors.ts';
 import {readRelationPaths} from './relation-paths.ts';
 import type {GroupingDimension,IdentityTarget,IdentityLift} from "../../dari-core/src/model.ts";
 import {readUnionSets} from './abstract-dataset-unions.ts';
@@ -102,7 +103,7 @@ type ModelContractPayload = {
     datasets:WireDataset[];
     relations:(Omit<RelationSymbol,'kind'>&{from_role?:string|null;to_role?:string|null})[];
     types:{name:string;logical:string;storage:string;preferred?:boolean}[];
-    codec_module:string;
+    codec_descriptors:CodecDescriptors;
     virtual_subdatasets?:unknown;
     abstract_dataset_unions?:unknown;
     relation_paths?:unknown;
@@ -151,10 +152,9 @@ async function parseContractModel(
         if(mean){resolvingMeans.add(key);try{published.meanResult=business(mean.logical,mean.storage);}finally{resolvingMeans.delete(key);}}
         return published;
     }
-    // Trusted model build output; .dari text is never executed as JavaScript.
-    const generated=await import('data:text/javascript;base64,'+Buffer.from(contract.codec_module).toString('base64'));
-    const mappings:Record<string,{cases:{name:string;wires:unknown[]}[]}>=generated.mappings??{};
-    codecs=generated.createCodecs(primaryCodecs);presentations=generated.presentations;semantics=generated.semantics;meanResults=generated.meanResults??{};
+    const generated=buildCodecArtifacts(contract.codec_descriptors,primaryCodecs);
+    const mappings=generated.mappings;
+    codecs=generated.codecs;presentations=generated.presentations;semantics=generated.semantics;meanResults=generated.meanResults;
     if(!presentations||!semantics)throw Error('Model must publish independent semantic and presentation contracts');
     for(const t of contract.types){
         types[t.name]=business(t.logical,t.storage);
@@ -436,7 +436,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             const rankSql=checked.pivot_rank?statement(checked.pivot_rank):undefined;
             return {sql,rankSql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined,pivotPacked:checked.pivot_packed===true,boundary_tie:total?undefined:(checked.boundary_tie??undefined)};
     }
-    return {model,bind,stats,contract,codecs,codecModuleSource:contract.codec_module,
+    return {model,bind,stats,contract,codecs,
         proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,templates:[...(templates??[])]};},
         startProofs(){templates=new Map();},
         resetProofs(){templates=undefined;},

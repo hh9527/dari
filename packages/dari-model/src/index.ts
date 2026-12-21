@@ -8,6 +8,7 @@ export { readDariSource } from './source-file.ts';
 export { ENABLE_KNOWLEDGE_SEARCH } from './features.ts';
 export { isRecord, isArray } from './util.ts';
 export { openModel, fetchWasmGcKnowledge, ModelAbiTimeout } from './telora-model.ts';
+export { buildCodecArtifacts, type CodecDescriptors, type CodecArtifacts } from './codec-descriptors.ts';
 export { infoContracts, type InfoPoint } from './dari-info-contract.ts';
 export { resolveDialect } from './dialect.ts';
 export type { ModelDialect, RemoteDialect } from './dialect.ts';

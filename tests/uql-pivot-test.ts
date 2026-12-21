@@ -23,7 +23,7 @@ const integration = await createIntegration({
   proofs:{
     contract:{
       abi_version:MODEL_ABI_VERSION, contract_id:'pivot-test', datasets:[], relations:[], types:[],
-      codec_module:'export const createCodecs=()=>({}), presentations={}, semantics={};',
+      codec_descriptors:{meanResults:[],codecs:[],presentations:[],semantics:[],types:[],mappingDefinitions:[],mappings:[]},
     },
     implementationId:'pivot-test',
     dialect:'Uql',
