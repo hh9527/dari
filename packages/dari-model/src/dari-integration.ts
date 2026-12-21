@@ -65,6 +65,7 @@ export async function createIntegration(options:{model?:string;database?:string;
   if(query.pivot){
    const {max_rows,max_columns}=query.pivot;
    const packed=uql?uql.read(query).rows:postgres?postgres.read(query).rows:db!.prepare(query.sql).all(...query.bindings);
+   if(!packed.length)return {rows:[],columns:query.columns,max_rows,pivot:[]};
    const axes=packed[0];
    if(Number(axes.row_count)>max_rows)throw Error('Pivot index exceeds max_rows ('+max_rows+')');
    if(Number(axes.column_count)>max_columns)throw Error('Pivot columns exceed max_columns ('+max_columns+')');
