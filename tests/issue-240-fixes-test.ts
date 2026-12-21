@@ -254,7 +254,7 @@ if(existsSync(wasmUrl)){
     |> connect(allow_none(d->kpis) as k)
     |> connect(allow_none(d->ports) as p)
     |> group_by(d)
-    |> project({id: d.id, avg_cpu: avg(k.device_cpu_sample)})
+    |> project({id: d.id, avg_cpu: avg(k.cpu_usage)})
     |> order_by(asc($.id)) |> truncate(5)
   }; answer tree! { Answer [Table(data = r)] };`,bridge.model);
   assert.match(grainErr.diagnostics.map(d=>d.message).join('\n'),/请先在明细侧按实体分组聚合，再将聚合结果左连回主表/);

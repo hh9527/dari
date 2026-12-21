@@ -60,19 +60,19 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
 
         const query = (body: string, decls = '') => `${decls}\ndata rows=query! {${body}}; answer tree! {Answer [Table(data=rows)]};`;
         const idsDecl = `data ids = query! {
-            from(ic::NetworkDeviceKpi::SOURCE as k) |> project({id:k.device_kpi_res_id}) |> distinct()
+            from(ic::NetworkDeviceKpi::SOURCE as k) |> project({id:k.res_id}) |> distinct()
         };`;
         const observations = query(`
             from(ic::NetworkDeviceKpi::SOURCE as k)
             |> filter(exists(ids))
-            |> group_by({device:k,hour:time_bucket(k.device_kpi_ts_raw,BucketUnit::Hour)})
-            |> project({id:k.device_kpi_res_id,hour:$.hour,cpu:avg(k.device_cpu_sample)})
+            |> group_by({device:k,hour:time_bucket(k.ts,BucketUnit::Hour)})
+            |> project({id:k.res_id,hour:$.hour,cpu:avg(k.cpu_usage)})
             |> filter(exists(ids)) |> order_by(asc($.id)) |> top(5)
         `, idsDecl);
-        for (const condition of ['exists(ids)', '!exists(ids)', 'exists(ids) || is_some(k.device_cpu_sample)']) {
+        for (const condition of ['exists(ids)', '!exists(ids)', 'exists(ids) || is_some(k.cpu_usage)']) {
             check(observations.replace('filter(exists(ids))',`filter(${condition})`),bridge.model);
         }
-        assert.throws(() => check(observations.replace('cpu:avg(k.device_cpu_sample)','cpu:avg(k.device_cpu_sample),bad:k.device_cpu_sample'),bridge.model), /does not determine|grouped|group/i);
+        assert.throws(() => check(observations.replace('cpu:avg(k.cpu_usage)','cpu:avg(k.cpu_usage),bad:k.cpu_usage'),bridge.model), /does not determine|grouped|group/i);
         const devicesDecl = `data devices = query! {
             from_union!(ic::AbstractDevice,ic::AbstractDevice::ALL as dev)
             |> filter(deny_none(dev.vendor == ic::Manufacturer::Huawei))
@@ -131,7 +131,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             from(ic::PonDevice::ONU as onu)
             |> filter(exists(onu->kpis, avg_rx))
             |> connect(deny_none(onu->kpis), avg_rx as rx)
-            |> project({name:onu.pon_onu_name,power:rx.power})
+            |> project({name:onu.name,power:rx.power})
             |> order_by(asc($.name)) |> top(5)
         `, avgRxDecl);
         check(related,bridge.model);
@@ -227,18 +227,18 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             from(ic::NetworkDeviceKpi::SOURCE as a)
             |> pair(from(ic::NetworkDeviceKpi::SOURCE as b))
             |> group_by({before:a,after:b})
-            |> project({before:avg(a.device_cpu_sample),after:avg(b.device_cpu_sample)})
+            |> project({before:avg(a.cpu_usage),after:avg(b.cpu_usage)})
             |> order_by(desc($.before)) |> top(1)
         `);
-        equivalent(paired,paired.replaceAll('as b','as other').replace('after:b','after:other').replace('b.device_cpu_sample','other.device_cpu_sample'));
+        equivalent(paired,paired.replaceAll('as b','as other').replace('after:b','after:other').replace('b.cpu_usage','other.cpu_usage'));
         check(paired.replace('top(1)', 'top(1) |> count_distinct($.before)').replace('Table(data=rows)', 'UseValue(ref=rows)'),bridge.model);
         check(query(`from(ic::NetworkDeviceKpi::SOURCE as a)
             |> group_by({}) |> project({n:count()}) |> nth(1)`),bridge.model);
 
         const ranked = query(`
             from(ic::ServerKpi::SOURCE as k)
-            |> top_per(k,desc(k.server_kpi_ts_raw),1)
-            |> filter(is_some($.server_memory_sample))
+            |> top_per(k,desc(k.ts),1)
+            |> filter(is_some($.mem_usage))
             |> project({device:$.res_id})
             |> count_distinct($.device)
         `).replace('Table(data=rows)', 'UseValue(ref=rows)');
@@ -251,7 +251,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         const relative = (condition:string) => query(`
             from(ic::NetworkDeviceKpi::SOURCE as k)
             |> group_by(k)
-            |> project({id:k.device_kpi_res_id,cpu:avg(k.device_cpu_sample)})
+            |> project({id:k.res_id,cpu:avg(k.cpu_usage)})
             |> filter(${condition}) |> order_by(desc($.cpu),asc($.id)) |> top(4)
         `);
         function filterSql(condition:string) {
@@ -402,8 +402,8 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             for (const projected of [false, true]) {
                 const body = (zoneArg: string) => query(`
                     from(ic::NetworkDeviceKpi::SOURCE as k)
-                    ${projected ? '|> project({ts: k.device_kpi_ts_raw})' : ''}
-                    |> project({bucket: time_bucket(${projected ? '$.ts' : 'k.device_kpi_ts_raw'}, BucketUnit::Hour${zoneArg})})
+                    ${projected ? '|> project({ts: k.ts})' : ''}
+                    |> project({bucket: time_bucket(${projected ? '$.ts' : 'k.ts'}, BucketUnit::Hour${zoneArg})})
                     |> order_by(asc($.bucket)) |> top(5)
                 `);
                 const implicit = bindQuery(body(''));

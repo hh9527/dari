@@ -1,6 +1,6 @@
 data rows = query! {
     let a = from(ic::device_kpi);
-    let grouped = a |> group_by(a) |> project({id: a.device_kpi_res_id, cpu: a.cpu_usage, peak: a.cpu_peak});
+    let grouped = a |> group_by(a) |> project({id: a.res_id, cpu: a.cpu_usage, peak: a.cpu_peak});
     grouped |> order_by(desc(grouped.cpu), asc(grouped.id)) |> truncate(20)
 };
 answer tree! {Answer [Table(data=rows)]};

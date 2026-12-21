@@ -11,7 +11,7 @@ const [service,model,dataFile]=process.argv.slice(2).map(p=>resolve(p));
 const root=mkdtempSync(join(tmpdir(),'dari-adapter-'));
 const saved=new Map<string,string>(),messages:any[]=[];
 const session={id:'dari-adapter'};
-const options:any={config:{service,integration:fileURLToPath(new URL('../../../dari-model/src/dari-integration.ts',import.meta.url))},knowledge:{ensureWorkspace:()=>({root,settings:{model,dataFile,requireRunApproval:false}}),ensureIndex:async()=>({knowledge:{datasets:{device_kpi:{dimensions:{device_kpi_res_id:{}},measures:{cpu_usage:{}},subjects:[{entity:'entities/device',field:'datasets/device_kpi#fields/id'}]}},entities:{device:{}},types:{},relations:{server_belongs_to_tenant:{}},tools:{},items:[]}})},timeContext:{zones:new Map([[session,{kind:'resolved',timeZone:'Asia/Shanghai'}]])},attachments:()=>({async saveFile({data,name}:any){saved.set(name,Buffer.from(data).toString());return {name,attachmentId:name,bytes:data.length};},fileHostPath:({name}:any)=>'/attachments/'+name})};
+const options:any={config:{service,integration:fileURLToPath(new URL('../../../dari-model/src/dari-integration.ts',import.meta.url))},knowledge:{ensureWorkspace:()=>({root,settings:{model,dataFile,requireRunApproval:false}}),ensureIndex:async()=>({knowledge:{datasets:{device_kpi:{dimensions:{res_id:{}},measures:{cpu_usage:{}},subjects:[{entity:'entities/device',field:'datasets/device_kpi#fields/id'}]}},entities:{device:{}},types:{},relations:{server_belongs_to_tenant:{}},tools:{},items:[]}})},timeContext:{zones:new Map([[session,{kind:'resolved',timeZone:'Asia/Shanghai'}]])},attachments:()=>({async saveFile({data,name}:any){saved.set(name,Buffer.from(data).toString());return {name,attachmentId:name,bytes:data.length};},fileHostPath:({name}:any)=>'/attachments/'+name})};
 const runtime=createDariTools(options),tools=guidedTools(runtime.tools,options.knowledge,createManuals(),runtime.infoContracts),exec:any={agent:{session,inject:(message:any)=>messages.push(message)}};
 const call=(name:string,args:any)=>tools.find(t=>t.name===name)!.execute(args as never,exec);
 try{
@@ -25,7 +25,7 @@ try{
  assert.equal(info.data.items.find((i:any)=>i.id==='entities/device').dari.datasets[0].symbol,'ic::NetworkDeviceKpi::SOURCE');
  writeFileSync(join(root,'test.dari'),`data ctx = context! { epoch_millis: Context::Now, time_zone: Context::ClientTz };
  data rows = query! {let a = from(ic::NetworkDeviceKpi::SOURCE);let output = a |> group_by(a)
- |> project({device:a.device_kpi_res_id,cpu:a.cpu_usage}); output |> order_by(desc(output.cpu)) |> top(5)};
+ |> project({device:a.res_id,cpu:a.cpu_usage}); output |> order_by(desc(output.cpu)) |> top(5)};
 
  report report = tree! {Report [h1 ["CPU"],Table(data = rows),BarChart(data = rows, spec = {category:$.device,value:$.cpu})]};
  answer tree! {Answer [UseValue(ref = ctx.time_zone),Table(data = rows),UseReport(ref = report),BarChart(data = rows, spec = {category:$.device,value:$.cpu})]};`);

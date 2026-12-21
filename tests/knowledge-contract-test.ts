@@ -20,7 +20,7 @@ const graph:SemanticGraph={
   entities:{Device:{},Board:{}},types:{},tools:{},items:[],
   datasets:{
     inventory:{fields:{id:{}},dimensions:{ref_id:{}},subjects:[{entity:'entities/Device',field:'datasets/inventory#fields/id'}]},
-    sample:observation('sample','Device','NetworkDeviceKPI','device_cpu_sample','整机 CPU 利用率'),
+    sample:observation('sample','Device','NetworkDeviceKPI','cpu_usage','整机 CPU 利用率'),
     board:observation('board','Board','BoardKPI','cpu_usage','板卡 CPU 利用率'),
     other:{}
   },
@@ -42,7 +42,7 @@ const data=discoverConcepts(graph,{queries:[
 ]});
 assert.deepEqual(data, JSON.parse(JSON.stringify(data)));
 for(const query of data.queries.slice(0,4)){
-  assert(query.results.some(r=>r.dimensions.includes('datasets/sample/dimensions/device_cpu_sample')));
+  assert(query.results.some(r=>r.dimensions.includes('datasets/sample/dimensions/cpu_usage')));
   assert(!query.results.some(r=>r.name==='mem_usage'));
 }
 assert.deepEqual(data.queries[2].results.map(r=>r.dataset).sort(),['datasets/board','datasets/sample']);
@@ -50,7 +50,7 @@ assert.deepEqual(data.queries[4].results,[]);
 assert.deepEqual(data.queries[5].results,[]);
 assert.deepEqual(data.queries[6].datasets,['datasets/sample']);
 const text=renderConcepts({}, {data,contracts:{
-  'datasets/sample/dimensions/device_cpu_sample':{dataset:'demo::SAMPLE',symbol:'device_cpu_sample',type:'Float'},
+  'datasets/sample/dimensions/cpu_usage':{dataset:'demo::SAMPLE',symbol:'cpu_usage',type:'Float'},
   'datasets/board/dimensions/cpu_usage':{dataset:'demo::BOARD',symbol:'cpu_usage',type:'Float'},
 }})[0].text;
 assert.match(text,/整机 CPU 利用率/);

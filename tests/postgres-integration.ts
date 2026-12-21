@@ -67,17 +67,17 @@ function membership(op: 'semi_join' | 'anti_join') {
 
 const grouped = `data rows = query! {
     from(ic::NetworkDeviceKpi::SOURCE as a)
-    |> group_by({day: time_bucket(a.device_kpi_ts_raw, CalendarUnit::Day)})
-    |> project({day: $.day, cpu: avg(a.device_cpu_sample)})
+    |> group_by({day: time_bucket(a.ts, CalendarUnit::Day)})
+    |> project({day: $.day, cpu: avg(a.cpu_usage)})
     |> order_by(asc($.day)) |> truncate(5)
 }; answer tree! {Answer [Table(data=rows)]};`;
 
 const paired = `data rows = query! {
     from(ic::NetworkDeviceKpi::SOURCE as a)
     |> pair(from(ic::NetworkDeviceKpi::SOURCE as b))
-    |> filter(deny_none(a.device_cpu_sample < ic::CpuUtilization(30.0)))
+    |> filter(deny_none(a.cpu_usage < ic::CpuUtilization(30.0)))
     |> group_by({before:a,after:b})
-    |> project({before: avg(a.device_cpu_sample), after: avg(b.device_cpu_sample)})
+    |> project({before: avg(a.cpu_usage), after: avg(b.cpu_usage)})
     |> order_by(desc(difference($.after, $.before))) |> truncate(1)
 }; answer tree! {Answer [Table(data=rows)]};`;
 
@@ -104,10 +104,10 @@ try {
         [`data rows=query! {
             from(ic::ServerKpi::SOURCE as k)
             |> connect(deny_none(k->device) as d)
-            |> top_per({device:d.id},desc(k.server_kpi_ts_raw),1)
-            |> filter(deny_none(k.server_memory_sample > ic::MemoryUtilization(80.0)))
+            |> top_per({device:d.id},desc(k.ts),1)
+            |> filter(deny_none(k.mem_usage > ic::MemoryUtilization(80.0)))
             |> connect(deny_none(d->fans) as fan)
-            |> project({dev_name:d.name,fan_name:fan.server_fan_name,mem:k.server_memory_sample})
+            |> project({dev_name:d.name,fan_name:fan.server_fan_name,mem:k.mem_usage})
             |> order_by(asc($.dev_name),asc($.fan_name)) |> truncate(100)
         };answer tree! {Answer [Table(data=rows)]};`, /共 2 条[\s\S]*F1[\s\S]*F2/],
         [`data rows=query! {
@@ -128,8 +128,8 @@ try {
         [membership('anti_join'), /共 1 条[\s\S]*\| a \| Alpha \|/],
         [grouped, /2026-02-02 00:00:00 .*50%/],
         [paired, /共 1 条[\s\S]*20% \| 30%/],
-        [grouped.replace('avg(a.device_cpu_sample)', 'max(a.device_cpu_sample)'), /60%/],
-        [grouped.replace('time_bucket(a.device_kpi_ts_raw, CalendarUnit::Day)', 'time_bucket(a.device_kpi_ts_raw, CalendarUnit::Day, TimeZone("America/New_York"))'), /2026-01-31 05:00:00 .*20%/],
+        [grouped.replace('avg(a.cpu_usage)', 'max(a.cpu_usage)'), /60%/],
+        [grouped.replace('time_bucket(a.ts, CalendarUnit::Day)', 'time_bucket(a.ts, CalendarUnit::Day, TimeZone("America/New_York"))'), /2026-01-31 05:00:00 .*20%/],
     ] as const) {
         const output = integrations.map(integration => {
             const program = check(draft, integration.checker, integration.options);
