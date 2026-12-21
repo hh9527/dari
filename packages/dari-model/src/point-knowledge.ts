@@ -84,7 +84,10 @@ function datasetRelationships(graph:SemanticGraph,dataset:string):Fact {
       other.all && other.relations?.some(r=>r.symbol===edge.symbol && r.peer===dataset))))
     .map(edge=>({symbol:edge.symbol,source:scope.all??scope.id,description:edge.description??''})));
   const address=(id:string)=>'datasets/'+encodePart(id);
-  const paths=graph.relationPaths?.filter(path=>path.from===dataset);
+  const paths=graph.relationPaths?.filter(path=>path.from===dataset).map(path=>{
+    const toSymbol=typeof graph.datasets?.[path.to]?.symbol==='string'?graph.datasets[path.to].symbol:undefined;
+    return toSymbol?{...path,toSymbol}:path;
+  });
   return {
     ...(paths?.length?{relationPaths:paths}:{}),
     ...(incoming.length?{incomingUnionRelations:incoming}:{}),

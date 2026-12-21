@@ -61,15 +61,25 @@ type Edge={from:string;to:string;relation:string;cardinality:Record<string,unkno
 type Path={nodes:string[];edges:Edge[];filters?:{endpoint:'from'|'to';predicate:Subset['predicate']}[]};
 const isManySide=(c:unknown)=>c==='Many0'||c==='Many1'||c==='Many';
 const isOneSide=(c:unknown)=>c==='One'||c==='Optional'||c==='One0'||c==='One1';
-const isTenantNode=(id:string)=>{const name=id.startsWith('datasets/')?decodeURIComponent(id.slice('datasets/'.length)):id;return name==='tenant'||name.endsWith('/tenant');};
 const isNullUnionEdge=(edge:Edge)=>edge.cardinality===null&&!edge.relation.startsWith('relations/');
+const isHighFanoutHub=(node:string,adjacency:Map<string,{to:string;edge:Edge;direction:'from'|'to'}[]>)=>{
+  const neighbors=(adjacency.get(node)??[]).filter(step=>step.to!==node);
+  const distinct=new Set(neighbors.map(n=>n.to));
+  if(distinct.size<3)return false;
+  for(const step of neighbors){
+    if(isNullUnionEdge(step.edge))continue;
+    const selfSide=step.direction==='to'?'from':'to';
+    if(!(isOneSide(step.edge.cardinality?.[selfSide])&&isManySide(step.edge.cardinality?.[step.direction])))return false;
+  }
+  return true;
+};
 const isVFanout=(prev:{edge:Edge;direction:'from'|'to'},curr:{edge:Edge;direction:'from'|'to'})=>{
   const prevOuter=prev.direction==='to'?'from':'to',currTarget=curr.direction,currDepart=curr.direction==='to'?'from':'to';
   const prevIntoOne=isManySide(prev.edge.cardinality?.[prevOuter])&&isOneSide(prev.edge.cardinality?.[prev.direction]);
   const currOutMany=isOneSide(curr.edge.cardinality?.[currDepart])&&isManySide(curr.edge.cardinality?.[currTarget]);
   return prevIntoOne&&currOutMany;
 };
-const isTenantFanout=(prev:{edge:Edge;direction:'from'|'to'},curr:{edge:Edge;direction:'from'|'to'})=>{
+const isHubFanout=(prev:{edge:Edge;direction:'from'|'to'},curr:{edge:Edge;direction:'from'|'to'})=>{
   if(isVFanout(prev,curr))return true;
   const prevOuter=prev.direction==='to'?'from':'to',currTarget=curr.direction,currDepart=curr.direction==='to'?'from':'to';
   const prevIntoOne=isManySide(prev.edge.cardinality?.[prevOuter])&&isOneSide(prev.edge.cardinality?.[prev.direction]);
@@ -254,7 +264,7 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>,requireRelation=
             const closesRoute=allowReturn&&step.to===start.node&&position===waypoints.length;
             if(visited.has(step.to)&&!closesRoute)continue;
             const prevStep=steps.at(-1);
-            if(prevStep&&!requested.has(node)&&isTenantNode(node)&&isTenantFanout(prevStep,step))continue;
+            if(prevStep&&!requested.has(node)&&isHighFanoutHub(node,adjacency)&&isHubFanout(prevStep,step))continue;
             // Traversing the same relation back can reach another row only on its many side.
             if(step.edge===edges.at(-1)){
               const cardinality=step.edge.cardinality?.[step.direction];

@@ -30,3 +30,4 @@ export {instantWireCodec,epochMillis,dateTimeUtc} from './time-values.ts';
 export {registerSqliteRegexp} from './database.ts';
 
 export {csvCells} from './csv.ts';
+export {resolveIdentityTargetDatasets} from './dataset.ts';

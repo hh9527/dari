@@ -1,7 +1,6 @@
 import {isCalendarPart} from './calendar.ts';
 import {datasetKeys} from './dataset.ts';
 import {lowerNodeRanking} from './node-ranking.ts';
-import {expandRelationPaths} from './relation-paths.ts';
 import type {DatasetSymbol,RelationSymbol,UnionNodeSpec,UnionSet} from './model.ts';
 import {SourceOffsets,type SourceEvidence} from './source.ts';
 import {builtinComponents,commonAttributes,componentContract,type ComponentContract} from './components.ts';
@@ -928,7 +927,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const keys=datasetKeys(union);
   return {kind:'dataset',id:union.id,symbol:union.id,rowType:union.rowType,identityKeys:keys,grainKeys:keys,members};
  }
- function modelQuery(n:Node,parameters:Node[]):IntentType {
+ function modelQuery(n:Node,parameters:Node[],allowMultiPathConnect=false):IntentType {
   if(!model)err(n,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'当前只完成本地检查，远端结果类型尚未由模型证明',suggestion:'配置实现 ModelCheckPort 的集成模块，再进行完整检查'});
   // A domain completion acts on the grouped result. Keep the grouping and
   // projection adjacent through identity expansion and branch alignment.
@@ -1100,9 +1099,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     ...n.steps.slice(groupIndex+2)
    ]};
   }
-  n=expandRelationPaths(n,model!,warn);
+  const branchAllowsMultiPath=n.input?.kind==='regroup'&&n.steps[0]?.name==='group_by';
   const firstBranchReference=p.references.length;
-  const branches:IntentType[]|undefined=n.input?settle(n.input.inputs,(branch:Node)=>modelQuery(branch,parameters)):undefined;
+  const branches:IntentType[]|undefined=n.input?settle(n.input.inputs,(branch:Node)=>modelQuery(branch,parameters,branchAllowsMultiPath)):undefined;
   let currentOutputNulls=new Map<string,boolean>();
   let preGroupOutputNulls=new Map<string,boolean>();
   let currentOutputTypes=new Map<string,Type>();
@@ -1634,15 +1633,19 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      fromRole:unionHit.edge.fromRole,toRole:unionHit.edge.toRole,
     }:undefined);
     if(!declared)err(relation,'Unknown published Relation symbol '+relation.path[0]);
-    if(declared?.paths&&step.name==='connect')err(step,'A multi-path connection requires deny_none and grouping with a distinct count of the complete source key',{
-     code:'multipath-connect-usage',end:step.end,
-     reason:'组合多路径关系 '+declared.symbol+' 会沿多条路径扇出，不能直接作为普通 connect 使用。',
-     suggestion:'若仅需按目标条件筛选来源行，请改用 filter(exists('+(step.navHint??'node->role')+', ...))；若需按目标分组计数，请用 connect(deny_none(...)) 后按目标 group_by 并对来源完整键 count_distinct。'
-    });
+    const isMultiPathConnect=!!declared?.paths&&step.name==='connect';
+    if(isMultiPathConnect){
+     if(!allowMultiPathConnect||policy?.name==='allow_none')err(step,'A multi-path connection requires deny_none and grouping with a distinct count of the complete source key',{
+      code:'multipath-connect-usage',end:step.end,
+      reason:'组合多路径关系 '+declared!.symbol+' 会沿多条路径扇出，不能直接作为普通 connect 使用。',
+      suggestion:'若仅需按目标条件筛选来源行，请改用 filter(exists('+(step.navHint??'node->role')+', ...))；若需按目标分组计数，请用 connect(deny_none(...)) 后按目标 group_by 并对来源完整键 count_distinct。'
+     });
+     if(from.path[0]!==n.start.path[0])throw new Fault('Multi-path relation requires the source as the query root',step.at);
+    }
     if(a===undefined||b===undefined)err(step,'connect endpoints must be declared model nodes');
     const actualFrom=nodes[a!].dataset;
     const actualTo=nodes[b!].dataset;
-    const r=unionHit?declared!:relationForEndpoints(model!,declared!,actualFrom.id,actualTo.id);
+    const r=unionHit||isMultiPathConnect?declared!:relationForEndpoints(model!,declared!,actualFrom.id,actualTo.id);
     if(!r&&step.name==='connect'){
      const publishedDatasets=Object.values(model!.datasets);
      const datasetSymbol=(id:string)=>publishedDatasets.find(dataset=>dataset.id===id)?.symbol??id;
@@ -1687,7 +1690,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
         :'connect(deny_none('+navTarget+')) 显式确认排除未匹配行；connect(allow_none('+navTarget+')) 保留未匹配行。'
       });
      }
-     steps.push({kind:'connect',relation:r!,from:a!,to:b!,...(policy?.name==='allow_none'?{allowMissing:true}:policy?.name==='deny_none'||optionalConnect?{required:true}:{})});
+     steps.push({kind:'connect',relation:r!,from:a!,to:b!,...(policy?.name==='allow_none'?{allowMissing:true}:policy?.name==='deny_none'||optionalConnect||isMultiPathConnect?{required:true}:{})});
     }
    }else if(step.name==='cast_as'){
     const [target]=step.args;
@@ -1696,7 +1699,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(!(model!.castTargets?.has(symbol)??Object.hasOwn(model!.types??{},symbol)))err(target,'Unknown published cast target '+symbol,{
      code:'unknown-cast-target',end:target.end,
      reason:symbol+' 不是已发布的公共抽象类型（AbstractDataset），不能作为 union_all! 的对齐目标。',
-     suggestion:'若只是合并同一具体数据集的多个筛选条件，请直接用 filter(cond1 || cond2)；跨多类数据集并集请传入 info 中发布的 AbstractDataset 公共类型（如 ic::AbstractDevice）。'
+     suggestion:'若只是合并同一具体数据集的多个筛选条件，请直接用 filter(cond1 || cond2)；跨多类数据集并集请传入 info 中发布的 AbstractDataset 公共类型。'
     });
     const sources=model!.castTargets?.get(symbol)?.sources;
     const root=aliases.get(n.start.path[0])!;

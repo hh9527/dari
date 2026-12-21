@@ -2,7 +2,7 @@ import {encodePart} from './knowledge-graph.ts';
 import {publicSymbols} from './public-symbols.ts';
 import {unionTraits} from './abstract-dataset-unions.ts';
 import {semanticId} from './semantic-id.ts';
-import {sharedTypes,show,type Type} from '@local/dari-core';
+import {resolveIdentityTargetDatasets,sharedTypes,show,type Type} from '@local/dari-core';
 import type {MemberSymbol,ModelCheckPort} from '@local/dari-core';
 
 export type InfoPoint={id:string;kind:string;symbol?:string;member?:string;dataset?:string;dimension?:string;measure?:string;relation?:string;type?:string;variant?:string;datasets?:string[];members?:{id:string;kind:string}[]};
@@ -123,19 +123,14 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
      }
     }
     navigations.sort((a,b)=>a.role.localeCompare(b.role));
-    const concreteDatasets=datasets.filter(d=>!model.virtualSubDatasets?.has(d.id));
     const evidenceSeen=new Set<string>();
     const evidenceTargets:{member:string;role:'subject'|'reference';nullable:boolean;targets:string[]}[]=[];
-    for(const target of dataset.identityTargets??[]){
-     if(target.role!=='subject'&&target.role!=='reference')continue;
-     const targets=[...new Set(concreteDatasets
-      .filter(d=>d.identityKeys?.length===1&&d.identityTargets?.some(t=>t.member===d.identityKeys![0]&&t.role==='record'&&t.logical===target.logical))
-      .map(d=>d.symbol))].sort();
-     if(!targets.length)continue;
+    for(const {target,targets:targetDatasets} of resolveIdentityTargetDatasets(dataset,model)){
+     const targets=[...new Set(targetDatasets.map(d=>d.symbol))].sort();
      const key=target.role+'\0'+target.member+'\0'+targets.join(',');
      if(evidenceSeen.has(key))continue;
      evidenceSeen.add(key);
-     evidenceTargets.push({member:target.member,role:target.role,nullable:dataset.members[target.member]?.type?.kind==='option',targets});
+     evidenceTargets.push({member:target.member,role:target.role as 'subject'|'reference',nullable:dataset.members[target.member]?.type?.kind==='option',targets});
     }
     evidenceTargets.sort((a,b)=>(a.role===b.role?0:a.role==='subject'?-1:1)||a.member.localeCompare(b.member));
     value={...source,...(parentType?{parentType}:{}),

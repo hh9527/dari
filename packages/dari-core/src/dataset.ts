@@ -1,4 +1,4 @@
-import type {UnionSet, DatasetSymbol} from './model.ts';
+import type {UnionSet, DatasetSymbol, IdentityTarget, ModelCheckPort} from './model.ts';
 import {Fault,type Node} from './syntax.ts';
 
 // Lexical view of the Dataset. The model checks types, grain, identities and
@@ -38,6 +38,28 @@ export function evidenceMembers(dataset?:DatasetSymbol,union?:UnionSet,includeTa
   if(member?.kind==='dimension'&&member.capabilities?.projectable!==false)members.add(target.member);
  }
  return members;
+}
+
+export function resolveIdentityTargetDatasets(
+ dataset:DatasetSymbol|undefined,
+ model:ModelCheckPort,
+):{target:IdentityTarget & {role:'subject'|'reference'};targets:DatasetSymbol[]}[]{
+ if(!dataset?.identityTargets?.length)return [];
+ const concrete=Object.values(model.datasets).filter(d=>!model.virtualSubDatasets?.has(d.id));
+ const results:{target:IdentityTarget & {role:'subject'|'reference'};targets:DatasetSymbol[]}[]=[];
+ for(const target of dataset.identityTargets){
+  if(target.role!=='subject'&&target.role!=='reference')continue;
+  const seen=new Set<string>();
+  const targets:DatasetSymbol[]=[];
+  for(const d of concrete){
+   if(d.identityKeys?.length!==1||seen.has(d.id))continue;
+   if(!d.identityTargets?.some(t=>t.member===d.identityKeys![0]&&t.role==='record'&&t.logical===target.logical))continue;
+   seen.add(d.id);
+   targets.push(d);
+  }
+  if(targets.length)results.push({target:target as IdentityTarget & {role:'subject'|'reference'},targets});
+ }
+ return results;
 }
 
 export const sourceDataset:Dataset={schema:'members',container:'table'};

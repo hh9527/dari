@@ -1,4 +1,4 @@
-import {evidenceMembers} from './dataset.ts';
+import {evidenceMembers,resolveIdentityTargetDatasets} from './dataset.ts';
 import type {DatasetSymbol,ModelCheckPort} from './model.ts';
 import type {Node} from './syntax.ts';
 
@@ -141,23 +141,21 @@ export function rowLineage(datasets:ReadonlyMap<string,DatasetSymbol>,sources:Re
    }
   }
   if(model){
-   const concreteDatasets=Object.values(model.datasets).filter(ds=>!model.virtualSubDatasets?.has(ds.id));
    for(const [alias,column] of row.columns){
     if(!column)continue;
     const sourceDs=datasets.get(column.source);
-    const target=sourceDs?.identityTargets?.find(t=>t.member===column.member&&(t.role==='subject'||t.role==='reference'));
-    if(!target)continue;
-    for(const targetDs of concreteDatasets){
-     if(targetDs.identityKeys?.length!==1)continue;
-     const targetKey=targetDs.identityKeys[0];
-     if(!targetDs.identityTargets?.some(t=>t.member===targetKey&&t.role==='record'&&t.logical===target.logical))continue;
-     if(primarySeen.has(column.source+'\0'+targetDs.id))continue;
-     result.push({
-      dataset:targetDs,
-      name:column.source,
-      keys:new Map([[targetKey,alias]]),
-      rank:target.role==='subject'?1:2,
-     });
+    for(const {target,targets} of resolveIdentityTargetDatasets(sourceDs,model)){
+     if(target.member!==column.member)continue;
+     for(const targetDs of targets){
+      const targetKey=targetDs.identityKeys![0];
+      if(primarySeen.has(column.source+'\0'+targetDs.id))continue;
+      result.push({
+       dataset:targetDs,
+       name:column.source,
+       keys:new Map([[targetKey,alias]]),
+       rank:target.role==='subject'?1:2,
+      });
+     }
     }
    }
    for(const [name,keys] of bySource){

@@ -489,16 +489,18 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
       nearSymbols.push('`'+sym+'`');
     }
   }
+  const firstSym=Object.values(contracts).map(c=>c?.dataset).find(s=>typeof s==='string'&&s.includes('::'));
+  const helpDatasetsId=firstSym?'help::'+firstSym.split('::')[0]+'::DATASETS':'help::DATASETS';
   if(!lines.length){
     lines.push('未找到匹配项。');
     if(unmatchedParts.length)lines.push('未命中项：'+unmatchedParts.join('；'));
     if(nearSymbols.length)lines.push('相近候选：'+nearSymbols.slice(0,5).join('、'));
-    lines.push('可用 `dari_kg_info({ids:["help::ic::DATASETS"]})` 查看完整目录。');
+    lines.push('可用 `dari_kg_info({ids:["'+helpDatasetsId+'"]})` 查看完整目录。');
   }else if(unmatchedParts.length){
     lines.push((relatedHits.size?'原检索范围内未命中项：':'未命中项：')+unmatchedParts.join('；'));
     if(nearSymbols.length)lines.push('相近候选：'+nearSymbols.slice(0,5).join('、'));
     if(queries.some(query=>query.unmatched.member.length)){
-      lines.push('可用 `dari_kg_info({ids:["help::ic::DATASETS"]})` 核对指标所属数据集。');
+      lines.push('可用 `dari_kg_info({ids:["'+helpDatasetsId+'"]})` 核对指标所属数据集。');
     }
   }
   return [{type:'text' as const,text:lines.join('\n')}];

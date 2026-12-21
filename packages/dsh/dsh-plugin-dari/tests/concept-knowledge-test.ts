@@ -45,7 +45,7 @@ assert.match(summaryText,/`test::DEVICE` · Dataset\(test::Device\)/);
 assert.match(summaryText,/datasets\/ssid\/measures\/cpu_mean/);
 assert.match(summaryText,/未命中项：entity: unmatchable；member: no_such_member/);
 assert.doesNotMatch(summaryText,/cpu_raw/);
-assert.match(renderConcepts({}, {data:{queries:[mixed.queries[0]]}})[0].text,/未找到匹配项。\n未命中项：entity: unmatchable\n可用 `dari_kg_info\(\{ids:\["help::ic::DATASETS"\]\}\)` 查看完整目录。/);
+assert.match(renderConcepts({}, {data:{queries:[mixed.queries[0]]}})[0].text,/未找到匹配项。\n未命中项：entity: unmatchable\n可用 `dari_kg_info\(\{ids:\["help::DATASETS"\]\}\)` 查看完整目录。/);
 assert.throws(()=>discoverOne(graph,{entity:'Device',member:['cpu'],scope:['datasets']}),/accepts/);
 assert.throws(()=>discoverOne(graph,{entity:'Device',member:['cpu'],value:null}),/value/);
 assert.match(renderConcepts({}, {data:{queries:[combined]}})[0].text,/- measure datasets\/device\/measures\/cpu_mean: /);

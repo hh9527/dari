@@ -2,7 +2,7 @@ import type {InfoPoint} from './dari-info-contract.ts';
 import type {SemanticGraph} from './knowledge-graph.ts';
 import {routePoints} from './point-navigation.ts';
 import {isRecord} from './util.ts';
-import type {ModelCheckPort} from '@local/dari-core';
+import {resolveIdentityTargetDatasets,type ModelCheckPort} from '@local/dari-core';
 
 export type UnionEdgeCoverage = {absent: string[]; unmodeled: string[]};
 export type ReferenceBridgeHint = {member: string; role: 'subject' | 'reference'; nullable: boolean; targetSymbol: string; nextRole?: string};
@@ -127,13 +127,8 @@ export async function routesByDatasetSymbol(
     const fromId = decodeURIComponent(data.from.slice('datasets/'.length));
     const fromDs = Object.values(contractModel.datasets).find(d => d.id === fromId);
     if (fromDs?.identityTargets?.length) {
-      const concrete = Object.values(contractModel.datasets).filter(d => !contractModel.virtualSubDatasets?.has(d.id));
       const seen = new Set<string>();
-      for (const target of fromDs.identityTargets) {
-        if (target.role !== 'subject' && target.role !== 'reference') continue;
-        const matchedTargets = concrete.filter(d =>
-          d.identityKeys?.length === 1 &&
-          d.identityTargets?.some(t => t.member === d.identityKeys![0] && t.role === 'record' && t.logical === target.logical));
+      for (const {target, targets: matchedTargets} of resolveIdentityTargetDatasets(fromDs, contractModel)) {
         for (const targetDs of matchedTargets) {
           const targetNode = 'datasets/' + encodeURIComponent(targetDs.id);
           for (const path of data.paths) {

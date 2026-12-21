@@ -310,7 +310,8 @@ ${manual.body}`);
             details.push('- `node->'+nav.role+'` → `'+nav.peer+'`（'+nav.cardinality+'，'+nav.relation+optional+cov+'）');
           }
           for(const path of facts.relationPaths??[]){
-            if(path.fromRole)details.push('- `node->'+path.fromRole+'` → `ic::Site::SOURCE`（Many0，组合路径 `'+path.symbol+'`）');
+            const targetSymbol=datasets.get('datasets/'+path.to)?.dari?.dataset??path.toSymbol??path.to;
+            if(path.fromRole)details.push('- `node->'+path.fromRole+'` → `'+targetSymbol+'`（Many0，组合路径 `'+path.symbol+'`）');
           }
         }
         if(c.directRelations?.length){
