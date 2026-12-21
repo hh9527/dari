@@ -1,4 +1,5 @@
 import type {Type} from './compiler.ts';
+import type {PublishedQuantityUnit} from './model.ts';
 import {primaryCodecs} from './primary-codecs.ts';
 const ratioLikeOps=Object.freeze(['Compare','Mean','Min','Max','Round','Difference','Ratio','GrowthRate']);
 const linearOps=Object.freeze([...ratioLikeOps,'Sum','Add','Subtract']);
@@ -40,5 +41,27 @@ export const sharedTypes:Readonly<Record<string,Type>>=Object.freeze({
  Watts:quant('Watts','Float',linearOps,'W','power',1),
  LocalDate:scalar('LocalDate'),TimeZone:scalar('TimeZone'),Instant:scalar('Instant'),Duration:scalar('Duration')
 });
+export function buildSharedQuantityTypes(units:readonly PublishedQuantityUnit[]):Readonly<Record<string,Type>>{
+ const table:Record<string,Type>={
+  LocalDate:sharedTypes.LocalDate,
+  TimeZone:sharedTypes.TimeZone,
+  Instant:sharedTypes.Instant,
+  Duration:sharedTypes.Duration,
+ };
+ for(const u of units){
+  const ops=Object.freeze([...u.operations]);
+  const presentation=u.suffix!=null?{multiplier:u.multiplier??1,suffix:u.suffix}:undefined;
+  table[u.name]={
+   kind:'nominal',
+   name:u.name,
+   semantic:u.name,
+   inner:scalar(u.base),
+   codec:Object.freeze({...primaryCodecs[u.base],operations:ops}),
+   ...(presentation?{presentation}:{}),
+   conversionUnit:{quantity:u.quantity,scale:u.scale},
+  };
+ }
+ return Object.freeze(table);
+}
 export const semantic=(type:Type):string|undefined=>type.semantic??(type.kind==='option'||type.kind==='nominal'?semantic(type.inner!):['Rfc3339','EpochMillis','DateTimeUtc','DateTimeTz'].includes(type.name??'')?'Instant':sharedTypes[type.name??'']?.semantic);
 export const timeType=(type:Type)=>semantic(type)==='Instant';

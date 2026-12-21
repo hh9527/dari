@@ -262,7 +262,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
  function conversionTarget(n:Node):Type {
   const target=n.args[1];
   const type=target?.k==='ref'&&target.path.length===1?p.types.get(target.path[0]):undefined;
-  const isQuant=!!type?.name&&Object.hasOwn(sharedTypes,type.name);
+  const qTypes=model?.quantityTypes??sharedTypes;
+  const isQuant=!!type?.name&&Object.hasOwn(qTypes,type.name);
   if(n.args.length!==2||(!type?.modelLogical&&!isQuant)||!type?.conversionUnit||storage(type).type!=='Float')
    return err(n,'convert! requires a model type that permits conversion to a floating-point quantity');
   return type;

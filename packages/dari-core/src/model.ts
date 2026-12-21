@@ -107,10 +107,21 @@ export type UnionSet = {
     members?:{dataset:string;traits?:[string,string][];fields:[string,string][];variants?:[string,[string,string][]][];domains?:[string,string[]][];constants?:[string,string][]}[];
     relations?:{symbol:string;peer:string;fromRole?:string;toRole?:string;description?:string;cardinality?:{from:string;to:string};members:{dataset:string;relation?:string;reversed?:boolean;absent?:boolean}[]}[];
 };
+export type PublishedQuantityUnit = {
+    name:string;
+    base:'Int'|'Float';
+    quantity:string;
+    scale:number;
+    suffix?:string|null;
+    multiplier?:number|null;
+    operations:readonly string[];
+};
 export type ModelCheckPort = {
     contractId:string;
     implementationId:string;
     types?:Record<string,Type>;
+    quantityTypes?:Readonly<Record<string,Type>>;
+    defaultMaxRows?:number;
     supportsLiteralFalse?:boolean;
     identityLifts?:readonly IdentityLift[];
     castTargets?:ReadonlyMap<string, {
@@ -280,30 +291,56 @@ export function verifyReceipt(actual:ProofReceipt|undefined,expected:ProofReceip
 }
 
 /** Structured backend diagnostics retain rule locations and temporary input subjects. */
-export type ModelDiagnostic={message:string;locs?:ModelLocation[];code?:string;reason?:string;suggestion?:string};
+export type ModelDiagnostic={message:string;locs?:ModelLocation[];code?:string;reason?:string;suggestion?:string;params?:Record<string,unknown>};
 const MODEL_DIAG_MARKER='\n@model-diag ';
-export function parseModelDiagnostic(raw:string):{message:string;code?:string;reason?:string;suggestion?:string}{
+export function renderModelDiagnosticSuggestion(code:string|undefined,params:Record<string,unknown>|undefined,fallback?:string):string|undefined {
+ if(fallback)return fallback;
+ if(code==='remote-row-bound'){
+  const maxRows=typeof params?.max_rows==='number'?params.max_rows:500;
+  return typeof params?.actual_rows==='number'
+   ?`在 query! 末尾补充 order_by(...) |> fit_to_view()（交给组件滑窗展示），或通过 order_by(...) |> top(N)（N <= ${maxRows}）/ group_by(...) 收敛结果规模`
+   :`在 query! 中添加 order_by(...) |> fit_to_view()（交给组件滑窗展示）、order_by(...) |> top(N)（N <= ${maxRows}），或通过已证明有限域的维度分组收敛结果规模`;
+ }
+ if(code==='multipath-connect-usage'){
+  return '若仅需按目标条件筛选来源行，请改用 filter(exists(...))；若需按目标分组计数，请用 connect(deny_none(...)) 后按目标 group_by 并对来源完整键 count_distinct。';
+ }
+ if(code==='viewport-ordering'){
+  return '在 fit_to_view() 前补充 order_by(...)，例如 order_by(asc($.name))';
+ }
+ if(code==='abstract-union'){
+  return '请改用 connect(deny_none(...)) 只保留可匹配行；若要统计未归属/未匹配数量，可分别计算主表总数与可归属（deny_none）数量再做差，或用 filter(!exists(...)) 筛选未匹配行。';
+ }
+ return undefined;
+}
+export function parseModelDiagnostic(raw:string):{message:string;code?:string;reason?:string;suggestion?:string;params?:Record<string,unknown>}{
  const idx=raw.indexOf(MODEL_DIAG_MARKER);
  if(idx<0)return {message:raw};
  const message=raw.slice(0,idx);
  try{
   const meta=JSON.parse(raw.slice(idx+MODEL_DIAG_MARKER.length)) as Record<string,unknown>;
+  const code=typeof meta.code==='string'&&meta.code?meta.code:undefined;
+  const params=meta.params&&typeof meta.params==='object'&&!Array.isArray(meta.params)?meta.params as Record<string,unknown>:undefined;
+  const rawSuggestion=typeof meta.suggestion==='string'&&meta.suggestion?meta.suggestion:undefined;
   return {
    message,
-   code:typeof meta.code==='string'&&meta.code?meta.code:undefined,
+   code,
    reason:typeof meta.reason==='string'&&meta.reason?meta.reason:undefined,
-   suggestion:typeof meta.suggestion==='string'&&meta.suggestion?meta.suggestion:undefined,
+   suggestion:renderModelDiagnosticSuggestion(code,params,rawSuggestion),
+   ...(params?{params}:{}),
   };
  }catch{return {message};}
 }
 export function normalizeModelDiagnostic(d:ModelDiagnostic):ModelDiagnostic{
  const parsed=parseModelDiagnostic(d.message);
+ const code=d.code??parsed.code;
+ const params=d.params??parsed.params;
  return {
   ...d,
   message:parsed.message,
-  code:d.code??parsed.code,
+  code,
   reason:d.reason??parsed.reason,
-  suggestion:d.suggestion??parsed.suggestion,
+  suggestion:renderModelDiagnosticSuggestion(code,params,d.suggestion??parsed.suggestion),
+  ...(params?{params}:{}),
  };
 }
 export class ModelCheckFailure extends Error {

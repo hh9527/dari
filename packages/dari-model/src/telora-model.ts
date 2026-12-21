@@ -4,7 +4,7 @@ import {readUnionSets} from './abstract-dataset-unions.ts';
 import {isWasmGcArtifact} from './service-metadata.ts';
 import {readSubsets} from './virtual-subdatasets.ts';
 import {modelErrorText,ModelCheckFailure,type InputOrigin} from '@local/dari-core';
-import {DeferredParameter,instantWireCodec,sharedTypes,show,storage} from '@local/dari-core';
+import {DeferredParameter,instantWireCodec,buildSharedQuantityTypes,sharedTypes,show,storage,type PublishedQuantityUnit} from '@local/dari-core';
 import {Worker} from 'node:worker_threads';
 import {accessSync,readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -94,6 +94,8 @@ export interface WasmGcKnowledgePayload {
 
 type ModelContractPayload = {
     supports_literal_false?:boolean;
+    default_max_rows?:number;
+    quantity_units?:PublishedQuantityUnit[];
     cast_targets?:{target:string;source:string;dimensions:{name:string;type_name:string}[];measures:{name:string;type_name:string}[]}[];
     contract_id:string;
     abi_version:string;
@@ -116,7 +118,8 @@ async function parseContractModel(
     const resolvedVirtualSubDatasets=overrides?.virtualSubDatasets??contract.virtual_subdatasets;
     const resolvedAbstractDatasetUnions=overrides?.abstractDatasetUnions??contract.abstract_dataset_unions;
     const resolvedRelationPaths=overrides?.relationPaths??contract.relation_paths;
-    function scalar(name:string):Type{return sharedTypes[name]??{kind:'scalar',name};}
+    const activeSharedTypes=contract.quantity_units?.length?buildSharedQuantityTypes(contract.quantity_units):sharedTypes;
+    function scalar(name:string):Type{return activeSharedTypes[name]??{kind:'scalar',name};}
     const types:Record<string,Type>=Object.create(null),businessTypes=new Map<string,Type>(),resolvingMeans=new Set<string>();
     let meanResults:Record<string,{logical:string;storage:string}>;
     let codecs:Record<string,ValueCodec>,presentations:Record<string,Type["presentation"]>,semantics:Record<string,{identity?:string;semantic?:string;conversion_unit?:Type["conversionUnit"]}>;
@@ -133,10 +136,10 @@ async function parseContractModel(
             return published;
         }
         const base=scalar(physical);
-        const sharedQuant=Object.hasOwn(sharedTypes,logical)&&sharedTypes[logical].kind==='nominal'?sharedTypes[logical]:undefined;
+        const sharedQuant=Object.hasOwn(activeSharedTypes,logical)&&activeSharedTypes[logical].kind==='nominal'?activeSharedTypes[logical]:undefined;
         const codec=primary?primaryCodecs[physical]:codecs[key]??sharedQuant?.codec;
         if(!codec)throw Error('Missing model type codec '+key);
-        const metadata=semantics?.[key],shared=metadata?.identity?sharedTypes[metadata.identity]:sharedQuant;
+        const metadata=semantics?.[key],shared=metadata?.identity?activeSharedTypes[metadata.identity]:sharedQuant;
         if(metadata?.identity&&!shared)throw Error('Unknown shared ontology type '+metadata.identity);
         if(shared&&JSON.stringify(shared.codec?.operations)!==JSON.stringify(codec.operations))throw Error('Shared type calculation contract mismatch '+metadata!.identity);
         const semantic=metadata?.semantic,presentation=presentations?.[key];
@@ -155,7 +158,7 @@ async function parseContractModel(
     if(!presentations||!semantics)throw Error('Model must publish independent semantic and presentation contracts');
     for(const t of contract.types){
         types[t.name]=business(t.logical,t.storage);
-        if(t.preferred!==false&&types[t.name].kind==='nominal'&&!Object.hasOwn(sharedTypes,types[t.name].name??''))types[t.name].displayName=t.name;
+        if(t.preferred!==false&&types[t.name].kind==='nominal'&&!Object.hasOwn(activeSharedTypes,types[t.name].name??''))types[t.name].displayName=t.name;
     }
     const typesByLogical=new Map(Object.values(types).map(type=>[type.modelLogical,type]));
     for(const type of typesByLogical.values()){
@@ -166,7 +169,7 @@ async function parseContractModel(
     }
     function withMeasure(type:Type,measure?:WireMeasure|null):Type{
         if(!measure||typeof measure.quant!=='string'||measure.quant==='Scalar')return type;
-        const shared=Object.hasOwn(sharedTypes,measure.quant)?sharedTypes[measure.quant]:undefined;
+        const shared=Object.hasOwn(activeSharedTypes,measure.quant)?activeSharedTypes[measure.quant]:undefined;
         if(!shared||shared.kind!=='nominal')return type;
         const inner=type.kind==='scalar'?type:shared.inner!;
         const operations=Array.isArray(measure.calculations)?measure.calculations:shared.codec?.operations;
@@ -222,7 +225,7 @@ async function parseContractModel(
         supportsLiteralFalse:contract.supports_literal_false===true,
         identityLifts:contract.datasets.flatMap(dataset=>dataset.identity_lifts??[]),
         implementationId,
-        datasets,types,castTargets,
+        datasets,types,quantityTypes:activeSharedTypes,defaultMaxRows:contract.default_max_rows,castTargets,
         relations:Object.fromEntries(relations.filter(r=>!r.inherited_from||r.symbol.includes('::')).map(r=>[r.symbol,r])),
         inheritedRelations:relations.filter(r=>r.inherited_from),
         check_type,
@@ -324,7 +327,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             implementationId,
             (intent:IntentType,encoded:EncodedIntent)=>{
                 const start=performance.now();
-                const checked:WireTemplate=request('ontology/model',{method:'transform',input:{intent:encoded.wire,dialect}},encoded.origins.map(o=>({...o,path:['input','intent',...o.path]})),encoded.digest);
+                const checked:WireTemplate=request('ontology/model',{method:'transform',input:{intent:encoded.wire,dialect,...(contract.default_max_rows!==undefined?{max_rows:contract.default_max_rows}:{})}},encoded.origins.map(o=>({...o,path:['input','intent',...o.path]})),encoded.digest);
                 templates?.set(encoded.digest,checked);
                 stats.checkMs.push(performance.now()-start);
                 const fields:Record<string,Type>=Object.create(null);
@@ -437,7 +440,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,templates:[...(templates??[])]};},
         startProofs(){templates=new Map();},
         resetProofs(){templates=undefined;},
-        checkWire(intentJson:string):WireTemplate{return request('ontology/model',{method:'transform',input:{intent:JSON.parse(intentJson),dialect}});},
+        checkWire(intentJson:string):WireTemplate{return request('ontology/model',{method:'transform',input:{intent:JSON.parse(intentJson),dialect,...(contract.default_max_rows!==undefined?{max_rows:contract.default_max_rows}:{})}});},
         close};
 }
 

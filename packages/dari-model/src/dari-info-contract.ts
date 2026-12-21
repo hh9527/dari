@@ -13,13 +13,14 @@ function omitUndefined<T extends Record<string,unknown>>(value:T):Partial<T>{
 export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
  const typeId=(name:string|undefined)=>!name?undefined:name.startsWith('types/')?semanticId(name):semanticId('types/'+encodePart(name));
  const datasets=Object.values(model.datasets),relations=Object.values(model.relations??{});
+ const qTypes=model?.quantityTypes??sharedTypes;
  const typeContract=(type:Type,includeLabels=false):any=>{
   const nullable=type.kind==='option',base=nullable?type.inner!:type;
   if(base.displayName?.startsWith('Reference('))return {type:show(type)};
-  const builtin=base.name!==undefined&&Object.hasOwn(sharedTypes,base.name);
+  const builtin=base.name!==undefined&&Object.hasOwn(qTypes,base.name);
   const names=Object.entries(builtin?{}:model.types??{}).filter(([,t])=>t===base).map(([name])=>name).sort((a,b)=>a.length-b.length||a.localeCompare(b));
   const symbol=base.displayName && names.includes(base.displayName)?base.displayName:names[0];
-  const convertTargets=base.conversionUnit?.quantity?Object.values(sharedTypes)
+  const convertTargets=base.conversionUnit?.quantity?Object.values(qTypes)
    .filter((t):t is Type&{name:string}=>t.kind==='nominal'&&typeof t.name==='string'&&t.inner?.kind==='scalar'&&t.inner.name==='Float'&&t.conversionUnit?.quantity===base.conversionUnit!.quantity&&t.name!==base.name)
    .map(t=>t.name).sort():[];
   return {type:nullable?'Option('+(symbol??show(base))+')':symbol??show(base),...(symbol?{typeSymbol:symbol}:{}),...(base.semantic?{semantic:base.semantic}:{}),...(base.measure?{measure:base.measure}:{}),...(convertTargets.length?{convertTargets}:{}),...(base.presentation?{presentation:base.presentation}:{}),...(base.codec?.operations?{calculations:base.codec.operations}:{}),...(symbol&&base.codec?.variants?{variants:base.codec.variants.map(name=>symbol+'::'+name)}:{}),
@@ -44,11 +45,11 @@ export function infoContracts(model:ModelCheckPort,points:InfoPoint[]){
    const union=scopes.find(item=>item.all);
    const short=point.symbol.split('::').at(-1)!;
    const shared=!point.member&&!type&&!cast
-    ?(Object.hasOwn(sharedTypes,point.symbol)?sharedTypes[point.symbol]:Object.hasOwn(sharedTypes,short)?sharedTypes[short]:undefined)
+    ?(Object.hasOwn(qTypes,point.symbol)?qTypes[point.symbol]:Object.hasOwn(qTypes,short)?qTypes[short]:undefined)
     :undefined;
    if(shared){
     const baseContract=typeContract(shared,true);
-    const convertTargets=shared.conversionUnit?.quantity?Object.values(sharedTypes)
+    const convertTargets=shared.conversionUnit?.quantity?Object.values(qTypes)
      .filter((t):t is Type&{name:string}=>t.kind==='nominal'&&typeof t.name==='string'&&t.inner?.kind==='scalar'&&t.inner.name==='Float'&&t.conversionUnit?.quantity===shared.conversionUnit!.quantity&&t.name!==shared.name)
      .map(t=>t.name).sort():[];
     return [point.id,{typeContract:{...baseContract,type:shared.name??show(shared),typeSymbol:shared.name??show(shared),
