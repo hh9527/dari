@@ -129,8 +129,8 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         };`;
         const related = query(`
             from(ic::PonDevice::ONU as onu)
-            |> filter(exists(onu->onu_kpis, avg_rx))
-            |> connect(deny_none(onu->onu_kpis), avg_rx as rx)
+            |> filter(exists(onu->kpis, avg_rx))
+            |> connect(deny_none(onu->kpis), avg_rx as rx)
             |> project({name:onu.pon_onu_name,power:rx.power})
             |> order_by(asc($.name)) |> top(5)
         `, avgRxDecl);
