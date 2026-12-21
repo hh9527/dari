@@ -2,7 +2,7 @@ import {unionTraits} from './abstract-dataset-unions.ts';
 import {encodePart,type SemanticGraph,type UnionSet} from './knowledge-graph.ts';
 import {knowledgePoints} from './point-knowledge.ts';
 import {semanticId} from './semantic-id.ts';
-import {lexicalQuery,matchLexical,normalizeLexical} from './knowledge-match.ts';
+import {lexicalQuery,lexicalWords,matchLexical,normalizeLexical} from './knowledge-match.ts';
 import {sharedTypes,show,type Type} from '@local/dari-core';
 
 type QuantUnitSummary={name:string;representation:string;quantity?:string;suffix?:string;convertibleTo:string[];calculations:readonly string[]};
@@ -177,6 +177,34 @@ function terms(raw:unknown,key:string,optional=false):string[]{
   if(!Array.isArray(raw)||raw.length>12||raw.some(s=>typeof s!=='string'||!s.trim()||s.length>200))throw new Error(key+' requires an array of at most 12 nonempty terms (200 characters each)');
   return unique(raw.map(s=>s.trim()));
 }
+
+// Cross-dataset suggestions require the complete member term in one published name.
+// The entity term ranks suggestions without expanding the requested entity's scope.
+function memberCandidates(properties:Candidate[], scoped:ReadonlySet<Candidate>, entity:string, member:string[]):Candidate[]{
+  const scope=entity.replace(/::(?:ALL|SOURCE)$/iu,'').split('::').at(-1)!;
+  const context=lexicalWords(scope);
+  const hits=properties.flatMap(p=>{
+    if(scoped.has(p))return [];
+    let score=0;
+    for(const name of p.words){
+      const tokens:string[]=lexicalWords(name);
+      const matches=(term:string)=>/\p{Script=Han}/u.test(term)
+        ? tokens.some(token=>token.includes(term)) : tokens.includes(term);
+      if(!member.every(matches))continue;
+      const overlap=context.filter(matches).length;
+      const exact=tokens.join(' ')===member.join(' ');
+      if((context.length&&overlap===context.length)||exact)score=Math.max(score,overlap*2+Number(exact)+1);
+    }
+    return score?[{p,score}]:[];
+  }).sort((a,b)=>b.score-a.score||compare(a.p.dataset+'/'+a.p.property.name,b.p.dataset+'/'+b.p.property.name));
+  const seen=new Set<string>();
+  return hits.filter(({p,score})=>{
+    const key=p.dataset+'/'+p.property.field;
+    if(score!==hits[0].score||seen.has(key))return false;
+    seen.add(key);
+    return true;
+  }).slice(0,5).map(({p})=>p);
+}
 /** Conceptual discovery returns existing query addresses; it never invents joins or grants operations. */
 function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   if(!record(args)||Object.keys(args).some(k=>!['entity','member','value'].includes(k)))throw new Error('each query accepts {entity:string,member?:[...],value?:[...]}');
@@ -286,6 +314,7 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   const unionDatasets=new Set(abstractDatasetUnions.flatMap(union=>union.datasets));
   const candidates=index.properties.filter(p=>unionDatasets.has(p.dataset)||
     scopes.has(scopeKey(p.entity,p.dataset)));
+  const scoped=new Set(candidates);
   const selected=new Map<Candidate,{props:string[];values:{q:string;id:string;type:string;facts:Record<string,any>}[]}>();
   const select=(p:Candidate)=>{let match=selected.get(p);if(!match)selected.set(p,match={props:[],values:[]});return match;};
   if(!summaryOnly)for(const {candidate} of classificationMatches)select(candidate);
@@ -294,9 +323,13 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
     if(!/[\p{L}\p{N}]/u.test(q)){unmatched.member.push(q);continue;}
     const query=lexicalQuery(q);
     const hits=candidates.map(p=>({p,matched:matchLexical(query,fields(p.words)).hits.length})).filter(hit=>hit.matched);
-    if(!hits.length)unmatched.member.push(q);
-    // Preserve fuzzy hits when a compound term has no complete match.
     const complete=hits.some(hit=>hit.matched===query.terms.length);
+    if(!complete){
+      const related=memberCandidates(index.properties,scoped,args.entity,query.terms);
+      for(const candidate of related)select(candidate).props.push(q);
+      if(related.length||!hits.length)unmatched.member.push(q);
+    }
+    // Preserve fuzzy scoped hits when a compound term has no complete match.
     for(const hit of hits)if(!complete||hit.matched===query.terms.length)select(hit.p).props.push(q);
   }
   for(const q of values){
@@ -307,6 +340,7 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   }
   const results=[...selected].map(([p,matched])=>({
     ...p.property,entity:p.entity,dataset:p.dataset,subject:p.subject,matched,
+    ...(!scoped.has(p)&&{outsideScope:true}),
     classifications:classificationMatches.filter(match=>match.candidate===p).map(({dimension,value})=>({dimension,variant:decodeURIComponent(value.id.split('/').at(-1)!)})),
     entries:unique([...p.property.dimensions,...p.property.measures,...p.property.counters]).map(id=>{
       const fact=index.points.get(id)!.fact;
@@ -398,11 +432,13 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
   }
   const extensions=new Map(queries.flatMap(query=>query.extensions.map(e=>[e.dataset,e.fields] as const)));
   const hits=new Map<string,Set<string>>();
+  const relatedHits=new Map<string,Set<string>>();
   const details=new Set<string>();
   for(const query of queries)for(const item of query.results){
     details.add(item.dataset);
     const dataset=item.entries.map(entry=>contracts[entry.id]?.dataset).find(Boolean)??item.dataset;
-    const names=hits.get(dataset)??new Set<string>();
+    const destination=item.outsideScope?relatedHits:hits;
+    const names=destination.get(dataset)??new Set<string>();
     if(extensions.has(item.dataset))names.add('Extension');
     for(const {dimension,variant} of item.classifications){
       const contract=contracts[dimension];
@@ -419,9 +455,13 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
       const label=entry.label&&entry.label!==contract.symbol?' '+entry.label.replace(/[\r\n`]/g,' '):'';
       names.add('`'+symbol+'`'+label);
     }
-    if(names.size)hits.set(dataset,names);
+    if(names.size)destination.set(dataset,names);
   }
   for(const [dataset,names] of hits)lines.push('- `'+dataset+'` · '+[...names].join('、'));
+  if(relatedHits.size){
+    lines.push('其他数据集中的指标候选（请核对数据集范围及关联关系）：');
+    for(const [dataset,names] of relatedHits)lines.push('- `'+dataset+'` · '+[...names].join('、'));
+  }
   for(const id of unique(queries.flatMap(query=>query.datasets))){
     if(details.has(id))continue;
     const contract=contracts[id];
@@ -455,8 +495,11 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
     if(nearSymbols.length)lines.push('相近候选：'+nearSymbols.slice(0,5).join('、'));
     lines.push('可用 `dari_kg_info({ids:["help::ic::DATASETS"]})` 查看完整目录。');
   }else if(unmatchedParts.length){
-    lines.push('未命中项：'+unmatchedParts.join('；'));
+    lines.push((relatedHits.size?'原检索范围内未命中项：':'未命中项：')+unmatchedParts.join('；'));
     if(nearSymbols.length)lines.push('相近候选：'+nearSymbols.slice(0,5).join('、'));
+    if(queries.some(query=>query.unmatched.member.length)){
+      lines.push('可用 `dari_kg_info({ids:["help::ic::DATASETS"]})` 核对指标所属数据集。');
+    }
   }
   return [{type:'text' as const,text:lines.join('\n')}];
 }
