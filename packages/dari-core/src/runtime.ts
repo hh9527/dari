@@ -567,7 +567,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
  function renderChart(n:Node):import('./host.ts').FigureOutput {
   const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));const ref=(key:string)=>a[key].path[0];
   const input=p.bindings.get(ref('data'))!;
-  const viewportData=input.viewport?remoteViewport(ref('data'),n.checkedViewport??{limit:Math.min(input.viewport.max_limit,n.name==='Table'?10:100),offset:0}):undefined;
+  const viewportData=input.viewport?remoteViewport(ref('data'),n.checkedViewport??{limit:Math.min(input.viewport.max_limit,n.name==='Table'?(dataScope==='answer'?10:20):100),offset:0}):undefined;
   const limit=presentationLimit(n.name,!!input.pivot);
   if(!viewportData){
    for(const key of ['data','nodes'])if(a[key]){const b=p.bindings.get(ref(key));if(b?.result?.maxRows===undefined||b.result.maxRows>limit||(!b.pivot&&binding(ref(key)).length>limit))throw Error('Presentation requires a proven and actual bound <= '+limit);}

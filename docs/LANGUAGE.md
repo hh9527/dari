@@ -273,7 +273,7 @@ answer tree! { Answer [
 | group_by | Table(S)，分组键有效 | 分组计划，由 project 定义聚合结果 |
 | order_by | 字段具有比较能力 | 保留 Schema 和上界，建立排序契约 |
 | top(n[, ...tie_breakers]) | 已有排序或至多一行，n 为 1..500 | Table(S)，上界为原上界与 n 的较小值，探测第 n + 1 行边界并列并提供 has_boundary_tie |
-| fit_to_view() | 已有排序或至多一行 | Viewport(S)，交给展示组件自动适配（Table 前 10 条、图表前 100 条），附精确 total_count |
+| fit_to_view() | 已有排序或至多一行 | Viewport(S)，交给展示组件自动适配（Table 在 Answer 前 10 条、在 Report 前 20 条，图表前 100 条），附精确 total_count |
 | into_opt() | 已证明至多一行 | Option(S)，至多一行 |
 | map_opt | Option(S)，有效的 $.field | Option(T)，嵌套可空性归一化 |
 
@@ -299,7 +299,7 @@ query!、tree! 和 context! 的 ! 标记专用语法。filter、project 和 orde
 
 用 `rows |> order_by(desc(rows.score), asc(rows.id)) |> nth(2) |> into_opt()` 取得第二行。位置从 1 开始，按排序后的行逐行计数。并列时用稳定次键。行数不足时，`nth` 返回空表，`into_opt()` 将它转换为 `None`。
 
-有序结果用 `top(N)`（可写 `top(N, asc($.id))` 将稳定性次键置于 `N` 之后，与 `order_by` 中的业务排序分离）回答排名问题，返回完整的入榜结果。远端执行时 `top(N)` 单次探测第 `N + 1` 行，并严格按 `order_by` 业务键检测榜单边界是否存在并列项；仅存在并列时自动在 `Table` / 图表（及 `dataDocument`）中标注（标注列名优先使用 `spec.labels` 或图表轴/指标标签的显示名，未声明时回退字段名），同时在结果绑定（含 `top(1) |> into_opt()` 及其别名）上提供 `has_boundary_tie`（`Bool`）属性供正文引用。分区排名 `top_per(分区, 业务排序..., N[, 稳定次键...])` 同样支持在 `N` 之后声明稳定次键（兼容写在 `N` 之前）。面向展示的有序清单或图表滑窗推荐在末尾使用 `order_by(...) |> fit_to_view()`，由消费组件自动决定视口大小（`Table` 前 10 条、图表前 100 条），并自动报告精确总数；结果绑定提供 `total_count`（`Int`，无 `fetched_count`）。
+有序结果用 `top(N)`（可写 `top(N, asc($.id))` 将稳定性次键置于 `N` 之后，与 `order_by` 中的业务排序分离）回答排名问题，返回完整的入榜结果。远端执行时 `top(N)` 单次探测第 `N + 1` 行，并严格按 `order_by` 业务键检测榜单边界是否存在并列项；仅存在并列时自动在 `Table` / 图表（及 `dataDocument`）中标注（标注列名优先使用 `spec.labels` 或图表轴/指标标签的显示名，未声明时回退字段名），同时在结果绑定（含 `top(1) |> into_opt()` 及其别名）上提供 `has_boundary_tie`（`Bool`）属性供正文引用。分区排名 `top_per(分区, 业务排序..., N[, 稳定次键...])` 同样支持在 `N` 之后声明稳定次键（兼容写在 `N` 之前）。面向展示的有序清单或图表滑窗推荐在末尾使用 `order_by(...) |> fit_to_view()`，由消费组件自动决定视口大小（`Table` 在 `Answer` 中前 10 条、在 `Report` 中前 20 条，图表前 100 条），并自动报告精确总数；结果绑定提供 `total_count`（`Int`，无 `fetched_count`）。
 
 ## 诊断反馈契约
 

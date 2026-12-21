@@ -550,7 +550,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     suggestion:'在 query! 内写 rows |> pivot({...})。用 dari_kg_info 点读 ops::pivot 查看完整参数。'
    });
    if(['into_opt','into_one','fit_to_view','count','truncate','nth','top','filter','project','order_by','group_by','distinct','from','join','union','union_all','intersect','except'].includes(n.name)){
-    err(n,n.name+' requires a query pipeline context',{code:'plan-operator-context',reason:n.name+' 是关系计划算子，不是顶层标量函数',suggestion:n.name==='into_opt'?'在原查询的末尾对已证明至多一行的表使用 into_opt()。若要从多行中选首行，先按业务口径 order_by(...) |> top(1)。':n.name==='into_one'?'在原查询的末尾对已证明恒为一行的表使用 into_one()（例如 group_by({}) |> project({...}) |> into_one()）。':n.name==='fit_to_view'?'在 query! 管道末尾对已排序的查询使用 |> fit_to_view()，交给 Table 或图表组件按视口自动适配展示（表格前 10 条、图表前 100 条）。':n.name==='count'?'在 query! 块内对查询管道使用 |> count()，或在 project({...}) 内使用 count()。':'在 query! 块内组合模型查询计划。'});
+    err(n,n.name+' requires a query pipeline context',{code:'plan-operator-context',reason:n.name+' 是关系计划算子，不是顶层标量函数',suggestion:n.name==='into_opt'?'在原查询的末尾对已证明至多一行的表使用 into_opt()。若要从多行中选首行，先按业务口径 order_by(...) |> top(1)。':n.name==='into_one'?'在原查询的末尾对已证明恒为一行的表使用 into_one()（例如 group_by({}) |> project({...}) |> into_one()）。':n.name==='fit_to_view'?'在 query! 管道末尾对已排序的查询使用 |> fit_to_view()，交给 Table 或图表组件按视口自动适配展示（Answer 表格前 10 条、Report 表格前 20 条、图表前 100 条）。':n.name==='count'?'在 query! 块内对查询管道使用 |> count()，或在 project({...}) 内使用 count()。':'在 query! 块内组合模型查询计划。'});
    }
    const matches=[...p.types].filter(([name,t])=>name.endsWith('::'+n.name)&&t.kind==='nominal'&&!t.codec?.variants);
    if(matches.length===1&&n.args.length===1)err(n,'Unknown constructor '+n.name,{
@@ -2134,7 +2134,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    suggestion:'使用 LineChart(data = '+dataName+') 自动沿用这三个字段，或在 spec 中显式声明 x、series 和 value。'
   };
  }
- function tree(n:Node,env:Record<string,Type>={}):Type{
+ function tree(n:Node,env:Record<string,Type>={},container:'answer'|'report'='answer'):Type{
+  const activeContainer:'answer'|'report'=n.name==='Report'?'report':n.name==='Answer'?'answer':container;
   const contract=componentContract(n.name,p.host);
   const checked:CheckedTreeNode={at:n.at,name:n.name,contract,attributes:n.attrs.map((a:Node)=>({at:a.at,name:a.name}))};p.treeNodes.push(checked);
   const attributeType=(key:string,type:Type)=>{const attr=checked.attributes.find(a=>a.name===key);if(attr)attr.type=type;};
@@ -2143,9 +2144,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const attrs:Record<string,Node>=Object.create(null);for(const a of n.attrs){if(Object.hasOwn(attrs,a.name))err(a,'Duplicate attribute '+a.name);attrs[a.name]=a.value;}
   function extractViewportSlice(spec:Record<string,any>,data:Binding,specNode:Node):{limit:number;offset:number}|undefined {
    if(Object.hasOwn(spec,'page_size')||Object.hasOwn(spec,'page'))
-    err(specNode,'page_size and page are not configurable in spec; fit_to_view() automatically fits Table to 20 rows and charts to 100 rows');
+    err(specNode,'page_size and page are not configurable in spec; fit_to_view() automatically fits Table (10 rows in Answer, 20 rows in Report) and charts to 100 rows');
    if(!data.viewport)return undefined;
-   return {limit:Math.min(data.viewport.max_limit,n.name==='Table'?10:100),offset:0};
+   return {limit:Math.min(data.viewport.max_limit,n.name==='Table'?(activeContainer==='report'?20:10):100),offset:0};
   }
   function presentationBound(key:string,binding:Binding):Fault|undefined {
    if(key==='data'&&binding.viewport)return;
@@ -2283,7 +2284,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(c.k==='iflet'){const t=infer(c.test,scope);if(t.kind!=='option')err(c.test,'if let Some requires Option(T)');const nested={...scope,[c.name]:t.inner!};c.yes.forEach((child:Node)=>checkChild(child,nested));c.no.forEach((child:Node)=>checkChild(child,scope));return;}
    if(c.k==='if'){bool(c.test,infer(c.test,scope));[...c.yes,...c.no].forEach((child:Node)=>checkChild(child,scope));return;}
    if(['Report','Answer'].includes(c.name))err(c,'Declare report separately and reference it with UseReport; Answer is the unique root');
-   const t=tree(c,scope);if(!['content','figure'].includes(t.kind))err(c,'Expected inline content or a chart component');
+   const t=tree(c,scope,activeContainer);if(!['content','figure'].includes(t.kind))err(c,'Expected inline content or a chart component');
   }
   n.children.forEach((c:Node)=>checkChild(c,env));if(invalidChild)throw new UpstreamTypeUnavailable();
   return{kind:n.name==='Answer'?'answer':n.name==='Report'?'report':n.name==='ColumnChart'?'figure':'content'};

@@ -101,12 +101,19 @@ const src = `
     |> order_by(desc($.score))
     |> top(2, asc($.id))
   };
+  report rep = tree! {
+    Report [
+      h1 ["明细报表"],
+      Table(data = list, spec = { title: "报表清单", labels: { id: "编号", score: "得分" } })
+    ]
+  };
   answer tree! {
     Answer [
       h1 ["测试交付"],
       p ["完整清单与并列榜单"],
       Table(data = list, spec = { title: "完整清单", labels: { id: "编号", score: "得分" } }),
-      Table(data = top2, spec = { title: "前 2 名", labels: { id: "编号", score: "得分" } })
+      Table(data = top2, spec = { title: "前 2 名", labels: { id: "编号", score: "得分" } }),
+      UseReport(ref = rep)
     ]
   };
 `;
@@ -150,9 +157,15 @@ const src = `
   assert.equal(out.answerWidgets?.[1].widgetId, 'table-2');
   assert.equal(out.answerWidgets?.[1].interactive, 'bounded');
   assert.equal(out.answerWidgets?.[1].tieNote, '第 2 位按 得分 存在榜单外并列项');
-  // Initial render executes each query exactly once (no double DB query)
-  assert.equal(execCalls.filter(c => c.kind === 'viewport').length, 1);
+  // Initial render executes each distinct viewport slice once (Answer=10, Report=20)
+  assert.equal(execCalls.filter(c => c.kind === 'viewport' && c.limit === 10).length, 1);
+  assert.equal(execCalls.filter(c => c.kind === 'viewport' && c.limit === 20).length, 1);
   assert.equal(execCalls.filter(c => c.kind === 'bounded').length, 1);
+  // Report static Table stays at 20 rows (A4 single-page friendly)
+  const repHtml = out.artifacts['rep.html'];
+  assert.ok(repHtml.includes('共 45 条，展示前 20 条'));
+  assert.ok(repHtml.includes('item-020'));
+  assert.ok(!repHtml.includes('item-021'));
 }
 
 // 3. resolveTableViewport evaluates ONLY the target viewport table
