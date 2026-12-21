@@ -54,6 +54,8 @@ export type QueryExprType =
 export type PivotOptions = {index:string;columns:string;values:string;max_rows:number;max_columns:number;rank_columns?:'SumDescKeyAsc'|'WindowMeasureDescKeyAsc'|'FirstLastDeclineDescKeyAsc'};
 export type ViewportContract = {default_limit:number;max_limit:number};
 export type ViewportSlice = {limit:number;offset:number};
+export type BoundaryTieContract = {limit:number;keys:string[];displayKeys:string[]};
+export type BoundaryTieResult = {tied:boolean;rank:number;keys:string[]};
 export type QueryOperation =
     {kind:'include_empty'} |
     {kind:'cast_as';target:string;node?:number;traits?:string[];optionalTraits?:string[];keepKeys?:{name:string;value:QueryExprType}[]} |
@@ -66,10 +68,10 @@ export type QueryOperation =
     {kind:'group_by_identity';node:number} |
     {kind:'filter';predicate:QueryExprType} |
     {kind:'project';value:QueryExprType} |
-    {kind:'top_per'|'wide_per';countRows?:boolean;byIdentity?:boolean;keys:string[];terms:{direction:'Asc'|'Desc';column:string}[];count:number} |
+    {kind:'top_per'|'wide_per';countRows?:boolean;byIdentity?:boolean;keys:string[];terms:{direction:'Asc'|'Desc';column:string}[];tieBreak?:{direction:'Asc'|'Desc';column:string}[];count:number} |
     {kind:'lookup_identity';identity:string;domain:string;label:string} |
     {kind:'order_by';terms:{direction:'Asc'|'Desc';value:QueryExprType}[]} |
-    {kind:'take';count:number} |
+    {kind:'take';count:number;checkTie?:boolean;tieBreak?:{direction:'Asc'|'Desc';value:QueryExprType}[]} |
     {kind:'nth';count:number} |
     {kind:'count_distinct';column:string} |
     {kind:'distinct'};
@@ -81,7 +83,7 @@ export type InputSource =
     {kind:'union_all';inputs:IntentType[]};
 export type IntentType = {source:ScanSource|InputSource;steps:(QueryOperation&{id:string})[]};
 export type ProofReceipt={contractId:string;inputDigest:string;consumedStepIds:string[]};
-export type ModelShape = {element:Type;container:'table'|'option'|'viewport';minRows?:number;maxRows?:number;keyColumns?:readonly string[];pivot?:PivotOptions;pivotColumnBound?:number;viewport?:ViewportContract};
+export type ModelShape = {element:Type;container:'table'|'option'|'viewport';minRows?:number;maxRows?:number;keyColumns?:readonly string[];pivot?:PivotOptions;pivotColumnBound?:number;viewport?:ViewportContract;boundaryTie?:BoundaryTieContract};
 export type CheckedIntent = ModelShape & {plan:unknown;receipt:ProofReceipt;hasTotal?:boolean};
 export type ResultColumn = {name:string;type:string;nullable:boolean};
 export type Subset = {
@@ -127,7 +129,7 @@ export type ModelCheckPort = {
     check_type(intent:IntentType,encoded:EncodedIntent):CheckedIntent;
 };
 /** Backend rows use the published column encoding; execution never re-plans the query. */
-export type RemoteResult={rows:SqlRow[];columns:ResultColumn[];max_rows?:number;pivot?:{index:unknown;cells:[unknown,unknown][]}[];total?:number};
+export type RemoteResult={rows:SqlRow[];columns:ResultColumn[];max_rows?:number;pivot?:{index:unknown;cells:[unknown,unknown][]}[];total?:number;boundaryTie?:BoundaryTieResult};
 /** The adapter owns lowering, backend connections and execution. */
 export type ModelExecutionPort={
     contractId:string;
@@ -167,6 +169,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'group_by':
                 case 'project': scan(step.value); break;
                 case 'order_by': step.terms.forEach(term=>scan(term.value)); break;
+                case 'take': step.tieBreak?.forEach(term=>scan(term.value)); break;
                 case 'cast_as': step.keepKeys?.forEach(entry=>scan(entry.value)); break;
             }
         }
@@ -228,13 +231,14 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'filter':body=expression(step.predicate);break;
                 case 'group_by':
                 case 'project':body=expression(step.value);break;
-                case 'wide_per':case 'top_per':body={keys:step.keys,...(step.byIdentity?{by_identity:true}:{}),terms:step.terms,count:step.count,...(step.countRows?{count_rows:true}:{})};break;
+                case 'wide_per':case 'top_per':body={keys:step.keys,...(step.byIdentity?{by_identity:true}:{}),terms:step.terms,...(step.tieBreak?.length?{tie_break:step.tieBreak}:{}),count:step.count,...(step.countRows?{count_rows:true}:{})};break;
                 case 'order_by':body={terms:step.terms.map(t=>({direction:t.direction,value:expression(t.value)}))};break;
                 case 'cast_as':body={target:step.target,...(step.traits?.length?{traits:step.traits}:{}),
                     ...(step.optionalTraits?.length?{optional_traits:step.optionalTraits}:{}),...(step.node===undefined?{}:{node:nodes[step.node].id}),
                     ...(step.keepKeys?.length?{keep_keys:step.keepKeys.map(entry=>({name:entry.name,value:expression(entry.value)}))}:{})};break;
                 case 'group_by_identity':body={node:nodes[step.node].id};break;
-                case 'nth':case 'take':body={count:step.count};break;
+                case 'nth':body={count:step.count};break;
+                case 'take':body={count:step.count,...(step.checkTie?{check_tie:true}:{}),...(step.tieBreak?.length?{tie_break:step.tieBreak.map(t=>({direction:t.direction,value:expression(t.value)}))}:{})};break;
                 case 'count_distinct':body={column:step.column};break;
                 case 'lookup_identity':body={identity:step.identity,domain:step.domain,label:step.label};break;
                 case 'distinct':case 'include_empty':case 'viewport':body={};break;

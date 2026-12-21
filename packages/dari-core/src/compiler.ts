@@ -33,7 +33,7 @@ export const editorFunctions=[
  ...Object.keys(calendarFunctions)
 ];
 export type Type={kind:string;name?:string;modelLogical?:string;wireStorage?:string;displayName?:string;semantic?:string;conversionUnit?:{quantity:string;scale:number};measure?:{metric:string;quant:string};presentation?:{multiplier:number;suffix:string;precision?:number};meanResult?:Type;inner?:Type;fields?:Record<string,Type>;input?:Type;output?:Type;codec?:import('./model.ts').ValueCodec};
-export type Binding={internal?:boolean;type:Type;ast:Node;kind:string;modelPlan?:unknown;pivot?:import('./model.ts').PivotOptions;viewport?:import('./model.ts').ViewportContract;includeTotal?:boolean;parameters?:Node[];result?:ResultContract};
+export type Binding={internal?:boolean;type:Type;ast:Node;kind:string;modelPlan?:unknown;pivot?:import('./model.ts').PivotOptions;viewport?:import('./model.ts').ViewportContract;includeTotal?:boolean;hasBoundaryTie?:boolean;parameters?:Node[];result?:ResultContract};
 export type CheckedReference={at:number;path:string[];type:Type;rootType:Type;symbol?:string};
 export type CheckedTreeNode={at:number;name:string;contract?:ComponentContract;attributes:{at:number;name:string;type?:Type}[]};
 export type Program={treeNodes:CheckedTreeNode[];references:CheckedReference[];types:Map<string,Type>;bindings:Map<string,Binding>;answer:string;source:string;warnings:import('./diagnostics.ts').Diagnostic[];model?:ModelPort;modelContractId?:string;modelImplementationId?:string;contextType?:Type;contextContractId?:string;host?:HostPort};
@@ -280,16 +280,23 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   return source.measure&&target.name?{...result,inner:result.kind==='option'?{...result.inner!,measure:{metric:source.measure.metric,quant:target.name}}:undefined,measure:result.kind==='option'?undefined:{metric:source.measure.metric,quant:target.name}}:result;
  }
  function infer(n:Node,env:Record<string,Type>={}):Type{
-  if(n.k==='ref'&&n.path.length===2&&['fetched_count','total_count'].includes(n.path[1])){
+  if(n.k==='ref'&&n.path.length===2&&['fetched_count','total_count','has_boundary_tie'].includes(n.path[1])){
    const targetType=Object.hasOwn(env,n.path[0])?env[n.path[0]]:p.bindings.get(n.path[0])?.type;
-   if(targetType?.kind==='table')return n.resolvedType=scalar('Int');
-   if(targetType?.kind==='viewport'){
-    if(n.path[1]==='total_count')return n.resolvedType=scalar('Int');
-    err(n,'fetched_count is unavailable on Viewport; each consuming widget chooses its own viewport budget',{
-     code:'viewport-fetched-count',
-     reason:'Viewport 代表视口策略，不同组件可按不同预算读取同一查询',
-     suggestion:'用 '+n.path[0]+'.total_count 读取背后的精确原始行数'
-    });
+   if(n.path[1]==='has_boundary_tie'){
+    if(targetType?.kind==='table')return n.resolvedType=scalar('Bool');
+    if(targetType?.kind==='option'&&!Object.hasOwn(env,n.path[0])&&p.bindings.get(n.path[0])?.hasBoundaryTie)return n.resolvedType=scalar('Bool');
+    if(targetType?.kind==='viewport')err(n,'has_boundary_tie is only available on top(N) results, not fit_to_view()',{code:'viewport-boundary-tie'});
+    if(targetType?.kind==='option')err(n,'has_boundary_tie is only available on Table or top(1) |> into_opt() results',{code:'boundary-tie-context'});
+   }else{
+    if(targetType?.kind==='table')return n.resolvedType=scalar('Int');
+    if(targetType?.kind==='viewport'){
+     if(n.path[1]==='total_count')return n.resolvedType=scalar('Int');
+     err(n,'fetched_count is unavailable on Viewport; each consuming widget chooses its own viewport budget',{
+      code:'viewport-fetched-count',
+      reason:'Viewport 代表视口策略，不同组件可按不同预算读取同一查询',
+      suggestion:'用 '+n.path[0]+'.total_count 读取背后的精确原始行数'
+     });
+    }
    }
   }
   if(n.k==='projection')err(n,'$.field requires an input row context; use it in figure settings or map_opt');
@@ -302,7 +309,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    for(const binding of n.bindings){if(names.has(binding.name))err(binding,'Duplicate local binding '+binding.name);const t=infer(binding.value,local);names.add(binding.name);local[binding.name]=t;p.references.push({at:binding.at,path:[binding.name],type:t,rootType:t});}
    return n.resolvedType=infer(n.result,local);
   }
-  if(n.k==='field'){const base=infer(n.base,env);if(base.kind==='table'&&['fetched_count','total_count'].includes(n.field))return n.resolvedType=scalar('Int');if(base.kind==='viewport'){if(n.field==='total_count')return n.resolvedType=scalar('Int');if(n.field==='fetched_count')err(n,'fetched_count is unavailable on Viewport; each consuming widget chooses its own viewport budget',{code:'viewport-fetched-count'});}if(!['schema','range'].includes(base.kind))err(n,'Cannot access '+n.field+' on '+show(base));return base.fields![n.field];}
+  if(n.k==='field'){const base=infer(n.base,env);if(base.kind==='table'&&['fetched_count','total_count'].includes(n.field))return n.resolvedType=scalar('Int');if(base.kind==='table'&&n.field==='has_boundary_tie')return n.resolvedType=scalar('Bool');if(base.kind==='viewport'){if(n.field==='total_count')return n.resolvedType=scalar('Int');if(n.field==='fetched_count')err(n,'fetched_count is unavailable on Viewport; each consuming widget chooses its own viewport budget',{code:'viewport-fetched-count'});if(n.field==='has_boundary_tie')err(n,'has_boundary_tie is only available on top(N) results, not fit_to_view()',{code:'viewport-boundary-tie'});}if(!['schema','range'].includes(base.kind))err(n,'Cannot access '+n.field+' on '+show(base));return base.fields![n.field];}
   if(n.k==='literal')return scalar(n.literal);
   if(n.k==='array'){
    if(!n.items.length)err(n,'Cannot infer the element type of an empty array');
@@ -1780,27 +1787,31 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      if(expr.kind!=='output')return err(value,step.name+' requires projected columns');
      return expr.name;
     };
-    const count=step.args.at(-1);
-    if(step.args.length<3||count.k!=='literal'||!Number.isInteger(count.value)||count.value<1||count.value>MAX_RESULT_ROWS)err(step,step.name+' requires partition keys, ordering, and a static count in 1..500',{
+    const literalOffset=step.args.slice(1).findIndex((arg:Node)=>arg.k==='literal');
+    const countIdx=literalOffset>=0?1+literalOffset:-1;
+    const count=countIdx>=0?step.args[countIdx]:undefined;
+    if(step.args.length<3||countIdx<2||!count||count.k!=='literal'||!Number.isInteger(count.value)||count.value<1||count.value>MAX_RESULT_ROWS||step.args.slice(countIdx+1).some((arg:Node)=>arg.k==='literal'))err(step,step.name+' requires partition keys, ordering, a static count in 1..500, and optional stability tie-breakers',{
      code:'partition-signature',end:step.end,
-     reason:'签名格式为 rows |> '+step.name+'(分区, 排序..., 每组行数)。',
-     suggestion:'用法：rows |> '+step.name+'({key: rows.col}, desc(rows.metric), asc(rows.id), 5)。见 ops::'+step.name+'。'
+     reason:'签名格式为 rows |> '+step.name+'(分区, 业务排序..., 每组行数[, 稳定次键...])。',
+     suggestion:'用法：rows |> '+step.name+'({key: rows.col}, desc(rows.metric), 5, asc(rows.id))。见 ops::'+step.name+'。'
     });
     const partition=step.args[0];
     const byIdentity=partition.k==='ref'&&partition.path.length===1&&partition.path[0]==='out';
     const keys=byIdentity?(partition.identityScope??[]):settle(fieldsOf(partition),field=>column(field.value));
     if(!byIdentity&&!keys.length)err(step,step.name+' requires at least one partition key',{
      code:'partition-keys',end:partition.end,
-     suggestion:'传入模型节点绑定或命名键对象，例如 '+step.name+'({key: rows.col}, desc(rows.metric), asc(rows.id), 5)。'
+     suggestion:'传入模型节点绑定或命名键对象，例如 '+step.name+'({key: rows.col}, desc(rows.metric), 5, asc(rows.id))。'
     });
-    const terms=settle(step.args.slice(1,-1),(term:Node)=>{
+    const parsePartitionTerm=(term:Node)=>{
      if(term.k!=='call'||!['asc','desc'].includes(term.name)||term.args.length!==1)err(term,step.name+' ordering requires asc/desc terms',{
       code:'partition-order',end:term.end,
-      reason:'第一个参数已指定分区，最后一个参数是每组行数，中间只能放排序项。',
-      suggestion:'分区使用一个身份绑定（rows）或命名列对象（{key: rows.col}），例如 rows |> '+step.name+'({key: rows.col}, desc(rows.metric), asc(rows.id), 5)。见 ops::'+step.name+'。'
+      reason:'第一个参数指定分区，中间是排序项，随后是每组行数，末尾可选稳定次键排序项。',
+      suggestion:'分区使用一个身份绑定（rows）或命名列对象（{key: rows.col}），例如 rows |> '+step.name+'({key: rows.col}, desc(rows.metric), 5, asc(rows.id))。见 ops::'+step.name+'。'
      });
      return {direction:term.name==='desc'?'Desc' as const:'Asc' as const,column:column(term.args[0])};
-    });
+    };
+    const terms=settle(step.args.slice(1,countIdx),parsePartitionTerm);
+    const tieBreak=settle(step.args.slice(countIdx+1),parsePartitionTerm);
     if(step.name==='truncate_per'){
      currentOutputNulls.set('partition_total_count',false);
      currentOutputNulls.set('partition_fetched_count',false);
@@ -1813,7 +1824,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      }
      currentOutputNulls=wideNulls;
     }
-    steps.push({kind:step.name==='wide_per'?'wide_per':'top_per',keys,terms,...(byIdentity?{byIdentity:true}:{}),count:count.value,countRows:step.name==='truncate_per'});
+    steps.push({kind:step.name==='wide_per'?'wide_per':'top_per',keys,terms,...(tieBreak.length?{tieBreak}:{}),...(byIdentity?{byIdentity:true}:{}),count:count.value,countRows:step.name==='truncate_per'});
    }else if(step.name==='order_by'){
     if(!step.args.length)err(step,'order_by requires an ordering');
     const terms=settle(step.args,(term:Node)=>{
@@ -1901,9 +1912,16 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(step.args.length!==1||position.k!=='literal'||!Number.isSafeInteger(position.value)||position.value<1)
      err(step,'nth requires a positive integer position, starting at 1');
     steps.push({kind:'nth',count:position.value});
-   }else if(step.name==='truncate'||step.name==='top'){
-    if(step.args.length!==1||step.args[0].k!=='literal'||!Number.isInteger(step.args[0].value)||step.args[0].value<1||step.args[0].value>MAX_RESULT_ROWS)err(step,step.name+' requires a static integer 1..500');
+   }else if(step.name==='truncate'){
+    if(step.args.length!==1||step.args[0].k!=='literal'||!Number.isInteger(step.args[0].value)||step.args[0].value<1||step.args[0].value>MAX_RESULT_ROWS)err(step,'truncate requires a static integer 1..500');
     steps.push({kind:'take',count:step.args[0].value});
+   }else if(step.name==='top'){
+    if(!step.args.length||step.args[0].k!=='literal'||!Number.isInteger(step.args[0].value)||step.args[0].value<1||step.args[0].value>MAX_RESULT_ROWS)err(step,'top requires a static integer 1..500 followed by optional asc/desc tie-breakers');
+    const tieBreak=settle(step.args.slice(1),(term:Node)=>{
+     if(term.k!=='call'||!['asc','desc'].includes(term.name)||term.args.length!==1)err(term,'top tie-breakers require asc/desc with a model member or projected field');
+     return {direction:term.name==='desc'?'Desc' as const:'Asc' as const,value:expression(term.args[0])};
+    });
+    steps.push({kind:'take',count:step.args[0].value,checkTie:true,...(tieBreak.length?{tieBreak}:{})});
    }else if(step.name==='fit_to_view'){
     if(step!==n.steps.at(-1))err(step,'fit_to_view() must be the final query operation');
     if(step.args.length!==0)err(step,'fit_to_view() takes no arguments; viewport size is governed automatically by the consuming component');
@@ -2464,7 +2482,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const wanted=type(d.annotation);
    if(!compatible(wanted,t!))err(d,'Declaration annotation expects '+show(wanted)+'; got '+show(t!),mismatchDetails(wanted,t!));
    if(wanted.kind==='option'&&t!.name==='None')t=wanted;
-  }if(d.editorBinding){const b=d.editorBinding;p.references.push({at:b.nameAt??b.at,path:[b.displayName??b.name],type:t!,rootType:t!});}p.bindings.set(d.name,{internal:!!d.internal,type:t!,ast:d.value,kind,modelPlan:modelShape?.plan,pivot:modelShape?.pivot,viewport:modelShape?.viewport,includeTotal:kind==='model'&&(!!modelShape?.viewport||d.value.steps.some((step:Node)=>step.name==='truncate')),parameters,result:(modelShape?{element:modelShape.element,container:t!.kind==='option'?'option':t!.kind==='viewport'?'viewport':'table',minRows:modelShape.minRows,maxRows:modelShape.maxRows,keyColumns:modelShape.keyColumns,ordering:modelOrdering}:kind==='literal_table'?{element:t!.inner!,container:'table',minRows:d.value.args[0].items.length,maxRows:d.value.args[0].items.length,ordering:[]}:undefined)});
+  }if(d.editorBinding){const b=d.editorBinding;p.references.push({at:b.nameAt??b.at,path:[b.displayName??b.name],type:t!,rootType:t!});}const hasBoundaryTie=(kind==='model'&&(!!modelShape?.boundaryTie||d.value.steps.some((step:Node)=>step.name==='top')))||(d.value.k==='ref'&&d.value.path.length===1&&!!p.bindings.get(d.value.path[0])?.hasBoundaryTie);p.bindings.set(d.name,{internal:!!d.internal,type:t!,ast:d.value,kind,modelPlan:modelShape?.plan,pivot:modelShape?.pivot,viewport:modelShape?.viewport,includeTotal:kind==='model'&&(!!modelShape?.viewport||d.value.steps.some((step:Node)=>step.name==='truncate')),hasBoundaryTie,parameters,result:(modelShape?{element:modelShape.element,container:t!.kind==='option'?'option':t!.kind==='viewport'?'viewport':'table',minRows:modelShape.minRows,maxRows:modelShape.maxRows,keyColumns:modelShape.keyColumns,ordering:modelOrdering}:kind==='literal_table'?{element:t!.inner!,container:'table',minRows:d.value.args[0].items.length,maxRows:d.value.args[0].items.length,ordering:[]}:undefined)});
   }catch(error){finding(error);if(!p.bindings.has(d.name)&&!p.types.has(d.name))failed.add(d.name);}
  }
  if(diagnostics.hasErrors()&&!partial)throw new DiagnosticFailure(source,diagnostics.list(),p.warnings);

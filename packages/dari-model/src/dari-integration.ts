@@ -1,7 +1,7 @@
 import {pivotSql} from './sqlite-pivot.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {registerCalendarFunctions,registerSqliteRegexp} from '@local/dari-core';
-import type {ModelCheckPort,ModelExecutionPort,Type} from '@local/dari-core';
+import type {ModelCheckPort,ModelExecutionPort,Type,BoundaryTieResult,SqlRow} from '@local/dari-core';
 import {openPostgres} from './postgres-executor.ts';
 import {openModel,replayModel,type ModelProofs} from './telora-model.ts';
 import {resolveDialect,type ModelDialect} from './dialect.ts';
@@ -30,11 +30,29 @@ export async function createIntegration(options:{model?:string;database?:string;
     dialect==='Postgres'?'postgres':dialect==='Uql'?'uql':'sqlite',query.columns.find(column=>column.name===columns)?.type==='String');
   return {...query,sql};
  }
+ function finalizeBoundaryTie(rawRows:SqlRow[],columns:{name:string}[],spec?:{limit:number;keys:string[];display_keys:string[]}):{rows:SqlRow[];boundaryTie?:BoundaryTieResult}{
+  if(!spec)return {rows:rawRows,boundaryTie:undefined};
+  const hasExtra=rawRows.length>spec.limit;
+  const tied=hasExtra&&spec.keys.every(key=>{
+   const a=rawRows[spec.limit-1][key],b=rawRows[spec.limit][key];
+   return (a==null&&b==null)||a===b;
+  });
+  const allowed=new Set(columns.map(c=>c.name));
+  const rows=rawRows.slice(0,spec.limit).map(row=>{
+   const keys=Object.keys(row);
+   if(keys.every(k=>allowed.has(k)))return row;
+   const cleaned:SqlRow={};
+   for(const k of keys)if(allowed.has(k))cleaned[k]=row[k];
+   return cleaned;
+  });
+  return {rows,boundaryTie:{tied,rank:spec.limit,keys:spec.display_keys}};
+ }
  const executor:ModelExecutionPort={contractId:checker.contractId,implementationId:checker.implementationId,execute(plan,parameters,includeTotal,viewport){
   const query=prepare(plan,parameters,false,undefined,viewport);
   if(uql&&!query.pivot){
    const page=uql.read(query,includeTotal?prepare(plan,parameters,true):undefined);
-   return {rows:page.rows,columns:query.columns,max_rows:query.max_rows,total:page.total};
+   const {rows,boundaryTie}=finalizeBoundaryTie(page.rows,query.columns,query.boundary_tie);
+   return {rows,columns:query.columns,max_rows:query.max_rows,total:page.total,...(boundaryTie?{boundaryTie}:{})};
   }
   if(!uql&&!postgres&&!options.database)throw Error('Remote IC execution requires a database path');
   if(!uql&&!postgres&&!db){
@@ -64,9 +82,14 @@ export async function createIntegration(options:{model?:string;database?:string;
   }
   if(postgres){
    const result=postgres.read(query,includeTotal?prepare(plan,parameters,true):undefined);
-   return {...result,columns:query.columns,max_rows:query.max_rows};
+   const {rows,boundaryTie}=finalizeBoundaryTie(result.rows,query.columns,query.boundary_tie);
+   return {...result,rows,columns:query.columns,max_rows:query.max_rows,...(boundaryTie?{boundaryTie}:{})};
   }
-  const readPage=()=>({rows:db!.prepare(query.sql).all(...query.bindings),columns:query.columns,max_rows:query.max_rows});
+  const readPage=()=>{
+   const raw=db!.prepare(query.sql).all(...query.bindings);
+   const {rows,boundaryTie}=finalizeBoundaryTie(raw,query.columns,query.boundary_tie);
+   return {rows,columns:query.columns,max_rows:query.max_rows,...(boundaryTie?{boundaryTie}:{})};
+  };
   if(!includeTotal)return readPage();
   const count=prepare(plan,parameters,true);
   db!.exec('SAVEPOINT dari_total_rows');

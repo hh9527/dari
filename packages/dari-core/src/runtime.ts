@@ -20,9 +20,14 @@ import {storage} from './model.ts';
 import {presentationLimit,MAX_RESULT_ROWS} from './plan.ts';
 import {createHash,randomUUID} from 'node:crypto';
 const TABLE_COUNTS=Symbol('tableCounts');
+const TABLE_BOUNDARY_TIE=Symbol('tableBoundaryTie');
 function attachTableCounts<T extends unknown[]>(rows:T,total_count:number):T{
  Object.defineProperty(rows,TABLE_COUNTS,{value:{fetched_count:rows.length,total_count},enumerable:false,configurable:true});
  return rows;
+}
+function attachBoundaryTie<T extends object>(target:T,tie:import('./model.ts').BoundaryTieResult|undefined):T{
+ if(tie)Object.defineProperty(target,TABLE_BOUNDARY_TIE,{value:tie,enumerable:false,configurable:true});
+ return target;
 }
 function display(v:any):string{return v&&typeof v==='object'&&typeof v.tag==='string'?(Object.hasOwn(v,'value')?v.tag+'('+String(v.value)+')':v.tag):String(v??'无数据');}
 const html=(v:unknown)=>display(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
@@ -132,6 +137,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
  let contextSnapshot:any;let contextLoaded=false;
  const acquisitions:{binding:string;kind:'remote';parameters:unknown[];startedAt:string;elapsedMillis:number;rowCount:number}[]=[];
  const tableTotals=new Map<string,number>();
+ const tableBoundaryTies=new Map<string,import('./model.ts').BoundaryTieResult>();
  const remoteRows=new Map<string,SqlRow[]>();
  const viewportRows=new Map<string,{rows:SqlRow[];total:number;viewport:import('./model.ts').ViewportSlice}>();
  function remoteViewport(name:string,viewport:import('./model.ts').ViewportSlice){
@@ -195,9 +201,14 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    if(total===undefined||!Number.isSafeInteger(total)||total<0||result.rows.length!==Math.min(b.ast.steps.find((step:Node)=>step.name==='truncate').args[0].value,total))throw Error('Model transform contradicts published total row count: '+name);
    tableTotals.set(name,total);
   }
+  if(result.boundaryTie!==undefined){
+   const bt=result.boundaryTie;
+   if(!bt||typeof bt.tied!=='boolean'||!Number.isSafeInteger(bt.rank)||bt.rank<1||!Array.isArray(bt.keys))throw Error('Model transform contradicts published boundary tie contract: '+name);
+   tableBoundaryTies.set(name,bt);
+  }
   const fields=wire.fields!;
   for(const row of result.rows)if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==expected.length||Object.keys(row).some(key=>!Object.hasOwn(fields,key)))throw Error('Model result Schema does not match the published fields: '+name);
-  const rows=attachTableCounts(result.rows.map((row,index)=>decodeRemoteRow(name,wire,row,index+1)),tableTotals.get(name)??result.rows.length);
+  const rows=attachBoundaryTie(attachTableCounts(result.rows.map((row,index)=>decodeRemoteRow(name,wire,row,index+1)),tableTotals.get(name)??result.rows.length),tableBoundaryTies.get(name));
   acquisitions.push({binding:name,kind:'remote',parameters,startedAt,elapsedMillis:performance.now()-start,rowCount:rows.length});
   remoteRows.set(name,rows);return rows;
  }
@@ -248,7 +259,17 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
  }
  function validate(t:Type,v:any):boolean {if(t.kind==='option')return v===null||validate(t.inner!,v);if(t.kind==='nominal')return validate(t.inner!,v);if(t.kind==='schema')return v!==null&&typeof v==='object'&&Object.entries(t.fields!).every(([k,t])=>Object.hasOwn(v,k)&&validate(t,v[k]));if(['Int','Instant','Duration','EpochMillis'].includes(t.name??''))return Number.isSafeInteger(v);if(t.name==='Float')return typeof v==='number'&&Number.isFinite(v);if(t.name==='Bool')return typeof v==='boolean';if(t.name==='Rfc3339')return typeof v==='string'&&/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(v)&&Number.isFinite(Date.parse(v));return typeof v==='string';}
  function value(n:Node):any {
-  if(n.k==='field'){const target=value(n.base);if(['fetched_count','total_count'].includes(n.field)&&Array.isArray(target))return ((target as any)[TABLE_COUNTS]??{fetched_count:target.length,total_count:target.length})[n.field];return target[n.field];}
+  if(n.k==='field'){const target=value(n.base);if(['fetched_count','total_count'].includes(n.field)&&Array.isArray(target))return ((target as any)[TABLE_COUNTS]??{fetched_count:target.length,total_count:target.length})[n.field];if(n.field==='has_boundary_tie'){if(target&&typeof target==='object'&&TABLE_BOUNDARY_TIE in target)return Boolean((target as any)[TABLE_BOUNDARY_TIE]?.tied);if(Array.isArray(target))return false;}return target[n.field];}
+  if(n.k==='ref'&&n.path.length===2&&n.path[1]==='has_boundary_tie'){
+   const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));
+   if(scope){
+    const target=scope[n.path[0]];
+    if(target&&typeof target==='object'&&TABLE_BOUNDARY_TIE in target)return Boolean((target as any)[TABLE_BOUNDARY_TIE]?.tied);
+    if(Array.isArray(target))return false;
+   }
+   const val=binding(n.path[0]);
+   return Boolean((val as any)?.[TABLE_BOUNDARY_TIE]?.tied??tableBoundaryTies.get(n.path[0])?.tied??false);
+  }
   if(n.k==='ref'&&n.path.length===2&&['fetched_count','total_count'].includes(n.path[1])){
    const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));
    if(scope&&Array.isArray(scope[n.path[0]])){
@@ -363,7 +384,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(cache.has(name))return cache.get(name);const b=p.bindings.get(name)!;let v:any;
   if(offline && b.kind==='model')throw new DeferredParameter([name]);
   if(offline && b.ast.k==='call' && b.ast.name==='input' && !Object.hasOwn(inputs,name))throw new DeferredParameter([name]);
-  if(b.kind==='model'){v=remote(name);if(b.type.kind==='option')v=v.length?{tag:'Some',value:v[0]}:{tag:'None'};else if(b.type.kind==='schema'){if(v.length!==1)throw Error('Model transform contradicts published exact single-row contract: '+name);v=v[0];}else if(b.type.kind==='scalar'){if(v.length!==1||typeof v[0]?.count!=='number')throw Error('Model transform contradicts published scalar count contract: '+name);v=v[0].count;}}
+  if(b.kind==='model'){v=remote(name);if(b.type.kind==='option'){v=attachBoundaryTie(v.length?{tag:'Some',value:v[0]}:{tag:'None'},tableBoundaryTies.get(name));}else if(b.type.kind==='schema'){if(v.length!==1)throw Error('Model transform contradicts published exact single-row contract: '+name);v=v[0];}else if(b.type.kind==='scalar'){if(v.length!==1||typeof v[0]?.count!=='number')throw Error('Model transform contradicts published scalar count contract: '+name);v=v[0].count;}}
   else if(b.ast.k==='call'&&b.ast.name==='input'){try{v=convert(b.type,inputs[name],'parse');}catch(e){throw Error('Invalid input '+name+': '+(e as Error).message);}}
   else if(b.kind==='tree'){const previous=dataScope;dataScope=name===p.answer?'answer':'reports/'+name;try{v=render(b.ast.root);}finally{dataScope=previous;}}
   else if(b.kind==='literal_table'){
@@ -496,8 +517,30 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   }
   const dataRows=(name:string)=>viewportData&&name===ref('data')?viewportData.rows:binding(name);
   const withTotal=(figure:import('./host.ts').FigureOutput):import('./host.ts').FigureOutput=>{
+   const tie=!viewportData?(dataRows(ref('data')) as any)?.[TABLE_BOUNDARY_TIE] as import('./model.ts').BoundaryTieResult|undefined:undefined;
+   const rawSpec=n.checkedSpec;
+   const tieKeyLabel=(key:string):string=>{
+    const tableLabel=rawSpec?.labels&&Object.hasOwn(rawSpec.labels,key)?rawSpec.labels[key]:undefined;
+    if(typeof tableLabel==='string'&&tableLabel.trim())return tableLabel.trim();
+    if(rawSpec?.value===key&&typeof rawSpec.value_label==='string'&&rawSpec.value_label.trim())return rawSpec.value_label.trim();
+    if(rawSpec?.x===key&&typeof rawSpec.x_label==='string'&&rawSpec.x_label.trim())return rawSpec.x_label.trim();
+    if(rawSpec?.y===key&&typeof rawSpec.y_label==='string'&&rawSpec.y_label.trim())return rawSpec.y_label.trim();
+    if(Array.isArray(rawSpec?.metrics)){
+     const matched=rawSpec.metrics.find((m:any)=>m?.value===key&&typeof m.label==='string'&&m.label.trim());
+     if(matched)return matched.label.trim();
+    }
+    if(Array.isArray(rawSpec?.series)){
+     const matched=rawSpec.series.find((s:any)=>s?.value===key&&typeof s.label==='string'&&s.label.trim());
+     if(matched)return matched.label.trim();
+    }
+    return key;
+   };
+   const tieNote=tie?.tied?`第 ${tie.rank} 位按 ${tie.keys.map(tieKeyLabel).join('、')} 存在榜单外并列项`:'';
    if(figure.kind!=='table'){
-    if(!viewportData)return figure;
+    if(!viewportData){
+     if(!tieNote)return figure;
+     return {...figure,title:figure.title?figure.title+'（'+tieNote+'）':tieNote,dataText:tieNote+'\n\n'+(figure.dataText??'')};
+    }
     const fetched=viewportData.rows.length,total=viewportData.total,offset=viewportData.viewport.offset;
     const summary=offset===0
      ?(fetched<total?`共 ${total} 条，展示前 ${fetched} 条`:`共 ${total} 条`)
@@ -507,11 +550,12 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    const fetched_count=viewportData?viewportData.rows.length:tableCounts(ref('data')).fetched_count;
    const total_count=viewportData?viewportData.total:tableCounts(ref('data')).total_count;
    const offset=viewportData?viewportData.viewport.offset:0;
-   const summary=viewportData
+   const baseSummary=viewportData
     ?offset===0
      ?(fetched_count<total_count?`共 ${total_count} 条，展示前 ${fetched_count} 条`:`共 ${total_count} 条`)
      :(fetched_count>0?`共 ${total_count} 条，展示第 ${offset+1}–${offset+fetched_count} 条`:`共 ${total_count} 条（第 ${offset+1} 条起无数据）`)
     :(fetched_count<total_count?`共 ${total_count} 条，展示 ${fetched_count} 条`:`共 ${total_count} 条`);
+   const summary=tieNote?`${baseSummary}（${tieNote}）`:baseSummary;
    const statistics=execution.tableStatistics&&!input.pivot?tableStatistics(n,dataRows(ref('data'))):'';
    return {...figure,content:summary+'\n\n'+figure.content,
     html:'<p>'+html(summary)+'</p>'+(figure.html??''),dataText:summary+'\n\n'+(figure.dataText??figure.content)+statistics};

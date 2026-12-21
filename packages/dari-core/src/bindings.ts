@@ -198,7 +198,7 @@ export function composeRemotePlans(declarations:Node[],warn:(name:string,d:Diagn
   visit(declaration.value,node=>{
    const source=plans.get(node.path[0]);
    if(!source)return;
-   if(!query||typeof node.path[1]==='number'||['total_count','fetched_count'].includes(node.path[1])){
+   if(!query||typeof node.path[1]==='number'||['total_count','fetched_count','has_boundary_tie'].includes(node.path[1])){
     materialized.add(source);
     return;
    }
@@ -677,7 +677,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    const source={...r,steps:r.steps.slice(0,boundary)};
    r={...r,bindings:[],input:{kind:'regroup',inputs:[ast(source)]},steps,stage:steps.reduce((state,step)=>advanceStage(state,step),{})};
   }
-  const operationScope=operation.name==='order_by'?new Map([...r.orderingScope??[],...r.scope]):r.scope;
+  const operationScope=['order_by','top'].includes(operation.name)?new Map([...r.orderingScope??[],...r.scope]):r.scope;
   const predicateScope=new Map(operationScope);
   // Implicit projections are transparent to grouping. Keep the lexical
   // sources until identity and dimension keys have been proved together.
@@ -714,10 +714,10 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     });
    }
   },cursor,aggCursor);
-  if(operation.name==='order_by'&&r.stage.projected){
+  if((operation.name==='order_by'||operation.name==='top')&&r.stage.projected){
    const projection=r.steps.findLast(step=>step.name==='project');
    const fields:Node[]=projection?.args[0]?.fields??[];
-   step.args=step.args.map((term:Node)=>{
+   const remapTerm=(term:Node)=>{
     const ref=term.args?.[0];
     if(ref?.k!=='ref'||ref.path.length!==2||ref.path[0]==='out')return term;
     const field=fields.find(({value})=>value.k==='ref'&&value.path.length===2&&
@@ -726,7 +726,8 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     if(r.input||r.bindings.some(binding=>binding.value.unionSource))
      fail(ref,'排序字段 '+(ref.displayPath??ref.path).join('.')+' 未投影，请先将该成员投影为结果列。',{end:ref.end});
     return term;
-   });
+   };
+   step.args=operation.name==='top'?[step.args[0],...step.args.slice(1).map(remapTerm)]:step.args.map(remapTerm);
   }
   if(operation.name==='exists'){
    const removed=new Set(input.existsPeers);
