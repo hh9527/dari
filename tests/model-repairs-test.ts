@@ -401,6 +401,38 @@ answer tree! { Answer [] };`;
   assert.match(badRawTsDiags[0].reason!,/ts/);
   assert.match(badRawTsDiags[0].suggestion!,/\$\.day/);
   console.log('Issue #258 computed group_by key projection & clean diagnostic tests passed');
+
+  // Issue #260: unknown-model-member distinguishes single-node vs multi-node plans and lists available members.
+  const singleNodeUnknown=analyze(`data t_ind = query! {
+ from(ic::Tenant::SOURCE as t)
+ |> group_by({ industry: t.industry })
+ |> project({ industry: $.industry, n: count() })
+ |> top(5)
+};
+answer tree! { Answer [] };`,bridge.model).diagnostics;
+  assert.equal(singleNodeUnknown.length,1,`singleNodeUnknown: ${JSON.stringify(singleNodeUnknown)}`);
+  assert.equal(singleNodeUnknown[0].code,'unknown-model-member');
+  assert.match(singleNodeUnknown[0].reason!,/ic::Tenant::SOURCE 不存在成员 industry/);
+  assert.match(singleNodeUnknown[0].reason!,/tenant_id/);
+  assert.match(singleNodeUnknown[0].reason!,/tenant_name/);
+  assert.match(singleNodeUnknown[0].reason!,/main_tenant_id/);
+  assert.ok(!singleNodeUnknown[0].reason!.includes('关系计划不会合并'));
+  assert.ok(!singleNodeUnknown[0].reason!.includes('关系计划绑定不代表'));
+
+  const multiNodeUnknown=analyze(`data dev_t = query! {
+ from(ic::NetworkDevice::SOURCE as d)
+ |> connect(deny_none(d->tenant) as t)
+ |> project({ x: t.industry })
+ |> top(5)
+};
+answer tree! { Answer [] };`,bridge.model).diagnostics;
+  assert.equal(multiNodeUnknown.length,1,`multiNodeUnknown: ${JSON.stringify(multiNodeUnknown)}`);
+  assert.equal(multiNodeUnknown[0].code,'unknown-model-member');
+  assert.match(multiNodeUnknown[0].reason!,/关系计划不会合并/);
+  assert.match(multiNodeUnknown[0].reason!,/tenant_id/);
+  assert.match(multiNodeUnknown[0].reason!,/tenant_name/);
+  assert.match(multiNodeUnknown[0].reason!,/main_tenant_id/);
+  console.log('Issue #260 unknown-model-member diagnostic tests passed');
  }finally{
   await bridge.close();
  }

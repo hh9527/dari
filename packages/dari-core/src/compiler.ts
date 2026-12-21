@@ -1264,7 +1264,24 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
         suggestion:'请用 connect(deny_none('+aliasDisplay+'->'+path[0]+') as peer) 引入对端节点，或用 filter(exists('+aliasDisplay+'->'+path[0]+' as peer, ...))。'
        });
       }
-      return err(value,'Unknown model member '+expressionHint(value),{code:'unknown-model-member',reason:'该绑定当前指向模型节点 '+dataset.symbol+'，关系计划绑定不代表所有节点成员的合并',suggestion:'投影前通过成员所属节点引用，例如 a.measure、t.name；分组不会合并节点名称。project 后使用 $.列名引用新列；精确成员用 dari_kg_info 查看'});
+      const members=Object.keys(dataset.members).sort();
+      const memberSummary=members.length<=12
+       ? members.join('、')
+       : members.slice(0,10).join('、')+' 等共 '+members.length+' 个成员';
+      if(nodes.length<=1){
+       return err(value,'Unknown model member '+expressionHint(value),{
+        code:'unknown-model-member',end:value.end,
+        reason:dataset.symbol+' 不存在成员 '+path[0]+'。可用成员：'+memberSummary,
+        suggestion:members.length<=12
+         ? '请改用 '+dataset.symbol+' 的已有成员（'+memberSummary+'），或确认需求维度是否存在于当前模型。project 后使用 $.列名引用新列'
+         : '请改用 '+dataset.symbol+' 的已有成员（如 '+members.slice(0,10).join('、')+'），完整成员用 dari_kg_info(["'+dataset.symbol+'"]) 查看。project 后使用 $.列名引用新列'
+       });
+      }
+      return err(value,'Unknown model member '+expressionHint(value),{
+       code:'unknown-model-member',end:value.end,
+       reason:dataset.symbol+' 不存在成员 '+path[0]+'（绑定 '+aliasDisplay+' 仅指向该节点，关系计划不会合并所有已连接节点的成员）。可用成员：'+memberSummary,
+       suggestion:'若 '+path[0]+' 属于其他已连接节点，请通过对应节点别名引用；否则改用 '+dataset.symbol+' 的已有成员（'+memberSummary+'），或用 dari_kg_info(["'+dataset.symbol+'"]) 查看。project 后使用 $.列名引用新列'
+      });
      }
      if(member.owner!==dataset.id)err(value,'Model member does not belong to its Dataset');
      p.references.push({at:value.at,path:value.displayPath??value.path,type:member.type,rootType,symbol:dataset.symbol+'.'+member.symbol});
