@@ -16,7 +16,7 @@ ModelCheckPort.check_type 返回 CheckedIntent：element、container、maxRows�
 
 检查端和执行端都发布 contractId 与 implementationId。前者标识公开语义契约，后者标识具体执行实现；模型规则或代码变化必须更新相应身份。执行端 execute 消费 opaque plan 和参数值，在适配器指定的后端执行并返回行数据、列类型和上界；运行期再次核对列契约、实际行数及身份，不重新调用检查端。
 
-Type 与 ValueCodec 分别保留业务名义类型、可用计算、parse/encode/decode、语义身份及 presentation。Percent、Ratio、EpochMillis、DateTimeUtc、DateTimeTz 和 TimeZone 是共同语义，不与业务命名空间绑定。映射到 SQLite 或其他后端的具体 wire 类型属于模型适配器；本地后处理固定使用独立 SQLite 工作库，远端可以使用其他方言或非 SQL 后端。核心不接收远端 SQL。
+Type 与 ValueCodec 分别保留业务名义类型、可用计算、parse/encode/decode、语义身份及 presentation。Percent、Ratio、Instant、Duration、LocalDate 和 TimeZone 是共同语义（底层数据库 wire 编码如 EpochMillis / DateTimeUtc 由模型适配器透明映射），不与业务命名空间绑定。映射到 SQLite 或其他后端的具体 wire 类型属于模型适配器；本地后处理固定使用独立 SQLite 工作库，远端可以使用其他方言或非 SQL 后端。核心不接收远端 SQL。
 
 远端 rows 使用发布列类型的 wire 编码，适配器先规范化驱动返回值。核心核对字段集合、类型、可空性及行数上界，按 codec 解码并按节点缓存结果。
 

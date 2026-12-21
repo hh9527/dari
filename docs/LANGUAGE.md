@@ -209,28 +209,40 @@ let result = r |> project({name:r.name,manufacturer:deny_none(r.manufacturer)});
 result |> order_by(asc(result.name)) |> top(10)
 ```
 
-公共源码中的绑定、字段、函数、参数及图表配置采用 snake_case；类型、枚举成员和扩展组件采用 PascalCase，HTML 元素保留标签名称。时间窗口边界使用 epoch_millis/date_time_utc，时区选项使用 time_zone；图表使用 value_min、x_axis、formats、x_label、value_label、connect_nulls、entity_color，layout 使用 label_font、title_font、slant_ticks、tick_count。底层 JS 库的名称通过宿主适配，不构成源码别名。
+公共源码中的绑定、字段、函数、参数及图表配置采用 snake_case；类型、枚举成员和扩展组件采用 PascalCase，HTML 元素保留标签名称。时间窗口端点使用 `start` / `end`（`Instant`），时区选项使用 `time_zone`；图表使用 value_min、x_axis、formats、x_label、value_label、connect_nulls、entity_color，layout 使用 label_font、title_font、slant_ticks、tick_count。底层 JS 库的名称通过宿主适配，不构成源码别名。
 
 ## 共享标量与时间
 
-模型与 DARI 共享 Percent、Ratio、EpochMillis、DateTimeUtc、DateTimeTz、TimeZone 的语义身份。业务模型通过 property 声明共享身份或继承关系；语言按发布契约识别，不依赖业务模型名称。语义身份、parse/encode/decode 与 presentation 分别发布。Percent 与 Ratio 保留受限的计算能力，展示策略不赋予额外算术能力。
+模型与 DARI 共享 `Percent`、`Ratio`、`Instant`、`Duration`、`LocalDate`、`TimeZone` 的语义身份。底层数据库存储编码差异由模型与适配器透明转换，不暴露给作者。业务模型通过 property 声明共享身份或继承关系；语言按发布契约识别，不依赖业务模型名称。语义身份、parse/encode/decode 与 presentation 分别发布。Percent 与 Ratio 保留受限的计算能力，展示策略不赋予额外算术能力。
 
-顶层 `data ctx = context! { now: Context::Now, tz: Context::ClientTz };` 按静态选择项推导 Schema：now 为 EpochMillis，tz 为 TimeZone。客户端时区缺失或无效时报错；只选择 Now 时不要求时区。EpochMillis 使用整数毫秒编码，DateTimeUtc 使用 ISO 时间字符串编码，DateTimeTz 使用带偏移与 IANA 时区的字符串编码。构造器接收各自的非空编码值。to_epoch_millis(t)、to_datetime_utc(t)、to_datetime_tz(t,TimeZone("Asia/Shanghai")) 表达显式转换，并保留输入可空性。DateTimeTz 保留瞬时值、偏移和时区，检查偏移与时区的一致性；比较及排序按瞬时值进行。
+顶层 `data ctx = context! { now: Context::Now, tz: Context::ClientTz };` 按静态选择项推导 Schema：`now` 为 `Instant`，`tz` 为 `TimeZone`。客户端时区缺失或无效时报错；只选择 `Now` 时不要求时区。构造器如下：
 
-EpochMillis 支持加减整数毫秒偏移；两个 EpochMillis 相减得到整数毫秒时长。日历分桶使用 calendar_bucket，UTC 分桶使用 utc_bucket，见后文；日期区间按 LocalDate/DateRange 组合，不能假定每天固定 24 小时。
+- `Instant("2026-06-15T07:13:44Z")`：从带明确 UTC 偏移的 ISO-8601 文本构造绝对时刻
+- `instant_from_epoch_millis(ms)`：从非空整数毫秒构造 `Instant`
+- `LocalDate("2026-06-15")`：构造合法的 `YYYY-MM-DD` 日历日期（范围 `0001..9999`，无时区与时分秒）
+- `TimeZone("Asia/Shanghai")`：构造有效的 IANA 时区
+- `Duration`：`milliseconds(n)`、`seconds(n)`、`minutes(n)`、`hours(n)`、`days(n)`
+
+时刻与时长算术要求显式单位，禁止用裸 `Int` 毫秒直接偏移 `Instant`：
+
+- `Instant + Duration -> Instant`、`Instant - Duration -> Instant`
+- `Instant - Instant -> Duration`
+- `Duration + Duration` / `Duration - Duration` / `-Duration` / `Duration * Int -> Duration`
+- 同类 `Instant`、`Duration` 支持 `==`、`!=`、`<`、`>`、`<=`、`>=`
+
+行级时间分桶使用 `time_bucket` 或 `fixed_bucket`，见后文；日期区间按 `LocalDate` / `DateRange` 组合，不能假定每天固定 24 小时。
 
 ## 时间展示
 
-计算值与展示解耦：EpochMillis / DateTimeUtc 表达确定时刻，DateTimeTz 为同一时刻附带地区时区；LocalDate 只有日历日期，不参与时区转换。显示格式不改变原值、类型、分组或排序。不要截取 UTC 字符串来获得本地日期。
+计算值与展示解耦：`Instant` 统一表达绝对时刻，底层编码差异对查询透明；`LocalDate` 只有日历日期，不参与时区转换。显示格式不改变原值、类型、分组或排序。不要截取 UTC 字符串来获得本地日期。
 
 ```dari
 data ctx = context! { now: Context::Now, tz: Context::ClientTz };
 data date_format = { time_zone: ctx.tz, date_style: DateStyle::Date };
-data local_now = to_datetime_tz(ctx.now, ctx.tz);
-data today = date_of(local_now);
+data today = date_of(ctx.now, ctx.tz);
 answer tree! { Answer [
     UseValue(ref = ctx.now, format = date_format),
-    UseValue(ref = local_now),
+    UseValue(ref = today),
     Table(data = daily, spec = { formats: { day: date_format } }),
     LineChart(data = daily, spec = {
         x: $.day, value: $.cpu,
@@ -239,13 +251,13 @@ answer tree! { Answer [
 ] };
 ```
 
-示例中的 daily 是先前取得的有界表，day 为 EpochMillis / DateTimeUtc / DateTimeTz，cpu 为数值指标。`formats` 的键为输入字段名，UseValue 的 `format` 使用同一配置。time_zone 接受非空 TimeZone（如 ctx.tz 或预先构造的 TimeZone），date_style 使用 DateStyle::Date / DateTime / Time。配置结构和枚举在检查期确定；time_zone 的类型在检查期校验，实际地区值来自本次执行的缓存数据节点。
+示例中的 `daily` 是先前取得的有界表，`day` 为 `Instant`，`cpu` 为数值指标。`formats` 的键为输入字段名，`UseValue` 的 `format` 使用同一配置。`time_zone` 接受非空 `TimeZone`（如 `ctx.tz` 或预先构造的 `TimeZone`），`date_style` 使用 `DateStyle::Date` / `DateTime` / `Time`。配置结构和枚举在检查期确定；`time_zone` 的类型在检查期校验，实际地区值来自本次执行的缓存数据节点。
 
-未指定格式时，EpochMillis / DateTimeUtc 明确按 UTC 展示；DateTimeTz 按自身地区展示。默认 DateTime 显示日期、时分秒、实际 UTC 偏移和地区名，以区分夏令时回拨的重复时刻。Date 只显示 YYYY-MM-DD；Time 只显示 HH:mm:ss。LocalDate 原样显示 YYYY-MM-DD，不接受 time_zone 或非 Date 的 date_style。空值保留为空，不伪造日期，不采用服务器默认时区。
+未指定格式时，`Instant` 明确按 UTC 展示。默认 `DateTime` 显示日期、时分秒、实际 UTC 偏移和地区名，以区分夏令时回拨的重复时刻。`Date` 只显示 `YYYY-MM-DD`；`Time` 只显示 `HH:mm:ss`。`LocalDate` 原样显示 `YYYY-MM-DD`，不接受 `time_zone` 或非 `Date` 的 `date_style`。空值保留为空，不伪造日期，不采用服务器默认时区。
 
-LineChart / AreaChart 从字段类型推导横轴：三种时刻类型为连续时间轴，LocalDate / String 为类别轴，普通数值为数值轴。需要显式选择时使用 x_axis: Axis::Time / Category / Value；Time 要求时刻类型，Value 要求数值。轴标签、axis pointer、tooltip 与交付数据采用同一时间格式；原始输入仍保留在 SVG 元数据。DateTimeTz 连续轴包含不同地区时必须显式指定统一 time_zone。类别轴的格式若把不同瞬时值压成同一标签会报错，避免图表悄悄合并数据。
+`LineChart` / `AreaChart` 从字段类型推导横轴：`Instant` 为连续时间轴，`LocalDate` / `String` 为类别轴，普通数值为数值轴。需要显式选择时使用 `x_axis: Axis::Time / Category / Value`；`Time` 要求 `Instant`，`Value` 要求数值。轴标签、axis pointer、tooltip 与交付数据采用同一时间格式；原始输入仍保留在 SVG 元数据。类别轴的格式若把不同瞬时值压成同一标签会报错，避免图表悄悄合并数据。
 
-`date_of(instant, zone)` 计算 LocalDate；单参数 `date_of(zoned)` 要求 DateTimeTz，使用其自带地区。date_of 与日期区间运算用于前序 data/do；行级日历聚合在 query! 使用 calendar_bucket。地区分桶键保持 DateTimeUtc，表格或图表通过 formats 显示对应地区的日期；无需把分组键降成 String。地区日可能为 23 / 25 小时，不能用固定 86400000 毫秒代替日历日期推进。
+`date_of(instant, zone)` 计算 `LocalDate`，用于前序 `data` / `do`；行级日历分桶在 `query!` 中使用 `time_bucket`。地区分桶键保持 `Instant`，表格或图表通过 `formats` 显示对应地区的日期；无需把分组键降成 `String`。地区日可能为 23 / 25 小时，不能用固定 `days(1)` 代替日历日期推进。
 
 ## 类型化查询组合
 
@@ -317,65 +329,54 @@ data window = do {
 - CalendarUnit：Year / Quarter / Month / Week / Day
 - Weekday：Monday / Tuesday / Wednesday / Thursday / Friday / Saturday / Sunday，默认 Monday
 - DateOverflow：Reject / Clamp，默认 Reject；月末溢出只有显式选择 Clamp 才收敛
-- DateRange / TimeRange：可信半开区间，端点分别为 LocalDate / EpochMillis；允许 start == end，拒绝 start > end，普通对象不能冒充区间，区间不能作为数据库表的标量列
+- DateRange / TimeRange：可信半开区间，端点分别为 LocalDate / Instant；允许 start == end，拒绝 start > end，普通对象不能冒充区间，区间不能作为数据库表的标量列
 
 | 函数 | 参数与结果 |
 | --- | --- |
-| date_of | instant, TimeZone → LocalDate；或 DateTimeTz → LocalDate（自带地区） |
+| date_of | Instant, TimeZone → LocalDate |
 | calendar_floor / calendar_ceil | LocalDate, CalendarUnit, 可选 Weekday → LocalDate |
 | calendar_period | LocalDate, CalendarUnit, 可选 Weekday → DateRange |
 | shift_date | LocalDate, CalendarUnit, Int, 可选 DateOverflow → LocalDate |
 | shift_dates | DateRange, CalendarUnit, Int, 可选 DateOverflow → DateRange |
 | date_range | LocalDate, LocalDate → DateRange |
-| time_range | instant, instant → TimeRange |
+| time_range | Instant, Instant → TimeRange |
+| rolling_range | Instant, Duration → TimeRange（`[end - duration, end)`） |
+| day_range | LocalDate, TimeZone → TimeRange（单个当地自然日 `[当日零点, 次日零点)`） |
 | at_zone | DateRange, TimeZone → TimeRange |
+| at_time | LocalDate, `"HH:MM"` 或 `"HH:MM:SS"`, TimeZone → Instant |
+| time_window | Instant, TimeZone, `{unit, count, mode}` → TimeRange（连续多窗合并） |
+| time_windows | Instant, TimeZone, `{unit, count, mode}` → `Array({label, zone, start, end, range})` |
+| in_range | Instant / LocalDate, 同类区间 → Bool（保留输入可空性，支持下推 `query!`） |
 | intersection / overlaps | 两个同类区间 → 同类区间 / Bool |
 | contains | 区间, 同类端点 → Bool |
 | is_empty | 区间 → Bool；表为空的既有重载也保留 |
 
-instant 接受 EpochMillis / DateTimeUtc / DateTimeTz。这些日历准备函数当前要求非空输入，不自动吞掉 None。calendar_ceil 在已对齐时保持原日。intersection 不相交时返回位于较晚起点的空区间。at_zone 按时区日历求当天最早存在的瞬时值，整个日期不存在时报错。输出端点使用 `.start` / `.end`；时间展示通过 format/formats 配置，不必为显示修改分组键。
+这些日历准备函数当前要求非空输入，不自动吞掉 `None`（`in_range` 保留第一参数可空性）。`calendar_ceil` 在已对齐时保持原日。`intersection` 不相交时返回位于较晚起点的空区间。`at_zone` / `day_range` 按时区日历求当天最早存在的瞬时值，整个日期不存在时报错。`time_window` / `time_windows` 中 `TimeUnit` 支持 `Minute / Hour / Day / Week / Month / Quarter / Year`，`WindowMode` 支持 `Complete / Current / Rolling`。输出端点使用 `.start` / `.end`；时间展示通过 `format` / `formats` 配置，不必为显示修改分组键。
 
 完整组合见 [calendar.dari](examples/calendar.dari)。input! 暂未实现。
 
-## 数据库 UTC 分桶
+## 时间分桶（`time_bucket`）
 
-`utc_bucket(value, CalendarUnit::Day)` 接受 DateTimeUtc，返回 DateTimeUtc；Option(DateTimeUtc) 输入保留 Option。单位必须直接使用静态 CalendarUnit 枚举成员，支持 Year/Quarter/Month/Week/Day。周固定从周一 UTC 00:00 开始，桶起点用于分组和排序。当前接口不接受时区、字符串单位或隐式 EpochMillis 转换。
+`time_bucket(t, BucketUnit::Hour)` 按 UTC 分桶，`time_bucket(t, BucketUnit::Day, ctx.tz)` 按指定非空 `TimeZone` 分桶。输入 `t` 为 `Instant`（或 `Option(Instant)`，保留可空性），单位必须直接使用静态 `BucketUnit` 枚举成员：
 
-模型 query! 在投影中把分桶维度与模型度量一起声明，维度作为分组键，度量使用模型已经发布的聚合规则：
+- `Year`、`Quarter`、`Month`、`Week`、`Day`、`Hour`：返回桶起点 `Instant`（`Week` 从周一开始）
+- `Raw`：返回原时刻 `Instant`
+- `HourOfDay`、`DayOfWeek`、`MonthOfYear`：返回周期位置 `Int`（分别为 `0..23`、`1..7`、`1..12`）
 
-```telora
-data rows = query! {
-    let a = from(demo::device_kpi);
-    let grouped = a |> project({day: utc_bucket(a.device_kpi_ts_raw, CalendarUnit::Day), cpu: a.cpu_usage});
-    grouped |> order_by(asc(grouped.day)) |> top(100)
-};
-```
-
-query! 在投影中接受直接 DateTimeUtc 维度，或 `utc_bucket(to_datetime_utc(a.epoch), CalendarUnit::Day)` 这样的显式 EpochMillis 转换后分桶；也支持单独投影 `to_datetime_utc(a.epoch)`。转换的源必须为直接 EpochMillis/DateTimeUtc 维度，结果保持 DateTimeUtc 及来源可空性。通过已投影字段排序。模型检查权限、类型与聚合语义，再生成原生 SQL 分组；不在宿主取回原始行后分组。示例中的 demo 符号示意模型契约，具体能力由集成方发布。
-
-utc_bucket 不补齐没有记录的桶，不改变业务度量的聚合能力；本地 UDF 与模型 SQL 使用相同 UTC 周期定义。地区日历分桶见下节；固定时长分桶尚未提供。
-
-## 地区时区分桶
-
-`calendar_bucket(value, unit, zone)` 接受 DateTimeUtc、静态 CalendarUnit 和非空 TimeZone，输出 DateTimeUtc；输入时间可空时保留 Option。支持 Year/Quarter/Month/Week/Day，Week 从周一开始。地区规则按输入瞬时值应用，不把当前偏移套用到所有历史数据。
-
-```telora
+```dari
 data ctx = context! { tz: Context::ClientTz };
 data daily = query! {
-    let a = from(demo::device_kpi);
-    let grouped = a |> project({
-        day: calendar_bucket(a.device_kpi_ts_raw, CalendarUnit::Day, ctx.tz),
-        cpu: a.cpu_usage,
-    });
-    grouped |> order_by(asc(grouped.day)) |> top(100)
+    from(demo::DeviceKpi::SOURCE as a)
+    |> group_by({ day: time_bucket(a.ts, BucketUnit::Day, ctx.tz) })
+    |> project({ day: $.day, cpu: avg(a.cpu_usage) })
+    |> order_by(asc($.day))
+    |> fit_to_view()
 };
 ```
 
-EpochMillis 来源写成 `calendar_bucket(to_datetime_utc(a.epoch), CalendarUnit::Day, ctx.tz)`。固定地区也使用地区身份，如 `data zone = TimeZone("America/New_York");`，不接受裸 String 或隐式 UtcOffset。示例使用 `America/New_York` 演示语法；实际地区应来自用户要求或上下文，不能从示例推定。地区桶与 UTC 桶都返回桶键的 UTC 表达；展示时用 formats 指定地区与日期样式，无需变更桶键类型。
+固定地区也使用地区身份，如 `data zone = TimeZone("America/New_York");`，不接受裸 `String` 或隐式偏移量。`zone` 为来自顶层 `data` 的类型化参数，按输入瞬时值应用历史 IANA 规则，不把当前偏移套用到全部历史数据。返回桶键仍为 `Instant`，展示时通过 `formats` 指定地区与日期样式，无需变更桶键类型。`time_bucket` 不补齐没有记录的桶，也不改变业务度量的聚合能力。
 
-query! 第一版的 zone 是类型化参数，来自顶层 data；模型成员中的普通 String 时区字段尚未自动提升为 TimeZone。检查期由模型证明时间类型、单位和时区参数契约，执行期绑定实际地区 ID。SQLite 适配固定注册 dari_calendar_bucket，PostgreSQL 使用原生三参数 date_trunc；UQL 不支持此算子。执行侧不另行选择语义或回退固定偏移。
-
-桶键的本地午夜解释与 PostgreSQL 对齐：重复午夜选择较后的瞬时值，不存在的午夜按跳变前偏移解释。它是日历分组的规范键；判断日期区间的覆盖边界仍使用 DateRange/at_zone 的区间契约，不能把特殊跳变日的桶键直接视为最早事件边界。无效地区 ID 报错，不回退服务器时区或 UTC。SQLite 使用宿主 Intl/IANA 数据，规则版本随运行环境固定；升级时区数据后应重新检查并计算结果。
+桶键的本地午夜解释与 PostgreSQL 对齐：重复午夜选择较后的瞬时值，不存在的午夜按跳变前偏移解释。判断日期区间的覆盖边界仍使用 `DateRange` / `at_zone` / `day_range` 的区间契约，不能把特殊跳变日的桶键直接视为最早事件边界。无效地区 ID 报错，不回退服务器时区或 UTC。
 
 字段选择器 `$.field` 由组件 data 或 map_opt 的输入行提供类型上下文；`$.x.y` 逐级检查记录字段；`$.x?.y` 的 `?` 要求 x 为 Option，遇到 None 则在选择器边界返回 None，否则继续取字段。含 `?` 的选择器返回 Option(最终字段类型)，不叠加 Option；普通 `.` 不隐式穿透 Option。选择器不是任意表达式或匿名函数，UseValue(ref = prepared.value) 仍使用具名数据引用。
 
@@ -383,7 +384,7 @@ query! 第一版的 zone 是类型化参数，来自顶层 data；模型成员�
 
 ## 按窗口起点分桶
 
-`group_by({slot: deny_none(fixed_bucket(t, start, 3600000, 24))})` 从 `start` 起每小时分一桶，返回桶起点。时间列和起点均用 DateTimeUtc，起点为非空参数。宽度（毫秒）和桶数为正整数字面量。每桶左闭右开，空时间和窗口外的行得到空键。`deny_none` 排除这些行，`allow_none` 将其合为一组。空桶不会生成记录。支持 SQLite 和 PostgreSQL。
+`group_by({slot: deny_none(fixed_bucket(t, start, hours(1), 24))})` 从 `start` 起按固定 `Duration`（如 `hours(1)`、`minutes(5)`）分桶，返回可空 `Instant` 桶起点。时间列 `t` 和 `start` 均使用 `Instant`，`start` 为非空参数；宽度须为正静态 `Duration`，桶数为正整数字面量。每桶左闭右开，空时间和窗口外的行得到 `None`。`deny_none` 排除这些行，`allow_none` 将其合为一组。空桶不会生成记录。支持 SQLite 和 PostgreSQL。
 
 查询块内可用 `let same = a.id == b.id;` 复用行表达式。每个使用位置都须能访问原引用的行。
 
