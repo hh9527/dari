@@ -1797,8 +1797,19 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     });
     const partition=step.args[0];
     const byIdentity=partition.k==='ref'&&partition.path.length===1&&partition.path[0]==='out';
+    if(!byIdentity&&partition.k!=='object'){
+     const expression=expressionHint(partition);
+     const field=partition.k==='ref'&&partition.path[0]==='out'&&partition.path.length===2?partition.path[1]:undefined;
+     const replacement=typeof field==='string'&&/^[A-Za-z_][A-Za-z0-9_]*$/.test(field)&&expression
+      ?`{${field}: ${expression}}`:undefined;
+     err(partition,step.name+' requires a named partition object or an identity binding as its first argument',{
+      code:'partition-keys',end:partition.end,expression,
+      suggestion:replacement?'将第一个参数改为 '+replacement+'，保留原有排序、每组行数和次键。'
+       :'用命名分区对象（例如 {key: $.device}），或直接传入当前可推导完整身份的绑定。见 ops::'+step.name+'。'
+     });
+    }
     const keys=byIdentity?(partition.identityScope??[]):settle(fieldsOf(partition),field=>column(field.value));
-    if(!byIdentity&&!keys.length)err(step,step.name+' requires at least one partition key',{
+    if(!byIdentity&&!keys.length)err(partition,step.name+' requires at least one partition key',{
      code:'partition-keys',end:partition.end,
      suggestion:'传入模型节点绑定或命名键对象，例如 '+step.name+'({key: rows.col}, desc(rows.metric), 5, asc(rows.id))。'
     });

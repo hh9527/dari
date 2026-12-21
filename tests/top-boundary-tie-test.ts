@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check, resolve, encodeIntent, proofTarget, type ModelPort, type DatasetSymbol } from '../packages/dari-core/src/index.ts';
+import { DiagnosticFailure } from '../packages/dari-core/src/diagnostics.ts';
 import { createIntegration } from '../packages/dari-model/src/dari-integration.ts';
 import { openModel } from '../packages/dari-model/src/telora-model.ts';
 import { dariHost } from '../packages/dari-model/src/dari-host.ts';
@@ -153,6 +154,32 @@ const sampleRows = [
   assert.throws(() => check(`data r = query! { from(demo::Score as s) |> project({ id: s.id, grp: s.grp, a: s.a }) |> top_per({ grp: $.grp }, desc($.a), 1, $.id) }; answer tree! { Answer [Table(data = r)] };`, model), /asc\/desc/);
   assert.throws(() => check(`data r = query! { from(demo::Score as s) |> project({ id: s.id, a: s.a }) |> order_by(desc($.a)) |> fit_to_view() }; answer tree! { Answer [UseValue(ref = r.has_boundary_tie)] };`, model), /has_boundary_tie is only available on top\(N\)/);
   assert.throws(() => check(`data r = query! { from(demo::Score as s) |> filter(s.id == "d1") |> project({ id: s.id }) |> into_opt() }; answer tree! { Answer [UseValue(ref = r.has_boundary_tie)] };`, model), /has_boundary_tie is only available on Table or top\(1\)/);
+}
+
+{
+  const model = makeFixtureModel(sampleRows);
+  const ranked = (operator: string, partition: string) => `data r = query! {
+    from(demo::Score as s)
+    |> project({ id: s.id, grp: s.grp, a: s.a })
+    |> ${operator}(${partition}, desc($.a), 1, asc($.id))
+  }; answer tree! { Answer [Table(data = r)] };`;
+  for (const operator of ['top_per', 'wide_per', 'truncate_per']) {
+    const source = ranked(operator, '$.grp');
+    assert.throws(() => check(source, model), error => {
+      assert(error instanceof DiagnosticFailure);
+      const [diagnostic] = error.diagnostics;
+      assert.equal(diagnostic.code, 'partition-keys');
+      assert.equal(diagnostic.message, operator + ' requires a named partition object or an identity binding as its first argument');
+      assert.equal(source.slice(diagnostic.at, diagnostic.end), '$.grp');
+      assert.equal(diagnostic.expression, '$.grp');
+      assert.match(diagnostic.suggestion ?? '', /\{grp: \$\.grp\}/u);
+      return true;
+    });
+  }
+  assert.doesNotThrow(() => check(ranked('top_per', '{grp: $.grp}'), model));
+  assert.doesNotThrow(() => check(`data r = query! {
+    from(demo::Score as s) |> top_per(s, desc(s.a), 1) |> project({ id: $.id })
+  }; answer tree! { Answer [Table(data = r)] };`, model));
 }
 
 // 2. Real IC Wasm + temporary SQLite DB end-to-end verification
