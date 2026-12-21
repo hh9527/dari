@@ -47,13 +47,40 @@ class MockDOMParser {
     const manifestMatch = /<script[^>]*data-dari-delivery[^>]*>([\s\S]*?)<\/script>/i.exec(raw);
     const hasTable = raw.includes('data-dari-widget="table"');
     const hasChart = raw.includes('data-dari-widget="chart"');
+    const hasBoundedPivot = raw.includes('data-widget-id="pivot-1"');
     const scripts = [];
     const scriptNode = manifestMatch ? Object.assign(createMockEl('script'), { _text: manifestMatch[1] }) : null;
     if (scriptNode) scripts.push(scriptNode);
     const evilLink = createMockEl('a', { href: 'javascript:alert(1)', onclick: 'bad()' });
     const h1 = Object.assign(createMockEl('h1'), { _text: '标题', _outer: '<h1>标题</h1>' });
     const nodes = [h1];
-    if (hasTable) {
+    if (hasBoundedPivot) {
+      const trs = Array.from({ length: 24 }, (_, i) => ({
+        outerHTML: `<tr><td>h-${i}</td><td data-align="right">${i}</td></tr>`,
+      }));
+      const pSection = createMockEl('section', {
+        'data-dari-widget': 'table',
+        'data-widget-id': 'pivot-1',
+        'data-binding': 'matrix',
+        'data-interactive': 'bounded',
+        'data-offset': '0',
+        'data-window-size': '24',
+        'data-max-window-size': '24',
+        'data-total': '24',
+        'data-fetched': '24',
+      });
+      pSection._caption = { textContent: '表 1：小时矩阵' };
+      pSection._summary = { textContent: '共 24 行 · 2 列' };
+      pSection._body = {
+        innerHTML: `<table><thead><tr><th>小时</th><th>d0</th></tr></thead><tbody>${trs.map(t => t.outerHTML).join('')}</tbody></table>`,
+        querySelector(sel) {
+          if (sel === 'thead') return { outerHTML: '<thead><tr><th>小时</th><th>d0</th></tr></thead>' };
+          if (sel === 'tbody') return { querySelectorAll: () => trs };
+          return null;
+        },
+      };
+      nodes.push(pSection);
+    } else if (hasTable) {
       nodes.push(evilLink);
       const section = createMockEl('section', {
         'data-dari-widget': 'table',
@@ -445,4 +472,39 @@ assert.equal(states[4].dataRows[0][0], 'item-021');
   assert.equal(hydrateChartOption(piePayload).dataZoom, undefined);
 }
 
-console.log('Push client: bundled IIFE, markdown, HTML fragment, sanitizer, Table & Chart islands, dataZoom passed');
+// 4. Bounded pivot table (>10 rows) paginates locally with zero WebSocket connections
+{
+  const wsBefore = wsInstances.length;
+  fetchBody = '<section data-dari-widget="table" data-widget-id="pivot-1" data-interactive="bounded"></section>';
+  const pn = node({ kind: 'push-to-user', label: 'dari', format: 'html', href: 'file:///attachments/p1-answer.html' }, 'Answer delivered: p1');
+  states = []; stateCursor = 0; effects = [];
+  view({ node: pn });
+  effects.forEach(f => f());
+  await new Promise(r => setTimeout(r, 0));
+  stateCursor = 0;
+  const pTree = view({ node: pn });
+  const pHtml = pTree.children[0].children[1];
+  const pEl = pHtml.children.find(c => c && c.props && c.props.segment && c.props.segment.widgetId === 'pivot-1');
+  assert.ok(pEl);
+  assert.equal(pEl.props.segment.bodyRowsHtml.length, 24);
+  states = []; stateCursor = 0;
+  const w1 = pEl.type(pEl.props);
+  const pControls = w1.children[0].children[1];
+  assert.equal(pControls.props.className, 'dari-table-controls');
+  assert.equal(pControls.children[1].children[0], '第 1 / 3 页');
+  const pHtml1 = w1.children[1].props.dangerouslySetInnerHTML.__html;
+  assert.ok(pHtml1.includes('h-0') && pHtml1.includes('h-9') && !pHtml1.includes('h-10'));
+  // Selector includes "全部"
+  const pSelect = pControls.children[3].children[1];
+  assert.ok(pSelect.children.some(opt => opt.children[0] === '全部'));
+  // Click "下一页" -> page 2 (h-10..h-19) with ZERO new WS connections
+  pControls.children[2].props.onClick();
+  stateCursor = 0;
+  const w2 = pEl.type(pEl.props);
+  assert.equal(w2.children[0].children[1].children[1].children[0], '第 2 / 3 页');
+  const pHtml2 = w2.children[1].props.dangerouslySetInnerHTML.__html;
+  assert.ok(pHtml2.includes('h-10') && pHtml2.includes('h-19') && !pHtml2.includes('h-20'));
+  assert.equal(wsInstances.length, wsBefore);
+}
+
+console.log('Push client: bundled IIFE, markdown, HTML fragment, sanitizer, Table & Chart islands, dataZoom, local pivot pagination passed');

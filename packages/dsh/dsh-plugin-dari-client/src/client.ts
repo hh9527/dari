@@ -24,6 +24,13 @@ loader.load({
 .dari-html-answer .dari-figure { margin: 10px 0; }
 .dari-html-answer .dari-figure img { max-width: 100%; height: auto; display: block; border-radius: 6px; }
 .dari-html-answer .dari-figure figcaption { margin-top: 4px; font-size: 12px; color: var(--dsw-alias-label-tertiary, #64748b); }
+.dari-html-answer .dari-figure.dari-pivot-table { margin: 10px 0; border: 1px solid var(--dsw-alias-border-l2, #dce3ec); border-radius: 8px; background: var(--dsw-alias-bg-layer-1, #ffffff); overflow: hidden; overflow-x: auto; }
+.dari-html-answer .dari-figure.dari-pivot-table figcaption { margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--dsw-alias-border-l1, #e8edf3); background: var(--dsw-alias-bg-layer-2, #f7f9fc); font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-primary, #1e293b); }
+.dari-html-answer .dari-figure.dari-pivot-table > p { margin: 0; padding: 4px 12px; font-size: 12px; color: var(--dsw-alias-label-secondary, #475569); border-bottom: 1px solid var(--dsw-alias-border-l1, #edf1f5); }
+.dari-html-answer .dari-figure.dari-pivot-table table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.dari-html-answer .dari-figure.dari-pivot-table th, .dari-html-answer .dari-figure.dari-pivot-table td { padding: 6px 10px; border-bottom: 1px solid var(--dsw-alias-border-l1, #edf1f5); text-align: left; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dari-html-answer .dari-figure.dari-pivot-table th { font-weight: 600; background: var(--dsw-alias-bg-layer-2, #f8fafc); color: var(--dsw-alias-label-primary, #334155); }
+.dari-html-answer .dari-figure.dari-pivot-table tbody tr:last-child td { border-bottom: none; }
 .dari-table-widget, .dari-chart-widget { margin: 10px 0; border: 1px solid var(--dsw-alias-border-l2, #dce3ec); border-radius: 8px; background: var(--dsw-alias-bg-layer-1, #ffffff); overflow: hidden; }
 .dari-table-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--dsw-alias-border-l1, #e8edf3); background: var(--dsw-alias-bg-layer-2, #f7f9fc); font-size: 12px; }
 .dari-table-header-left { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
@@ -138,11 +145,25 @@ loader.load({
           const tieEl = node.querySelector(".dari-tie-badge");
           const bodyEl = node.querySelector('[data-dari-role="body"]');
           const meta = widgetsById.get(widgetId);
+          const interactive = node.getAttribute("data-interactive") === "viewport" ? "viewport" : "bounded";
+          const bodyHtml = bodyEl ? bodyEl.innerHTML : "";
+          let theadHtml = "";
+          let bodyRowsHtml: string[] = [];
+          if (widgetKind === "table" && interactive === "bounded" && bodyEl && typeof bodyEl.querySelector === "function") {
+            const theadEl = bodyEl.querySelector("thead");
+            if (theadEl && typeof theadEl.outerHTML === "string") theadHtml = theadEl.outerHTML;
+            const tbodyEl = bodyEl.querySelector("tbody");
+            if (tbodyEl && typeof tbodyEl.querySelectorAll === "function") {
+              bodyRowsHtml = Array.from(tbodyEl.querySelectorAll("tr") || [])
+                .map((tr: any) => (tr && typeof tr.outerHTML === "string" ? tr.outerHTML : ""))
+                .filter(Boolean);
+            }
+          }
           segments.push({
             kind: widgetKind,
             widgetId,
             binding: node.getAttribute("data-binding") || "",
-            interactive: node.getAttribute("data-interactive") === "viewport" ? "viewport" : "bounded",
+            interactive,
             offset: toInt(node.getAttribute("data-offset"), 0),
             windowSize: Math.max(1, toInt(node.getAttribute("data-window-size"), widgetKind === "chart" ? 100 : 10)),
             maxWindowSize: Math.max(1, toInt(node.getAttribute("data-max-window-size"), 100)),
@@ -151,7 +172,8 @@ loader.load({
             caption: captionEl ? captionEl.textContent || "" : "",
             summary: summaryEl ? summaryEl.textContent || "" : "",
             tieNote: tieEl ? tieEl.textContent || "" : "",
-            bodyHtml: bodyEl ? bodyEl.innerHTML : "",
+            bodyHtml,
+            ...(bodyRowsHtml.length > 0 ? { theadHtml, bodyRowsHtml } : {}),
             ...(widgetKind === "chart" && meta && meta.chartPayload ? { chartPayload: meta.chartPayload } : {}),
           });
         } else if (node.nodeType === 1) {
@@ -353,6 +375,11 @@ loader.load({
         seg.interactive === "viewport" &&
         Boolean(manifest && manifest.deliveryId && manifest.sessionId) &&
         Boolean(source.attachmentRef && source.wsPath);
+
+      const localRows: string[] = Array.isArray(seg.bodyRowsHtml) ? seg.bodyRowsHtml : [];
+      const canLocalPaginate = !canHydrate && localRows.length > 10;
+      const [localOffset, setLocalOffset] = React.useState(0);
+      const [localPageSize, setLocalPageSize] = React.useState(10);
 
       const requestSlice = (nextOffset: number, nextWindowSize: number) => {
         if (!canHydrate) return;
@@ -587,6 +614,11 @@ loader.load({
         Boolean(manifest && manifest.deliveryId && manifest.sessionId) &&
         Boolean(source.attachmentRef && source.wsPath);
 
+      const localRows: string[] = Array.isArray(seg.bodyRowsHtml) ? seg.bodyRowsHtml : [];
+      const canLocalPaginate = !canHydrate && localRows.length > 10;
+      const [localOffset, setLocalOffset] = React.useState(0);
+      const [localPageSize, setLocalPageSize] = React.useState(10);
+
       const requestSlice = (nextOffset: number, nextWindowSize: number) => {
         if (!canHydrate) return;
         const clampedOffset = Math.max(0, nextOffset);
@@ -632,11 +664,37 @@ loader.load({
         });
       };
 
-      const totalPages = Math.max(1, Math.ceil(total / Math.max(1, windowSize)));
-      const currentPage = Math.min(totalPages, Math.floor(offset / Math.max(1, windowSize)) + 1);
-      const canPrev = offset > 0 && !loading;
-      const canNext = offset + windowSize < total && !loading;
-      const sizes = windowOptionsFor(seg.maxWindowSize, windowSize);
+      const activeOffset = canLocalPaginate ? localOffset : offset;
+      const activeSize = canLocalPaginate ? localPageSize : windowSize;
+      const activeTotal = canLocalPaginate ? localRows.length : total;
+      const totalPages = Math.max(1, Math.ceil(activeTotal / Math.max(1, activeSize)));
+      const currentPage = Math.min(totalPages, Math.floor(activeOffset / Math.max(1, activeSize)) + 1);
+      const canPrev = activeOffset > 0 && !loading;
+      const canNext = activeOffset + activeSize < activeTotal && !loading;
+      const showPagination = canHydrate || canLocalPaginate;
+      const sizes = canLocalPaginate
+        ? Array.from(new Set([...[10, 20, 50].filter((n) => n < activeTotal), activeTotal])).sort((a, b) => a - b)
+        : windowOptionsFor(seg.maxWindowSize, windowSize);
+      const renderedBodyHtml = canLocalPaginate
+        ? `<table>${seg.theadHtml || ""}<tbody>${localRows.slice(localOffset, localOffset + localPageSize).join("")}</tbody></table>`
+        : bodyHtml;
+
+      const handlePrev = () => {
+        if (canLocalPaginate) setLocalOffset(Math.max(0, localOffset - localPageSize));
+        else requestSlice(Math.max(0, offset - windowSize), windowSize);
+      };
+      const handleNext = () => {
+        if (canLocalPaginate) setLocalOffset(localOffset + localPageSize);
+        else requestSlice(offset + windowSize, windowSize);
+      };
+      const handleSizeChange = (nextSize: number) => {
+        if (canLocalPaginate) {
+          setLocalOffset(0);
+          setLocalPageSize(nextSize);
+        } else {
+          requestSlice(0, nextSize);
+        }
+      };
 
       return React.createElement(
         "section",
@@ -656,7 +714,7 @@ loader.load({
             summary ? React.createElement("span", { className: "dari-table-summary" }, summary) : null,
             seg.tieNote ? React.createElement("span", { className: "dari-tie-badge" }, seg.tieNote) : null,
           ),
-          canHydrate
+          showPagination
             ? React.createElement(
                 "div",
                 { className: "dari-table-controls" },
@@ -665,7 +723,7 @@ loader.load({
                   {
                     type: "button",
                     disabled: !canPrev,
-                    onClick: () => requestSlice(Math.max(0, offset - windowSize), windowSize),
+                    onClick: handlePrev,
                   },
                   "上一页",
                 ),
@@ -675,7 +733,7 @@ loader.load({
                   {
                     type: "button",
                     disabled: !canNext,
-                    onClick: () => requestSlice(offset + windowSize, windowSize),
+                    onClick: handleNext,
                   },
                   "下一页",
                 ),
@@ -686,12 +744,16 @@ loader.load({
                   React.createElement(
                     "select",
                     {
-                      value: String(windowSize),
+                      value: String(activeSize),
                       disabled: loading,
-                      onChange: (e: any) => requestSlice(0, Number(e.target.value)),
+                      onChange: (e: any) => handleSizeChange(Number(e.target.value)),
                     },
                     ...sizes.map((size) =>
-                      React.createElement("option", { key: String(size), value: String(size) }, String(size)),
+                      React.createElement(
+                        "option",
+                        { key: String(size), value: String(size) },
+                        canLocalPaginate && size === activeTotal ? "全部" : String(size),
+                      ),
                     ),
                   ),
                 ),
@@ -701,7 +763,7 @@ loader.load({
         React.createElement("div", {
           className: "dari-table-body",
           onClick: onBodyClick,
-          dangerouslySetInnerHTML: { __html: bodyHtml },
+          dangerouslySetInnerHTML: { __html: renderedBodyHtml },
         }),
         notice
           ? React.createElement(

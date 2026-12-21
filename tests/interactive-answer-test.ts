@@ -264,4 +264,121 @@ const src = `
   assert.ok(String(fig.chartPayload.dataRows[0][0]).includes('2026-12-20 08:00:00 +00:00 [UTC]'));
 }
 
+// 5. Pivot Table in interactive Answer uses unified dari-table-widget + row×col summary + right alignment + table-N indexing
+{
+  const pivotFields: Record<string, any> = {
+    hour: { kind: 'scalar', name: 'Int' },
+    dev: { kind: 'scalar', name: 'String' },
+    rate: { kind: 'scalar', name: 'Float' },
+  };
+  const pivotModel: ModelPort = {
+    contractId: 'pivot-answer-v1',
+    implementationId: 'pivot-answer-impl-v1',
+    datasets: {
+      'demo::P': {
+        kind: 'dataset',
+        id: 'p',
+        symbol: 'demo::P',
+        identityKeys: ['hour', 'dev'],
+        members: {
+          hour: { symbol: 'hour', kind: 'dimension', id: 'hour', owner: 'p', type: pivotFields.hour },
+          dev: { symbol: 'dev', kind: 'dimension', id: 'dev', owner: 'p', type: pivotFields.dev },
+          rate: { symbol: 'rate', kind: 'measure', id: 'rate', owner: 'p', type: pivotFields.rate },
+        },
+      },
+      'demo::Item': ds,
+    },
+    check_type(intent, encoded) {
+      const last = intent.steps.at(-1);
+      if (last?.kind === 'pivot') {
+        return {
+          element: { kind: 'schema', fields: pivotFields },
+          container: 'table',
+          maxRows: last.options.max_rows,
+          pivot: last.options,
+          receipt: proofTarget(intent, 'pivot-answer-v1', encoded),
+          plan: { kind: 'pivot', options: last.options },
+        };
+      }
+      return {
+        element: { kind: 'schema', fields: { id: { kind: 'scalar', name: 'String' }, score: { kind: 'scalar', name: 'Int' } } },
+        container: 'viewport',
+        minRows: 0,
+        maxRows: 100,
+        viewport: { default_limit: 20, max_limit: 100 },
+        hasTotal: true,
+        receipt: proofTarget(intent, 'pivot-answer-v1', encoded),
+        plan: { kind: 'viewport' },
+      };
+    },
+    execute(plan: any, _params, includeTotal, viewport) {
+      if (plan.kind === 'pivot') {
+        const pivotPayload = Array.from({ length: 24 }, (_, h) => ({
+          index: h,
+          cells: [['d0', h + 0.5], ['d1', h + 1.5]] as [string, number][],
+        }));
+        return {
+          rows: [],
+          columns: [
+            { name: 'hour', type: 'Int', nullable: false },
+            { name: 'dev', type: 'String', nullable: false },
+            { name: 'rate', type: 'Float', nullable: false },
+          ],
+          max_rows: plan.options.max_rows,
+          pivot: pivotPayload,
+        };
+      }
+      const limit = viewport?.limit ?? 20;
+      const offset = viewport?.offset ?? 0;
+      return {
+        rows: rows.slice(offset, offset + limit),
+        columns: [
+          { name: 'id', type: 'String', nullable: false },
+          { name: 'score', type: 'Int', nullable: false },
+        ],
+        max_rows: 100,
+        ...(includeTotal ? { total: rows.length } : {}),
+      };
+    },
+  };
+  const pivotSrc = `
+    data matrix = query! {
+      from(demo::P as p)
+      |> filter(p.dev == "d0" || p.dev == "d1")
+      |> project({ hour: p.hour, dev: p.dev, rate: p.rate })
+      |> pivot({ index: $.hour, columns: $.dev, values: $.rate, max_rows: 24, max_columns: 2 })
+    };
+    data list = query! {
+      from(demo::Item as x)
+      |> project({ id: x.id, score: x.score })
+      |> order_by(asc($.id))
+      |> fit_to_view()
+    };
+    answer tree! {
+      Answer [
+        Table(data = matrix, spec = { title: "小时矩阵" }),
+        Table(data = list, spec = { title: "明细列表", labels: { id: "编号", score: "得分" } })
+      ]
+    };
+  `;
+  const prog = check(pivotSrc, pivotModel, { host: dariHost });
+  const out = resolve(prog, {}, { model: pivotModel, interactiveAnswer: true });
+  assert.ok(!out.answerHtml.includes('dari-pivot-table'), 'should use unified dari-table-widget');
+  assert.ok(out.answerHtml.includes('data-widget-id="table-1"'));
+  assert.ok(out.answerHtml.includes('共 24 行 · 2 列'));
+  assert.ok(out.answerHtml.includes('title="hour"'));
+  assert.ok(out.answerHtml.includes('<td data-align="right" title="0.5">0.5</td>'));
+  assert.equal(out.answerWidgets?.[0].widgetId, 'table-1');
+  assert.equal(out.answerWidgets?.[0].interactive, 'bounded');
+  assert.equal(out.answerWidgets?.[0].summary, '共 24 行 · 2 列');
+  assert.equal(out.answerWidgets?.[1].widgetId, 'table-2');
+  assert.equal(out.answerWidgets?.[1].interactive, 'viewport');
+  // table-1 (pivot) rejects viewport slicing; table-2 still resolves correctly
+  assert.throws(() => resolveWidgetViewport(prog, {}, { model: pivotModel, widgetId: 'table-1', offset: 0, windowSize: 10 }), /not a viewport table/);
+  const t2 = resolveWidgetViewport(prog, {}, { model: pivotModel, widgetId: 'table-2', offset: 10, windowSize: 10 });
+  assert.equal(t2.widgetId, 'table-2');
+  assert.equal(t2.fetched, 10);
+  assert.equal(t2.summary, '共 45 条，展示第 11–20 条');
+}
+
 console.log('Interactive Answer HTML fragment & Table/Chart viewport slicing tests passed');

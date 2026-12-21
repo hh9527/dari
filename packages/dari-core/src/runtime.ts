@@ -433,6 +433,12 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    ?(fetched<total?`共 ${total} 条，展示前 ${fetched} 条`:`共 ${total} 条`)
    :(fetched>0?`共 ${total} 条，展示第 ${offset+1}–${offset+fetched} 条`:`共 ${total} 条（第 ${offset+1} 条起无数据）`);
  }
+ function isNumericFieldType(field:Type|undefined):boolean{
+  const type=field?.kind==='option'?field.inner:field;
+  if(type?.kind==='scalar'&&(type.name==='Int'||type.name==='Float'))return true;
+  if(type?.presentation)return true;
+  return false;
+ }
  function renderPlainTableHtml(n:Node,rows:SqlRow[],spec:any,fields:Record<string,Type>):string{
   const columns:string[]=spec.columns??Object.keys(fields);
   const labels:Record<string,string>=spec.labels??{};
@@ -444,23 +450,54 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
     ??mapping?.fallback??presented(fields[key],input,spec.precision,spec.formats?.[key]);
    return value==null?'':display(value);
   };
-  const numericColumn=(key:string)=>{
-   const field=fields[key];
-   const type=field?.kind==='option'?field.inner:field;
-   if(type?.kind==='scalar'&&(type.name==='Int'||type.name==='Float'))return true;
-   if(type?.presentation)return true;
-   return false;
-  };
   const head='<tr>'+columns.map((key:string)=>{
-   const align=numericColumn(key)?' data-align="right"':'';
+   const align=isNumericFieldType(fields[key])?' data-align="right"':'';
    return '<th'+align+'>'+html(labels[key]??key)+'</th>';
   }).join('')+'</tr>';
   const body=rows.map((row:SqlRow)=>'<tr>'+columns.map((key:string)=>{
-   const align=numericColumn(key)?' data-align="right"':'';
+   const align=isNumericFieldType(fields[key])?' data-align="right"':'';
    const text=cell(row,key);
    return '<td'+align+' title="'+html(text)+'">'+html(text)+'</td>';
   }).join('')+'</tr>').join('');
   return '<table><thead>'+head+'</thead><tbody>'+body+'</tbody></table>'+(rows.length?'':'<p class="dari-empty">无数据</p>');
+ }
+ function renderPivotTableWidget(n:Node,bindingName:string):{tableHtml:string;rowCount:number;colCount:number;summary:string;title?:string}{
+  const input=p.bindings.get(bindingName)!;
+  const {index,columns,values}=input.pivot!;
+  const rows:SqlRow[]=binding(bindingName);
+  const spec=presentationSpec(n);
+  const fields=input.result!.element.fields!;
+  const indexMapping=spec.value_labels?.[index],columnMapping=spec.value_labels?.[columns];
+  const keys=pivotLabels(rows,columns,index,columnMapping);
+  const byIndex=new Map<string,{axis:unknown;cells:Map<string,unknown>}>();
+  for(const row of rows){
+   const key=JSON.stringify(row[index]);
+   let item=byIndex.get(key);
+   if(!item){item={axis:row[index],cells:new Map()};byIndex.set(key,item);}
+   item.cells.set(JSON.stringify(row[columns]),row[values]);
+  }
+  const dataKeys=[...keys.keys()];
+  const indexLabel=(spec.labels?.[index]??index) as string;
+  const indexFormat=spec.formats?.[index];
+  const formatAxis=(axis:unknown)=>mappedLabel(indexMapping,axis)??presented(fields[index],axis,undefined,indexFormat);
+  const valueAlign=isNumericFieldType(fields[values])?' data-align="right"':'';
+  const indexAlign=isNumericFieldType(fields[index])?' data-align="right"':'';
+  const headers=[{text:indexLabel,align:indexAlign},...[...keys.values()].map(label=>({text:label,align:valueAlign}))];
+  const head='<tr>'+headers.map(h=>'<th'+h.align+' title="'+html(h.text)+'">'+html(h.text)+'</th>').join('')+'</tr>';
+  const body=[...byIndex.values()].map(({axis,cells})=>{
+   const axisText=formatAxis(axis);
+   const axisStr=axisText==null?'':display(axisText);
+   const valueCells=dataKeys.map(key=>{
+    const v=presented(fields[values],cells.get(key));
+    const text=v==null?'':display(v);
+    return '<td'+valueAlign+' title="'+html(text)+'">'+html(text)+'</td>';
+   }).join('');
+   return '<tr><td'+indexAlign+' title="'+html(axisStr)+'">'+html(axisStr)+'</td>'+valueCells+'</tr>';
+  }).join('');
+  const rowCount=byIndex.size,colCount=dataKeys.length;
+  const summary=rowCount>0?`共 ${rowCount} 行 · ${colCount} 列`:'共 0 行';
+  const tableHtml='<table><thead>'+head+'</thead><tbody>'+body+'</tbody></table>'+(rowCount?'':'<p class="dari-empty">无数据</p>');
+  return {tableHtml,rowCount,colCount,summary,title:spec.title};
  }
  function reportNode(n:Node,numbers:FigureNumbers):string {
   if(n.k==='literal')return html(n.value);
@@ -772,7 +809,18 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
      '<div class="dari-table-body" data-dari-role="body">'+tableHtml+'</div></section>';
    }
    if(figure.kind==='table'){
-    return '<figure class="dari-figure dari-pivot-table"><figcaption>'+html(caption)+'</figcaption>'+(figure.html??'')+'</figure>';
+    const bindingName=ref('data');
+    const pivotWidget=renderPivotTableWidget(n,bindingName);
+    const widgetId='table-'+(++tableWidgetIndex);
+    answerWidgets.push({
+     widgetId,component:'table',binding:bindingName,interactive:'bounded',
+     ...(pivotWidget.title?{title:pivotWidget.title}:{}),offset:0,windowSize:pivotWidget.rowCount,
+     maxWindowSize:Math.max(pivotWidget.rowCount,1),total:pivotWidget.rowCount,fetched:pivotWidget.rowCount,
+     summary:pivotWidget.summary,
+    });
+    return '<section class="dari-table-widget" data-dari-widget="table" data-widget-id="'+html(widgetId)+'" data-binding="'+html(bindingName)+'" data-interactive="bounded" data-offset="0" data-window-size="'+pivotWidget.rowCount+'" data-max-window-size="'+Math.max(pivotWidget.rowCount,1)+'" data-total="'+pivotWidget.rowCount+'" data-fetched="'+pivotWidget.rowCount+'">'+
+     '<div class="dari-table-header"><div class="dari-table-header-left"><span class="dari-table-caption">'+html(caption)+'</span><span class="dari-table-summary" data-dari-role="summary">'+html(pivotWidget.summary)+'</span></div></div>'+
+     '<div class="dari-table-body" data-dari-role="body">'+pivotWidget.tableHtml+'</div></section>';
    }
    const name='chart_'+(++chartSerial);
    artifacts[name+'.svg']=figure.content;
@@ -841,7 +889,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(n.checkedSpec||n.name==='ColumnChart'){
    const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));
    const input=p.bindings.get(a.data.path[0])!;
-   if(n.name==='Table'&&!input.pivot){
+   if(n.name==='Table'){
     const widgetId='table-'+(++state.tableIndex);
     if(widgetId===targetWidgetId)return {node:n,component:'table'};
    }else if(n.name!=='Table'&&n.checkedSpec&&p.host){
