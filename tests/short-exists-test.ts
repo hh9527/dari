@@ -381,12 +381,16 @@ function unwrapScan(intent: IntentType): IntentType {
  assert(rev0 && rev0.kind === 'exists');
  assert.equal(rev0.from, 1);
  assert.equal(rev0.to, 0);
- // revUnion expands across DeviceA and DeviceB
+ // revUnion passes the union peer node and exists step straight to the model
  const revUnionScan = unwrapScan(capturedIntents[1]);
- assert.equal(revUnionScan.steps.filter(s => s.kind === 'exists').length, 2);
+ assert(revUnionScan.source.kind === 'scan');
+ const unionNode = revUnionScan.source.nodes.find(n => n.union?.id === 'demo::AbstractDevice');
+ assert(unionNode);
+ assert.equal(revUnionScan.steps.filter(s => s.kind === 'exists').length, 1);
  assert(revUnionScan.steps.some(s => s.kind === 'filter'));
- // fwdUnion expands across DeviceA and DeviceB via DEV_AT_SITE_A / DEV_AT_SITE_B
- assert(capturedIntents[2].source.kind === 'regroup' || capturedIntents[2].source.kind === 'union_all');
+ // fwdUnion passes the union source straight to the model
+ const fwdUnionScan = unwrapScan(capturedIntents[2]);
+ assert(fwdUnionScan.source.kind === 'scan' && fwdUnionScan.source.nodes.some(n => n.union?.id === 'demo::AbstractDevice'));
 }
 
 // 6. Compound || / && and mixing exists(a->role) with bound-plan exists(derived)

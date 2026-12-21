@@ -30,11 +30,13 @@ export type MemberSymbol = {
     kind:'dimension'|'measure'; id:string; symbol:string; owner:string; type:Type; capabilities?:MemberCapabilities; sumSource?:string; observation?:boolean;
 };
 export type RelationSymbol={fromIdentityDeterminesJoin?:boolean;toIdentityDeterminesJoin?:boolean;paths?:readonly (readonly [string,string])[];fromRole?:string;toRole?:string;kind:'relation';id:string;symbol:string;wireSymbol?:string;inherited_from?:string|null;from:string;to:string;fromCardinality:'One'|'Optional'|'Many0'|'Many1';toCardinality:'One'|'Optional'|'Many0'|'Many1'};
-export type NodeType = {kind:'node';index:number;id:string;dataset:DatasetSymbol};
+export type UnionBranchFilterSpec = {dataset:string;predicates:QueryExprType[]};
+export type UnionNodeSpec = {id:string;datasets?:string[];traits?:string[];optionalTraits?:string[];branchFilters?:UnionBranchFilterSpec[]};
+export type NodeType = {kind:'node';index:number;id:string;dataset:DatasetSymbol;union?:UnionNodeSpec};
 export type QueryExprType =
     {kind:'exists_ref';index:number} |
     {kind:'literal';value:null|boolean|number|string;type:Type} |
-    {kind:'parameter';index:number;type:Type;literalFalse?:true} |
+    {kind:'parameter';index:number;type:Type;literalFalse?:true;literalTrue?:true} |
     {kind:'member';node:number;member:MemberSymbol} |
     {kind:'collection_count';member:string} |
     {kind:'cast_null';dataset:string;member:string} |
@@ -162,6 +164,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
     function scan(e:QueryExprType){if(e.kind==='projected_bucket'){scan(e.value);if(e.timeZone)scan(e.timeZone);}if(e.kind==='fixed_bucket'){scan(e.value);scan(e.origin);}if(e.kind==='calendar_bucket')scan(e.timeZone);if(e.kind==='subnet'||e.kind==='convert')scan(e.value);if(e.kind==='parameter')next=Math.max(next,e.index+1);if(e.kind==='binary'){scan(e.left);scan(e.right);}if(e.kind==='unary')scan(e.value);if(e.kind==='record')Object.values(e.fields).forEach(scan);if(e.kind==='call')e.args.forEach(scan);}
     function scanIntent(intent:IntentType){
         if(intent.source.kind!=='scan')intent.source.inputs.forEach(scanIntent);
+        else for(const node of intent.source.nodes)for(const bf of node.union?.branchFilters??[])bf.predicates.forEach(scan);
         for(const step of intent.steps){
             switch(step.kind){
                 case 'exists':
@@ -210,8 +213,9 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                     const base=e.type.kind==='option'?e.type.inner!:e.type;
                     const logical=base.semantic==='TimeZone'||base.name==='TimeZone'?'TimeZone':base.modelLogical??(base.kind==='nominal'?base.name:undefined);
                     const literalFalse = e.kind === 'literal' ? e.value === false : e.literalFalse;
+                    const literalTrue = e.kind === 'literal' ? e.value === true : e.literalTrue;
                     return {kind:'parameter',index,input_type:storage(e.type).type,nullable:e.type.kind==='option',
-                        ...(logical?{logical}:{}), ...(supportsLiteralFalse && literalFalse ? {literal_false:true} : {})};
+                        ...(logical?{logical}:{}), ...(supportsLiteralFalse && literalFalse ? {literal_false:true} : {}), ...(supportsLiteralFalse && literalTrue ? {literal_true:true} : {})};
                 }
                 default:throw Error('Unsupported intent expression '+(e as {kind:string}).kind);
             }
@@ -220,7 +224,17 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
         const source=input.kind==='scan'
             ? {kind:input.kind,root:nodes[input.root]?.id??'',
                ...(input.pair?{pair:{left:nodes[input.pair.left].id,right:nodes[input.pair.right].id}}:{}),
-               nodes:nodes.map(n=>mark({id:n.id,dataset:n.dataset.symbol},n))}
+               nodes:nodes.map(n=>mark({
+                id:n.id,
+                dataset:n.dataset.symbol,
+                ...(n.union?{union:{
+                 id:n.union.id,
+                 ...(n.union.datasets?.length?{datasets:n.union.datasets}:{}),
+                 ...(n.union.traits?.length?{traits:n.union.traits}:{}),
+                 ...(n.union.optionalTraits?.length?{optional_traits:n.union.optionalTraits}:{}),
+                 ...(n.union.branchFilters?.length?{branch_filters:n.union.branchFilters.map(bf=>({dataset:bf.dataset,predicates:bf.predicates.map(expression)}))}:{}),
+                }}:{}),
+               },n))}
             : {kind:input.kind,inputs:input.inputs.map(encode)};
         return mark({source:mark(source,intent),steps:intent.steps.map(step=>{
             let body:unknown;

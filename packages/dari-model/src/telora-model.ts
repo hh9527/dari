@@ -337,12 +337,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
                 if(keyColumns&&(new Set(keyColumns).size!==keyColumns.length||keyColumns.some(name=>!Object.hasOwn(fields,name))))throw Error('Invalid model result key');
                 return {element:{kind:'schema',fields},container:checked.container,receipt:checked.receipt,hasTotal:typeof checked.total_sql==='string'&&(checked.container==='table'||checked.container==='viewport'),minRows:typeof checked.min_rows==='number'?checked.min_rows:0,maxRows:checked.pivot?.max_rows??checked.max_rows??undefined,keyColumns,pivot:checked.pivot??undefined,viewport:checked.viewport??undefined,boundaryTie:checked.boundary_tie?{limit:checked.boundary_tie.limit,keys:checked.boundary_tie.keys,displayKeys:checked.boundary_tie.display_keys}:undefined,pivotColumnBound:checked.pivot_column_bound??undefined,plan:{checked,constants:encoded.constants,parameterTypes:encoded.parameterTypes}};
             },
-            (input)=>{
-                const key=JSON.stringify(input);
-                const result=request('ontology/model',{method:'expand_union',input},[],key);
-                if(templates)expansions.set(key,result);
-                return result;
-            },
+            ()=>{throw Error('expand_union RPC is retired; union lowering runs inside the model transform');},
             {virtualSubDatasets,abstractDatasetUnions,relationPaths},
         );
     }catch(e){await close();throw e;}
@@ -456,11 +451,7 @@ export function replayModel(proofs:ModelProofs){
     const templates=new Map(proofs.templates);
     return buildModelBridge((_method,input:any,_origins,digest)=>{
         if(input.method==='contract')return proofs.contract;
-        if(input.method==='expand_union'){
-            const branches=new Map(proofs.expansions).get(digest!);
-            if(!branches)throw Error('Missing abstract union proof');
-            return branches;
-        }
+        if(input.method==='expand_union')return new Map(proofs.expansions).get(digest!)??[];
         const template=digest===undefined?undefined:templates.get(digest);
         if(!template)throw Error('Missing checked model template for this intent');
         return template;

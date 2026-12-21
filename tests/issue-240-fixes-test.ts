@@ -219,17 +219,6 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
  assert.equal(unionExists.diagnostics[0].code,'union-alignment');
  assert.match(unionExists.diagnostics[0].suggestion??'',/into_opt \+ map_opt/);
 
- // 5d. UnionSet allow_none suggestion
- const unionAllowNone=analyze(`data u = query! {
-  from_union!(demo::AbstractDevice, demo::Device::ALL)
- };
- data r = query! {
-  from(demo::Alert as a)
-   |> connect(allow_none(a->device), u as dev) |> project({id: a.alert_id})
- }; answer tree! { Answer [Table(data = r)] };`,model);
- assert.equal(unionAllowNone.diagnostics[0].code,'abstract-union');
- assert.match(unionAllowNone.diagnostics[0].suggestion??'',/做差.*!exists/);
-
  // 5e. Inlined data plan error keeps original planOwner asset
  const spanReport=analyze(`
   data base = query! {
@@ -286,6 +275,16 @@ if(existsSync(wasmUrl)){
   `;
   const compiledD6=check(d6PeerAvg,bridge.model,{host:dariHost,contextType:{kind:'schema',fields:{epochMillis:{kind:'scalar',name:'Instant'},timeZone:{kind:'option',inner:{kind:'scalar',name:'String'}}}},contextContractId:'ctx'});
   assert.ok(compiledD6);
+  // Model-side UnionSet allow_none rejection (moved from mock model check)
+  const unionAllowNone=analyze(`data u = query! {
+   from_union!(ic::AbstractDevice, ic::AbstractDevice::ALL)
+  };
+  data r = query! {
+   from(ic::CurrentAlarm::SOURCE as a)
+    |> connect(allow_none(a->main_device), u as dev) |> project({id: a.alarm_csn})
+  }; answer tree! { Answer [Table(data = r)] };`,bridge.model);
+  assert.equal(unionAllowNone.diagnostics[0].code,'abstract-union');
+  assert.match(unionAllowNone.diagnostics[0].suggestion??'',/做差.*!exists/);
  }finally{
   db.close();
   await bridge.close();

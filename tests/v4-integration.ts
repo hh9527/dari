@@ -75,7 +75,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         assert.throws(() => check(observations.replace('cpu:avg(k.device_cpu_sample)','cpu:avg(k.device_cpu_sample),bad:k.device_cpu_sample'),bridge.model), /does not determine|grouped|group/i);
         const devicesDecl = `data devices = query! {
             from_union!(ic::AbstractDevice,ic::AbstractDevice::ALL as dev)
-            |> filter(deny_none(dev.vendor == "Huawei"))
+            |> filter(deny_none(dev.vendor == ic::Manufacturer::Huawei))
         };`;
         const composite = query(`
             from(ic::CurrentAlarm::SOURCE as a)
@@ -114,9 +114,13 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             |> order_by(asc($.x)) |> top(3)
         `, xyzDecls);
         check(bridgeJoin,{...bridge.model,check_type(intent,input) {
-            assert.equal(intent.source.kind,'identity_join');
-            assert.equal(intent.source.inputs[0].source.kind,'identity_join');
-            return bridge.model.check_type(intent,input);
+            assert.equal(intent.source.kind,'scan');
+            assert.equal(intent.source.nodes.filter(n=>n.union).length,3);
+            const result = bridge.model.check_type(intent,input);
+            const sql = bridge.bind(result.plan,[]).sql;
+            assert.ok(sql.includes('UNION ALL'));
+            assert.ok(sql.includes('JOIN'));
+            return result;
         }});
         const avgRxDecl = `data avg_rx = query! {
             from(ic::PonOnuKpi::SOURCE as k)
@@ -297,8 +301,11 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             check(union,bridge.model);
             const proofs=JSON.parse(JSON.stringify(bridge.proofs()));
             bridge.resetProofs();
-            assert.equal(proofs.expansions.length,1);
-            assert.equal(proofs.expansions[0][1].filter(branch=>branch.retain).length,2);
+            assert.equal(proofs.expansions.length,0);
+            assert.equal(proofs.templates.length,1);
+            const tpl = proofs.templates[0][1];
+            const fullSql = [...(tpl.prefix ?? []), tpl].map(part=>part.sql).join('\n');
+            assert.equal((fullSql.match(/UNION ALL/g) ?? []).length,1);
             const replay=await replayModel(proofs);
             try { check(union,replay.model); } finally { await replay.close(); }
 

@@ -100,13 +100,9 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
    datasets:[dataset.id,peer.id],members:[dataset,peer].map((node,i)=>({dataset:node.id,fields:[['id','id'],['kind','']],constants:[['kind',i?'demo::Phase::Down':'demo::Phase::Up']]}))}]]);
   const element:Type={kind:'schema',fields:{id:scalar('String')}};
   f.model.check_type=(intent,encoded)=>{
-   assert.equal(intent.source.kind,'union_all');
-   assert.equal(intent.source.inputs.length,2);
-   for(const branch of intent.source.inputs){
-    assert.deepEqual(branch.steps.map(s=>s.kind),['cast_as','project']);
-    const cast=branch.steps[0];
-    assert(cast.kind==='cast_as'&&cast.target===target);
-   }
+   assert.equal(intent.source.kind,'scan');
+   assert.equal(intent.source.nodes.length,1);
+   assert.equal(intent.source.nodes[0].union?.id,'demo::ALL');
    assert.equal(intent.steps.at(-1)?.kind,'take');
    return {element,container:'table',maxRows:2,receipt:proofTarget(intent,f.model.contractId,encoded),
     plan:{request:'REMOTE_ONLY',columns:[{name:'id',...storage(element.fields!.id)}],max_rows:2}};
@@ -142,13 +138,15 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
   assert.deepEqual(f.run(dynamic).values.rows,[{id:'A'},{id:'B'}]);
   f.model.check_type=checkUnion;
   f.model.check_type=(intent,encoded)=>{
-   assert.equal(intent.source.kind,'union_all');
-   assert.equal(intent.source.inputs.length,2);
-   for(const [index,branch] of intent.source.inputs.entries()){
-    assert.deepEqual(branch.steps.map(step=>step.kind),['filter','cast_as','project']);
-    const filter=branch.steps[0];
-    assert(filter.kind==='filter'&&filter.predicate.kind==='binary'&&filter.predicate.left.kind==='member');
-    assert.equal(filter.predicate.left.member.id,index===0?'id':'n');
+   assert.equal(intent.source.kind,'scan');
+   assert.equal(intent.source.nodes[0].union?.id,'demo::ALL');
+   const bfs=intent.source.nodes[0].union?.branchFilters??[];
+   assert.equal(bfs.length,2);
+   for(const [index,bf] of bfs.entries()){
+    assert.equal(bf.predicates.length,1);
+    const pred=bf.predicates[0];
+    assert(pred.kind==='binary'&&pred.left.kind==='member');
+    assert.equal(pred.left.member.id,index===0?'id':'n');
    }
    return {element,container:'table',maxRows:2,receipt:proofTarget(intent,f.model.contractId,encoded),
     plan:{request:'REMOTE_ONLY',columns:[{name:'id',...storage(element.fields!.id)}],max_rows:2}};
