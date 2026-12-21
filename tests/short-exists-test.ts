@@ -124,6 +124,28 @@ const relations = {
   fromRole: 'parent_site',
   toRole: 'child_sites',
  },
+ 'demo::DEV_AT_BACKUP_SITE': {
+  kind: 'relation' as const,
+  id: 'dev_at_backup_site',
+  symbol: 'demo::DEV_AT_BACKUP_SITE',
+  from: deviceA.id,
+  to: site.id,
+  fromCardinality: 'Many0' as const,
+  toCardinality: 'Optional' as const,
+  fromRole: 'backup_site',
+ },
+ 'demo::DEV_SITE_SLOTS': {
+  kind: 'relation' as const,
+  id: 'dev_site_slots',
+  symbol: 'demo::DEV_SITE_SLOTS',
+  from: deviceA.id,
+  to: slot.id,
+  fromCardinality: 'Many0' as const,
+  toCardinality: 'Many0' as const,
+  fromRole: 'site_slots',
+  toRole: 'site_devices',
+  paths: [['demo::DEV_AT_SITE_A', 'demo::SITE_HAS_SLOT'], ['demo::DEV_AT_BACKUP_SITE', 'demo::SITE_HAS_SLOT']] as const,
+ },
 };
 
 const abstractUnion: UnionSet = {
@@ -357,6 +379,43 @@ function unwrapScan(intent: IntentType): IntentType {
  assert(outer);
  assert.equal(outer.predicate.kind, 'binary');
  assert.equal(outer.predicate.right.kind, 'exists_ref');
+}
+
+// Each multi-path witness has its own peer scope and leaves the scan grain intact.
+{
+ const source=(predicate:string)=>`data res=query! {
+  from(demo::DeviceA as d) |> filter(${predicate}) |> count()
+ }; answer tree! {Answer []};`;
+ compile(source('!exists(deny_none(d->site_slots) as sl, sl.name == "S1")'));
+ const scan=unwrapScan(capturedIntents[0]);
+ const witnesses=scan.steps.filter((step):step is Extract<typeof step,{kind:'exists'}>=>step.kind==='exists');
+ assert.equal(witnesses.length,4);
+ assert.equal(scan.steps.some(step=>step.kind==='connect'),false);
+ const outer=witnesses.filter(step=>step.parent===undefined);
+ assert.deepEqual(outer.map(step=>step.relation.symbol),['demo::DEV_AT_SITE_A','demo::DEV_AT_BACKUP_SITE']);
+ const inner=witnesses.filter(step=>step.parent!==undefined);
+ assert.deepEqual(inner.map(step=>step.parent),outer.map(step=>step.to));
+ assert.notEqual(inner[0].to,inner[1].to);
+ for(const step of inner){
+  assert.equal(step.predicate.kind,'binary');
+  assert(step.predicate.kind==='binary'&&step.predicate.left.kind==='member');
+  assert.equal(step.predicate.left.node,step.to);
+ }
+ const filter=scan.steps.find(step=>step.kind==='filter');
+ assert(filter?.kind==='filter'&&filter.predicate.kind==='unary'&&filter.predicate.op==='!');
+ assert(filter.predicate.value.kind==='binary'&&filter.predicate.value.op==='||');
+ compile(source('exists(d->site_slots as sl, exists(sl->site as s, s.site_name == "S1"), 1)'));
+ const nested=unwrapScan(capturedIntents[0]).steps.filter(step=>step.kind==='exists');
+ assert.equal(nested.length,6);
+ assert.equal(new Set(nested.map(step=>step.parent===step.to?step.from:step.to)).size,6);
+ compile(`data res=query! {
+  from(demo::Slot as s) |> filter(exists(s->site_devices as d, d.name == "A")) |> count()
+ }; answer tree! {Answer []};`);
+ const reverse=unwrapScan(capturedIntents[0]).steps.find(step=>step.kind==='exists'&&step.parent===undefined);
+ assert(reverse?.kind==='exists'&&reverse.relation.symbol==='demo::SITE_HAS_SLOT');
+ assert.equal(reverse.to,0);
+ assert.equal(analyze(source('exists(d->site_slots as sl, sl.name == "S1", 2)'),testModel).diagnostics[0].code,
+  'multi-path-exists-count');
 }
 
 // 5. Reverse concrete direction + reverse public union short exists + forward public union short exists

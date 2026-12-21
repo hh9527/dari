@@ -1515,7 +1515,13 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(step.args.length!==(step.name==='exists'?(minCount?5:4):3)||relation.k!=='ref'||relation.path.length!==1||from.k!=='ref'||from.path.length!==1||to.k!=='ref'||to.path.length!==1)err(step,step.name+' requires a published Relation symbol and two bound nodes'+(step.name==='exists'?' followed by a peer predicate':''));
     const declared=model!.relations?.[relation.path[0]],a=aliases.get(from.path[0]),b=aliases.get(to.path[0]);
     if(!declared)err(relation,'Unknown published Relation symbol '+relation.path[0]);
-    if(declared?.paths)err(step,'A multi-path connection requires deny_none and grouping with a distinct count of the complete source key');
+    if(declared?.paths)err(step,'Multi-path relation '+declared.symbol+' is not supported in this '+step.name+' shape',{
+     code:'multi-path-relation',end:step.end,
+     reason:'可用路径：'+declared.paths.map(path=>path.join(' → ')).join('；'),
+     suggestion:step.name==='exists'
+      ?'在投影和分组之前使用 filter(exists(node->role as peer, predicate)) 判断是否有匹配。'
+      :'只需筛选原输入行时，使用 filter(exists(node->role as peer, predicate))。需要展开对端时，使用必选连接并在同一查询中按完整源键去重统计。'
+    });
     if(a===undefined||b===undefined)err(step,'connect endpoints must be declared model nodes');
     const actualFrom=nodes[a!].dataset;
     const actualTo=nodes[b!].dataset;

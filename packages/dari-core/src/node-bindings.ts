@@ -308,9 +308,13 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   const name=arg.path[0];
   return Boolean(currents.get(name))||derived.has(name)||lineage.rows.has(name)||name.startsWith('@plan/');
  }
+ function existsNavigation(arg?:Node):Node|undefined{
+  const value=arg?.k==='bind'?arg.value:arg;
+  const nav=value?.k==='call'&&value.name==='deny_none'&&value.args.length===1?value.args[0]:value;
+  return nav?.k==='nav'?nav:undefined;
+ }
  function isNavExists(node:Node):boolean{
-  const arg0=node.args?.[0],inner=arg0?.k==='bind'?arg0.value:arg0;
-  return node.k==='call'&&node.name==='exists'&&inner?.k==='nav';
+  return node.k==='call'&&node.name==='exists'&&existsNavigation(node.args[0])!==undefined;
  }
  function isShortRelationExists(node:Node):boolean{
   return node.k==='call'&&node.name==='exists'&&node.args.length>=1&&node.args.length<=3&&
@@ -331,8 +335,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    if(node.name==='exists'){
     if(isShortRelationExists(node))return needsWitnessPlan(shortExistsParts(node).predicate);
     if(isNavExists(node)){
-     const a0=node.args[0],raw0=a0?.k==='bind'?a0.value:a0;
-     if(raw0?.k==='nav'&&raw0.base?.k==='current')return true;
+     if(existsNavigation(node.args[0])?.base.k==='current')return true;
      if(node.args.length===2&&node.args[1]?.k==='ref'&&node.args[1].path.length===1&&(derived.has(node.args[1].path[0])||lineage.rows.has(node.args[1].path[0])))return true;
      if(node.args.length>=2&&!(node.args.length===2&&node.args[1]?.k==='literal'&&node.args[1].literal==='Int'))return needsWitnessPlan(node.args[1]);
      return false;
@@ -675,8 +678,54 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     suggestion:'请改用 node->role 导航语法，例如 filter(exists(dev->main_alarms as al, al.alarm_severity == ...)) 或 filter(exists(dev->main_alarms))。'
    });
   }
+  function lowerPathExists(call:Node,anchor:string,peer:string,binding:Node|undefined,
+                           predicate:Node,minCount:Node|undefined,resolved:Extract<ResolvedRelation,{kind:'match'}>,
+                           paths:NonNullable<RelationSymbol['paths']>):Node{
+   if(minCount&&(minCount.k!=='literal'||minCount.literal!=='Int'||minCount.value!==1))
+    return fail(minCount,'Multi-path exists only supports testing for at least one match',{
+     code:'multi-path-exists-count',end:minCount.end,
+     suggestion:'用 exists(node->role as peer, predicate) 判断任一路径是否匹配。多条路径可能到达同一对端，不能直接累加匹配数。'
+    });
+   const branches=paths.map(([left,right],index)=>{
+    const [first,second]=resolved.forward?[left,right]:[right,left];
+    const a=model!.relations?.[first],b=model!.relations?.[second];
+    const via=resolved.forward?a?.to:a?.from;
+    const intermediate=Object.values(model!.datasets).find(dataset=>dataset.id===via);
+    if(!a||!b||a.paths||b.paths||!intermediate||
+      (resolved.forward?a.from:a.to)!==datasets.get(anchor)?.id||
+      (resolved.forward?b.from:b.to)!==via||
+      (resolved.forward?b.to:b.from)!==resolved.peerDataset.id)
+     return fail(call,'Invalid model relationship path for '+resolved.resolvedSymbol.path[0]);
+    const hop='@path/'+next++;
+    const target=index?'@path/'+next++:peer;
+    add(hop,intermediate,call.at);
+    add(target,resolved.peerDataset,call.at,index?undefined:binding);
+    const aliases=new Map([[peer,target]]);
+    function copy(value:Node):Node{
+     if(value.k==='ref'&&aliases.has(value.path[0]))
+      return {...value,displayPath:value.displayPath??value.path,path:[aliases.get(value.path[0]),...value.path.slice(1)]};
+     if(value.k==='bind'){
+      const name='@path/'+next++;
+      aliases.set(value.name,name);
+      return {...value,name,value:copy(value.value)};
+     }
+     return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,
+      Array.isArray(item)?item.map(copyChild):copyChild(item)])) as Node;
+    }
+    const copyChild=(value:unknown)=>value&&typeof value==='object'&&'k'in value?copy(value as Node):value;
+    const exists=(symbol:string,from:string,to:string,condition:Node):Node=>{
+     const endpoints=resolved.forward?[from,to]:[to,from];
+     return {...call,args:[{...resolved.resolvedSymbol,path:[symbol]},...endpoints.map(name=>ref(name,call.at)),condition]};
+    };
+    const lowered=rewritePeerPredicate(index?copy(predicate):predicate,target);
+    return exists(first,anchor,hop,exists(second,hop,target,lowered));
+   });
+   if(!branches.length)return fail(call,'Multi-path relation requires at least one declared path');
+   // OR combines witnesses without turning matched peers into input rows.
+   return branches.reduce((left,right)=>({...call,k:'binary',op:'||',left,right}));
+  }
   function lowerNavExists(call:Node,anchorName:string,projectedRow?:RowLineage,activeSet?:ReadonlySet<string>):Node{
-   const arg0=call.args[0],argBind=arg0?.k==='bind'?arg0:undefined,nav=argBind?argBind.value:arg0;
+   const arg0=call.args[0],argBind=arg0?.k==='bind'?arg0:undefined,nav=existsNavigation(arg0)!;
    if(call.args.length===2&&!argBind&&call.args[1]?.k==='ref'&&call.args[1].path.length===1&&
      (derived.has(call.args[1].path[0])||lineage.rows.has(call.args[1].path[0]))){
     const rightPlan=call.args[1];
@@ -709,6 +758,11 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    const targetRow=derivedRowForNav(nav,projectedRow);
    if(targetRow){
     const {resolved}=selectRowEndpoint(targetRow,nav,call);
+    if(model?.relations?.[resolved.resolvedSymbol.path[0]]?.paths)
+     return fail(call,'Multi-path exists requires a model node before projection',{
+      code:'multi-path-exists-scope',end:call.end,
+      suggestion:'请把多路径 filter(exists(...)) 放到投影和分组之前。'
+     });
     add(peerAlias,resolved.peerDataset,call.at,argBind,resolved.unionSource);
     const loweredPred=rewritePeerPredicate(pred,peerAlias);
     let targetRef:Node=ref(peerAlias,call.at);
@@ -724,6 +778,8 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    if(nav.base.k==='current'){
     if(anchorName&&datasets.has(anchorName)&&(!activeSet||activeSet.size===1)){
      const resolved=requireNavRole(nav,datasets.get(anchorName)!,call);
+     const paths=model?.relations?.[resolved.resolvedSymbol.path[0]]?.paths;
+     if(paths)return lowerPathExists(call,anchorName,peerAlias,argBind,pred,minCount,resolved,paths);
      add(peerAlias,resolved.peerDataset,call.at,argBind,resolved.unionSource);
      const loweredPred=rewritePeerPredicate(pred,peerAlias);
      const fromRef=ref(resolved.forward?anchorName:peerAlias,call.at);
@@ -739,6 +795,8 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    if(anchorName&&resolvedAnchor!==anchorName)
     fail(call,'Nested exists must start from the enclosing peer',{code:'nested-exists',end:call.end});
    const resolved=requireNavRole(nav,sourceDataset,call);
+   const paths=model?.relations?.[resolved.resolvedSymbol.path[0]]?.paths;
+   if(paths)return lowerPathExists(call,resolvedAnchor,peerAlias,argBind,pred,minCount,resolved,paths);
    add(peerAlias,resolved.peerDataset,call.at,argBind,resolved.unionSource);
    const loweredPred=rewritePeerPredicate(pred,peerAlias);
    const fromRef=ref(resolved.forward?resolvedAnchor:peerAlias,call.at);
@@ -755,6 +813,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     if(node.k==='call'&&node.name==='exists'){
      if(isLegacyRelationExists(node))rejectLegacyExists(node);
      let normalized=isNavExists(node)?lowerNavExists(node,active.size===1?current:'',projected,active):node;
+     if(normalized.k==='binary')return normalized;
      if([4,5].includes(normalized.args.length)&&!isNavExists(node)){
       const peerEndpoint=normalized.args.slice(1,3).find((endpoint:Node)=>
        endpoint.k==='ref'&&endpoint.path.length===1&&!active.has(currents.get(endpoint.path[0])??endpoint.path[0])&&endpoint.path[0]!==first.path?.[0]);
