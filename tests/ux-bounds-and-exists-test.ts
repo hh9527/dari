@@ -20,7 +20,7 @@ const contextOptions = {
 };
 const bridge = await openModel(wasmPath, 'Sqlite');
 try {
-  // 1. Bounds: top <= 100, pivot max_columns <= 10, pivot max_rows <= 400
+  // 1. Bounds: unified 100 rows / 10 lines across static components and pivot defaults
   check(`
     data rows = query! {
       from(ic::NETWORK_DEVICE as d)
@@ -50,7 +50,7 @@ try {
     answer tree! { Answer [Table(data = rows)] };
   `, bridge.model, { host: dariHost }), (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
-    assert.match(message, /有限视界[\s\S]*n <= 100[\s\S]*线数 <= 10、点数 <= 400/);
+    assert.match(message, /有限视界[\s\S]*n <= 100[\s\S]*线数 <= 10、点数 <= 100/);
     assert.ok(!/\b500\b/.test(message), `Unexpected stale 500 in diagnostic: ${message}`);
     return true;
   });
@@ -86,7 +86,7 @@ try {
       |> project({ id: d.id, name: d.device_name })
     };
     answer tree! { Answer [Table(data = rows)] };
-  `, unboundedModel, { host: dariHost }), /Remote execution requires a proven result bound \(unbounded\)[\s\S]*有限视界[\s\S]*n <= 100[\s\S]*线数 <= 10、点数 <= 400/);
+  `, unboundedModel, { host: dariHost }), /Remote execution requires a proven result bound \(unbounded\)[\s\S]*有限视界[\s\S]*n <= 100[\s\S]*线数 <= 10、点数 <= 100/);
 
   check(`
     data ctx = context! { now: Context::Now, tz: Context::ClientTz };
@@ -97,10 +97,27 @@ try {
       |> connect(deny_none(k->device) as d)
       |> group_by({ hour: time_bucket(k.ts, BucketUnit::Hour, ctx.tz), dev: d })
       |> project({ hour: $.hour, dev: d.id, cpu: avg(k.cpu_usage) })
-      |> pivot({ index: $.hour, columns: $.dev, values: $.cpu, max_rows: 400, max_columns: 10, rank_columns: [desc(window_measure($.cpu)), asc($.dev)] })
+      |> pivot({ index: $.hour, columns: $.dev, values: $.cpu, max_columns: 10, rank_columns: [desc(window_measure($.cpu)), asc($.dev)] })
     };
-    answer tree! { Answer [LineChart(data = series)] };
+    answer tree! { Answer [LineChart(data = series), Table(data = series)] };
   `, bridge.model, contextOptions);
+
+  // Static pivot defaults max_rows to 100 and max_columns to 10 when omitted
+  const defaultedPivot = check(`
+    data ctx = context! { now: Context::Now, tz: Context::ClientTz };
+    data window = rolling_range(ctx.now, days(1));
+    data series = query! {
+      from(ic::NETWORK_DEVICE_KPI as k)
+      |> filter(in_range(k.ts, window))
+      |> connect(deny_none(k->device) as d)
+      |> group_by({ hour: time_bucket(k.ts, BucketUnit::Hour, ctx.tz), dev: d })
+      |> project({ hour: $.hour, dev: d.id, cpu: avg(k.cpu_usage) })
+      |> pivot({ index: $.hour, columns: $.dev, values: $.cpu })
+    };
+    answer tree! { Answer [LineChart(data = series), Table(data = series)] };
+  `, bridge.model, contextOptions);
+  assert.equal(defaultedPivot.bindings.get('series')?.pivot?.max_rows, 100);
+  assert.equal(defaultedPivot.bindings.get('series')?.pivot?.max_columns, 10);
 
   assert.throws(() => check(`
     data ctx = context! { now: Context::Now, tz: Context::ClientTz };
@@ -111,7 +128,7 @@ try {
       |> connect(deny_none(k->device) as d)
       |> group_by({ hour: time_bucket(k.ts, BucketUnit::Hour, ctx.tz), dev: d })
       |> project({ hour: $.hour, dev: d.id, cpu: avg(k.cpu_usage) })
-      |> pivot({ index: $.hour, columns: $.dev, values: $.cpu, max_rows: 48, max_columns: 11, rank_columns: [desc(window_measure($.cpu)), asc($.dev)] })
+      |> pivot({ index: $.hour, columns: $.dev, values: $.cpu, max_columns: 11, rank_columns: [desc(window_measure($.cpu)), asc($.dev)] })
     };
     answer tree! { Answer [LineChart(data = series)] };
   `, bridge.model, contextOptions), /10/);
@@ -125,10 +142,10 @@ try {
       |> connect(deny_none(k->device) as d)
       |> group_by({ hour: time_bucket(k.ts, BucketUnit::Hour, ctx.tz), dev: d })
       |> project({ hour: $.hour, dev: d.id, cpu: avg(k.cpu_usage) })
-      |> pivot({ index: $.hour, columns: $.dev, values: $.cpu, max_rows: 401, max_columns: 5 })
+      |> pivot({ index: $.hour, columns: $.dev, values: $.cpu, max_rows: 101, max_columns: 5 })
     };
     answer tree! { Answer [LineChart(data = series)] };
-  `, bridge.model, contextOptions), /400/);
+  `, bridge.model, contextOptions), /does not accept max_rows/);
 
   // 2. Self-data value_labels with Viewport (fit_to_view), Option(String), and repeated consistent keys
   const selfLabelProg = check(`

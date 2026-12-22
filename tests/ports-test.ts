@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {check,analyze,show} from '../packages/dari-core/src/compiler.ts';
+import {encodeIntent,proofTarget} from '../packages/dari-core/src/model.ts';
 import {resolve} from '../packages/dari-core/src/runtime.ts';
 import {sqlite} from '../packages/dari/src/adapters/sqlite.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
@@ -18,24 +19,36 @@ try{
  assert.throws(()=>resolve(p,{},{model:{...executor,implementationId:'changed'}}),/Model contract changed/);
  const local=check('data x=Ratio(0.12);answer tree! {Answer [UseValue(ref=x)]};');
  assert.equal(resolve(local).answer,'*12%*');assert.equal(show(local.bindings.get('x')!.type),'Ratio');assert(!sharedTypes.Ratio.codec!.operations!.includes('Sum'));
- const counted={...checker,check_type(...args:Parameters<typeof checker.check_type>){
-  return {...checker.check_type(...args),hasTotal:true};
+ assert.throws(()=>check(source.replace('top(2)','truncate(1)'),checker),/truncate has been removed/);
+ const [truncDiag]=analyze(source.replace('top(2)','truncate(1)'),checker).diagnostics;
+ assert.equal(truncDiag.code,'truncate-removed');
+
+ const vpChecker={...checker,check_type(...args:Parameters<typeof checker.check_type>){
+  const [intent,encoded]=args;
+  const hasViewport=intent.steps.some(step=>step.kind==='viewport');
+  if(!hasViewport)return checker.check_type(...args);
+  const inner={...intent,steps:intent.steps.filter(step=>step.kind!=='viewport')};
+  const checked=checker.check_type(inner,encodeIntent(inner));
+  return {...checked,container:'viewport' as const,maxRows:100,viewport:{default_limit:10,max_limit:100},hasTotal:true,receipt:proofTarget(intent,checker.contractId,encoded)};
  }};
- const page=check(source.replace('top(2)','truncate(1)'),counted);
- const withTotal={...executor,execute(plan:unknown,parameters:unknown[],includeTotal?:boolean){
+ const vpSrc=source.replace('top(2)','fit_to_view()');
+ const page=check(vpSrc,vpChecker);
+ const withTotal={...executor,execute(plan:unknown,parameters:unknown[],includeTotal?:boolean,viewport?:{limit:number;offset:number}){
   assert.equal(includeTotal,true);
-  return {...execute(plan,parameters),total:2};
+  const res=execute(plan,parameters);
+  const off=viewport?.offset??0;
+  const lim=viewport?.limit??res.rows.length;
+  return {...res,rows:res.rows.slice(off,off+lim),max_rows:100,total:2};
  }};
  const delivered=resolve(page,{},{model:withTotal,tableStatistics:true});
- assert.match(delivered.answer,/共 2 条，展示 1 条/);
- assert.match(delivered.dataDocument,/共 2 条，展示 1 条/);
- assert.match(delivered.dataDocument,/仅统计已展示的 1 行/);
- assert.throws(()=>check(source.replace('top(2)','truncate(2)'),checker),/exact total/);
+ assert.match(delivered.answer,/共 2 条/);
+ assert.match(delivered.dataDocument,/共 2 条/);
+ assert.match(delivered.dataDocument,/仅统计已展示的 2 行/);
 
- const reportSource=source.split('answer tree!')[0].replace('top(2)','truncate(1)')+
+ const reportSource=source.split('answer tree!')[0].replace('top(2)','fit_to_view()')+
   'report summary=tree! {Report(title="Summary") [Table(data=rows,spec={labels:{cpu:"CPU"}})]};answer tree! {Answer [UseReport(ref=summary)]};';
- const report=resolve(check(reportSource,counted),{},{model:withTotal});
- assert.match(report.artifacts['summary.html'],/<p>共 2 条，展示 1 条<\/p>/);
+ const report=resolve(check(reportSource,vpChecker),{},{model:withTotal});
+ assert.match(report.artifacts['summary.html'],/<p>共 2 条<\/p>/);
  assert.match(report.artifacts['summary.html'],/<th>CPU ↓<\/th>/);
- assert.match(report.dataDocument,/共 2 条，展示 1 条/);
+ assert.match(report.dataDocument,/共 2 条/);
 }finally{db.close();}

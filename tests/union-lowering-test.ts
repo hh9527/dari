@@ -86,7 +86,7 @@ if (!existsSync(wasmUrl)) {
           |> filter(in_range(s.ts, window))
           |> group_by({device: s.name, hour: time_bucket(s.ts, BucketUnit::Hour, ctx.tz)})
           |> project({device: $.device, hour: $.hour, cpu: avg(s.cpu_usage)})
-          |> pivot({index: $.hour, columns: $.device, values: $.cpu, max_rows: 48, max_columns: 10, rank_columns: [desc(window_measure($.cpu)), asc($.device)]})
+          |> pivot({index: $.hour, columns: $.device, values: $.cpu, max_columns: 10, rank_columns: [desc(window_measure($.cpu)), asc($.device)]})
         };
         answer tree! { Answer [LineChart(data = series)] };
       `, bridge.model, contextOptions));

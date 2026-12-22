@@ -21,7 +21,7 @@ import {primaryCodecs} from './primary-codecs.ts';
 import type {HostPort} from './host.ts';
 export const editorFunctions=[
  'from','from_union!','union_all!','project','filter','group_by','order_by','asc','desc',
- 'nth','top','truncate','into_opt','into_one','fit_to_view','connect','exists','pair',
+ 'nth','top','into_opt','into_one','fit_to_view','connect','exists','pair',
  'distinct','top_per','wide_per','truncate_per','pivot','include_empty',
  'input','table','count','count_distinct','count_if','sum','avg','min','max','lookup!','convert!','unwrap_or','or',
  'deny_none','allow_none','is_some','is_none','is_empty','map_opt','ratio','growth_rate','difference',
@@ -2011,14 +2011,18 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(step.args.length!==1||options.k!=='object')err(step,'pivot requires a record of axis projections and budgets');
     const fields=new Map<string,Node>(options.fields.map((field:Node)=>[field.name,field.value]));
     const rank=fields.get('rank_columns');
-    const hasMaxRows=fields.has('max_rows');
-    const required=followedByViewport
-     ?['index','columns','values','max_columns']
-     :['index','columns','values','max_rows','max_columns'];
-    const allowed=new Set(['index','columns','values','max_rows','max_columns','rank_columns']);
+    const maxRowsField=fields.get('max_rows');
+    if(maxRowsField)err(maxRowsField,'pivot does not accept max_rows',{
+     code:'pivot-max-rows-removed',end:maxRowsField.end,
+     reason:'静态 pivot 固定上限为 '+MAX_RESULT_ROWS+' 行，无需也不能手动指定 max_rows。',
+     suggestion:'删除 max_rows 参数；若索引点数可能超过 '+MAX_RESULT_ROWS+'，请在 pivot(...) 后接 |> fit_to_view()（用于 LineChart 滑窗缩放）。'
+    });
+    const hasMaxColumns=fields.has('max_columns');
+    const required=['index','columns','values'];
+    const allowed=new Set(['index','columns','values','max_columns','rank_columns']);
     const missing=required.filter(key=>!fields.has(key));
     const unexpected=[...fields.keys()].filter(key=>!allowed.has(key));
-    const expectedSize=required.length+(followedByViewport&&hasMaxRows?1:0)+(rank?1:0);
+    const expectedSize=required.length+(hasMaxColumns?1:0)+(rank?1:0);
     if(missing.length||unexpected.length||fields.size!==expectedSize||options.fields.length!==expectedSize){
      const duplicates=options.fields.map((field:Node)=>field.name).filter((key:string,i:number,names:string[])=>names.indexOf(key)!==i);
      const details=[
@@ -2027,7 +2031,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       duplicates.length?'duplicate '+[...new Set(duplicates)].join(', '):''
      ].filter(Boolean);
      err(options,'Invalid pivot options ('+details.join('; ')+')',{
-      suggestion:'index、columns 和 values 均使用 $.字段 选择当前输入的投影列，max_columns 使用静态整数；末尾接 fit_to_view() 时可省略 max_rows'
+      suggestion:'index、columns 和 values 均使用 $.字段 选择当前输入的投影列；max_columns（1..'+MAX_PIVOT_COLUMNS+'，默认 '+MAX_PIVOT_COLUMNS+'）与 rank_columns 为可选项；无需也不能指定 max_rows'
      });
     }
     const axis=(key:string)=>{
@@ -2039,22 +2043,13 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      }
      return field.path[0];
     };
-    const budget=(key:string)=>{
+    const budget=(key:'max_columns')=>{
      const field=fields.get(key);
-     if(key==='max_columns'){
-      if(field?.k!=='literal'||!Number.isInteger(field.value)||field.value<1||field.value>MAX_PIVOT_COLUMNS)
-       return err(field??options,'pivot max_columns exceeds expression limit (1..'+MAX_PIVOT_COLUMNS+')',{
-        code:'pivot-columns-bound',end:(field??options).end,
-        reason:'多线图表与透视宽表最多同时清晰表达 '+MAX_PIVOT_COLUMNS+' 条序列。',
-        suggestion:'按业务范围筛选对象、改用长表配合 order_by(...) |> fit_to_view()，或在任务明确要求排名时使用 rank_columns 选出前 N 条序列；若业务范围本身超出能力边界，如实说明。'
-       });
-      return field.value;
-     }
-     if(field?.k!=='literal'||!Number.isInteger(field.value)||field.value<1||field.value>MAX_RESULT_ROWS)
-      return err(field??options,'pivot max_rows exceeds expression limit (1..'+MAX_RESULT_ROWS+')',{
-       code:'pivot-rows-bound',end:(field??options).end,
-       reason:'透视表与趋势曲线最多支持 '+MAX_RESULT_ROWS+' 个时间/索引点。',
-       suggestion:'可按更粗的时间粒度分桶（如按小时/按天）或收窄观察窗口；明细清单改用长表配合 order_by(...) |> fit_to_view()。'
+     if(field?.k!=='literal'||!Number.isInteger(field.value)||field.value<1||field.value>MAX_PIVOT_COLUMNS)
+      return err(field??options,'pivot max_columns exceeds expression limit (1..'+MAX_PIVOT_COLUMNS+')',{
+       code:'pivot-columns-bound',end:(field??options).end,
+       reason:'多线图表与透视宽表最多同时清晰表达 '+MAX_PIVOT_COLUMNS+' 条序列。',
+       suggestion:'按业务范围筛选对象、改用长表配合 order_by(...) |> fit_to_view()，或在任务明确要求排名时使用 rank_columns 选出前 N 条序列；若业务范围本身超出能力边界，如实说明。'
       });
      return field.value;
     };
@@ -2078,7 +2073,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       err(rank,'Use rank_columns: [desc(sum($.'+values+')), asc($.'+columns+')] or rank_columns: [desc(window_measure($.'+values+')), asc($.'+columns+')] or rank_columns: [desc(first_last_decline($.'+values+')), asc($.'+columns+')] to select the top max_columns keys across the full window');
      }
     }
-    const pivotOptions={index,columns,values,...(hasMaxRows||!followedByViewport?{max_rows:budget('max_rows')}:{}),max_columns:budget('max_columns'),
+    const pivotOptions={index,columns,values,...(!followedByViewport?{max_rows:MAX_RESULT_ROWS}:{}),max_columns:hasMaxColumns?budget('max_columns'):MAX_PIVOT_COLUMNS,
      ...(rank?{rank_columns:rank.items[0].args[0].name==='window_measure'?'WindowMeasureDescKeyAsc' as const:rank.items[0].args[0].name==='first_last_decline'?'FirstLastDeclineDescKeyAsc' as const:'SumDescKeyAsc' as const}:{})};
     options.modelPivotOptions=pivotOptions;
     modelLocations.set(pivotOptions,options);
@@ -2104,13 +2099,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      err(step,'nth requires a positive integer position, starting at 1');
     steps.push({kind:'nth',count:position.value});
    }else if(step.name==='truncate'){
-    if(step.args.length!==1||step.args[0].k!=='literal'||!Number.isInteger(step.args[0].value)||step.args[0].value<1||step.args[0].value>MAX_TOP_ROWS)
-     err(step,'truncate requires a static integer 1..'+MAX_TOP_ROWS,{
-      code:'top-bound',end:step.end,
-      reason:'truncate/top 仅用于有明确业务规模的短列表/排名；大结果集不应静态全拉。',
-      suggestion:'浏览有序明细或长列表请改用 order_by(...) |> fit_to_view()（自动按视口分页并报告精确总数）；请勿为了过检静默截短用户要求的业务范围。'
-     });
-    steps.push({kind:'take',count:step.args[0].value});
+    err(step,'truncate has been removed',{
+     code:'truncate-removed',end:step.end,
+     reason:'不再支持静态截断算子 truncate(N)；大结果集不应由查询手动截断。',
+     suggestion:'浏览有序明细或长列表请改用 order_by(...) |> fit_to_view()（自动按视口展示并报告精确总数）；业务排名取前 N 请改用 order_by(...) |> top(N)（N <= 100）。'
+    });
    }else if(step.name==='top'){
     if(!step.args.length||step.args[0].k!=='literal'||!Number.isInteger(step.args[0].value)||step.args[0].value<1||step.args[0].value>MAX_TOP_ROWS)
      err(step,'top requires a static integer 1..'+MAX_TOP_ROWS+' followed by optional asc/desc tie-breakers',{
@@ -2356,10 +2349,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const attrs:Record<string,Node>=Object.create(null);for(const a of n.attrs){if(Object.hasOwn(attrs,a.name))err(a,'Duplicate attribute '+a.name);attrs[a.name]=a.value;}
   function extractViewportSlice(spec:Record<string,any>,data:Binding,specNode:Node):{limit:number;offset:number}|undefined {
    if(Object.hasOwn(spec,'page_size')||Object.hasOwn(spec,'page'))
-    err(specNode,'page_size and page are not configurable in spec; fit_to_view() automatically fits Table (10 rows in Answer, 20 rows in Report) and charts automatically manage viewport/overview');
+    err(specNode,'page_size and page are not configurable in spec; fit_to_view() automatically fits Table (10 rows by default) and charts automatically manage viewport/overview');
    if(!data.viewport)return undefined;
    const isBar=(n.name==='BarChart'||n.name==='GroupedBarChart')&&data.viewport.has_overview;
-   return {limit:Math.min(data.viewport.max_limit,n.name==='Table'?(activeContainer==='report'?20:10):(isBar?20:100)),offset:0};
+   return {limit:Math.min(data.viewport.max_limit,n.name==='Table'?10:(isBar?20:100)),offset:0};
   }
   function presentationBound(key:string,binding:Binding):Fault|undefined {
    if(key==='data'&&binding.viewport)return;
@@ -2379,7 +2372,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const pivotTable=n.name==='Table'&&attrs.data?.k==='ref'&&attrs.data.path.length===1
    ?p.bindings.get(attrs.data.path[0]):undefined;
   if(pivotTable?.pivot){
-   if(pivotTable.viewport)err(attrs.data,'Pivot Table does not support fit_to_view(); use LineChart for windowed multi-series trends, or specify max_rows <= '+presentationLimit('Table',true)+' for a Pivot Table');
+   if(pivotTable.viewport)err(attrs.data,'Pivot Table does not support fit_to_view(); use LineChart for windowed multi-series trends, or remove fit_to_view() for a static Pivot Table (up to '+presentationLimit('Table',true)+' rows)');
    if(n.children.length)err(n,'Table cannot have children');
    for(const key of Object.keys(attrs))if(!['data','spec',...Object.keys(commonAttributes)].includes(key))err(attrs[key],'Unknown Pivot Table attribute '+key);
    attributeType('data',pivotTable.type);
@@ -2389,9 +2382,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const issues=[];
     if(max_rows!==undefined&&max_rows>limit)issues.push('Table input data ('+attrs.data.path[0]+') requires a proven bound <= '+limit+' (max_rows='+max_rows+')');
     if(max_columns>MAX_PIVOT_TABLE_COLUMNS)issues.push('Pivot Table allows at most '+MAX_PIVOT_TABLE_COLUMNS+' data columns (max_columns='+max_columns+')');
+    const rowOverflow=max_rows!==undefined&&max_rows>limit;
+    const colOverflow=max_columns>MAX_PIVOT_TABLE_COLUMNS;
+    const suggestion=colOverflow
+     ?(rank_columns?'按选线口径核对 max_columns（<= '+MAX_PIVOT_TABLE_COLUMNS+'）。':'全量透视超出列预算会失败。若任务要求排名选线，参见 ops::pivot 的 rank_columns。')
+     :'收窄观察窗口或提高时间分桶粒度；多线趋势超过 '+limit+' 点时用 LineChart 配合 pivot(...) |> fit_to_view()，明细清单用长表配合 order_by(...) |> fit_to_view()。';
     err(attrs.data,issues.join(' / '),{code:'presentation-bound',
      reason:'表格的行列预算由 pivot 的 max_rows 和 max_columns 决定。',
-     suggestion:rank_columns?'按选线口径核对行列预算。':'全量透视超出预算会失败。若任务要求排名选线，参见 ops::pivot 的 rank_columns。'});
+     suggestion});
    }
    const fields={...pivotTable.type.inner!.fields!};
    const index=pivotTable.pivot.index,columnsField=pivotTable.pivot.columns;
@@ -2583,7 +2581,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const conversion=['into_opt','into_one','into_scalar'].includes(lastStep?.name)?lastStep:undefined;
    if(conversion&&conversion.name!=='into_scalar'&&conversion.args.length)err(conversion,conversion.name+' accepts no arguments');
    const steps=conversion?d.value.steps.slice(0,-1):d.value.steps;
-   const countedStep=steps.find((step:Node)=>step.name==='truncate');
    const query={...d.value,steps};
    const intent=modelQuery(query,parameters);
    const encoded=encodeIntent(intent,sourceEvidence,model?.supportsLiteralFalse);
@@ -2675,9 +2672,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     // Both axes are capped by the pivot executor before packing. A possible
     // key domain larger than the budget does not imply overflow in this window.
    }else if(shape.pivot)err(d,'Model returned an unexpected pivot contract');
-   if(countedStep&&(conversion||steps.slice(steps.indexOf(countedStep)+1).some((step:Node)=>step.name!=='project')))err(countedStep,'truncate must be the final query operation; use top for an intermediate ranking');
-   const counted=!!countedStep;
-   if(counted&&!shape.hasTotal)err(countedStep,'truncate requires model support for an exact total; use top for a ranked result');
    const take=intent.steps.find(s=>s.kind==='take');
    if(viewportStep){
     if(conversion)err(conversion,'Cannot apply '+conversion.name+' after fit_to_view()');
@@ -2726,7 +2720,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const wanted=type(d.annotation);
    if(!compatible(wanted,t!))err(d,'Declaration annotation expects '+show(wanted)+'; got '+show(t!),mismatchDetails(wanted,t!));
    if(wanted.kind==='option'&&t!.name==='None')t=wanted;
-  }if(d.editorBinding){const b=d.editorBinding;p.references.push({at:b.nameAt??b.at,path:[b.displayName??b.name],type:t!,rootType:t!});}const hasBoundaryTie=(kind==='model'&&(!!modelShape?.boundaryTie||d.value.steps.some((step:Node)=>step.name==='top')))||(d.value.k==='ref'&&d.value.path.length===1&&!!p.bindings.get(d.value.path[0])?.hasBoundaryTie);p.bindings.set(d.name,{internal:!!d.internal,type:t!,ast:d.value,kind,modelPlan:modelShape?.plan,pivot:modelShape?.pivot,viewport:modelShape?.viewport,includeTotal:kind==='model'&&(!!modelShape?.viewport||d.value.steps.some((step:Node)=>step.name==='truncate')),hasBoundaryTie,parameters,result:(modelShape?{element:modelShape.element,container:t!.kind==='option'?'option':t!.kind==='viewport'?'viewport':'table',minRows:modelShape.minRows,maxRows:modelShape.maxRows,keyColumns:modelShape.keyColumns,ordering:modelOrdering}:kind==='literal_table'?{element:t!.inner!,container:'table',minRows:d.value.args[0].items.length,maxRows:d.value.args[0].items.length,ordering:[]}:undefined)});
+  }if(d.editorBinding){const b=d.editorBinding;p.references.push({at:b.nameAt??b.at,path:[b.displayName??b.name],type:t!,rootType:t!});}const hasBoundaryTie=(kind==='model'&&(!!modelShape?.boundaryTie||d.value.steps.some((step:Node)=>step.name==='top')))||(d.value.k==='ref'&&d.value.path.length===1&&!!p.bindings.get(d.value.path[0])?.hasBoundaryTie);p.bindings.set(d.name,{internal:!!d.internal,type:t!,ast:d.value,kind,modelPlan:modelShape?.plan,pivot:modelShape?.pivot,viewport:modelShape?.viewport,includeTotal:kind==='model'&&!!modelShape?.viewport,hasBoundaryTie,parameters,result:(modelShape?{element:modelShape.element,container:t!.kind==='option'?'option':t!.kind==='viewport'?'viewport':'table',minRows:modelShape.minRows,maxRows:modelShape.maxRows,keyColumns:modelShape.keyColumns,ordering:modelOrdering}:kind==='literal_table'?{element:t!.inner!,container:'table',minRows:d.value.args[0].items.length,maxRows:d.value.args[0].items.length,ordering:[]}:undefined)});
   }catch(error){finding(error);if(!p.bindings.has(d.name)&&!p.types.has(d.name))failed.add(d.name);}
  }
  if(diagnostics.hasErrors()&&!partial)throw new DiagnosticFailure(source,diagnostics.list(),p.warnings);

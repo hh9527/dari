@@ -182,18 +182,117 @@ const X_ZOOM_KINDS = new Set([
   'heatmap',
 ]);
 const Y_ZOOM_KINDS = new Set(['bar', 'grouped_bar']);
-const SLIDER_EXTRA_HEIGHT = 42;
-const SLIDER_EXTRA_WIDTH = 28;
+const BAR_LIKE_KINDS = new Set(['bar', 'grouped_bar', 'column', 'grouped_column', 'histogram', 'box']);
+const POINT_UNIT_KINDS = new Set(['line', 'area', 'scatter']);
 const INITIAL_BAR_WINDOW = 12;
+
+export interface StaticZoomProfile {
+  axis: 'x' | 'y';
+  axisType: 'category' | 'time' | 'value';
+  total: number;
+  initialWindow: number;
+  unitWord: '点' | '条';
+  overview: ChartOverviewPayload;
+}
+
+function extractNumericSamples(entry: unknown, kind: string, axis: 'x' | 'y'): number[] {
+  const unwrapped =
+    entry && typeof entry === 'object' && !Array.isArray(entry) && 'value' in (entry as Record<string, unknown>)
+      ? (entry as Record<string, unknown>).value
+      : entry;
+  if (typeof unwrapped === 'number') {
+    return Number.isFinite(unwrapped) ? [unwrapped] : [];
+  }
+  if (Array.isArray(unwrapped)) {
+    if (kind === 'box' && unwrapped.length >= 5) {
+      return [unwrapped[0], unwrapped[2], unwrapped[4]].filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    }
+    const candidate = axis === 'y'
+      ? (typeof unwrapped[0] === 'number' ? unwrapped[0] : unwrapped[1])
+      : (typeof unwrapped[1] === 'number' ? unwrapped[1] : unwrapped[0]);
+    return typeof candidate === 'number' && Number.isFinite(candidate) ? [candidate] : [];
+  }
+  return [];
+}
+
+export function extractStaticZoomProfile(payload: ChartClientPayload): StaticZoomProfile | null {
+  const axis: 'x' | 'y' | null = X_ZOOM_KINDS.has(payload.kind)
+    ? 'x'
+    : Y_ZOOM_KINDS.has(payload.kind)
+      ? 'y'
+      : null;
+  if (!axis || !payload.option || typeof payload.option !== 'object') return null;
+  const opt = payload.option as Record<string, unknown>;
+  const axes = asArray<any>(axis === 'x' ? (opt.xAxis as any) : (opt.yAxis as any));
+  const primaryAxis = axes[0];
+  if (!primaryAxis || typeof primaryAxis !== 'object') return null;
+  const axisType: 'category' | 'time' | 'value' =
+    primaryAxis.type === 'time' ? 'time' : primaryAxis.type === 'value' ? 'value' : 'category';
+  const seriesList = asArray<any>(opt.series as any);
+  const total =
+    axisType === 'category' && Array.isArray(primaryAxis.data)
+      ? primaryAxis.data.length
+      : seriesList.reduce((max, s) => Math.max(max, Array.isArray(s?.data) ? s.data.length : 0), 0);
+  if (total <= 1) return null;
+
+  const isBarLike = BAR_LIKE_KINDS.has(payload.kind);
+  const unitWord: '点' | '条' = POINT_UNIT_KINDS.has(payload.kind) ? '点' : '条';
+  const initialWindow = isBarLike && total > INITIAL_BAR_WINDOW ? INITIAL_BAR_WINDOW : total;
+  const bucketCount = Math.min(80, total);
+  const buckets: ChartOverviewProfileBucket[] = [];
+
+  for (let b = 0; b < bucketCount; b++) {
+    const firstPos = Math.floor((b * total) / bucketCount);
+    const lastExclusive = Math.max(firstPos + 1, Math.floor(((b + 1) * total) / bucketCount));
+    const lastPos = Math.min(total - 1, lastExclusive - 1);
+    let minVal = Infinity;
+    let maxVal = -Infinity;
+    let sum = 0;
+    let count = 0;
+    for (let i = firstPos; i <= lastPos; i++) {
+      for (const s of seriesList) {
+        if (!s || !Array.isArray(s.data) || i >= s.data.length) continue;
+        const vals = extractNumericSamples(s.data[i], payload.kind, axis);
+        for (const v of vals) {
+          if (v < minVal) minVal = v;
+          if (v > maxVal) maxVal = v;
+          sum += v;
+          count++;
+        }
+      }
+    }
+    buckets.push({
+      firstPos,
+      lastPos,
+      min: count > 0 ? minVal : null,
+      avg: count > 0 ? sum / count : null,
+      max: count > 0 ? maxVal : null,
+      count,
+    });
+  }
+
+  return {
+    axis,
+    axisType,
+    total,
+    initialWindow,
+    unitWord,
+    overview: {
+      mode: isBarLike ? 'bar_distribution' : 'envelope',
+      total,
+      windowOffset: 0,
+      windowSize: initialWindow,
+      buckets: bucketCount,
+      globalProfile: { total, buckets },
+    },
+  };
+}
 
 export function effectiveChartHeight(
   payload: ChartClientPayload,
-  options?: { disableLocalZoom?: boolean },
+  _options?: { disableLocalZoom?: boolean },
 ): number {
-  const hasXAxis = Boolean(payload?.option && (payload.option as Record<string, unknown>).xAxis);
-  return !options?.disableLocalZoom && X_ZOOM_KINDS.has(payload.kind) && hasXAxis
-    ? payload.height + SLIDER_EXTRA_HEIGHT
-    : payload.height;
+  return payload.height;
 }
 
 const timeFormatCache = new Map<string, Intl.DateTimeFormat>();
@@ -567,21 +666,8 @@ export function hydrateChartOption(
     const isTimeAxis = xAxes[0]?.type === 'time' && compactTime !== null;
     option.grid = {
       ...gridObj,
-      bottom: isTimeAxis
-        ? Math.max(baseBottom + SLIDER_EXTRA_HEIGHT, 108)
-        : baseBottom + SLIDER_EXTRA_HEIGHT,
+      bottom: isTimeAxis ? Math.max(baseBottom, 68) : baseBottom,
     };
-    const labelFormatter = isTimeAxis
-      ? (value: number | string) => compactTime!(value)
-      : (value: number | string, valueStr?: string) => {
-          const raw =
-            typeof valueStr === 'string' && valueStr
-              ? valueStr
-              : Array.isArray(xAxes[0]?.data) && typeof value === 'number' && xAxes[0].data[value] !== undefined
-                ? String(xAxes[0].data[value])
-                : String(value ?? '');
-          return wrapSlots(displayCategory(raw), 10);
-        };
     option.dataZoom = [
       {
         type: 'inside',
@@ -592,20 +678,6 @@ export function hydrateChartOption(
         moveOnMouseWheel: 'shift',
         ...range,
       },
-      {
-        type: 'slider',
-        xAxisIndex: 0,
-        filterMode,
-        height: 22,
-        bottom: 8,
-        borderColor: '#dce3ec',
-        fillerColor: 'rgba(90, 140, 240, 0.18)',
-        handleSize: '105%',
-        moveHandleSize: 6,
-        brushSelect: false,
-        labelFormatter,
-        ...range,
-      },
     ];
   } else if (!options?.disableLocalZoom && Y_ZOOM_KINDS.has(payload.kind) && yAxes.length > 0) {
     const catCount = Array.isArray(yAxes[0]?.data) ? yAxes[0].data.length : 0;
@@ -614,12 +686,6 @@ export function hydrateChartOption(
         catCount > INITIAL_BAR_WINDOW
           ? { startValue: 0, endValue: INITIAL_BAR_WINDOW - 1 }
           : { start: 0, end: 100 };
-      const gridObj =
-        option.grid && typeof option.grid === 'object' && !Array.isArray(option.grid)
-          ? option.grid
-          : {};
-      const baseRight = typeof gridObj.right === 'number' ? gridObj.right : 36;
-      option.grid = { ...gridObj, right: baseRight + SLIDER_EXTRA_WIDTH };
       option.dataZoom = [
         {
           type: 'inside',
@@ -628,16 +694,6 @@ export function hydrateChartOption(
           zoomOnMouseWheel: 'ctrl',
           moveOnMouseMove: true,
           moveOnMouseWheel: 'shift',
-          ...range,
-        },
-        {
-          type: 'slider',
-          yAxisIndex: 0,
-          filterMode: 'filter',
-          right: 6,
-          width: 16,
-          brushSelect: false,
-          showDetail: false,
           ...range,
         },
       ];
@@ -650,8 +706,15 @@ export function hydrateChartOption(
   return option;
 }
 
+export interface MountChartOptions {
+  disableLocalZoom?: boolean;
+  lockHeight?: boolean;
+  onZoomChange?: (startPct: number, endPct: number) => void;
+}
+
 export interface MountedChart {
-  update(payload: ChartClientPayload, options?: { disableLocalZoom?: boolean; lockHeight?: boolean }): boolean;
+  update(payload: ChartClientPayload, options?: MountChartOptions): boolean;
+  setZoomRange(offset: number, windowSize: number, total: number, axisType: 'category' | 'time' | 'value'): void;
   resize(): void;
   dispose(): void;
 }
@@ -659,15 +722,33 @@ export interface MountedChart {
 export function mountEcharts(
   el: HTMLElement,
   payload: ChartClientPayload,
-  options?: { disableLocalZoom?: boolean; lockHeight?: boolean },
+  options?: MountChartOptions,
 ): MountedChart | null {
   let chart: echarts.ECharts | null = null;
   let observer: ResizeObserver | null = null;
+  let syncingZoom = false;
+  let zoomHandler: (() => void) | null = null;
+  let activeZoomCallback = options?.onZoomChange;
   try {
     const width = el.clientWidth > 0 ? el.clientWidth : payload.width;
     let lockedHeight = effectiveChartHeight(payload, options);
     chart = echarts.init(el, undefined, { renderer: 'svg', width, height: lockedHeight });
     chart.setOption(hydrateChartOption(payload, options), true);
+    zoomHandler = () => {
+      if (syncingZoom || !chart || !activeZoomCallback) return;
+      try {
+        const curOption = chart.getOption() as Record<string, unknown> | undefined;
+        const dzList = asArray<any>(curOption?.dataZoom as any);
+        const dz = dzList[0];
+        if (!dz) return;
+        const startPct = typeof dz.start === 'number' && Number.isFinite(dz.start) ? dz.start : 0;
+        const endPct = typeof dz.end === 'number' && Number.isFinite(dz.end) ? dz.end : 100;
+        activeZoomCallback(startPct, endPct);
+      } catch {
+        // ignore transient option read failures
+      }
+    };
+    chart.on('datazoom', zoomHandler);
     if (typeof ResizeObserver === 'function') {
       observer = new ResizeObserver(() => {
         try {
@@ -680,10 +761,11 @@ export function mountEcharts(
       observer.observe(el);
     }
     return {
-      update(nextPayload: ChartClientPayload, nextOptions?: { disableLocalZoom?: boolean; lockHeight?: boolean }): boolean {
+      update(nextPayload: ChartClientPayload, nextOptions?: MountChartOptions): boolean {
         try {
           if (!chart) return false;
           const effOpts = nextOptions ?? options;
+          activeZoomCallback = effOpts?.onZoomChange;
           const rawHeight = effectiveChartHeight(nextPayload, effOpts);
           const nextHeight = effOpts?.lockHeight ? Math.max(lockedHeight, rawHeight) : rawHeight;
           lockedHeight = nextHeight;
@@ -696,6 +778,33 @@ export function mountEcharts(
           return false;
         }
       },
+      setZoomRange(offset: number, windowSize: number, total: number, axisType: 'category' | 'time' | 'value') {
+        if (!chart || total <= 0) return;
+        syncingZoom = true;
+        try {
+          if (axisType === 'category') {
+            chart.dispatchAction({
+              type: 'dataZoom',
+              dataZoomIndex: 0,
+              startValue: offset,
+              endValue: Math.max(offset, offset + windowSize - 1),
+            });
+          } else {
+            const start = Math.max(0, Math.min(100, (offset / total) * 100));
+            const end = Math.max(start, Math.min(100, ((offset + windowSize) / total) * 100));
+            chart.dispatchAction({
+              type: 'dataZoom',
+              dataZoomIndex: 0,
+              start,
+              end,
+            });
+          }
+        } catch {
+          // ignore dispatch failures during teardown
+        } finally {
+          syncingZoom = false;
+        }
+      },
       resize() {
         try {
           if (chart && el.clientWidth > 0) chart.resize({ width: el.clientWidth });
@@ -704,6 +813,12 @@ export function mountEcharts(
         }
       },
       dispose() {
+        try {
+          if (chart && zoomHandler) chart.off('datazoom', zoomHandler);
+        } catch {
+          // ignore
+        }
+        zoomHandler = null;
         try {
           observer?.disconnect();
         } catch {
@@ -719,6 +834,11 @@ export function mountEcharts(
       },
     };
   } catch {
+    try {
+      if (chart && zoomHandler) chart.off('datazoom', zoomHandler);
+    } catch {
+      // ignore
+    }
     try {
       observer?.disconnect();
     } catch {

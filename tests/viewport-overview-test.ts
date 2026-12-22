@@ -75,7 +75,7 @@ db.close();
 
 const integration = await createIntegration({ model: wasmPath, database: dbPath, dialect: 'Sqlite' });
 try {
-  // 1. Single-series time-series fit_to_view(): initial overview + zoom to detail + sub-window overview + Report SVG
+  // 1. Single-series time-series fit_to_view(): initial unzoomed right-anchored 100-pt sliding window + zoom to overview/sub-window + Report SVG
   const singleSrc = `
     data trend = query! {
       from(ic::NETWORK_DEVICE_KPI as k)
@@ -103,14 +103,25 @@ try {
   assert.equal(w1.interactive, 'viewport');
   assert.equal(w1.hasOverview, true);
   assert.equal(w1.total, 240);
-  assert.equal(w1.chartPayload?.viewGranularity, 'overview');
+  assert.equal(w1.offset, 140);
+  assert.equal(w1.windowSize, 100);
+  assert.equal(w1.fetched, 100);
+  assert.equal(w1.chartPayload?.viewGranularity, 'detail');
   assert.equal(w1.chartPayload?.overview?.mode, 'envelope');
-  assert.equal(w1.chartPayload?.dataRows.length, 80);
+  assert.equal(w1.chartPayload?.overview?.windowOffset, 140);
+  assert.equal(w1.chartPayload?.overview?.windowSize, 100);
+  assert.equal(w1.chartPayload?.dataRows.length, 100);
   assert.equal(w1.chartPayload?.overview?.globalProfile?.buckets.length, 80);
-  assert.match(w1.summary, /共 240 点，按 80 桶聚合展示/);
+  assert.match(w1.summary, /共 240 条，展示第 141–240 条/);
   assert.ok(r1.answerHtml.includes('data-has-overview="true"'));
   // Spike 96.5% MUST survive inside globalProfile!
   assert.ok(w1.chartPayload!.overview!.globalProfile!.buckets.some((b) => (b.max ?? 0) >= 96));
+
+  // Zoom out to full 240 points -> 80-bucket overview
+  const fullOv = resolveWidgetViewport(p1, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 0, windowSize: 240 });
+  assert.equal(fullOv.chartPayload?.viewGranularity, 'overview');
+  assert.equal(fullOv.chartPayload?.dataRows.length, 80);
+  assert.match(fullOv.summary, /共 240 点，按 80 桶聚合展示/);
 
   // Zoom in to 60 points -> exact detail rows
   const detailSlice = resolveWidgetViewport(p1, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 40, windowSize: 60 });
@@ -156,10 +167,21 @@ try {
   const w2 = r2.answerWidgets![0];
   assert.equal(w2.hasOverview, true);
   assert.equal(w2.total, 150);
-  assert.equal(w2.chartPayload?.viewGranularity, 'overview');
+  assert.equal(w2.offset, 50);
+  assert.equal(w2.windowSize, 100);
+  assert.equal(w2.fetched, 100);
+  assert.equal(w2.chartPayload?.viewGranularity, 'detail');
   assert.equal(w2.chartPayload?.overview?.mode, 'multi_mean');
-  assert.equal(w2.chartPayload?.dataRows.length, 80);
-  const ovSeriesNames = ((w2.chartPayload?.option?.series as any[]) ?? []).map((s) => s.name).sort();
+  assert.equal(w2.chartPayload?.overview?.globalProfile?.buckets.length, 80);
+  assert.equal(w2.chartPayload?.dataRows.length, 300);
+  const initSeriesNames = ((w2.chartPayload?.option?.series as any[]) ?? []).map((s) => s.name).sort();
+  assert.deepEqual(initSeriesNames, ['dev-2', 'dev-3', 'dev-4']);
+
+  // Zoom pivot out to full 150 timestamps -> 80-bucket multi_mean overview with identical series set
+  const pvOv = resolveWidgetViewport(p2, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 0, windowSize: 150 });
+  assert.equal(pvOv.chartPayload?.viewGranularity, 'overview');
+  assert.equal(pvOv.chartPayload?.dataRows.length, 80);
+  const ovSeriesNames = ((pvOv.chartPayload?.option?.series as any[]) ?? []).map((s) => s.name).sort();
   assert.deepEqual(ovSeriesNames, ['dev-2', 'dev-3', 'dev-4']);
 
   // Zoom pivot to 40 timestamps -> exact 40 timestamps × 3 devices with identical series set
@@ -171,7 +193,7 @@ try {
   const detSeriesNames = ((pvDetail.chartPayload?.option?.series as any[]) ?? []).map((s) => s.name).sort();
   assert.deepEqual(detSeriesNames, ['dev-2', 'dev-3', 'dev-4']);
 
-  // 3. Negative values render dashed min/max envelope lines instead of negative stack
+  // 3. Negative values render dashed min/max envelope lines when zoomed out to overview
   const negSrc = `
     data rx = query! {
       from(ic::PON_ONU_KPI as k)
@@ -189,8 +211,12 @@ try {
   const p3 = check(negSrc, integration.checker, integration.options);
   const r3 = resolve(p3, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
   const w3 = r3.answerWidgets![0];
-  assert.equal(w3.chartPayload?.viewGranularity, 'overview');
-  const negSeries = (w3.chartPayload?.option?.series as any[]) ?? [];
+  assert.equal(w3.offset, 50);
+  assert.equal(w3.windowSize, 100);
+  assert.equal(w3.chartPayload?.viewGranularity, 'detail');
+  const negOv = resolveWidgetViewport(p3, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 0, windowSize: 150 });
+  assert.equal(negOv.chartPayload?.viewGranularity, 'overview');
+  const negSeries = (negOv.chartPayload?.option?.series as any[]) ?? [];
   assert.deepEqual(negSeries.map((s) => s.name), ['均值', '最大值', '最小值']);
 
   // 4. Ranked BarChart returns Top 20 + global profile + static Report SVG distribution strip

@@ -41,7 +41,7 @@ INSERT INTO "NetworkDeviceKPI" VALUES
     (1, 1, '2026-02-02T01:00:00Z', 40),
     (2, 1, '2026-02-02T01:00:00Z', 60);`;
 
-function source(filter = '', terminal = 'truncate(4)') {
+function source(filter = '', terminal = 'top(4)') {
     return `data rows = query! {
         union_all!(ic::AbstractDevice, [from(ic::NETWORK_DEVICE as a) ${filter}, from(ic::NETWORK_DEVICE as b)] as both)
         |> project({id:both.device_id, Name:both.name})
@@ -61,7 +61,7 @@ function membership(op: 'semi_join' | 'anti_join') {
         |> filter(a.device_name ${op === 'semi_join' ? '!=' : '=='} "Alpha")
         |> project({id:a.id, label:a.device_name})
         |> filter(${op === 'semi_join' ? '' : '!'}exists(rhs))
-        |> order_by(asc($.id)) |> truncate(1)
+        |> order_by(asc($.id)) |> top(1)
     }; answer tree! {Answer [Table(data=rows)]};`;
 }
 
@@ -69,7 +69,7 @@ const grouped = `data rows = query! {
     from(ic::NETWORK_DEVICE_KPI as a)
     |> group_by({day: time_bucket(a.ts, CalendarUnit::Day)})
     |> project({day: $.day, cpu: avg(a.cpu_usage)})
-    |> order_by(asc($.day)) |> truncate(5)
+    |> order_by(asc($.day)) |> top(5)
 }; answer tree! {Answer [Table(data=rows)]};`;
 
 const paired = `data rows = query! {
@@ -78,7 +78,7 @@ const paired = `data rows = query! {
     |> filter(deny_none(a.cpu_usage < ic::CpuUtilization(30.0)))
     |> group_by({before:a,after:b})
     |> project({before: avg(a.cpu_usage), after: avg(b.cpu_usage)})
-    |> order_by(desc(difference($.after, $.before))) |> truncate(1)
+    |> order_by(desc(difference($.after, $.before))) |> top(1)
 }; answer tree! {Answer [Table(data=rows)]};`;
 
 const integrations: Awaited<ReturnType<typeof createIntegration>>[] = [];
@@ -99,7 +99,7 @@ try {
             |> filter(a.device_name == "Alpha" ||
                 exists(a->links as l, deny_none(l.physical_link_status == ic::PhysicalLinkStatus::Fault)))
             |> project({id:a.id})
-            |> order_by(asc($.id)) |> truncate(5)
+            |> order_by(asc($.id)) |> top(5)
         };answer tree! {Answer [Table(data=rows)]};`, /共 2 条/],
         [`data rows=query! {
             from(ic::SERVER_KPI as k)
@@ -108,13 +108,13 @@ try {
             |> filter(deny_none(k.mem_usage > ic::MemoryUtilization(80.0)))
             |> connect(deny_none(d->fans) as fan)
             |> project({dev_name:d.name,fan_name:fan.server_fan_name,mem:k.mem_usage})
-            |> order_by(asc($.dev_name),asc($.fan_name)) |> truncate(100)
+            |> order_by(asc($.dev_name),asc($.fan_name)) |> top(100)
         };answer tree! {Answer [Table(data=rows)]};`, /共 2 条[\s\S]*F1[\s\S]*F2/],
         [`data rows=query! {
             from(ic::SERVER_DEVICE as d)
             |> connect(deny_none(d->fans) as f)
             |> project({id:d.id,fan:f.server_fan_name})
-            |> order_by(desc($.fan)) |> truncate(2)
+            |> order_by(desc($.fan)) |> top(2)
             |> project({fan:$.id,label:$.fan})
         };answer tree! {Answer [Table(data=rows)]};`, /共 3 条，展示 2 条[\s\S]*F3[\s\S]*F2/],
         [source(), /共 6 条，展示 4 条/],

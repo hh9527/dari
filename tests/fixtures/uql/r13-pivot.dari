@@ -1,6 +1,6 @@
 data rows = query! {
     let a = from(ic::device);
     let grouped = a |> project({cls: a.device_class, comm: a.device_commu_state, n: a.device_count});
-    grouped |> pivot({index: $.cls, columns: $.comm, values: $.n, max_rows: 48, max_columns: 10})
+    grouped |> pivot({index: $.cls, columns: $.comm, values: $.n, max_columns: 10})
 };
 answer tree! {Answer [Table(data=rows)]};

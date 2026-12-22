@@ -85,7 +85,7 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
    return true;
   });
 }
-console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, ordering, codecs, empty results and independent 400/110 bounds passed');
+console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, ordering, codecs, empty results and unified 100-row bound passed');
 
 {
  const f=fixture([sample('A'),sample('B')]);
@@ -189,7 +189,7 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
  locations(`from(demo::Missing as m)
   |> connect(m->ignored as child)`,['from(demo::Missing as m)']);
  locations(`from(demo::Device as a) |> project({id:a.id})
-  |> order_by(asc($.id)) |> truncate(3) |> project({x:count(),y:avg($.id)})`,['count()','avg($.id)']);
+  |> order_by(asc($.id)) |> top(3) |> project({x:count(),y:avg($.id)})`,['count()','avg($.id)']);
 }
 
 {

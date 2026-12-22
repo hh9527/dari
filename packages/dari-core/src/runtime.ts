@@ -211,9 +211,16 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   const entry={rows,total,fetchedCount:rows.length,viewport};viewportRows.set(key,entry);return entry;
  }
  function viewportTotal(name:string):number {
-  const cached=tableTotals.get(name);if(cached!==undefined)return cached;
-  const b=p.bindings.get(name)!;
-  return remoteViewport(name,{limit:b.viewport!.default_limit,offset:0}).total;
+  let target=name;
+  for(const seen=new Set<string>();!seen.has(target);){
+   seen.add(target);
+   const cached=tableTotals.get(target);if(cached!==undefined)return cached;
+   const b=p.bindings.get(target)!;
+   if(b.viewport)return remoteViewport(target,{limit:b.viewport.default_limit,offset:0}).total;
+   if(b.ast.k==='ref'&&b.ast.path.length===1){target=b.ast.path[0];continue;}
+   throw Error('Expected viewport binding: '+name);
+  }
+  throw Error('Cyclic viewport binding alias: '+name);
  }
  function remote(name:string):SqlRow[]{
   const cached=remoteRows.get(name);if(cached)return cached;
@@ -246,11 +253,6 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    remoteRows.set(name,rows);return rows;
   }
   if(result.pivot!==undefined)throw Error('Unexpected pivot payload: '+name);
-  if(b.includeTotal){
-   const total=result.total;
-   if(total===undefined||!Number.isSafeInteger(total)||total<0||result.rows.length!==Math.min(b.ast.steps.find((step:Node)=>step.name==='truncate').args[0].value,total))throw Error('Model transform contradicts published total row count: '+name);
-   tableTotals.set(name,total);
-  }
   if(result.boundaryTie!==undefined){
    const bt=result.boundaryTie;
    if(!bt||typeof bt.tied!=='boolean'||!Number.isSafeInteger(bt.rank)||bt.rank<1||!Array.isArray(bt.keys))throw Error('Model transform contradicts published boundary tie contract: '+name);
@@ -874,7 +876,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    :undefined;
   return {spec,xField,valueField,seriesField,isTimeSeries,isBar,isNumericVal,multiplier,axisFormatter};
  }
- function renderChart(n:Node,overrideViewport?:import('./model.ts').ViewportSlice,renderOptions?:import('./host.ts').FigureRenderOptions):import('./host.ts').FigureOutput {
+ function renderChart(n:Node,overrideViewport?:import('./model.ts').ViewportSlice,renderOptions?:import('./host.ts').FigureRenderOptions):import('./host.ts').FigureOutput & {viewportOffset?:number;viewportWindowSize?:number} {
   const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));const ref=(key:string)=>a[key].path[0];
   const input=p.bindings.get(ref('data'))!;
   const ovSpec=overviewChartSpec(n,input);
@@ -883,15 +885,19 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   let globalOv:{rows:SqlRow[];overview?:import('./model.ts').OverviewBucket[];total:number;fetchedCount:number;viewport:import('./model.ts').ViewportSlice}|undefined;
   let activeOv:{rows:SqlRow[];overview?:import('./model.ts').OverviewBucket[];total:number;fetchedCount:number;viewport:import('./model.ts').ViewportSlice}|undefined;
   let activeOffset=overrideViewport?.offset??n.checkedViewport?.offset??0;
-  let activeWindowSize=overrideViewport?(overrideViewport.windowSize??overrideViewport.limit):(n.checkedViewport?.limit??(ovSpec.isBar&&hasOverview?20:Math.min(maxLimit,n.name==='Table'?(dataScope==='answer'?10:20):100)));
+  let activeWindowSize=overrideViewport?(overrideViewport.windowSize??overrideViewport.limit):(n.checkedViewport?.limit??(ovSpec.isBar&&hasOverview?20:Math.min(maxLimit,n.name==='Table'?10:100)));
   let overviewMode:'envelope'|'multi_mean'|null=null;
   let viewportData:{rows:SqlRow[];overview?:import('./model.ts').OverviewBucket[];total:number;fetchedCount:number;viewport:import('./model.ts').ViewportSlice}|undefined;
   if(input.viewport){
    if(hasOverview&&ovSpec.isTimeSeries){
     globalOv=remoteViewport(ref('data'),{limit:maxLimit,offset:0,mode:'overview',windowSize:0,buckets:80});
     const total=globalOv.total;
+    const isDynamicInteractive=dataScope==='answer'&&Boolean(execution.interactiveAnswer);
     if(!overrideViewport){
-     if(total>maxLimit){activeOffset=0;activeWindowSize=total;}
+     if(isDynamicInteractive){
+      activeWindowSize=Math.max(1,Math.min(maxLimit,total||maxLimit));
+      activeOffset=Math.max(0,total-activeWindowSize);
+     }else if(total>maxLimit){activeOffset=0;activeWindowSize=total;}
      else{activeOffset=0;activeWindowSize=Math.max(1,Math.min(maxLimit,total||maxLimit));}
     }else{
      activeOffset=Math.max(0,Math.min(overrideViewport.offset,Math.max(0,total-1)));
@@ -914,7 +920,11 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
     }
     activeWindowSize=barLimit;
    }else{
-    viewportData=remoteViewport(ref('data'),overrideViewport??n.checkedViewport??{limit:Math.min(maxLimit,n.name==='Table'?(dataScope==='answer'?10:20):100),offset:0});
+    const baseSlice=overrideViewport??n.checkedViewport??{limit:Math.min(maxLimit,n.name==='Table'?10:100),offset:0};
+    viewportData=remoteViewport(ref('data'),baseSlice);
+    if(!overrideViewport&&(n.name==='LineChart'||n.name==='AreaChart')&&viewportData.total>baseSlice.limit){
+     viewportData=remoteViewport(ref('data'),{limit:baseSlice.limit,offset:Math.max(0,viewportData.total-baseSlice.limit)});
+    }
     activeOffset=viewportData.viewport.offset;
     activeWindowSize=viewportData.viewport.limit;
    }
@@ -938,7 +948,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    }
    return viewportSummary(viewportData.fetchedCount,viewportData.total,viewportData.viewport.offset);
   };
-  const withTotal=(figure:import('./host.ts').FigureOutput):import('./host.ts').FigureOutput=>{
+  const withTotal=(figure:import('./host.ts').FigureOutput):import('./host.ts').FigureOutput & {viewportOffset?:number;viewportWindowSize?:number}=>{
    const tie=!viewportData?(dataRows(ref('data')) as any)?.[TABLE_BOUNDARY_TIE] as import('./model.ts').BoundaryTieResult|undefined:undefined;
    const tieNote=tie?.tied?`第 ${tie.rank} 位按 ${tie.keys.map(key=>tieKeyLabelFor(n,key)).join('、')} 存在榜单外并列项`:'';
    if(figure.kind!=='table'){
@@ -965,7 +975,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
       },
      };
     }
-    return {...figure,summary,chartPayload,title:figure.title?figure.title+'（'+summary+'）':summary,dataText:summary+'\n\n'+(figure.dataText??'')};
+    return {...figure,summary,chartPayload,viewportOffset:activeOffset,viewportWindowSize:activeWindowSize,title:figure.title?figure.title+'（'+summary+'）':summary,dataText:summary+'\n\n'+(figure.dataText??'')};
    }
    const fetched_count=viewportData?viewportData.fetchedCount:tableCounts(ref('data')).fetched_count;
    const total_count=viewportData?viewportData.total:tableCounts(ref('data')).total_count;
@@ -1179,8 +1189,8 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
     const ovMeta=figure.chartPayload.overview;
     const hasOverview=Boolean(input.viewport?.has_overview&&ovMeta);
     const total=ovMeta?ovMeta.total:(isViewport?viewportTotal(bindingName):tableCounts(bindingName).total_count);
-    const offset=ovMeta?ovMeta.windowOffset:(n.checkedViewport?.offset??0);
-    const windowSize=ovMeta?ovMeta.windowSize:(n.checkedViewport?.limit??tableCounts(bindingName).fetched_count);
+    const offset=ovMeta?ovMeta.windowOffset:(figure.viewportOffset??n.checkedViewport?.offset??0);
+    const windowSize=ovMeta?ovMeta.windowSize:(figure.viewportWindowSize??n.checkedViewport?.limit??tableCounts(bindingName).fetched_count);
     const fetched=figure.chartPayload.viewGranularity==='overview'
      ?(ovMeta?.globalProfile?.buckets.length??figure.chartPayload.dataRows.length)
      :(input.pivot&&isViewport?Math.min(windowSize,Math.max(0,total-offset)):figure.chartPayload.dataRows.length);

@@ -63,7 +63,19 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
     for(const f of fieldsObj)fields[f.name]=f.name==='id'||f.name==='name'?strT:intT;
    }
    if(!Object.keys(fields).length)fields.id=strT;
-   const maxRows=last?.kind==='take'||last?.kind==='truncate'?last.count:10;
+   if(last?.kind==='viewport'){
+    return {
+     container:'viewport',
+     element:{kind:'schema',fields},
+     minRows:0,
+     maxRows:100,
+     viewport:{default_limit:10,max_limit:100},
+     hasTotal:true,
+     receipt:proofTarget(intent,'m240',encoded),
+     plan:{intent,kind:'viewport',maxRows:100},
+    };
+   }
+   const maxRows=last?.kind==='take'?last.count:10;
    const minRows=0;
    return {
     container:intent.container??'table',
@@ -75,7 +87,17 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
     plan:{intent,maxRows},
    };
   },
-  execute(plan:any,_parameters,includeTotal){
+  execute(plan:any,_parameters,includeTotal,viewport){
+   if(plan?.kind==='viewport'){
+    const limit=viewport?.limit??10;
+    const rows=Array.from({length:Math.min(limit,25)},(_,i)=>({id:`d${i}`}));
+    return {
+     rows,
+     columns:[{name:'id',type:'String',nullable:false}],
+     max_rows:100,
+     ...(includeTotal?{total:25}:{}),
+    };
+   }
    const maxRows=plan?.maxRows??10;
    const rows=Array.from({length:Math.min(3,maxRows)},(_,i)=>({id:`d${i}`}));
    return {
@@ -152,27 +174,34 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
 {
  const model=makePort();
  const src=`
-  data truncated = query! {
+  data ranked = query! {
    from(demo::Device as d)
-    |> project({id: d.id}) |> order_by(asc($.id)) |> truncate(3)
+    |> project({id: d.id}) |> order_by(asc($.id)) |> top(3)
   };
-  data top_alias = truncated;
+  data viewed = query! {
+   from(demo::Device as d)
+    |> project({id: d.id}) |> order_by(asc($.id)) |> fit_to_view()
+  };
+  data top_alias = ranked;
+  data viewed_alias = viewed;
   data local_total = do {
-   let t = truncated;
+   let t = ranked;
    t.total_count
   };
   data local_fetched = do {
-   let t = truncated;
+   let t = ranked;
    t.fetched_count
   };
   data alias_total = top_alias.total_count;
-  answer tree! { Answer [UseValue(ref = local_total), " / ", UseValue(ref = local_fetched), " / ", UseValue(ref = alias_total)] };
+  data viewed_total = viewed_alias.total_count;
+  answer tree! { Answer [UseValue(ref = local_total), " / ", UseValue(ref = local_fetched), " / ", UseValue(ref = alias_total), " / ", UseValue(ref = viewed_total)] };
  `;
  const checked=check(src,model);
  const out=resolve(checked,{},{model});
- assert.equal(out.values.local_total,25);
+ assert.equal(out.values.local_total,3);
  assert.equal(out.values.local_fetched,3);
- assert.equal(out.values.alias_total,25);
+ assert.equal(out.values.alias_total,3);
+ assert.equal(out.values.viewed_total,25);
 }
 
 // 5. Upgraded high-frequency diagnostics + value-entries docs
@@ -244,7 +273,7 @@ if(existsSync(wasmUrl)){
      mfg: $.mfg,
      ce_count: count_if(starts_with_exact($.name, "CE")),
      sw_count: count_if(contains($.name, "sw"))
-    }) |> order_by(desc($.ce_count), asc($.mfg)) |> truncate(5)
+    }) |> order_by(desc($.ce_count), asc($.mfg)) |> top(5)
   }; answer tree! { Answer [Table(data = r)] };`;
   const compiled=check(schemaCheck,bridge.model);
   assert.ok(compiled);
@@ -255,7 +284,7 @@ if(existsSync(wasmUrl)){
     |> connect(allow_none(d->ports) as p)
     |> group_by(d)
     |> project({id: d.id, avg_cpu: avg(k.cpu_usage)})
-    |> order_by(asc($.id)) |> truncate(5)
+    |> order_by(asc($.id)) |> top(5)
   }; answer tree! { Answer [Table(data = r)] };`,bridge.model);
   assert.match(grainErr.diagnostics.map(d=>d.message).join('\n'),/请先在明细侧按实体分组聚合，再将聚合结果左连回主表/);
 

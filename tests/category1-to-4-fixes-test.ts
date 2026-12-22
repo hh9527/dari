@@ -97,7 +97,7 @@ data p = query! {
     |> filter(starts_with_exact(s.id, "SW-"))
     |> group_by({hour: s.hour, port: s.port})
     |> project({hour: $.hour, port: $.port, rate: sum(s.rate)})
-    |> pivot({index: $.hour, columns: $.port, values: $.rate, max_rows: 10, max_columns: 8})
+    |> pivot({index: $.hour, columns: $.port, values: $.rate, max_columns: 8})
 };
 answer tree! {
   Answer [

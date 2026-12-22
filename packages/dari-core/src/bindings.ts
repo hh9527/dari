@@ -25,9 +25,9 @@ function advanceStage(stage:Stage,operation:Node,expands=false):Stage {
  return {
   ...stage,
   projected:stage.projected||name==='project'||name==='cast_as',
-  ordered:name==='order_by'||stage.ordered&&['project','top','truncate','nth'].includes(name),
-  limit:stage.limit??(['top','truncate','nth'].includes(name)?operation:undefined),
-  closed:stage.closed||['top','truncate','nth','count_distinct'].includes(name),
+  ordered:name==='order_by'||stage.ordered&&['project','top','nth'].includes(name),
+  limit:stage.limit??(['top','nth'].includes(name)?operation:undefined),
+  closed:stage.closed||['top','nth','count_distinct'].includes(name),
   expanded:stage.expanded||expands,
   grouped:stage.grouped||name==='group_by'||name==='identity_group',
  };
@@ -35,9 +35,7 @@ function advanceStage(stage:Stage,operation:Node,expands=false):Stage {
 function requiresInput(stage:Stage,hasInput:boolean,operation:Node):boolean {
  const name=operation.name;
  if(['into_opt','into_one','into_scalar','fit_to_view'].includes(name))return false;
- // Counted selection is rendered with its output projection so both results
- // use the same counted input. Other closed plans compose as ordinary inputs.
- if(stage.closed)return stage.limit?.name!=='truncate'||name!=='project'||!hasInput;
+ if(stage.closed)return true;
  if(!hasInput&&name==='distinct')return true;
  if(!hasInput&&stage.projected){
   return partitionOperators.has(name)||['group_by','project','filter'].includes(name)||
@@ -607,6 +605,14 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   }
   if(operation.name==='pair')return pair(input,operation);
   if(sets.has(operation.name))return remoteUnsupported(operation);
+  if(operation.name==='truncate'){
+   fail(operation,'truncate has been removed',{
+    code:'truncate-removed',
+    end:operation.end,
+    reason:'不再支持静态截断算子 truncate(N)；大结果集不应由查询手动截断。',
+    suggestion:'浏览有序明细或长列表请改用 order_by(...) |> fit_to_view()（自动按视口展示并报告精确总数）；业务排名取前 N 请改用 order_by(...) |> top(N)（N <= 100）。',
+   });
+  }
   if(operation.name==='pivot'){
    const limit=input.stage.limit;
    if(limit){
@@ -621,7 +627,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     fail(operation,'Remote pivot cannot follow '+limit.name+' in the same query',{
      code:'pivot-after-row-limit',end:operation.end,
      reason:'前面的 '+limit.name+' 限制的是整个结果的行数。按时间桶和序列分组时，每行只代表一个时间桶中的一个序列。',
-     suggestion:'若要按完整窗口选线，移除 pivot 前的全局排序和限行，用 max_rows 和 max_columns 声明输出上界。'+
+     suggestion:'若要按完整窗口选线，移除 pivot 前的全局排序和限行，用 max_columns（1..10，默认 10）声明选线数量，并在点数可能超过 100 时后接 |> fit_to_view()。'+
       (hasRanking?'保留 pivot 已声明的 rank_columns。':'按窗口度量排名可用 '+ranking+'。')
     });
    }
@@ -631,12 +637,8 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    if(r.dataset.schema==='members')
     fail(operation,'lookup_identity requires a projected remote result');
    const step=rewrite(operation,r.scope,undefined,r.row);
-   // A keyed label lookup preserves rows. Keep counted selection on the final
-   // relation so the count and its parameters use the same input as the page.
-   const counted=r.steps.at(-1)?.name==='truncate'&&r.steps.at(-2)?.name==='order_by';
-   const source=counted?{...r,steps:r.steps.slice(0,-2)}:r;
-   const steps=counted?[step,...r.steps.slice(-2)]:[step];
-   return {...r,dataset,bindings:[],input:{kind:'lookup_identity',inputs:[ast(source)]},steps,
+   const steps=[step];
+   return {...r,dataset,bindings:[],input:{kind:'lookup_identity',inputs:[ast(r)]},steps,
     stage:steps.reduce((stage,step)=>advanceStage(stage,step),{}),key:{}};
   }
   if(operation.name==='distinct'&&operation.args.length)fail(operation,'distinct accepts no arguments');
@@ -670,8 +672,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(r.dataset.schema==='columns'&&(countPair||requiresInput(r.stage,!!r.input,operation))){
    // Sort preserves rows. Carry it into the projected plan so the consumer
    // sees the same order and the sort keys remain in scope.
-   const counted=r.dataset.counts==='page'&&operation.name==='project';
-   const selection=counted?r.steps.findIndex(step=>step.name==='truncate'):r.steps.length;
+   const selection=r.steps.length;
    const before=r.steps[selection-1];
    const carrySort=before?.name==='order_by'&&before.args.every((term:Node)=>term.args[0]?.path?.[0]==='out');
    const boundary=selection-(carrySort?1:0);

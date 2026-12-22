@@ -1,4 +1,4 @@
-import { effectiveChartHeight, mountEcharts, type ChartClientPayload, type MountedChart } from "./echarts-hydrate";
+import { effectiveChartHeight, extractStaticZoomProfile, mountEcharts, type ChartClientPayload, type MountedChart } from "./echarts-hydrate";
 
 const loader = (window as any).__ModuleLoader__;
 
@@ -331,7 +331,7 @@ loader.load({
     }
 
     function DariOverviewSlider(props: any): any {
-      const { total, offset, windowSize, maxWindowSize, hasOverview, overview, summary, onChange } = props;
+      const { total, offset, windowSize, maxWindowSize, hasOverview, overview, summary, unitWord: propUnitWord, immediate, onChange } = props;
       const trackRef = React.useRef ? React.useRef(null) : { current: null };
       const timerRef = React.useRef ? React.useRef(null) : { current: null };
       const [draft, setDraft] = React.useState(null);
@@ -355,7 +355,14 @@ loader.load({
       }, []);
 
       const scheduleCommit = (nextOff: number, nextWin: number) => {
-        if (timerRef.current) clearTimeout(timerRef.current);
+        if (timerRef.current) {
+          clearTimeout(timerRef.current);
+          timerRef.current = null;
+        }
+        if (immediate) {
+          onChange(nextOff, nextWin);
+          return;
+        }
         timerRef.current = setTimeout(() => {
           onChange(nextOff, nextWin);
         }, 180);
@@ -533,10 +540,11 @@ loader.load({
         }
       }
 
-      const unitWord = isTimeSeries ? "点" : "条";
-      const metaText = draft
+      const unitWord = propUnitWord || (isTimeSeries ? "点" : "条");
+      const isWindowed = clampedOffset > 0 || clampedWin < total;
+      const metaText = (draft || isWindowed)
         ? `共 ${total} ${unitWord}，第 ${clampedOffset + 1}–${Math.min(total, clampedOffset + clampedWin)} ${unitWord}`
-        : (summary || `共 ${total} ${unitWord}`);
+        : `共 ${total} ${unitWord}`;
 
       return React.createElement(
         "div",
@@ -592,7 +600,23 @@ loader.load({
         Boolean(source.attachmentRef && source.wsPath);
 
       const hasOverview = Boolean(seg.hasOverview || (chartPayload && chartPayload.overview));
-      const useOverviewSlider = canHydrate && total > 1;
+      const staticZoomProfile = !canHydrate && chartPayload ? extractStaticZoomProfile(chartPayload) : null;
+      const [localZoom, setLocalZoom] = React.useState(() => ({
+        offset: 0,
+        windowSize: staticZoomProfile ? staticZoomProfile.initialWindow : 0,
+      }));
+      const staticProfileRef = React.useRef ? React.useRef(null as any) : { current: null as any };
+      staticProfileRef.current = staticZoomProfile;
+
+      React.useEffect(() => {
+        if (staticZoomProfile) {
+          setLocalZoom({ offset: 0, windowSize: staticZoomProfile.initialWindow });
+        }
+      }, [chartPayload]);
+
+      const useDynamicSlider = canHydrate && total > 1;
+      const useStaticSlider = !canHydrate && viewMode === "chart" && !chartFailed && Boolean(staticZoomProfile);
+      const showTopSlider = useDynamicSlider || useStaticSlider;
 
       React.useEffect(() => {
         if (viewMode !== "chart" || !chartPayload || chartFailed) {
@@ -604,7 +628,17 @@ loader.load({
         }
         const el = containerRef.current;
         if (!el) return;
-        const mountOpts = { disableLocalZoom: canHydrate, lockHeight: canHydrate };
+        const onZoomChange = !canHydrate
+          ? (startPct: number, endPct: number) => {
+              const prof = staticProfileRef.current;
+              if (!prof || prof.total <= 0) return;
+              const nextOff = Math.max(0, Math.min(prof.total - 1, Math.round((startPct / 100) * prof.total)));
+              const rawWin = Math.round(((endPct - startPct) / 100) * prof.total);
+              const nextWin = Math.max(1, Math.min(prof.total - nextOff, rawWin));
+              setLocalZoom({ offset: nextOff, windowSize: nextWin });
+            }
+          : undefined;
+        const mountOpts = { disableLocalZoom: canHydrate, lockHeight: canHydrate, onZoomChange };
         if (mountedRef.current) {
           const ok = mountedRef.current.update(chartPayload, mountOpts);
           if (!ok) {
@@ -679,7 +713,7 @@ loader.load({
       const canNext = offset + windowSize < total && !loading;
       const sizes = windowOptionsFor(seg.maxWindowSize, windowSize, [20, 50, 100]);
       const hasDataTable = Boolean(chartPayload && Array.isArray(chartPayload.dataColumns) && chartPayload.dataColumns.length > 0);
-      const showControls = hasDataTable || (canHydrate && !useOverviewSlider);
+      const showControls = hasDataTable || (canHydrate && !useDynamicSlider);
 
       let bodyContent: any;
       if (viewMode === "data" && hasDataTable) {
@@ -760,7 +794,7 @@ loader.load({
             "div",
             { className: "dari-table-header-left" },
             seg.caption ? React.createElement("span", { className: "dari-table-caption" }, seg.caption) : null,
-            !useOverviewSlider && summary ? React.createElement("span", { className: "dari-table-summary" }, summary) : null,
+            !showTopSlider && summary ? React.createElement("span", { className: "dari-table-summary" }, summary) : null,
             seg.tieNote ? React.createElement("span", { className: "dari-tie-badge" }, seg.tieNote) : null,
             canHydrate
               ? React.createElement("span", {
@@ -798,7 +832,7 @@ loader.load({
                       ),
                     )
                   : null,
-                canHydrate && !useOverviewSlider
+                canHydrate && !useDynamicSlider
                   ? React.createElement(
                       "button",
                       {
@@ -809,8 +843,8 @@ loader.load({
                       "上一页",
                     )
                   : null,
-                canHydrate && !useOverviewSlider ? React.createElement("span", null, `第 ${currentPage} / ${totalPages} 页`) : null,
-                canHydrate && !useOverviewSlider
+                canHydrate && !useDynamicSlider ? React.createElement("span", null, `第 ${currentPage} / ${totalPages} 页`) : null,
+                canHydrate && !useDynamicSlider
                   ? React.createElement(
                       "button",
                       {
@@ -821,7 +855,7 @@ loader.load({
                       "下一页",
                     )
                   : null,
-                canHydrate && !useOverviewSlider
+                canHydrate && !useDynamicSlider
                   ? React.createElement(
                       "label",
                       { style: { display: "inline-flex", alignItems: "center", gap: "4px", marginLeft: "6px" } },
@@ -842,7 +876,7 @@ loader.load({
               )
             : null,
         ),
-        useOverviewSlider
+        useDynamicSlider
           ? React.createElement(DariOverviewSlider, {
               total,
               offset,
@@ -853,7 +887,30 @@ loader.load({
               summary,
               onChange: (nextOff: number, nextWin: number) => requestSlice(nextOff, nextWin),
             })
-          : null,
+          : useStaticSlider && staticZoomProfile
+            ? React.createElement(DariOverviewSlider, {
+                total: staticZoomProfile.total,
+                offset: localZoom.offset,
+                windowSize: localZoom.windowSize,
+                maxWindowSize: staticZoomProfile.total,
+                hasOverview: true,
+                overview: staticZoomProfile.overview,
+                unitWord: staticZoomProfile.unitWord,
+                summary,
+                immediate: true,
+                onChange: (nextOff: number, nextWin: number) => {
+                  setLocalZoom({ offset: nextOff, windowSize: nextWin });
+                  if (mountedRef.current) {
+                    mountedRef.current.setZoomRange(
+                      nextOff,
+                      nextWin,
+                      staticZoomProfile.total,
+                      staticZoomProfile.axisType,
+                    );
+                  }
+                },
+              })
+            : null,
         bodyContent,
         notice
           ? React.createElement(

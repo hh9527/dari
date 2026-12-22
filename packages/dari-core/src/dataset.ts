@@ -74,7 +74,7 @@ export function inferDataset(input:Dataset,operation:Node):Dataset {
  if(input.container!=='table'&&!(input.container==='pivot'&&operation.name==='fit_to_view'))throw new Fault(input.container==='pivot'?'pivot is terminal or followed by fit_to_view()':input.container==='viewport'?'fit_to_view() must end the query':input.container==='scalar'?'count and count_distinct return Int directly and must end the query':input.container==='one'?'into_one must end the query':'into_opt must end the query',operation.at);
  const name=operation.name;
  if(input.counts&&!['project','order_by','into_opt','into_one','lookup_identity','pivot'].includes(name)){
-  if(input.counts==='partition'&&['top','truncate'].includes(name))return input;
+  if(input.counts==='partition'&&name==='top')return input;
   const alternative=input.counts==='page'?'top':'top_per';
   throw new Fault('截取后不能执行 '+name+'，该操作可能改变计数对应的行集',operation.at,{
    code:'remote-ranked-filter',end:operation.end,
@@ -96,7 +96,6 @@ export function inferDataset(input:Dataset,operation:Node):Dataset {
   case 'connect':case 'group_by':return {...input,alignedType:undefined};
   case 'cast_as':case 'wide_per':return columnDataset;
   case 'count_distinct':return {...columnDataset,columns:new Set(['count']),container:'scalar'};
-  case 'truncate':return {...input,counts:'page'};
   case 'truncate_per':return {...input,counts:'partition'};
   case 'pivot':return {...input,container:'pivot'};
   case 'fit_to_view':return {...input,container:'viewport'};

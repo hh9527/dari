@@ -1,6 +1,6 @@
 data rows = query! {
     let a = from(ic::device_kpi);
     let grouped = a |> project({quarter: time_bucket(a.ts, CalendarUnit::Quarter), cpu: a.cpu_usage});
-    grouped |> order_by(asc(grouped.quarter)) |> truncate(5)
+    grouped |> order_by(asc(grouped.quarter)) |> top(5)
 };
 answer tree! {Answer [Table(data=rows)]};

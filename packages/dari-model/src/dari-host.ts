@@ -230,7 +230,7 @@ function validate(name:string,raw:Record<string,unknown>,fields:Record<string,Ty
 const componentContracts:Record<string,ComponentContract>=Object.fromEntries(Object.keys(COMPONENT_KINDS).map(name=>[name,{
  description:name==='Histogram'?'直方图：对 value 原始观测值分箱，bins 可选（1..200）':name==='Table'?'展示有界表格':name+' 图表组件，配置由宿主校验',
  children:false,attributes:{
-  data:{type:'Table(Schema) | Viewport(Schema)',required:true,description:'输入数据表引用；支持 fit_to_view() 视口滑窗，或处于表达范围内的有限视界表（至多 '+(name==='LineChart'?400:110)+' 行）'},
+  data:{type:'Table(Schema) | Viewport(Schema)',required:true,description:'输入数据表引用；支持 fit_to_view() 视口滑窗，或处于表达范围内的有限视界表（至多 100 行）'},
   ...(name==='NetworkGraph'?{nodes:{type:'Table(Schema)',required:true,description:'节点数据表引用，需要 id 与 depth 或 x/y'}}:{}),
   spec:{type:'Schema',description:name==='Histogram'?'直方图配置：value 为观测值字段，bins 为分箱数；支持公共展示配置':'组件配置；用 $.field 选择输入表字段'}
  }

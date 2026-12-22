@@ -21,7 +21,7 @@ data rows = query! {
     |> filter(a.device_name == "Alpha") |> project({id:a.id, label:a.device_name})
     |> filter(exists(second))
     |> filter(!exists(third))
-    |> order_by(asc($.id)) |> truncate(1)
+    |> order_by(asc($.id)) |> top(1)
 }; answer tree! {Answer [Table(data=rows)]};`;
 
 const artifact = process.argv[2];
@@ -295,7 +295,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                 from_union!(ic::AbstractDevice,ic::ALL_DEVICES as d)
                 |> filter(d.resource_kind == ic::ResourceKind::Server || d.resource_kind == ic::ResourceKind::Storage)
                 |> project({id:d.device_id})
-                |> order_by(asc($.id)) |> truncate(5)
+                |> order_by(asc($.id)) |> top(5)
             };answer tree! {Answer [Table(data=rows)]};`;
             bridge.startProofs();
             check(union,bridge.model);
@@ -432,7 +432,7 @@ try {
             from(ic::TENANT as t)
             |> group_by({key:t.tenant_id})
             |> project({key:$.key, share:ratio(count(),total)})
-            |> filter(deny_none($.share > Ratio(0.25))) |> order_by(desc($.share)) |> truncate(3)
+            |> filter(deny_none($.share > Ratio(0.25))) |> order_by(desc($.share)) |> top(3)
         };
         answer tree! {Answer [Table(data=result)]};`);
     await generateSql(['--model', artifact, '-o', directory, '-f', 'sqlite,postgres,uql', '@'+join(directory,'cases.txt')]);

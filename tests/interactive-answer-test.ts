@@ -102,10 +102,17 @@ const src = `
     |> order_by(desc($.score))
     |> top(2, asc($.id))
   };
+  data top15 = query! {
+    from(demo::Item as x)
+    |> project({ id: x.id, score: x.score })
+    |> order_by(desc($.score))
+    |> top(15, asc($.id))
+  };
   report rep = tree! {
     Report [
       h1 ["明细报表"],
       Table(data = list, spec = { title: "报表清单", labels: { id: "编号", score: "得分" } }),
+      Table(data = top15, spec = { title: "前 15 名", labels: { id: "编号", score: "得分" } }),
       BarChart(data = top2, spec = { title: "报表图表", category: $.id, value: $.score, value_label: "得分" })
     ]
   };
@@ -186,16 +193,17 @@ const src = `
   assert.ok(chart2.chartPayload);
   assert.equal(chart2.chartPayload.dataRows.length, 2);
   assert.ok(out.answerHtml.includes('<span class="dari-table-caption">图 2：前 2 名得分</span>'));
-  // Initial render executes each distinct viewport slice once (Table Answer=10, Table Report=20, Chart Answer=100)
+  // Initial render executes each distinct viewport slice once (Table Answer/Report shared=10, Chart Answer=100) and each bounded table once
   assert.equal(execCalls.filter(c => c.kind === 'viewport' && c.limit === 10).length, 1);
-  assert.equal(execCalls.filter(c => c.kind === 'viewport' && c.limit === 20).length, 1);
+  assert.equal(execCalls.filter(c => c.kind === 'viewport' && c.limit === 20).length, 0);
   assert.equal(execCalls.filter(c => c.kind === 'viewport' && c.limit === 100).length, 1);
-  assert.equal(execCalls.filter(c => c.kind === 'bounded').length, 1);
-  // Report static Table stays at 20 rows (A4 single-page friendly)
+  assert.equal(execCalls.filter(c => c.kind === 'bounded').length, 2);
+  // Report fit_to_view() Table defaults to 10 rows; bounded top(15) Table respects TOP and shows all 15 rows
   const repHtml = out.artifacts['rep.html'];
-  assert.ok(repHtml.includes('共 45 条，展示前 20 条'));
-  assert.ok(repHtml.includes('item-020'));
-  assert.ok(!repHtml.includes('item-021'));
+  assert.ok(repHtml.includes('共 45 条，展示前 10 条'));
+  assert.ok(repHtml.includes('共 15 条'));
+  assert.ok(repHtml.includes('item-015'));
+  assert.ok(!repHtml.includes('item-016'));
 }
 
 // 3. resolveTableViewport / resolveWidgetViewport evaluates ONLY the target viewport widget
@@ -348,7 +356,7 @@ const src = `
       from(demo::P as p)
       |> filter(p.dev == "d0" || p.dev == "d1")
       |> project({ hour: p.hour, dev: p.dev, rate: p.rate })
-      |> pivot({ index: $.hour, columns: $.dev, values: $.rate, max_rows: 24, max_columns: 2 })
+      |> pivot({ index: $.hour, columns: $.dev, values: $.rate, max_columns: 2 })
     };
     data list = query! {
       from(demo::Item as x)

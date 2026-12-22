@@ -329,7 +329,7 @@ if(existsSync(wasmPath)){
    ['model-filter-operation','data r = query! { from(ic::NETWORK_DEVICE as d) |> filter(in_subnet(d.device_name, "10.0.0.0/8")) |> project({ id: d.id }) |> order_by(asc($.id)) |> top(5) }; answer tree! { Answer [] };',/in_subnet|IPv4/],
    ['relation-grain','data r = query! { from(ic::NETWORK_DEVICE as d) |> connect(d->ap_kpis as k) |> connect(d->fans as f) |> group_by(d) |> project({ id: d.id, m: avg(k.hw_ap_eth_port_down_rate_mean) }) |> order_by(desc($.m)) |> top(5) }; answer tree! { Answer [] };',/group_by|主键/],
    ['model-grouping','data r = query! { from(ic::NETWORK_DEVICE as d) |> group_by({ manu: d.manufacturer }) |> project({ manu: d.manufacturer, name: d.device_name, n: count() }) |> top(5) }; answer tree! { Answer [] };',/group_by|唯一决定/],
-   ['pivot-aggregate','data r = query! { from(ic::NETWORK_DEVICE as d) |> project({ manu: d.manufacturer, name: d.device_name, id: d.id }) |> pivot({ index: $.name, columns: $.manu, values: $.id, max_rows: 10, max_columns: 10 }) }; answer tree! { Answer [] };',/pivot|聚合/],
+   ['pivot-aggregate','data r = query! { from(ic::NETWORK_DEVICE as d) |> project({ manu: d.manufacturer, name: d.device_name, id: d.id }) |> pivot({ index: $.name, columns: $.manu, values: $.id, max_columns: 10 }) }; answer tree! { Answer [] };',/pivot|聚合/],
   ];
   for(const [expectedCode,src,pattern] of e2eCases){
    const found=analyze(src,bridge.model).diagnostics;

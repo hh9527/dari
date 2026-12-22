@@ -1,6 +1,6 @@
 data rows = query! {
     let a = from(ic::device);
     let grouped = a |> project({cls: a.device_class, n: a.device_count});
-    grouped |> order_by(desc(grouped.n)) |> truncate(10)
+    grouped |> order_by(desc(grouped.n)) |> top(10)
 };
 answer tree! {Answer [Table(data=rows)]};
