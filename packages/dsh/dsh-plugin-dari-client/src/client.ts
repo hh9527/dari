@@ -365,6 +365,43 @@ loader.load({
         }, 180);
       };
 
+      const latestRef = React.useRef
+        ? React.useRef(null as any)
+        : { current: null as any };
+      latestRef.current = { total, clampedOffset, clampedWin, minWin, maxWin, scheduleCommit };
+
+      React.useEffect(() => {
+        const track = trackRef.current;
+        if (!track || typeof track.addEventListener !== "function") return;
+        const onWheel = (evt: any) => {
+          const cur = latestRef.current;
+          if (!cur || !evt || evt.deltaY === 0 || cur.total <= 0 || cur.minWin >= cur.maxWin) return;
+          evt.preventDefault();
+          evt.stopPropagation();
+          const curWin = cur.clampedWin;
+          const curOff = cur.clampedOffset;
+          const rawNextWin = evt.deltaY < 0
+            ? Math.min(curWin - 1, Math.round(curWin * 0.8))
+            : Math.max(curWin + 1, Math.round(curWin * 1.25));
+          const nextWin = Math.max(cur.minWin, Math.min(cur.maxWin, rawNextWin));
+          if (nextWin === curWin) return;
+          const rect = track.getBoundingClientRect();
+          const ratio = Math.max(0, Math.min(1, (evt.clientX - rect.left) / Math.max(1, rect.width)));
+          const cursorPos = ratio * cur.total;
+          const anchor = (cursorPos >= curOff && cursorPos <= curOff + curWin)
+            ? cursorPos
+            : curOff + curWin / 2;
+          const rel = curWin > 0 ? (anchor - curOff) / curWin : 0.5;
+          const nextOff = Math.max(0, Math.min(Math.max(0, cur.total - nextWin), Math.round(anchor - rel * nextWin)));
+          setDraft({ offset: nextOff, windowSize: nextWin });
+          cur.scheduleCommit(nextOff, nextWin);
+        };
+        track.addEventListener("wheel", onWheel, { passive: false });
+        return () => {
+          track.removeEventListener("wheel", onWheel);
+        };
+      }, []);
+
       const startDrag = (kind: "move" | "left" | "right", evt: any) => {
         evt.preventDefault();
         evt.stopPropagation();
@@ -512,7 +549,7 @@ loader.load({
         { className: "dari-overview-slider" },
         React.createElement(
           "div",
-          { ref: trackRef, className: "dari-overview-track", onClick: onTrackClick },
+          { ref: trackRef, className: "dari-overview-track", title: "拖动平移，拖动手柄或在滑块上滚轮缩放", onClick: onTrackClick },
           silhouette,
           React.createElement(
             "div",
