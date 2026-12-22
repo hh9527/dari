@@ -205,7 +205,7 @@ const compile = (body: string, decls = '') => {
  assert.deepEqual(pathProg.warnings, []);
 }
 
-// 7. All 10 negative diagnostic cases
+// 7. Negative diagnostic cases
 for (const [label, source, code] of [
  ['unknown-nav-role', 'from(demo::Hub as h) |> connect(h->missing as x) |> count()', 'unknown-nav-role'],
  ['nav-in-expression', 'from(demo::Hub as h) |> filter(h->ports == "x") |> count()', 'nav-in-expression'],
@@ -225,4 +225,23 @@ for (const [label, source, code] of [
  assert.ok(diag.diagnostics.some(d => d.code === code), `${label}: expected ${code}, got ${JSON.stringify(diag.diagnostics)}`);
 }
 
-console.log('Nav-role streaming syntax (positive + 13 negative diagnostics) passed');
+// A dotted relationship traversal should identify the role before rejecting the path.
+{
+ const nestedRole = analyze(`data r = query! {
+  from(demo::Site as s) |> project({name: s.parent.name}) |> top(5)
+ }; answer tree! { Answer [] };`, model);
+ const diagnosis = nestedRole.diagnostics.find(d => d.code === 'member-is-nav-role');
+ assert.ok(diagnosis, JSON.stringify(nestedRole.diagnostics));
+ assert.match(diagnosis.suggestion ?? '', /connect\(deny_none\(s->parent\) as peer\)/);
+
+ const nestedField = analyze(`data r = query! {
+  from(demo::Site as s) |> project({name: s.name.extra}) |> top(5)
+ }; answer tree! { Answer [] };`, {
+  ...model,
+  relations: {...model.relations, 'demo::SITE_PARENT': {...model.relations['demo::SITE_PARENT'], fromRole: 'name'}},
+ });
+ assert.ok(nestedField.diagnostics.some(d => d.message.includes('Use node.member for model dimensions and measures')));
+ assert.ok(!nestedField.diagnostics.some(d => d.code === 'member-is-nav-role'));
+}
+
+console.log('Nav-role streaming syntax and diagnostics passed');

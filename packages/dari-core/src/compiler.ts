@@ -1322,17 +1322,19 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const index=aliases.get(alias);
     if(index!==undefined){
      const dataset=nodes[index].dataset,rootType:Type={kind:'schema',fields:Object.fromEntries(Object.entries(dataset.members).map(([key,m])=>[key,m.type]))};
-     if(path.length!==1){p.references.push({at:value.at,path:value.displayPath??value.path,type:rootType,rootType});err(value,'Use node.member for model dimensions and measures');}
-     const member=Object.hasOwn(dataset.members,path[0])?dataset.members[path[0]]:undefined;
+     if(path.length!==1)p.references.push({at:value.at,path:value.displayPath??value.path,type:rootType,rootType});
+     const [memberName]=path;
+     const member=memberName!==undefined&&Object.hasOwn(dataset.members,memberName)?dataset.members[memberName]:undefined;
+     const aliasDisplay=(value.displayPath??value.path)[0];
+     if(!member&&memberName!==undefined&&model&&datasetNavRoles(model,dataset.id).includes(memberName)){
+      return err(value,'Unknown model member '+expressionHint(value)+'; ->'+memberName+' is a relation navigation',{
+       code:'member-is-nav-role',end:value.end,
+       reason:dataset.symbol+' 没有字段 '+memberName+'；->'+memberName+' 是关系导航。',
+       suggestion:'请用 connect(deny_none('+aliasDisplay+'->'+memberName+') as peer) 引入对端节点，或用 filter(exists('+aliasDisplay+'->'+memberName+' as peer, ...))。'
+      });
+     }
+     if(path.length!==1)err(value,'Use node.member for model dimensions and measures');
      if(!member){
-      const aliasDisplay=(value.displayPath??value.path)[0];
-      if(path.length===1&&model&&datasetNavRoles(model,dataset.id).includes(path[0])){
-       return err(value,'Unknown model member '+expressionHint(value)+'; ->'+path[0]+' is a relation navigation',{
-        code:'member-is-nav-role',end:value.end,
-        reason:dataset.symbol+' 没有字段 '+path[0]+'；->'+path[0]+' 是关系导航。',
-        suggestion:'请用 connect(deny_none('+aliasDisplay+'->'+path[0]+') as peer) 引入对端节点，或用 filter(exists('+aliasDisplay+'->'+path[0]+' as peer, ...))。'
-       });
-      }
       const members=Object.keys(dataset.members).sort();
       const memberSummary=members.length<=12
        ? members.join('、')
