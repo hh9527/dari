@@ -186,9 +186,12 @@ const SLIDER_EXTRA_HEIGHT = 42;
 const SLIDER_EXTRA_WIDTH = 28;
 const INITIAL_BAR_WINDOW = 12;
 
-export function effectiveChartHeight(payload: ChartClientPayload): number {
+export function effectiveChartHeight(
+  payload: ChartClientPayload,
+  options?: { disableLocalZoom?: boolean },
+): number {
   const hasXAxis = Boolean(payload?.option && (payload.option as Record<string, unknown>).xAxis);
-  return X_ZOOM_KINDS.has(payload.kind) && hasXAxis
+  return !options?.disableLocalZoom && X_ZOOM_KINDS.has(payload.kind) && hasXAxis
     ? payload.height + SLIDER_EXTRA_HEIGHT
     : payload.height;
 }
@@ -648,7 +651,7 @@ export function hydrateChartOption(
 }
 
 export interface MountedChart {
-  update(payload: ChartClientPayload, options?: { disableLocalZoom?: boolean }): boolean;
+  update(payload: ChartClientPayload, options?: { disableLocalZoom?: boolean; lockHeight?: boolean }): boolean;
   resize(): void;
   dispose(): void;
 }
@@ -656,14 +659,14 @@ export interface MountedChart {
 export function mountEcharts(
   el: HTMLElement,
   payload: ChartClientPayload,
-  options?: { disableLocalZoom?: boolean },
+  options?: { disableLocalZoom?: boolean; lockHeight?: boolean },
 ): MountedChart | null {
   let chart: echarts.ECharts | null = null;
   let observer: ResizeObserver | null = null;
   try {
     const width = el.clientWidth > 0 ? el.clientWidth : payload.width;
-    const height = effectiveChartHeight(payload);
-    chart = echarts.init(el, undefined, { renderer: 'svg', width, height });
+    let lockedHeight = effectiveChartHeight(payload, options);
+    chart = echarts.init(el, undefined, { renderer: 'svg', width, height: lockedHeight });
     chart.setOption(hydrateChartOption(payload, options), true);
     if (typeof ResizeObserver === 'function') {
       observer = new ResizeObserver(() => {
@@ -677,12 +680,15 @@ export function mountEcharts(
       observer.observe(el);
     }
     return {
-      update(nextPayload: ChartClientPayload, nextOptions?: { disableLocalZoom?: boolean }): boolean {
+      update(nextPayload: ChartClientPayload, nextOptions?: { disableLocalZoom?: boolean; lockHeight?: boolean }): boolean {
         try {
           if (!chart) return false;
-          const nextHeight = effectiveChartHeight(nextPayload);
+          const effOpts = nextOptions ?? options;
+          const rawHeight = effectiveChartHeight(nextPayload, effOpts);
+          const nextHeight = effOpts?.lockHeight ? Math.max(lockedHeight, rawHeight) : rawHeight;
+          lockedHeight = nextHeight;
           el.style.minHeight = `${nextHeight}px`;
-          chart.setOption(hydrateChartOption(nextPayload, nextOptions ?? options), true);
+          chart.setOption(hydrateChartOption(nextPayload, effOpts), true);
           const nextWidth = el.clientWidth > 0 ? el.clientWidth : nextPayload.width;
           chart.resize({ width: nextWidth, height: nextHeight });
           return true;

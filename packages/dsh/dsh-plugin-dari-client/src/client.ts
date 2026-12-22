@@ -59,7 +59,7 @@ loader.load({
 .dari-table-controls button:disabled { opacity: 0.45; cursor: not-allowed; }
 .dari-table-notice { font-size: 12px; color: var(--dsw-alias-label-tertiary, #64748b); }
 .dari-table-notice[data-error="true"] { color: #b91c1c; }
-.dari-overview-slider { padding: 4px 12px 8px; border-top: 1px solid var(--dsw-alias-border-l1, #edf1f5); background: var(--dsw-alias-bg-layer-2, #f8fafc); user-select: none; }
+.dari-overview-slider { padding: 6px 12px; border-bottom: 1px solid var(--dsw-alias-border-l1, #e8edf3); background: var(--dsw-alias-bg-layer-2, #f8fafc); user-select: none; }
 .dari-overview-track { position: relative; height: 34px; width: 100%; border: 1px solid var(--dsw-alias-border-l2, #dce3ec); border-radius: 5px; background: #ffffff; overflow: hidden; cursor: pointer; touch-action: none; }
 .dari-overview-track svg { display: block; width: 100%; height: 100%; }
 .dari-overview-window { position: absolute; top: 0; bottom: 0; background: rgba(59, 130, 246, 0.16); border-left: 2px solid #2563eb; border-right: 2px solid #2563eb; cursor: grab; box-sizing: border-box; }
@@ -67,11 +67,7 @@ loader.load({
 .dari-overview-grip { position: absolute; top: 0; bottom: 0; width: 10px; cursor: ew-resize; }
 .dari-overview-grip-left { left: -6px; }
 .dari-overview-grip-right { right: -6px; }
-.dari-overview-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-top: 4px; font-size: 11px; color: var(--dsw-alias-label-secondary, #475569); }
-.dari-overview-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; background: #e0f2fe; color: #0369a1; font-weight: 500; }
-.dari-overview-badge[data-mode="detail"] { background: #dcfce7; color: #166534; }
-.dari-overview-action { font-size: 11px; padding: 1px 7px; border-radius: 4px; border: 1px solid #cbd5e1; background: #ffffff; color: #1e293b; cursor: pointer; }
-.dari-overview-action:disabled { opacity: 0.45; cursor: not-allowed; }
+.dari-overview-meta { margin-top: 4px; font-size: 11px; line-height: 16px; height: 16px; color: var(--dsw-alias-label-secondary, #475569); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @keyframes dari-spin { to { transform: rotate(360deg); } }
 .dari-loading-spinner { display: inline-block; width: 12px; height: 12px; flex: 0 0 12px; border: 2px solid var(--dsw-alias-border-l2, #cbd5e1); border-top-color: #2563eb; border-radius: 50%; animation: dari-spin 0.7s linear infinite; opacity: 0; pointer-events: none; transition: opacity 120ms ease; }
 .dari-loading-spinner[data-loading="true"] { opacity: 1; }
@@ -335,7 +331,7 @@ loader.load({
     }
 
     function DariOverviewSlider(props: any): any {
-      const { total, offset, windowSize, maxWindowSize, hasOverview, overview, viewGranularity, loading, onChange } = props;
+      const { total, offset, windowSize, maxWindowSize, hasOverview, overview, summary, onChange } = props;
       const trackRef = React.useRef ? React.useRef(null) : { current: null };
       const timerRef = React.useRef ? React.useRef(null) : { current: null };
       const [draft, setDraft] = React.useState(null);
@@ -537,12 +533,10 @@ loader.load({
         }
       }
 
-      const rangeLabel = `#${clampedOffset + 1} – #${Math.min(total, clampedOffset + clampedWin)} / ${total}`;
-      const isOverviewActive = viewGranularity === "overview" || (isTimeSeries && hasOverview && clampedWin > maxWindowSize);
-      const badgeText = isOverviewActive
-        ? "80 桶概览（拉窄手柄查看精确明细）"
-        : "精确明细";
-      const showReset = isTimeSeries ? (clampedOffset > 0 || clampedWin < total) : clampedOffset > 0;
+      const unitWord = isTimeSeries ? "点" : "条";
+      const metaText = draft
+        ? `共 ${total} ${unitWord}，第 ${clampedOffset + 1}–${Math.min(total, clampedOffset + clampedWin)} ${unitWord}`
+        : (summary || `共 ${total} ${unitWord}`);
 
       return React.createElement(
         "div",
@@ -569,28 +563,7 @@ loader.load({
             }),
           ),
         ),
-        React.createElement(
-          "div",
-          { className: "dari-overview-meta" },
-          React.createElement("span", null, rangeLabel),
-          React.createElement(
-            "span",
-            { className: "dari-overview-badge", "data-mode": isOverviewActive ? "overview" : "detail" },
-            badgeText,
-          ),
-          showReset
-            ? React.createElement(
-                "button",
-                {
-                  type: "button",
-                  className: "dari-overview-action",
-                  disabled: loading,
-                  onClick: () => (isTimeSeries ? onChange(0, total) : onChange(0, clampedWin)),
-                },
-                isTimeSeries ? "看全貌" : "回到头部",
-              )
-            : React.createElement("span", null, ""),
-        ),
+        React.createElement("div", { className: "dari-overview-meta", title: metaText }, metaText),
       );
     }
 
@@ -611,6 +584,7 @@ loader.load({
       const containerRef = React.useRef ? React.useRef(null as HTMLElement | null) : { current: null as HTMLElement | null };
       const mountedRef = React.useRef ? React.useRef(null as MountedChart | null) : { current: null as MountedChart | null };
       const reqCounter = React.useRef ? React.useRef(0) : { current: 0 };
+      const lockedHeightRef = React.useRef ? React.useRef(0) : { current: 0 };
 
       const canHydrate =
         seg.interactive === "viewport" &&
@@ -630,8 +604,9 @@ loader.load({
         }
         const el = containerRef.current;
         if (!el) return;
+        const mountOpts = { disableLocalZoom: canHydrate, lockHeight: canHydrate };
         if (mountedRef.current) {
-          const ok = mountedRef.current.update(chartPayload, { disableLocalZoom: canHydrate });
+          const ok = mountedRef.current.update(chartPayload, mountOpts);
           if (!ok) {
             mountedRef.current.dispose();
             mountedRef.current = null;
@@ -639,7 +614,7 @@ loader.load({
           }
           return;
         }
-        const instance = mountEcharts(el, chartPayload, { disableLocalZoom: canHydrate });
+        const instance = mountEcharts(el, chartPayload, mountOpts);
         if (!instance) {
           setChartFailed(true);
           return;
@@ -750,13 +725,16 @@ loader.load({
           dataRows.length ? null : React.createElement("p", { className: "dari-empty" }, "无数据"),
         );
       } else if (chartPayload && !chartFailed) {
+        const rawMinHeight = effectiveChartHeight(chartPayload, { disableLocalZoom: canHydrate });
+        const canvasMinHeight = canHydrate ? Math.max(lockedHeightRef.current, rawMinHeight) : rawMinHeight;
+        if (canHydrate) lockedHeightRef.current = canvasMinHeight;
         bodyContent = React.createElement(
           "div",
           { className: "dari-chart-body" },
           React.createElement("div", {
             ref: containerRef,
             className: "dari-chart-canvas",
-            style: { minHeight: `${effectiveChartHeight(chartPayload)}px` },
+            style: { minHeight: `${canvasMinHeight}px` },
           }),
         );
       } else {
@@ -782,7 +760,7 @@ loader.load({
             "div",
             { className: "dari-table-header-left" },
             seg.caption ? React.createElement("span", { className: "dari-table-caption" }, seg.caption) : null,
-            summary ? React.createElement("span", { className: "dari-table-summary" }, summary) : null,
+            !useOverviewSlider && summary ? React.createElement("span", { className: "dari-table-summary" }, summary) : null,
             seg.tieNote ? React.createElement("span", { className: "dari-tie-badge" }, seg.tieNote) : null,
             canHydrate
               ? React.createElement("span", {
@@ -864,7 +842,6 @@ loader.load({
               )
             : null,
         ),
-        bodyContent,
         useOverviewSlider
           ? React.createElement(DariOverviewSlider, {
               total,
@@ -873,11 +850,11 @@ loader.load({
               maxWindowSize: seg.maxWindowSize,
               hasOverview,
               overview: chartPayload ? chartPayload.overview : null,
-              viewGranularity: chartPayload ? chartPayload.viewGranularity : "detail",
-              loading,
+              summary,
               onChange: (nextOff: number, nextWin: number) => requestSlice(nextOff, nextWin),
             })
           : null,
+        bodyContent,
         notice
           ? React.createElement(
               "div",
