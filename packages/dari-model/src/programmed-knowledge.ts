@@ -39,6 +39,8 @@ const builtins = new Set([
   'PacketsPerSecond',
   'Milliseconds',
   'Seconds',
+  'Minutes',
+  'Hours',
   'Days',
   'Dbm',
   'DegreesCelsius',

@@ -35,6 +35,8 @@ export const sharedTypes:Readonly<Record<string,Type>>=Object.freeze({
  PacketsPerSecond:quant('PacketsPerSecond','Float',ratioLikeOps,'packets/s','packet_rate',1),
  Milliseconds:quant('Milliseconds','Float',linearOps,'ms','time',0.001),
  Seconds:quant('Seconds','Float',linearOps,'s','time',1),
+ Minutes:quant('Minutes','Float',linearOps,'min','time',60),
+ Hours:quant('Hours','Float',linearOps,'h','time',3600),
  Days:quant('Days','Float',linearOps,'day','time',86400),
  Dbm:quant('Dbm','Float',levelOps,'dBm','power_level',1),
  DegreesCelsius:quant('DegreesCelsius','Float',levelOps,'°C','temperature',1),
