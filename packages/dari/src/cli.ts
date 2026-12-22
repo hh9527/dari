@@ -22,7 +22,7 @@ try{
  const source=readFileSync(file,'utf8'),p=check(source,integration.checker,integration.options);
  if(command==='check'){console.log([...p.bindings].filter(([,b])=>!b.internal).map(([name,b])=>name+': '+show(b.type)).join('\n'));if(p.warnings.length)console.log(renderDiagnostics(source,p.warnings,'Warnings'));}
  else{
-  const result=resolve(p,flags.inputs?JSON.parse(flags.inputs):{},{model:integration.executor,context:flags.context?JSON.parse(flags.context):undefined,contextContractId:flags['context-contract']});
+  const result=await resolve(p,flags.inputs?JSON.parse(flags.inputs):{},{model:integration.executor,context:flags.context?JSON.parse(flags.context):undefined,contextContractId:flags['context-contract']});
    if(Object.keys(result.artifacts).length&&!flags.output)throw Error('Artifacts require --output directory');
    if(flags.output){const dir=pathResolve(flags.output);mkdirSync(dir,{recursive:true});for(const [name,content]of Object.entries(result.artifacts))writeFileSync(join(dir,name),content);writeFileSync(join(dir,'answer.md'),result.answer);writeFileSync(join(dir,'data.md'),result.dataDocument);}
    console.log(result.answer);

@@ -94,7 +94,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];interactive
   return model.request(request,signal,toolCall);
  }
  const maxConcurrentExecutions=options.config?.maxConcurrentExecutions??
-  (postgresEnv?8:Math.min(4,availableParallelism()));
+  ((postgresEnv||dialect==='Uql')?8:Math.min(4,availableParallelism()));
  if(!Number.isSafeInteger(maxConcurrentExecutions)||maxConcurrentExecutions<1||maxConcurrentExecutions>100)
   throw Error('DARI maxConcurrentExecutions must be between 1 and 100');
  const execution=new ExecutionPool(maxConcurrentExecutions,

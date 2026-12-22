@@ -97,7 +97,7 @@ try {
     };
   `;
   const p1 = check(singleSrc, integration.checker, integration.options);
-  const r1 = resolve(p1, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
+  const r1 = await resolve(p1, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
   const w1 = r1.answerWidgets![0];
   assert.equal(w1.component, 'chart');
   assert.equal(w1.interactive, 'viewport');
@@ -118,13 +118,13 @@ try {
   assert.ok(w1.chartPayload!.overview!.globalProfile!.buckets.some((b) => (b.max ?? 0) >= 96));
 
   // Zoom out to full 240 points -> 80-bucket overview
-  const fullOv = resolveWidgetViewport(p1, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 0, windowSize: 240 });
+  const fullOv = await resolveWidgetViewport(p1, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 0, windowSize: 240 });
   assert.equal(fullOv.chartPayload?.viewGranularity, 'overview');
   assert.equal(fullOv.chartPayload?.dataRows.length, 80);
   assert.match(fullOv.summary, /共 240 点，按 80 桶聚合展示/);
 
   // Zoom in to 60 points -> exact detail rows
-  const detailSlice = resolveWidgetViewport(p1, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 40, windowSize: 60 });
+  const detailSlice = await resolveWidgetViewport(p1, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 40, windowSize: 60 });
   assert.equal(detailSlice.hasOverview, true);
   assert.equal(detailSlice.chartPayload?.viewGranularity, 'detail');
   assert.equal(detailSlice.fetched, 60);
@@ -132,7 +132,7 @@ try {
   assert.match(detailSlice.summary, /共 240 条，展示第 41–100 条/);
 
   // Zoom out to 160 points -> sub-window 80-bucket overview
-  const subOv = resolveWidgetViewport(p1, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 20, windowSize: 160 });
+  const subOv = await resolveWidgetViewport(p1, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 20, windowSize: 160 });
   assert.equal(subOv.chartPayload?.viewGranularity, 'overview');
   assert.equal(subOv.chartPayload?.dataRows.length, 80);
   assert.match(subOv.summary, /第 21–180 点，按 80 桶聚合展示/);
@@ -163,7 +163,7 @@ try {
     };
   `;
   const p2 = check(pivotSrc, integration.checker, integration.options);
-  const r2 = resolve(p2, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
+  const r2 = await resolve(p2, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
   const w2 = r2.answerWidgets![0];
   assert.equal(w2.hasOverview, true);
   assert.equal(w2.total, 150);
@@ -178,14 +178,14 @@ try {
   assert.deepEqual(initSeriesNames, ['dev-2', 'dev-3', 'dev-4']);
 
   // Zoom pivot out to full 150 timestamps -> 80-bucket multi_mean overview with identical series set
-  const pvOv = resolveWidgetViewport(p2, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 0, windowSize: 150 });
+  const pvOv = await resolveWidgetViewport(p2, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 0, windowSize: 150 });
   assert.equal(pvOv.chartPayload?.viewGranularity, 'overview');
   assert.equal(pvOv.chartPayload?.dataRows.length, 80);
   const ovSeriesNames = ((pvOv.chartPayload?.option?.series as any[]) ?? []).map((s) => s.name).sort();
   assert.deepEqual(ovSeriesNames, ['dev-2', 'dev-3', 'dev-4']);
 
   // Zoom pivot to 40 timestamps -> exact 40 timestamps × 3 devices with identical series set
-  const pvDetail = resolveWidgetViewport(p2, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 30, windowSize: 40 });
+  const pvDetail = await resolveWidgetViewport(p2, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 30, windowSize: 40 });
   assert.equal(pvDetail.chartPayload?.viewGranularity, 'detail');
   assert.equal(pvDetail.total, 150);
   assert.equal(pvDetail.fetched, 40);
@@ -209,12 +209,12 @@ try {
     };
   `;
   const p3 = check(negSrc, integration.checker, integration.options);
-  const r3 = resolve(p3, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
+  const r3 = await resolve(p3, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
   const w3 = r3.answerWidgets![0];
   assert.equal(w3.offset, 50);
   assert.equal(w3.windowSize, 100);
   assert.equal(w3.chartPayload?.viewGranularity, 'detail');
-  const negOv = resolveWidgetViewport(p3, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 0, windowSize: 150 });
+  const negOv = await resolveWidgetViewport(p3, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 0, windowSize: 150 });
   assert.equal(negOv.chartPayload?.viewGranularity, 'overview');
   const negSeries = (negOv.chartPayload?.option?.series as any[]) ?? [];
   assert.deepEqual(negSeries.map((s) => s.name), ['均值', '最大值', '最小值']);
@@ -241,7 +241,7 @@ try {
     };
   `;
   const p4 = check(barSrc, integration.checker, integration.options);
-  const r4 = resolve(p4, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
+  const r4 = await resolve(p4, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
   const w4 = r4.answerWidgets![0];
   assert.equal(w4.hasOverview, true);
   assert.equal(w4.total, 80);
@@ -298,7 +298,7 @@ try {
     };
   `;
   const p7 = check(emptySrc, integration.checker, integration.options);
-  const r7 = resolve(p7, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
+  const r7 = await resolve(p7, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
   const w7 = r7.answerWidgets![0];
   assert.equal(w7.total, 0);
   assert.equal(w7.hasOverview, undefined);

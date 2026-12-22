@@ -23,8 +23,8 @@ try{
  const plain=remote(`from(demo::DeviceKpi as r) |> filter(r.name!="Alpha") |> project({name:r.name,cpu:r.cpu_usage}) |> order_by(desc($.cpu)) |> top(2)`);
  const with$ =remote(`from(demo::DeviceKpi) |> filter($.name!="Alpha") |> project({name:$.name,cpu:$.cpu_usage}) |> order_by(desc($.cpu)) |> top(2)`);
  assert.equal(show(plain.bindings.get('result')!.type),show(with$.bindings.get('result')!.type));
- assert.deepEqual(resolve(plain).values.result,resolve(with$).values.result);
- assert.deepEqual(resolve(plain).values.result,[{name:'Beta',cpu:20}]);
+ assert.deepEqual((await resolve(plain)).values.result,(await resolve(with$)).values.result);
+ assert.deepEqual((await resolve(plain)).values.result,[{name:'Beta',cpu:20}]);
  assert.throws(()=>remote('from(demo::DeviceKpi as r) |> pair(from(demo::DeviceKpi as r)) |> project({n:count()}) |> into_one()'),/Duplicate alias r/i);
  console.log('Streaming binding rules: removed let/as!, equivalent plans and duplicate alias rejection passed');
 }finally{db.close();}

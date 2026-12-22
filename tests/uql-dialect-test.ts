@@ -34,9 +34,9 @@ try {
   assert.equal(await loadUqlExecutor(undefined), undefined);
   const options = {model: '/models/ic.wasm'};
   const executor = await loadUqlExecutor(good, options);
-  assert.deepEqual(executor.read({sql: 'SELECT ?', bindings: [1]}, {sql: 'SELECT COUNT(*)', bindings: []}),
+  assert.deepEqual(await executor.read({sql: 'SELECT ?', bindings: [1]}, {sql: 'SELECT COUNT(*)', bindings: []}),
     {rows: [{sql: 'SELECT ?', bindings: [1], count: 'SELECT COUNT(*)', model: '/models/ic.wasm'}], total: 3});
-  assert.equal(executor.read({sql: 'SELECT ?', bindings: [1]}).total, 3);
+  assert.equal((await executor.read({sql: 'SELECT ?', bindings: [1]})).total, 3);
   await executor.close();
   await assert.rejects(() => loadUqlExecutor(missing, options), /must export openUqlExecutor/);
   await assert.rejects(() => loadUqlExecutor(invalid, options), /must provide read\(\) and close\(\)/);
@@ -45,3 +45,66 @@ try {
   rmSync(directory, {recursive: true, force: true});
 }
 console.log('UQL 执行器：空路径、工厂契约与 read/close 校验');
+
+// 异步并发与 SQLite async worker 回归测试
+import {DatabaseSync} from 'node:sqlite';
+import {check, resolve, proofTarget, type ModelPort} from '../packages/dari-core/src/index.ts';
+import {openSqlite} from '../packages/dari-model/src/sqlite-executor.ts';
+
+{
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const asyncModel: ModelPort = {
+    contractId: 'async-uql-v1',
+    implementationId: 'async-uql-v1',
+    datasets: {
+      'demo::Item': {
+        kind: 'dataset', id: 'item', symbol: 'demo::Item',
+        members: {id: {symbol: 'id', kind: 'dimension', id: 'id', owner: 'item', type: {kind: 'scalar', name: 'String'}}},
+      },
+    },
+    check_type(intent, encoded) {
+      return {
+        element: {kind: 'schema', fields: {id: {kind: 'scalar', name: 'String'}}},
+        container: 'table', minRows: 0, maxRows: 1,
+        receipt: proofTarget(intent, 'async-uql-v1', encoded),
+        plan: {},
+      };
+    },
+    async execute() {
+      inFlight++;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      await new Promise(r => setTimeout(r, 40));
+      inFlight--;
+      return {rows: [{id: 'ok'}], columns: [{name: 'id', type: 'String', nullable: false}], max_rows: 1};
+    },
+  };
+  const prog = check('data r = query! { from(demo::Item as x) |> project({id: x.id}) |> order_by(asc($.id)) |> top(1) }; answer tree! { Answer [Table(data = r)] };', asyncModel);
+  const [a, b] = await Promise.all([
+    resolve(prog, {}, {model: asyncModel}),
+    resolve(prog, {}, {model: asyncModel}),
+  ]);
+  assert.match(a.answer, /ok/);
+  assert.match(b.answer, /ok/);
+  assert.ok(peakInFlight >= 2, 'Expected concurrent async execute() calls to overlap, got peak=' + peakInFlight);
+  console.log('异步执行契约：并发 resolve() 可重叠执行（peak=' + peakInFlight + '）');
+}
+
+{
+  const sqDir = mkdtempSync(join(tmpdir(), 'dari-sqlite-worker-'));
+  const dbPath = join(sqDir, 'test.sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec('CREATE TABLE t (id TEXT, n INTEGER); INSERT INTO t VALUES (\'a\', 1), (\'b\', 2), (\'c\', 3);');
+  db.close();
+  const sq = openSqlite(dbPath);
+  try {
+    const p1 = await sq.read({sql: 'SELECT id, n FROM t ORDER BY n LIMIT ?', bindings: [2]});
+    assert.deepEqual(p1, {rows: [{id: 'a', n: 1}, {id: 'b', n: 2}]});
+    const p2 = await sq.read({sql: 'SELECT id, n FROM t ORDER BY n LIMIT ?', bindings: [2]}, {sql: 'SELECT COUNT(*) AS total FROM t', bindings: []});
+    assert.deepEqual(p2, {rows: [{id: 'a', n: 1}, {id: 'b', n: 2}], total: 3});
+  } finally {
+    await sq.close();
+    rmSync(sqDir, {recursive: true, force: true});
+  }
+  console.log('SQLite 异步 worker：分页、SAVEPOINT 精确计数与关闭回收通过');
+}

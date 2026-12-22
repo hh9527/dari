@@ -30,11 +30,11 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
   const f=fixture([...population]);
 
    const checked=check(ranked+choose,f.model);
-   assert.deepEqual(resolve(checked,{},{model:f.model}).values.raw,expected);
+   assert.deepEqual((await resolve(checked,{},{model:f.model})).values.raw,expected);
    assert.equal(f.trace.calls,1);
    for(const conversion of ['src |> into_opt()', 'into_opt(src)']){
     const table=(count:number)=>remote(count,'id:a.id').replace('data raw','data src')+'data raw='+conversion+';'+choose;
-    assert.deepEqual(f.run(table(1)).values.raw,expected);
+    assert.deepEqual((await f.run(table(1))).values.raw,expected);
     assert.throws(()=>check(table(2),f.model),/proven result bound/);
    }
 
@@ -45,35 +45,35 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
  }
  const f=fixture([sample('A'),sample('B')]);
 
-  assert.throws(()=>f.run(ranked+choose),/exceeds published row bound/);
+  await assert.rejects(()=>f.run(ranked+choose),/exceeds published row bound/);
 }
 {
  const f=fixture([{...sample('A'),vendor:'A'},{...sample('B'),vendor:null}]);
 
-  assert.throws(()=>f.run(remote(2,'vendor:a.id')+answer('Table(data=raw)')),
+  await assert.rejects(()=>f.run(remote(2,'vendor:a.id')+answer('Table(data=raw)')),
    /L1:.*\[raw\].*预期数据类型失配.*第 2 行，列 "vendor"[\s\S]*模型预期 String，远端返回 NULL/);
 }
 {
  const f=fixture([sample('Z',null),sample('A'),sample('M')]);
 
-  const direct=f.run(remote(3)+answer('Table(data=raw)'));assert.equal(f.trace.calls,1);assert.deepEqual(direct.values.raw[0],{id:'Z',rate:0.12,phase:'Up',active:true,clock:Date.parse('2026-11-16T00:00:00.000Z'),epoch:1794787200000,n:null});
-  const before=f.trace.calls;f.run(remote(100)+answer('"unused"'));assert.equal(f.trace.calls,before);
+  const direct=await f.run(remote(3)+answer('Table(data=raw)'));assert.equal(f.trace.calls,1);assert.deepEqual(direct.values.raw[0],{id:'Z',rate:0.12,phase:'Up',active:true,clock:Date.parse('2026-11-16T00:00:00.000Z'),epoch:1794787200000,n:null});
+  const before=f.trace.calls;await f.run(remote(100)+answer('"unused"'));assert.equal(f.trace.calls,before);
 }
 {
  const f=fixture(Array.from({length:100},(_,i)=>sample(String(i))));
   assert.throws(()=>check(remote(101)+answer('"unused"'),f.model),/100|bound/);
   const full=check(remote(100,'id:a.id')+answer('Table(data=raw)'),f.model,{host:dariHost});
-  assert.equal(resolve(full,{},{model:f.model}).values.raw.length,100);
+  assert.equal((await resolve(full,{},{model:f.model})).values.raw.length,100);
   assert.equal(check(remote(50)+answer('Table(data=raw)'),f.model).bindings.get('raw')?.result?.maxRows,50);
 }
 {
  const f=fixture([sample('a')]);
   const source=remote(1)+answer('Table(data=raw)');
-  const invalid={...f.model,execute(...args:Parameters<typeof f.model.execute>){
-   const result=f.model.execute(...args);result.rows[0].epoch='wrong';return result;
+  const invalid={...f.model,async execute(...args:Parameters<typeof f.model.execute>){
+   const result=await f.model.execute(...args);result.rows[0].epoch='wrong';return result;
   }};
-  assert.throws(()=>resolve(check(source,invalid),{},{model:invalid}),/Instant/);
-  const single=remote(1,'id:a.id').replace('top(1)','top(1) |> into_opt()')+answer('if let Some(row)=raw [UseValue(ref=row.id)] else ["empty"]');assert.match(f.run(single).answer,/a/);
+  await assert.rejects(()=>resolve(check(source,invalid),{},{model:invalid}),/Instant/);
+  const single=remote(1,'id:a.id').replace('top(1)','top(1) |> into_opt()')+answer('if let Some(row)=raw [UseValue(ref=row.id)] else ["empty"]');assert.match((await f.run(single)).answer,/a/);
 }
 {
  const f=fixture([sample('a')]);
@@ -112,8 +112,8 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
     |> project({id:a.id})
     |> order_by(asc($.id)) |> top(2)
   };`+answer('Table(data=rows)');
-  assert.deepEqual(f.run(source(all)).values.rows,[{id:'A'},{id:'B'}]);
-  assert.deepEqual(f.run(source('[demo::Device,demo::Second]')).values.rows,[{id:'A'},{id:'B'}]);
+  assert.deepEqual((await f.run(source(all))).values.rows,[{id:'A'},{id:'B'}]);
+  assert.deepEqual((await f.run(source('[demo::Device,demo::Second]'))).values.rows,[{id:'A'},{id:'B'}]);
   assert.equal(f.trace.calls,2);
 
   assert.throws(()=>check(source(all,'demo::Missing'),f.model),/No Dataset member contract/);
@@ -135,7 +135,7 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
    return checkUnion(intent,encoded);
   };
   const dynamic='data excluded=demo::Phase::Up;'+source(all).replace('|> project','|> filter(a.kind != excluded) |> project');
-  assert.deepEqual(f.run(dynamic).values.rows,[{id:'A'},{id:'B'}]);
+  assert.deepEqual((await f.run(dynamic)).values.rows,[{id:'A'},{id:'B'}]);
   f.model.check_type=checkUnion;
   f.model.check_type=(intent,encoded)=>{
    assert.equal(intent.source.kind,'scan');
@@ -156,7 +156,7 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
     |> project({id:merged.id})
     |> order_by(asc($.id)) |> top(2)
   };`+answer('Table(data=rows)');
-  assert.deepEqual(f.run(filtered).values.rows,[{id:'A'},{id:'B'}]);
+  assert.deepEqual((await f.run(filtered)).values.rows,[{id:'A'},{id:'B'}]);
   assert.throws(()=>check(`data rows=query_remote! {from(demo::Device as a) |> filter(a.id == "A") |> project({id:a.id})};`+answer('Table(data=rows)'),f.model),/query_remote! has been renamed to query!/);
   assert.throws(()=>check(`data rows=query! {from(demo::Device as a) |> filter(a.id == "A") |> union_all(from(demo::Second)) |> project({id:$.id})};`+answer('Table(data=rows)'),f.model),/Remote union_all requires an explicit row type|union_all/);
   assert.throws(()=>check(`data rows=query! {from(demo::Device as a) |> filter(a.id == "A") |> cast_as!(demo::DeviceBase)};`+answer('Table(data=rows)'),f.model),/Unknown macro cast_as/);

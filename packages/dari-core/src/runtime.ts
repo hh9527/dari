@@ -21,6 +21,11 @@ import {presentationLimit,MAX_RESULT_ROWS} from './plan.ts';
 import {createHash,randomUUID} from 'node:crypto';
 const TABLE_COUNTS=Symbol('tableCounts');
 const TABLE_BOUNDARY_TIE=Symbol('tableBoundaryTie');
+async function mapSeq<T,R>(items:readonly T[],fn:(item:T,index:number)=>Promise<R>):Promise<R[]>{
+ const out:R[]=[];
+ for(let i=0;i<items.length;i++)out.push(await fn(items[i],i));
+ return out;
+}
 function attachTableCounts<T extends unknown[]>(rows:T,total_count:number):T{
  Object.defineProperty(rows,TABLE_COUNTS,{value:{fetched_count:rows.length,total_count},enumerable:false,configurable:true});
  return rows;
@@ -67,16 +72,16 @@ export type WidgetViewportSliceResult={widgetId:string;component:'table'|'chart'
 export type TableViewportSliceResult=WidgetViewportSliceResult;
 type Execution = {tableStatistics?:boolean;interactiveAnswer?:boolean;context?:unknown;clientTimeZoneStatus?:unknown;contextContractId?:string;model?:ModelExecutionPort};
 
-export function resolve(p:Program,inputs:Record<string,unknown>={},execution:Execution={}){
- return runtime(p,inputs,execution).renderAnswer();
+export async function resolve(p:Program,inputs:Record<string,unknown>={},execution:Execution={}){
+ return await runtime(p,inputs,execution).renderAnswer();
 }
 
-export function resolveWidgetViewport(p:Program,inputs:Record<string,unknown>={},execution:Execution&{widgetId:string;offset:number;windowSize:number}):WidgetViewportSliceResult{
- return runtime(p,inputs,execution).renderWidgetViewport(execution.widgetId,execution.offset,execution.windowSize);
+export async function resolveWidgetViewport(p:Program,inputs:Record<string,unknown>={},execution:Execution&{widgetId:string;offset:number;windowSize:number}):Promise<WidgetViewportSliceResult>{
+ return await runtime(p,inputs,execution).renderWidgetViewport(execution.widgetId,execution.offset,execution.windowSize);
 }
 
-export function resolveTableViewport(p:Program,inputs:Record<string,unknown>={},execution:Execution&{widgetId:string;offset:number;windowSize:number}):TableViewportSliceResult{
- return resolveWidgetViewport(p,inputs,execution);
+export async function resolveTableViewport(p:Program,inputs:Record<string,unknown>={},execution:Execution&{widgetId:string;offset:number;windowSize:number}):Promise<TableViewportSliceResult>{
+ return await resolveWidgetViewport(p,inputs,execution);
 }
 
 export class DeferredParameter {
@@ -119,8 +124,8 @@ function parameterSources(p:Program,node:Node,inputs:Record<string,unknown>){
 // Evaluate first so a known lazy branch does not create a deferred parameter.
 export function queryParameters(p:Program,inputs:Record<string,unknown>,context:unknown){
  const evaluator=runtime(p,inputs,{context,contextContractId:p.contextContractId},true);
- return (nodes:Node[])=>nodes.map(node=>{
-  try{return evaluator.value(node);}
+ return async (nodes:Node[])=>mapSeq(nodes,async node=>{
+  try{return await evaluator.value(node);}
   catch(error){
    if(!(error instanceof DeferredParameter))throw error;
    const sources=parameterSources(p,node,inputs);
@@ -151,7 +156,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
  const tableBoundaryTies=new Map<string,import('./model.ts').BoundaryTieResult>();
  const remoteRows=new Map<string,SqlRow[]>();
  const viewportRows=new Map<string,{rows:SqlRow[];overview?:import('./model.ts').OverviewBucket[];total:number;fetchedCount:number;viewport:import('./model.ts').ViewportSlice}>();
- function remoteViewport(name:string,viewport:import('./model.ts').ViewportSlice){
+ async function remoteViewport(name:string,viewport:import('./model.ts').ViewportSlice){
   const b=p.bindings.get(name)!,vp=b.viewport!;
   const isOverview=viewport.mode==='overview';
   const ovBuckets=Math.max(1,Math.min(100,viewport.buckets??80));
@@ -164,9 +169,9 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(isOverview){
    if(!vp.has_overview)throw Error('Model does not support overview for viewport: '+name);
    if(!Number.isSafeInteger(ovWindow)||ovWindow<0)throw Error('Overview windowSize must be a non-negative integer: '+name);
-   const parameters=b.parameters!.map(value),startedAt=new Date().toISOString(),start=performance.now();queries++;
+   const parameters=await mapSeq(b.parameters!,value),startedAt=new Date().toISOString(),start=performance.now();queries++;
    const reqSlice:import('./model.ts').ViewportSlice={limit:vp.max_limit,offset:viewport.offset,mode:'overview',windowSize:ovWindow,buckets:ovBuckets};
-   const result=model!.execute(b.modelPlan,parameters,true,reqSlice);
+   const result=await model!.execute(b.modelPlan,parameters,true,reqSlice);
    const total=result.total;
    if(!result||!Array.isArray(result.overview)||result.overview.length>ovBuckets||total===undefined||!Number.isSafeInteger(total)||total<0)throw Error('Model transform contradicts published viewport overview contract: '+name);
    tableTotals.set(name,total);
@@ -175,8 +180,8 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    viewportRows.set(key,entry);return entry;
   }
   if(!Number.isSafeInteger(viewport.limit)||viewport.limit<1||viewport.limit>vp.max_limit)throw Error('Viewport limit out of bounds: '+name);
-  const parameters=b.parameters!.map(value),startedAt=new Date().toISOString(),start=performance.now();queries++;
-  const result=model!.execute(b.modelPlan,parameters,true,viewport);
+  const parameters=await mapSeq(b.parameters!,value),startedAt=new Date().toISOString(),start=performance.now();queries++;
+  const result=await model!.execute(b.modelPlan,parameters,true,viewport);
   const wire=b.result!.element;
   const expected=Object.entries(wire.fields!).map(([name,t])=>({name,...storage(t)}));
   if(!result||!Array.isArray(result.rows)||!Array.isArray(result.columns)||result.max_rows===undefined||!Number.isInteger(result.max_rows)||result.max_rows<0||result.max_rows>vp.max_limit||result.columns.length!==expected.length||result.columns.some((c,i)=>c.name!==expected[i].name||c.type!==expected[i].type||c.nullable!==expected[i].nullable))throw Error('Model transform contradicts published viewport type/bound: '+name);
@@ -210,24 +215,24 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   acquisitions.push({binding:name,kind:'remote',parameters,startedAt,elapsedMillis:performance.now()-start,rowCount:rows.length});
   const entry={rows,total,fetchedCount:rows.length,viewport};viewportRows.set(key,entry);return entry;
  }
- function viewportTotal(name:string):number {
+ async function viewportTotal(name:string):Promise<number> {
   let target=name;
   for(const seen=new Set<string>();!seen.has(target);){
    seen.add(target);
    const cached=tableTotals.get(target);if(cached!==undefined)return cached;
    const b=p.bindings.get(target)!;
-   if(b.viewport)return remoteViewport(target,{limit:b.viewport.default_limit,offset:0}).total;
+   if(b.viewport)return (await remoteViewport(target,{limit:b.viewport.default_limit,offset:0})).total;
    if(b.ast.k==='ref'&&b.ast.path.length===1){target=b.ast.path[0];continue;}
    throw Error('Expected viewport binding: '+name);
   }
   throw Error('Cyclic viewport binding alias: '+name);
  }
- function remote(name:string):SqlRow[]{
+ async function remote(name:string):Promise<SqlRow[]>{
   const cached=remoteRows.get(name);if(cached)return cached;
   const b=p.bindings.get(name)!,bound=b.result?.maxRows;
   if(bound===undefined||bound>MAX_RESULT_ROWS)throw Error('Remote execution requires a proven bound <= '+MAX_RESULT_ROWS+': '+name);
-  const parameters=b.parameters!.map(value),startedAt=new Date().toISOString(),start=performance.now();queries++;
-  const result=model!.execute(b.modelPlan,parameters,b.includeTotal);
+  const parameters=await mapSeq(b.parameters!,value),startedAt=new Date().toISOString(),start=performance.now();queries++;
+  const result=await model!.execute(b.modelPlan,parameters,b.includeTotal);
   const wire=b.result!.element;
   const expected=Object.entries(wire.fields!).map(([name,t])=>({name,...storage(t)}));
   if(!result||!Array.isArray(result.rows)||!Array.isArray(result.columns)||result.max_rows===undefined||!Number.isInteger(result.max_rows)||result.max_rows<0||result.max_rows>bound||result.columns.length!==expected.length||result.columns.some((c,i)=>c.name!==expected[i].name||c.type!==expected[i].type||c.nullable!==expected[i].nullable))throw Error('Model transform contradicts published type/bound: '+name);
@@ -296,7 +301,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(t.kind==='option')return encodeValue(t.inner,v);
   return t.codec?t.codec.encode(v):typeof v==='boolean'?Number(v):v;
  }
- const operand=(n:Node)=>{const v=value(n);let t=expressionType(n);if(t?.kind==='option')t=t.inner;return t&&timeType(t)&&v!==null?epochMillis(v):t?.codec?.variants?encodeValue(t,v):v;};
+ const operand=async(n:Node)=>{const v=await value(n);let t=expressionType(n);if(t?.kind==='option')t=t.inner;return t&&timeType(t)&&v!==null?epochMillis(v):t?.codec?.variants?encodeValue(t,v):v;};
  function convert(t:Type,v:any,mode:'parse'|'decode'):any {
   if(t.kind==='option')return v===null?null:convert(t.inner!,v,mode);
   if(t.codec)return t.codec[mode](v);
@@ -310,8 +315,8 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(!validate(t,v))throw Error('Value violates '+(t.name??t.kind));return v;
  }
  function validate(t:Type,v:any):boolean {if(t.kind==='option')return v===null||validate(t.inner!,v);if(t.kind==='nominal')return validate(t.inner!,v);if(t.kind==='schema')return v!==null&&typeof v==='object'&&Object.entries(t.fields!).every(([k,t])=>Object.hasOwn(v,k)&&validate(t,v[k]));if(['Int','Instant','Duration','EpochMillis'].includes(t.name??''))return Number.isSafeInteger(v);if(t.name==='Float')return typeof v==='number'&&Number.isFinite(v);if(t.name==='Bool')return typeof v==='boolean';if(t.name==='Rfc3339')return typeof v==='string'&&/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(v)&&Number.isFinite(Date.parse(v));return typeof v==='string';}
- function value(n:Node):any {
-  if(n.k==='field'){const target=value(n.base);if(['fetched_count','total_count'].includes(n.field)&&Array.isArray(target))return ((target as any)[TABLE_COUNTS]??{fetched_count:target.length,total_count:target.length})[n.field];if(n.field==='has_boundary_tie'){if(target&&typeof target==='object'&&TABLE_BOUNDARY_TIE in target)return Boolean((target as any)[TABLE_BOUNDARY_TIE]?.tied);if(Array.isArray(target))return false;}return target[n.field];}
+ async function value(n:Node):Promise<any> {
+  if(n.k==='field'){const target=await value(n.base);if(['fetched_count','total_count'].includes(n.field)&&Array.isArray(target))return ((target as any)[TABLE_COUNTS]??{fetched_count:target.length,total_count:target.length})[n.field];if(n.field==='has_boundary_tie'){if(target&&typeof target==='object'&&TABLE_BOUNDARY_TIE in target)return Boolean((target as any)[TABLE_BOUNDARY_TIE]?.tied);if(Array.isArray(target))return false;}return target[n.field];}
   if(n.k==='ref'&&n.path.length===2&&n.path[1]==='has_boundary_tie'){
    const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));
    if(scope){
@@ -319,7 +324,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
     if(target&&typeof target==='object'&&TABLE_BOUNDARY_TIE in target)return Boolean((target as any)[TABLE_BOUNDARY_TIE]?.tied);
     if(Array.isArray(target))return false;
    }
-   const val=binding(n.path[0]);
+   const val=await binding(n.path[0]);
    return Boolean((val as any)?.[TABLE_BOUNDARY_TIE]?.tied??tableBoundaryTies.get(n.path[0])?.tied??false);
   }
   if(n.k==='ref'&&n.path.length===2&&['fetched_count','total_count'].includes(n.path[1])){
@@ -329,28 +334,28 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
     return ((target as any)[TABLE_COUNTS]??{fetched_count:target.length,total_count:target.length})[n.path[1] as 'fetched_count'|'total_count'];
    }
    if(!scope&&p.bindings.get(n.path[0])?.type.kind==='viewport'&&n.path[1]==='total_count'){
-    return viewportTotal(n.path[0]);
+    return await viewportTotal(n.path[0]);
    }
    if(!scope&&p.bindings.get(n.path[0])?.type.kind==='table'){
-    return tableCounts(n.path[0])[n.path[1] as 'fetched_count'|'total_count'];
+    return (await tableCounts(n.path[0]))[n.path[1] as 'fetched_count'|'total_count'];
    }
   }
-  if(n.calendarBucketUnit){const res=calendarBucket(value(n.args[0]),n.calendarBucketUnit,value(n.args[2]));return res===null||isCalendarPart(n.calendarBucketUnit)?res:epochMillis(res);}
-  if(n.utcBucketUnit){const res=utcBucket(value(n.args[0]),n.utcBucketUnit);return res===null||isCalendarPart(n.utcBucketUnit)?res:epochMillis(res);}
-  if(n.calendarFunction)return calendarFunctions[n.name].run(n.args.map(value));
+  if(n.calendarBucketUnit){const res=calendarBucket(await value(n.args[0]),n.calendarBucketUnit,await value(n.args[2]));return res===null||isCalendarPart(n.calendarBucketUnit)?res:epochMillis(res);}
+  if(n.utcBucketUnit){const res=utcBucket(await value(n.args[0]),n.utcBucketUnit);return res===null||isCalendarPart(n.utcBucketUnit)?res:epochMillis(res);}
+  if(n.calendarFunction)return calendarFunctions[n.name].run(await mapSeq(n.args,value));
   if(n.k==='call'&&n.name==='convert!'){
-   const input=operand(n.args[0]);
+   const input=await operand(n.args[0]);
    if(input===null)return null;
    const output=input*n.conversionFactor;
    if(!Number.isFinite(output))throw Error('convert! result exceeds the floating-point range');
    return output;
   }
   if(n.k==='call'&&['in_subnet','not_in_subnet'].includes(n.name)){
-   const a=value(n.args[0]),b=value(n.args[1]);if(a===null||b===null)return null;
+   const a=await value(n.args[0]),b=await value(n.args[1]);if(a===null||b===null)return null;
    const result=inSubnet(a,b);return result===null?null:n.name==='in_subnet'?!!result:!result;
   }
   if(n.k==='call'&&['contains','not_contains','starts_with','ends_with','contains_exact','starts_with_exact','ends_with_exact'].includes(n.name)){
-   const a=value(n.args[0]),b=value(n.args[1]);if(a===null||b===null)return null;
+   const a=await value(n.args[0]),b=await value(n.args[1]);if(a===null||b===null)return null;
    if(n.name==='contains_exact')return a.includes(b);
    if(n.name==='starts_with_exact')return a.startsWith(b);
    if(n.name==='ends_with_exact')return a.endsWith(b);
@@ -359,56 +364,56 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    return n.name==='contains'?x.includes(y):n.name==='not_contains'?!x.includes(y):n.name==='starts_with'?x.startsWith(y):x.endsWith(y);
   }
   if(n.k==='call'&&n.name==='into_opt'){
-   const rows=value(n.args[0]);
+   const rows=await value(n.args[0]);
    if(!Array.isArray(rows)||rows.length>1)throw Error('into_opt requires at most one row');
    return rows.length?{tag:'Some',value:rows[0]}:{tag:'None'};
   }
   if(n.k==='call'&&n.name==='into_one'){
-   const rows=value(n.args[0]);
+   const rows=await value(n.args[0]);
    if(!Array.isArray(rows)||rows.length!==1)throw Error('into_one requires exact single-row result');
    return rows[0];
   }
   if(n.k==='call'&&n.name==='map_opt'){
-   const row=value(n.args[0]),projection=n.args[1],contract=projection.checkedType;
+   const row=await value(n.args[0]),projection=n.args[1],contract=projection.checkedType;
    if(contract?.kind!=='projection'||!same(contract.output,projectionType(contract.input,projection.path)))throw Error('Optional projection does not match its checked contract');
    if(row===null||row?.tag==='None')return null;return readProjection(row?.tag==='Some'?row.value:row,projection.path);
   }
-  if(n.k==='call'&&n.name==='instant_from_epoch_millis')return instantFromEpochMillis(value(n.args[0]));
-  if(n.k==='call'&&['milliseconds','seconds','minutes','hours','days'].includes(n.name)){const factors:Record<string,number>={milliseconds:1,seconds:1000,minutes:60000,hours:3600000,days:86400000};return scaleDuration(value(n.args[0]),factors[n.name],n.name);}
-  if(n.k==='call'&&p.types.get(n.name)?.kind==='scalar'&&['Instant','LocalDate','TimeZone'].includes(p.types.get(n.name)!.name!))return p.types.get(n.name)!.name==='Instant'?instantFromIso(value(n.args[0])):convert(p.types.get(n.name)!,value(n.args[0]),'parse');
-  if(n.k==='call'&&p.host?.functions[n.name])return p.host.functions[n.name].run(n.args.map(value));
+  if(n.k==='call'&&n.name==='instant_from_epoch_millis')return instantFromEpochMillis(await value(n.args[0]));
+  if(n.k==='call'&&['milliseconds','seconds','minutes','hours','days'].includes(n.name)){const factors:Record<string,number>={milliseconds:1,seconds:1000,minutes:60000,hours:3600000,days:86400000};return scaleDuration(await value(n.args[0]),factors[n.name],n.name);}
+  if(n.k==='call'&&p.types.get(n.name)?.kind==='scalar'&&['Instant','LocalDate','TimeZone'].includes(p.types.get(n.name)!.name!))return p.types.get(n.name)!.name==='Instant'?instantFromIso(await value(n.args[0])):convert(p.types.get(n.name)!,await value(n.args[0]),'parse');
+  if(n.k==='call'&&p.host?.functions[n.name])return p.host.functions[n.name].run(await mapSeq(n.args,value));
   if(n.k==='call'&&['difference','ratio','growth_rate'].includes(n.name)){
-   const a=value(n.args[0]),rawB=value(n.args[1]);if(a===null||rawB===null)return null;
+   const a=await value(n.args[0]),rawB=await value(n.args[1]);if(a===null||rawB===null)return null;
    const b=n.rightScale!==undefined?rawB*n.rightScale:rawB;
    return n.name==='difference'?a-b:n.name==='ratio'?b===0?null:a/b:b>0?(a-b)/b:null;
   }
-  if(n.k==='call'&&['is_some','is_none'].includes(n.name)){const v=value(n.args[0]),some=v!==null&&v!==undefined&&v?.tag!=='None';return n.name==='is_some'?some:!some;}
+  if(n.k==='call'&&['is_some','is_none'].includes(n.name)){const v=await value(n.args[0]),some=v!==null&&v!==undefined&&v?.tag!=='None';return n.name==='is_some'?some:!some;}
   if(n.k==='call'&&['unwrap_or','or'].includes(n.name)){
-   const left=value(n.args[0]);
-   if(left===null||left?.tag==='None')return value(n.args[1]);
+   const left=await value(n.args[0]);
+   if(left===null||left?.tag==='None')return await value(n.args[1]);
    return n.name==='unwrap_or'&&left?.tag==='Some'?left.value:left;
   }
-  if(n.k==='call'&&n.name==='case_when')return value(n.args[value(n.args[0])?1:2]);
-  if(n.k==='call'&&n.name==='round'){const v=value(n.args[0]);return v===null?null:Number(v.toFixed(n.args[1]?.value??0));}
-  if(n.k==='call'&&n.name==='concat'){const args=n.args.map(value);return args.includes(null)?null:args.join('');}
+  if(n.k==='call'&&n.name==='case_when')return await value(n.args[(await value(n.args[0]))?1:2]);
+  if(n.k==='call'&&n.name==='round'){const v=await value(n.args[0]);return v===null?null:Number(v.toFixed(n.args[1]?.value??0));}
+  if(n.k==='call'&&n.name==='concat'){const args=await mapSeq(n.args,value);return args.includes(null)?null:args.join('');}
   if(n.k==='context'){
    if(!contextLoaded){contextSnapshot=structuredClone(context);contextLoaded=true;}
    return Object.fromEntries(n.fields.map((field:Node)=>[field.name,convert(field.resolvedType,contextSnapshot?.[field.contextKey],'parse')]));
   }
-  if(n.k==='do'){const local:Record<string,any>={};scopes.push(local);try{for(const binding of n.bindings)local[binding.name]=value(binding.value);return value(n.result);}finally{scopes.pop();}}
+  if(n.k==='do'){const local:Record<string,any>={};scopes.push(local);try{for(const binding of n.bindings)local[binding.name]=await value(binding.value);return await value(n.result);}finally{scopes.pop();}}
   if(n.enumVariant)return n.enumVariant.type.codec.parse(n.enumVariant.name);
   if(n.k==='call'&&n.name==='lookup'){
-   const input=operand(n.args[0]);if(input===null)return null;
-   for(const entry of n.args[1].items){const key=entry.fields.find((f:Node)=>f.name==='value').value;if(input===operand(key))return value(entry.fields.find((f:Node)=>f.name==='label').value);}return null;
+   const input=await operand(n.args[0]);if(input===null)return null;
+   for(const entry of n.args[1].items){const key=entry.fields.find((f:Node)=>f.name==='value').value;if(input===await operand(key))return await value(entry.fields.find((f:Node)=>f.name==='label').value);}return null;
   }
-  return plainValue(n);
+  return await plainValue(n);
  }
- function plainValue(n:Node):any {if(n.k==='array')return n.items.map(value);if(n.k==="unary"){const v=operand(n.value);return v===null?null:n.op==='!'?!v:-v;}if(n.k==="binary"){
-  const read=(node:Node)=>{
-   const result=operand(node);
+ async function plainValue(n:Node):Promise<any> {if(n.k==='array')return await mapSeq(n.items,value);if(n.k==="unary"){const v=await operand(n.value);return v===null?null:n.op==='!'?!v:-v;}if(n.k==="binary"){
+  const read=async(node:Node)=>{
+   const result=await operand(node);
    return n.instantOperands&&result!==null?epochMillis(result):result;
   };
-  const a=read(n.left),rawB=read(n.right);
+  const a=await read(n.left),rawB=await read(n.right);
   if(n.op==='&&'||n.op==='||'){
    const decisive=n.op==='||';
    if(a===decisive||rawB===decisive)return decisive;
@@ -416,10 +421,10 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   }
   if(a===null||rawB===null)return null;
   const b=n.rightScale!==undefined?rawB*n.rightScale:rawB;
-  switch(n.op){case "+":return a+b;case "-":return a-b;case "*":return a*b;case "/":return b===0?null:a/b;case "%":return b===0?null:a%b;case "==":return a===b;case "!=":return a!==b;case "<":return a<b;case ">":return a>b;case "<=":return a<=b;case ">=":return a>=b;}}if(n.k==='literal')return n.value;if(n.k==='ref'){const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));let v=scope?scope[n.path[0]]:binding(n.path[0]);for(const k of n.path.slice(1))v=v[k];return v;}if(n.k==='object')return Object.fromEntries(n.fields.map((f:Node)=>[f.name,value(f.value)]));if(n.k==='call'&&n.name==='is_empty')return value(n.args[0]).length===0;if(n.k==='call'&&p.types.get(n.name)?.kind==='nominal')return convert(p.types.get(n.name)!,value(n.args[0]),'parse');throw Error('Unsupported runtime expression '+n.k);}
- function binding(name:string):any {
+  switch(n.op){case "+":return a+b;case "-":return a-b;case "*":return a*b;case "/":return b===0?null:a/b;case "%":return b===0?null:a%b;case "==":return a===b;case "!=":return a!==b;case "<":return a<b;case ">":return a>b;case "<=":return a<=b;case ">=":return a>=b;}}if(n.k==='literal')return n.value;if(n.k==='ref'){const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));let v=scope?scope[n.path[0]]:await binding(n.path[0]);for(const k of n.path.slice(1))v=v[k];return v;}if(n.k==='object')return Object.fromEntries(await mapSeq(n.fields,async(f:Node)=>[f.name,await value(f.value)]));if(n.k==='call'&&n.name==='is_empty')return (await value(n.args[0])).length===0;if(n.k==='call'&&p.types.get(n.name)?.kind==='nominal')return convert(p.types.get(n.name)!,await value(n.args[0]),'parse');throw Error('Unsupported runtime expression '+n.k);}
+ async function binding(name:string):Promise<any> {
   const saved=scopes;scopes=[];
-  try{return globalBinding(name);}catch(error){
+  try{return await globalBinding(name);}catch(error){
    if(error instanceof DeferredParameter)throw error;
    const message=(error as Error).message,b=p.bindings.get(name);
    if(!b||/^(SubmitFailed|CheckFailed)\n/.test(message))throw error;
@@ -428,23 +433,23 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   }finally{scopes=saved;}
 
  }
- function tableCounts(name:string):{fetched_count:number;total_count:number}{
-  const rows=binding(name),fetched_count=rows.length;
+ async function tableCounts(name:string):Promise<{fetched_count:number;total_count:number}>{
+  const rows=await binding(name),fetched_count=rows.length;
   return {fetched_count,total_count:(rows as any)[TABLE_COUNTS]?.total_count??tableTotals.get(name)??fetched_count};
  }
- function globalBinding(name:string):any {
+ async function globalBinding(name:string):Promise<any> {
   if(cache.has(name))return cache.get(name);const b=p.bindings.get(name)!;let v:any;
   if(offline && b.kind==='model')throw new DeferredParameter([name]);
   if(offline && b.ast.k==='call' && b.ast.name==='input' && !Object.hasOwn(inputs,name))throw new DeferredParameter([name]);
-  if(b.kind==='model'){v=remote(name);if(b.type.kind==='option'){v=attachBoundaryTie(v.length?{tag:'Some',value:v[0]}:{tag:'None'},tableBoundaryTies.get(name));}else if(b.type.kind==='schema'){if(v.length!==1)throw Error('Model transform contradicts published exact single-row contract: '+name);v=v[0];}else if(b.type.kind==='scalar'){if(v.length!==1||typeof v[0]?.count!=='number')throw Error('Model transform contradicts published scalar count contract: '+name);v=v[0].count;}}
+  if(b.kind==='model'){v=await remote(name);if(b.type.kind==='option'){v=attachBoundaryTie(v.length?{tag:'Some',value:v[0]}:{tag:'None'},tableBoundaryTies.get(name));}else if(b.type.kind==='schema'){if(v.length!==1)throw Error('Model transform contradicts published exact single-row contract: '+name);v=v[0];}else if(b.type.kind==='scalar'){if(v.length!==1||typeof v[0]?.count!=='number')throw Error('Model transform contradicts published scalar count contract: '+name);v=v[0].count;}}
   else if(b.ast.k==='call'&&b.ast.name==='input'){try{v=convert(b.type,inputs[name],'parse');}catch(e){throw Error('Invalid input '+name+': '+(e as Error).message);}}
-  else if(b.kind==='tree'){const previous=dataScope;dataScope=name===p.answer?'answer':'reports/'+name;try{v=render(b.ast.root);}finally{dataScope=previous;}}
+  else if(b.kind==='tree'){const previous=dataScope;dataScope=name===p.answer?'answer':'reports/'+name;try{v=await render(b.ast.root);}finally{dataScope=previous;}}
   else if(b.kind==='literal_table'){
    if(b.result!.maxRows!>MAX_RESULT_ROWS)throw Error('Materialization requires a proven bound <= '+MAX_RESULT_ROWS);
-   const rows=b.ast.args[0].items.map((row:Node)=>convert(b.type.inner!,value(row),'parse'));
+   const rows=await mapSeq(b.ast.args[0].items,async(row:Node)=>convert(b.type.inner!,await value(row),'parse'));
    v=attachTableCounts(rows,rows.length);
   }
-  else v=value(b.ast);cache.set(name,v);return v;
+  else v=await value(b.ast);cache.set(name,v);return v;
  }
  type FigureNumbers={charts:number;tables:number};
  const answerNumbers:FigureNumbers={charts:0,tables:0};
@@ -502,11 +507,11 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   }).join('')+'</tr>').join('');
   return '<table><thead>'+head+'</thead><tbody>'+body+'</tbody></table>'+(rows.length?'':'<p class="dari-empty">无数据</p>');
  }
- function renderPivotTableWidget(n:Node,bindingName:string):{tableHtml:string;rowCount:number;colCount:number;summary:string;title?:string}{
+ async function renderPivotTableWidget(n:Node,bindingName:string):Promise<{tableHtml:string;rowCount:number;colCount:number;summary:string;title?:string}>{
   const input=p.bindings.get(bindingName)!;
   const {index,columns,values}=input.pivot!;
-  const rows:SqlRow[]=binding(bindingName);
-  const spec=presentationSpec(n);
+  const rows:SqlRow[]=await binding(bindingName);
+  const spec=await presentationSpec(n);
   const fields=input.result!.element.fields!;
   const indexMapping=spec.value_labels?.[index],columnMapping=spec.value_labels?.[columns];
   const keys=pivotLabels(rows,columns,index,columnMapping);
@@ -593,22 +598,22 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   const footer='<footer class="report-footer"><span>生成时间 '+tsText+'</span><span>内含分析源码与执行上下文归档</span></footer>';
   return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+titleText+'</title><style>'+(p.host?.reportStyle??'')+'</style></head><body><main class="report-sheet">'+header+report.html+footer+'</main>\n<script type="text/plain" id="dari-source">'+source+'</script>\n<script type="application/json" id="dari-context">'+json(archive)+'</script></body></html>';
  }
- function renderPaginatedReport(n:Node,numbers:FigureNumbers):string[]{
+ async function renderPaginatedReport(n:Node,numbers:FigureNumbers):Promise<string[]>{
   const buckets:string[][]=[[]];
-  const pushChild=(c:Node):void=>{
+  const pushChild=async(c:Node):Promise<void>=>{
    if(c.k==='literal'){buckets[buckets.length-1].push(html(c.value));return;}
-   if(c.k==='if'){(value(c.test)?c.yes:c.no).forEach(pushChild);return;}
+   if(c.k==='if'){for(const child of ((await value(c.test))?c.yes:c.no))await pushChild(child);return;}
    if(c.k==='iflet'){
-    const v=value(c.test),yes=v!==null&&v!==undefined&&v?.tag!=='None';
-    if(!yes){c.no.forEach(pushChild);return;}
+    const v=await value(c.test),yes=v!==null&&v!==undefined&&v?.tag!=='None';
+    if(!yes){for(const child of c.no)await pushChild(child);return;}
     scopes.push({[c.name]:v?.tag==='Some'?v.value:v});
-    try{c.yes.forEach(pushChild);}finally{scopes.pop();}
+    try{for(const child of c.yes)await pushChild(child);}finally{scopes.pop();}
     return;
    }
    if(c.name==='hr'){buckets.push([]);return;}
-   buckets[buckets.length-1].push(reportNode(c,numbers));
+   buckets[buckets.length-1].push(await reportNode(c,numbers));
   };
-  n.children.forEach(pushChild);
+  for(const child of n.children)await pushChild(child);
   const pages=buckets.map(parts=>parts.join(''));
   const nonEmpty=pages.length>1?pages.filter(page=>page.trim()!==''):pages;
   return nonEmpty.length?nonEmpty:[''];
@@ -675,19 +680,19 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    return '<tbody>'+renderedRows+'</tbody>';
   });
  }
- function reportNode(n:Node,numbers:FigureNumbers):string {
+ async function reportNode(n:Node,numbers:FigureNumbers):Promise<string> {
   if(n.k==='literal')return html(n.value);
-  if(n.k==='if')return (value(n.test)?n.yes:n.no).map((c:Node)=>reportNode(c,numbers)).join('');
-  if(n.k==='iflet'){const v=value(n.test),yes=v!==null&&v!==undefined&&v?.tag!=='None';if(!yes)return n.no.map((c:Node)=>reportNode(c,numbers)).join('');scopes.push({[n.name]:v?.tag==='Some'?v.value:v});try{return n.yes.map((c:Node)=>reportNode(c,numbers)).join('');}finally{scopes.pop();}}
+  if(n.k==='if')return (await mapSeq((await value(n.test))?n.yes:n.no,(c:Node)=>reportNode(c,numbers))).join('');
+  if(n.k==='iflet'){const v=await value(n.test),yes=v!==null&&v!==undefined&&v?.tag!=='None';if(!yes)return (await mapSeq(n.no,(c:Node)=>reportNode(c,numbers))).join('');scopes.push({[n.name]:v?.tag==='Some'?v.value:v});try{return (await mapSeq(n.yes,(c:Node)=>reportNode(c,numbers))).join('');}finally{scopes.pop();}}
   const attrs=Object.fromEntries(n.attrs.map((a:Node)=>[a.name,a.value]));
   if(n.name==='UseValue'){
    const reference=attrs.ref.path.join('.');
-   const shown=componentValue(n);recordValue(n,shown);
+   const shown=await componentValue(n);recordValue(n,shown);
    const title=n.attrs.find((a:Node)=>a.name==='ref').sourceText??reference;
    return '<span class="dari-ref" data-dari-ref="'+html(reference)+'" title="'+html(title)+'">'+html(shown)+'</span>';
   }
   if(n.checkedSpec||n.name==='ColumnChart'){
-   const figure=renderChart(n,undefined,{suppressTitle:true});
+   const figure=await renderChart(n,undefined,{suppressTitle:true});
    const label=figureLabel(figure.kind,numbers);recordData((figure.kind==='table'?'tables/':'figures/')+(figure.kind==='table'?numbers.tables:numbers.charts),figure.dataText??(figure.kind==='table'?figure.content:''));
    const titleHtml=figure.title?'<span class="card-title">'+html(figure.title)+'</span>':'';
    if(figure.kind==='table'){
@@ -700,7 +705,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
      else if(isNumericFieldType(pFields[input.pivot.index]))classes.push('num-col-1');
      if(isNumericFieldType(pFields[input.pivot.values]))classes.push('pivot-num');
     }else{
-     const spec=presentationSpec(n);
+     const spec=await presentationSpec(n);
      const fields:Record<string,Type>=n.checkedFields??{};
      const columns:string[]=spec.columns??Object.keys(fields);
      columns.slice(0,24).forEach((col,idx)=>{
@@ -718,20 +723,20 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   }
   const extraAttrs=(exclude:string[])=>Object.entries(attrs).filter(([key])=>!exclude.includes(key)).map(([key,node]:[string,any])=>' '+key+'="'+html(node.value)+'"').join('');
   const mergedClass=(base:string)=>attrs.class?.value?base+' '+String(attrs.class.value):base;
-  const children=()=>n.children.map((c:Node)=>reportNode(c,numbers)).join('');
+  const children=async()=>(await mapSeq(n.children,(c:Node)=>reportNode(c,numbers))).join('');
   if(n.name==='Grid'){
    const cols=Number(attrs.cols?.value??2);
-   return '<div class="'+html(mergedClass('report-grid report-grid-'+cols))+'"'+extraAttrs(['cols','class'])+'>'+children()+'</div>';
+   return '<div class="'+html(mergedClass('report-grid report-grid-'+cols))+'"'+extraAttrs(['cols','class'])+'>'+(await children())+'</div>';
   }
   if(n.name==='Kpi'){
-   return '<div class="'+html(mergedClass('report-kpi'))+'"'+extraAttrs(['label','note','class'])+'><div class="report-kpi-label">'+html(attrs.label.value)+'</div><div class="report-kpi-value">'+children()+'</div>'+(attrs.note?'<div class="report-kpi-note">'+html(attrs.note.value)+'</div>':'')+'</div>';
+   return '<div class="'+html(mergedClass('report-kpi'))+'"'+extraAttrs(['label','note','class'])+'><div class="report-kpi-label">'+html(attrs.label.value)+'</div><div class="report-kpi-value">'+(await children())+'</div>'+(attrs.note?'<div class="report-kpi-note">'+html(attrs.note.value)+'</div>':'')+'</div>';
   }
   if(n.name==='Note'){
-   return '<aside class="'+html(mergedClass('report-note'))+'"'+extraAttrs(['title','class'])+'>'+(attrs.title?'<div class="report-note-title">'+html(attrs.title.value)+'</div>':'')+children()+'</aside>';
+   return '<aside class="'+html(mergedClass('report-note'))+'"'+extraAttrs(['title','class'])+'>'+(attrs.title?'<div class="report-note-title">'+html(attrs.title.value)+'</div>':'')+(await children())+'</aside>';
   }
   const tag=n.name==='Report'?'article':n.name;
   const attributes=extraAttrs(n.name==='Report'?['title','page']:[]);
-  return '<'+tag+attributes+'>'+children()+(['br','hr'].includes(tag)?'':'</'+tag+'>');
+  return '<'+tag+attributes+'>'+(await children())+(['br','hr'].includes(tag)?'':'</'+tag+'>');
  }
  function presented(t:Type|undefined,v:any,digits?:number,format?:TimeFormat):any {
   if(t?.kind==='option')return presented(t.inner,v?.tag==='Some'?v.value:v?.tag==='None'?null:v,digits,format);
@@ -739,9 +744,9 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(labels&&v!=null&&Object.hasOwn(labels,display(v)))return labels[display(v)];
   return p.host?.formatValue?p.host.formatValue(t,v,digits,format):formatValue(t,v,digits,format);
  }
- function resolvedTimeFormat(format:any):TimeFormat|undefined {return format?{...(format.date_style?{date_style:format.date_style}:{}),...(format.time_zone?{time_zone:value(format.time_zone)}:{})}:undefined;}
- function presentationSpec(n:Node):any {
-  const spec={...n.checkedSpec,...(n.checkedTimeFormats?{formats:Object.fromEntries(Object.entries(n.checkedTimeFormats).map(([key,format])=>[key,resolvedTimeFormat(format)]))}:{})};
+ async function resolvedTimeFormat(format:any):Promise<TimeFormat|undefined> {return format?{...(format.date_style?{date_style:format.date_style}:{}),...(format.time_zone?{time_zone:await value(format.time_zone)}:{})}:undefined;}
+ async function presentationSpec(n:Node):Promise<any> {
+  const spec={...n.checkedSpec,...(n.checkedTimeFormats?{formats:Object.fromEntries(await mapSeq(Object.entries(n.checkedTimeFormats),async([key,format])=>[key,await resolvedTimeFormat(format)]))}:{})};
   const sort=n.checkedSortHeader;
   const defaults=Object.entries((n.checkedFields??{}) as Record<string,Type>).flatMap(([key,type])=>{
    const labels=(type.kind==='option'?type.inner:type)?.codec?.variantLabels;
@@ -749,11 +754,11 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   });
   if(defaults.length)spec.value_labels=Object.fromEntries(defaults);
   if(n.checkedValueLabels){
-   spec.value_labels={...spec.value_labels,...Object.fromEntries(Object.entries(n.checkedValueLabels).map(([key,config])=>{
+   spec.value_labels={...spec.value_labels,...Object.fromEntries(await mapSeq(Object.entries(n.checkedValueLabels),async([key,config])=>{
     const {entries,fallback,keyColumn='value',labelColumns,sameViewport}=config as {entries:Node;fallback?:Node;keyColumn?:string;labelColumns?:string[];sameViewport?:boolean};
     const rows=labelColumns
-     ?(sameViewport&&n.checkedViewport?remoteViewport(entries.path[0],n.checkedViewport).rows:binding(entries.path[0]))
-     :entries.items.map((entry:Node)=>Object.fromEntries(entry.fields.map((field:Node)=>[field.name,value(field.value)])));
+     ?(sameViewport&&n.checkedViewport?(await remoteViewport(entries.path[0],n.checkedViewport)).rows:await binding(entries.path[0]))
+     :await mapSeq(entries.items,async(entry:Node)=>Object.fromEntries(await mapSeq(entry.fields,async(field:Node)=>[field.name,await value(field.value)])));
     const unwrapText=(cell:unknown):string|undefined=>{
      const inner=pivotCell(cell);
      return inner==null||inner===''?undefined:String(inner);
@@ -771,15 +776,15 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
      }
      labels.set(labelKey,text);
     }
-    return [key,{fallback:fallback?value(fallback):undefined,entries:[...labels]}];
+    return [key,{fallback:fallback?await value(fallback):undefined,entries:[...labels]}];
    }))};
   }
   if(sort)spec.labels={...spec.labels,[sort.column]:(spec.labels?.[sort.column]??sort.column)+(sort.direction==='asc'?' ↑':' ↓')};
   return spec;
  }
- function componentValue(n:Node):any {
+ async function componentValue(n:Node):Promise<any> {
   const attrs=Object.fromEntries(n.attrs.map((a:Node)=>[a.name,a.value]));
-  return presented(expressionType(attrs.ref),value(attrs.ref),n.checkedPrecision,resolvedTimeFormat(n.checkedTimeFormat));
+  return presented(expressionType(attrs.ref),await value(attrs.ref),n.checkedPrecision,await resolvedTimeFormat(n.checkedTimeFormat));
  }
  function pivotCell(value:unknown):unknown{
   if(!value||typeof value!=='object'||!('tag' in value))return value;
@@ -857,8 +862,8 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    return {firstPos:b.first_pos,lastPos:b.last_pos,min:scale(min),avg:scale(avg),max:scale(max),count,...(firstLabel!==undefined?{firstLabel}:{}),...(lastLabel!==undefined?{lastLabel}:{})};
   });
  }
- function overviewChartSpec(n:Node,input:any){
-  const spec=presentationSpec(n);
+ async function overviewChartSpec(n:Node,input:any){
+  const spec=await presentationSpec(n);
   const fields=n.checkedFields as Record<string,Type>|undefined;
   const xField:string|undefined=input.pivot?input.pivot.index:(spec.x??spec.category);
   const valueField:string|undefined=input.pivot?input.pivot.values:spec.value;
@@ -876,10 +881,10 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    :undefined;
   return {spec,xField,valueField,seriesField,isTimeSeries,isBar,isNumericVal,multiplier,axisFormatter};
  }
- function renderChart(n:Node,overrideViewport?:import('./model.ts').ViewportSlice,renderOptions?:import('./host.ts').FigureRenderOptions):import('./host.ts').FigureOutput & {viewportOffset?:number;viewportWindowSize?:number} {
+ async function renderChart(n:Node,overrideViewport?:import('./model.ts').ViewportSlice,renderOptions?:import('./host.ts').FigureRenderOptions):Promise<import('./host.ts').FigureOutput & {viewportOffset?:number;viewportWindowSize?:number}> {
   const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));const ref=(key:string)=>a[key].path[0];
   const input=p.bindings.get(ref('data'))!;
-  const ovSpec=overviewChartSpec(n,input);
+  const ovSpec=await overviewChartSpec(n,input);
   const hasOverview=Boolean(input.viewport?.has_overview&&ovSpec.valueField&&ovSpec.isNumericVal);
   const maxLimit=input.viewport?.max_limit??100;
   let globalOv:{rows:SqlRow[];overview?:import('./model.ts').OverviewBucket[];total:number;fetchedCount:number;viewport:import('./model.ts').ViewportSlice}|undefined;
@@ -890,7 +895,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   let viewportData:{rows:SqlRow[];overview?:import('./model.ts').OverviewBucket[];total:number;fetchedCount:number;viewport:import('./model.ts').ViewportSlice}|undefined;
   if(input.viewport){
    if(hasOverview&&ovSpec.isTimeSeries){
-    globalOv=remoteViewport(ref('data'),{limit:maxLimit,offset:0,mode:'overview',windowSize:0,buckets:80});
+    globalOv=await remoteViewport(ref('data'),{limit:maxLimit,offset:0,mode:'overview',windowSize:0,buckets:80});
     const total=globalOv.total;
     const isDynamicInteractive=dataScope==='answer'&&Boolean(execution.interactiveAnswer);
     if(!overrideViewport){
@@ -907,23 +912,23 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
      overviewMode=input.pivot?'multi_mean':'envelope';
      activeOv=(activeOffset===0&&activeWindowSize>=total)
       ?globalOv
-      :remoteViewport(ref('data'),{limit:maxLimit,offset:activeOffset,mode:'overview',windowSize:activeWindowSize,buckets:80});
+      :await remoteViewport(ref('data'),{limit:maxLimit,offset:activeOffset,mode:'overview',windowSize:activeWindowSize,buckets:80});
      viewportData=activeOv;
     }else{
-     viewportData=remoteViewport(ref('data'),{limit:Math.min(maxLimit,Math.max(1,activeWindowSize)),offset:activeOffset});
+     viewportData=await remoteViewport(ref('data'),{limit:Math.min(maxLimit,Math.max(1,activeWindowSize)),offset:activeOffset});
     }
    }else if(hasOverview&&ovSpec.isBar){
     const barLimit=Math.min(maxLimit,Math.max(1,activeWindowSize));
-    viewportData=remoteViewport(ref('data'),{limit:barLimit,offset:activeOffset});
+    viewportData=await remoteViewport(ref('data'),{limit:barLimit,offset:activeOffset});
     if(viewportData.total>barLimit||activeOffset>0){
-     globalOv=remoteViewport(ref('data'),{limit:maxLimit,offset:0,mode:'overview',windowSize:0,buckets:80});
+     globalOv=await remoteViewport(ref('data'),{limit:maxLimit,offset:0,mode:'overview',windowSize:0,buckets:80});
     }
     activeWindowSize=barLimit;
    }else{
     const baseSlice=overrideViewport??n.checkedViewport??{limit:Math.min(maxLimit,n.name==='Table'?10:100),offset:0};
-    viewportData=remoteViewport(ref('data'),baseSlice);
+    viewportData=await remoteViewport(ref('data'),baseSlice);
     if(!overrideViewport&&(n.name==='LineChart'||n.name==='AreaChart')&&viewportData.total>baseSlice.limit){
-     viewportData=remoteViewport(ref('data'),{limit:baseSlice.limit,offset:Math.max(0,viewportData.total-baseSlice.limit)});
+     viewportData=await remoteViewport(ref('data'),{limit:baseSlice.limit,offset:Math.max(0,viewportData.total-baseSlice.limit)});
     }
     activeOffset=viewportData.viewport.offset;
     activeWindowSize=viewportData.viewport.limit;
@@ -931,11 +936,11 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   }
   const limit=presentationLimit(n.name,!!input.pivot);
   if(!viewportData){
-   for(const key of ['data','nodes'])if(a[key]){const b=p.bindings.get(ref(key));if(b?.result?.maxRows===undefined||b.result.maxRows>limit||(!b.pivot&&binding(ref(key)).length>limit))throw Error('Presentation requires a proven and actual bound <= '+limit);}
+   for(const key of ['data','nodes'])if(a[key]){const b=p.bindings.get(ref(key));if(b?.result?.maxRows===undefined||b.result.maxRows>limit||(!b.pivot&&(await binding(ref(key))).length>limit))throw Error('Presentation requires a proven and actual bound <= '+limit);}
   }else if(!overviewMode&&(viewportData.fetchedCount>viewportData.viewport.limit||viewportData.viewport.limit>input.viewport!.max_limit)){
    throw Error('Viewport presentation exceeds viewport bound');
   }
-  const dataRows=(name:string)=>viewportData&&name===ref('data')?viewportData.rows:binding(name);
+  const dataRows=async(name:string)=>viewportData&&name===ref('data')?viewportData.rows:await binding(name);
   const effectiveSummary=():string=>{
    if(!viewportData)return '';
    if(overviewMode){
@@ -948,8 +953,8 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    }
    return viewportSummary(viewportData.fetchedCount,viewportData.total,viewportData.viewport.offset);
   };
-  const withTotal=(figure:import('./host.ts').FigureOutput):import('./host.ts').FigureOutput & {viewportOffset?:number;viewportWindowSize?:number}=>{
-   const tie=!viewportData?(dataRows(ref('data')) as any)?.[TABLE_BOUNDARY_TIE] as import('./model.ts').BoundaryTieResult|undefined:undefined;
+  const withTotal=async(figure:import('./host.ts').FigureOutput):Promise<import('./host.ts').FigureOutput & {viewportOffset?:number;viewportWindowSize?:number}>=>{
+   const tie=!viewportData?(await dataRows(ref('data')) as any)?.[TABLE_BOUNDARY_TIE] as import('./model.ts').BoundaryTieResult|undefined:undefined;
    const tieNote=tie?.tied?`第 ${tie.rank} 位按 ${tie.keys.map(key=>tieKeyLabelFor(n,key)).join('、')} 存在榜单外并列项`:'';
    if(figure.kind!=='table'){
     if(!viewportData){
@@ -977,14 +982,15 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
     }
     return {...figure,summary,chartPayload,viewportOffset:activeOffset,viewportWindowSize:activeWindowSize,title:figure.title?figure.title+'（'+summary+'）':summary,dataText:summary+'\n\n'+(figure.dataText??'')};
    }
-   const fetched_count=viewportData?viewportData.fetchedCount:tableCounts(ref('data')).fetched_count;
-   const total_count=viewportData?viewportData.total:tableCounts(ref('data')).total_count;
+   const counts=viewportData?{fetched_count:viewportData.fetchedCount,total_count:viewportData.total}:await tableCounts(ref('data'));
+   const fetched_count=counts.fetched_count;
+   const total_count=counts.total_count;
    const offset=viewportData?viewportData.viewport.offset:0;
    const baseSummary=viewportData
     ?viewportSummary(fetched_count,total_count,offset)
     :(fetched_count<total_count?`共 ${total_count} 条，展示 ${fetched_count} 条`:`共 ${total_count} 条`);
    const summary=tieNote?`${baseSummary}（${tieNote}）`:baseSummary;
-   const statistics=execution.tableStatistics&&!input.pivot?tableStatistics(n,dataRows(ref('data'))):'';
+   const statistics=execution.tableStatistics&&!input.pivot?tableStatistics(n,await dataRows(ref('data'))):'';
    return {...figure,content:summary+'\n\n'+figure.content,
     summary,tableHtml:figure.html??'',
     html:'<p>'+html(summary)+'</p>'+(figure.html??''),dataText:summary+'\n\n'+(figure.dataText??figure.content)+statistics};
@@ -992,8 +998,8 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   const pivot=input.pivot;
   if(pivot&&n.name==='Table'){
    const {index,columns,values}=pivot;
-   const rows:SqlRow[]=binding(ref('data'));
-   const spec=presentationSpec(n);
+   const rows:SqlRow[]=await binding(ref('data'));
+   const spec=await presentationSpec(n);
    const fields=input.result!.element.fields!;
    const indexMapping=spec.value_labels?.[index],columnMapping=spec.value_labels?.[columns];
    const keys=pivotLabels(rows,columns,index,columnMapping);
@@ -1030,14 +1036,14 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
     displayRows.map(row=>'<tr>'+row.map(value=>'<td>'+ (value==null?'':html(value))+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
    const csv=csvCells([csvHeaders,...csvRows]);
    const fence='`'.repeat(Math.max(3,...(csv.match(/`+/g)??[]).map(run=>run.length+1)));
-   return withTotal({kind:'table',content,html:tableHtml+(rows.length?'':'<p>无数据</p>'),title:spec.title,dataText:fence+'csv\n'+csv+'\n'+fence});
+   return await withTotal({kind:'table',content,html:tableHtml+(rows.length?'':'<p>无数据</p>'),title:spec.title,dataText:fence+'csv\n'+csv+'\n'+fence});
   }
   if(n.checkedSpec&&p.host){
-   const rows=(name:string)=>dataRows(name).map((row:any)=>Object.fromEntries(Object.entries(row).map(([k,v]:[string,any])=>[k,v&&typeof v==='object'&&typeof v.tag==='string'?display(v):v])));
+   const rows=async(name:string)=>(await dataRows(name)).map((row:any)=>Object.fromEntries(Object.entries(row).map(([k,v]:[string,any])=>[k,v&&typeof v==='object'&&typeof v.tag==='string'?display(v):v])));
    // Resolve inputs outside the rendering catch: an upstream failure keeps its own location.
-   const data=overviewMode?[]:rows(ref('data')).map((row:any)=>({...row,...Object.fromEntries((n.checkedPaths??[]).map((path:string[])=>[path.join('.'),readProjection(row,path)]))})),nodes=a.nodes?rows(ref('nodes')):undefined;
+   const data=overviewMode?[]:(await rows(ref('data'))).map((row:any)=>({...row,...Object.fromEntries((n.checkedPaths??[]).map((path:string[])=>[path.join('.'),readProjection(row,path)]))})),nodes=a.nodes?await rows(ref('nodes')):undefined;
    if(pivot&&!overviewMode){
-    const raw:SqlRow[]=dataRows(ref('data'));
+    const raw:SqlRow[]=await dataRows(ref('data'));
     const labels=pivotLabels(raw,pivot.columns,pivot.index);
     for(const [i,row] of data.entries()){
      row[pivot.columns]=labels.get(JSON.stringify(raw[i][pivot.columns]));
@@ -1049,7 +1055,8 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
     ...(overviewMode&&activeOv?.overview?{overview:{mode:overviewMode,total:viewportData!.total,windowOffset:activeOffset,windowSize:activeWindowSize,buckets:activeOv.overview,xField:ovSpec.xField!,valueField:ovSpec.valueField!,...(ovSpec.seriesField?{seriesField:ovSpec.seriesField}:{})}}:{}),
     ...(!overviewMode&&ovSpec.isBar&&dataScope!=='answer'&&globalOv?.overview&&viewportData&&viewportData.total>activeWindowSize?{barOverviewStrip:{total:viewportData.total,windowOffset:activeOffset,windowSize:activeWindowSize,buckets:globalOv.overview,valueField:ovSpec.valueField!}}:{}),
    };
-   try{return withTotal(p.host.renderFigure(n.name,presentationSpec(n),data,n.checkedFields,nodes,mergedOptions));}
+   const resolvedSpec=await presentationSpec(n);
+   try{return await withTotal(p.host.renderFigure(n.name,resolvedSpec,data,n.checkedFields,nodes,mergedOptions));}
    catch(error){
     const asset=[...p.bindings].filter(([,b])=>b.kind==='tree'&&b.ast.root.at<=n.at).sort((a,b)=>b[1].ast.root.at-a[1].ast.root.at)[0]?.[0];
     const message=n.name+'(data = '+ref('data')+'): '+(error as Error).message;
@@ -1058,7 +1065,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   }
   const field=(key:string)=>{const projection=a[key],contract=projection.checkedType,row=p.bindings.get(ref('data'))!.result!.element;if(contract?.kind!=='projection'||!same(contract.input,row)||!same(contract.output,projectionType(row,projection.path)))throw Error('Field projection does not match its checked row contract');return projection.path.join('.');};
   if(n.name==='Table'){
-   const spec=presentationSpec(n),fields=n.checkedFields,rows=dataRows(ref('data')),columns=spec.columns??Object.keys(fields),labels=spec.labels??{};
+   const spec=await presentationSpec(n),fields=n.checkedFields,rows=await dataRows(ref('data')),columns=spec.columns??Object.keys(fields),labels=spec.labels??{};
    const cell=(row:SqlRow,key:string)=>{
     const mapping=Object.hasOwn(spec.value_labels??{},key)?spec.value_labels[key]:undefined;
     const input=Object.hasOwn(row,key)?row[key]:readProjection(row,key.split('.'));
@@ -1068,83 +1075,83 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    };
    const content='| '+columns.map((key:string)=>md(labels[key]??key)).join(' | ')+' |\n| '+columns.map(()=>'---').join(' | ')+' |\n'+rows.map((row:any)=>'| '+columns.map((key:string)=>md(cell(row,key))).join(' | ')+' |').join('\n');
    const tableHtml='<table><thead><tr>'+columns.map((key:string)=>'<th>'+html(labels[key]??key)+'</th>').join('')+'</tr></thead><tbody>'+rows.map((row:any)=>'<tr>'+columns.map((key:string)=>'<td>'+html(cell(row,key))+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
-   return withTotal({kind:'table',content,html:tableHtml+(rows.length?'':'<p>无数据</p>'),title:spec.title});
+   return await withTotal({kind:'table',content,html:tableHtml+(rows.length?'':'<p>无数据</p>'),title:spec.title});
   }
   if(n.name==='ColumnChart'){
-   const rows=dataRows(ref('data')).map((row:any)=>({...row,...Object.fromEntries(['x','value'].map(key=>[a[key].path.join('.'),readProjection(row,a[key].path)]))})),x=field('x'),y=field('value'),width=Math.max(320,rows.length*80),height=240,max=Math.max(1,...rows.map((r:any)=>Number(r[y]??0)));
+   const rows=(await dataRows(ref('data'))).map((row:any)=>({...row,...Object.fromEntries(['x','value'].map(key=>[a[key].path.join('.'),readProjection(row,a[key].path)]))})),x=field('x'),y=field('value'),width=Math.max(320,rows.length*80),height=240,max=Math.max(1,...rows.map((r:any)=>Number(r[y]??0)));
    const bars=rows.map((r:any,i:number)=>{const h=Math.max(0,Number(r[y]??0))/max*170;return `<rect x="${i*80+20}" y="${190-h}" width="45" height="${h}" fill="#3977b8"/><text x="${i*80+20}" y="210">${html(r[x])}</text>`;}).join('');
    return {kind:'chart' as const,content:`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><metadata>${html(JSON.stringify({spec:{x,y},data:rows}))}</metadata>${bars}</svg>`};
   }
 
   throw Error('Unknown chart component '+n.name);
  }
- function render(n:Node,numbers:FigureNumbers=answerNumbers):any {
+ async function render(n:Node,numbers:FigureNumbers=answerNumbers):Promise<any> {
   if(n.k==='literal')return md(n.value);
-  if(n.k==='iflet'){const v=value(n.test);const yes=v?.tag==='Some'||v!==null&&v!==undefined&&v?.tag!=='None';if(!yes)return n.no.map((c:Node)=>render(c,numbers)).join('\n\n');scopes.push({[n.name]:v?.tag==='Some'?v.value:v});try{return n.yes.map((c:Node)=>render(c,numbers)).join('\n\n');}finally{scopes.pop();}}
-  if(n.k==='if')return (value(n.test)?n.yes:n.no).map((c:Node)=>render(c,numbers)).join('\n\n');
+  if(n.k==='iflet'){const v=await value(n.test);const yes=v?.tag==='Some'||v!==null&&v!==undefined&&v?.tag!=='None';if(!yes)return (await mapSeq(n.no,(c:Node)=>render(c,numbers))).join('\n\n');scopes.push({[n.name]:v?.tag==='Some'?v.value:v});try{return (await mapSeq(n.yes,(c:Node)=>render(c,numbers))).join('\n\n');}finally{scopes.pop();}}
+  if(n.k==='if')return (await mapSeq((await value(n.test))?n.yes:n.no,(c:Node)=>render(c,numbers))).join('\n\n');
   const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));
   const ref=(key:string)=>a[key].path[0];
   if(n.name==='Report'){
    const page=(a.page?.value as 'scroll'|'portrait'|'landscape'|undefined)??'scroll';
-   if(page==='scroll')return {kind:'report',title:a.title?.value,page,html:reportNode(n,{charts:0,tables:0})};
-   const pages=renderPaginatedReport(n,{charts:0,tables:0});
+   if(page==='scroll')return {kind:'report',title:a.title?.value,page,html:await reportNode(n,{charts:0,tables:0})};
+   const pages=await renderPaginatedReport(n,{charts:0,tables:0});
    return {kind:'report',title:a.title?.value,page,pages,html:pages.join('')};
   }
   if(n.checkedSpec||n.name==='ColumnChart'){
-   const figure=renderChart(n),label=figureLabel(figure.kind,numbers),caption=label+(figure.title?'：'+figure.title:'');recordData((figure.kind==='table'?'tables/':'figures/')+(figure.kind==='table'?numbers.tables:numbers.charts),figure.dataText??(figure.kind==='table'?figure.content:''));
+   const figure=await renderChart(n),label=figureLabel(figure.kind,numbers),caption=label+(figure.title?'：'+figure.title:'');recordData((figure.kind==='table'?'tables/':'figures/')+(figure.kind==='table'?numbers.tables:numbers.charts),figure.dataText??(figure.kind==='table'?figure.content:''));
    if(figure.kind==='table')return '**'+md(caption)+'**\n\n'+figure.content;
    const name='chart_'+(++chartSerial);artifacts[name+'.svg']=figure.content;return '!['+md(caption)+']('+name+'.svg)\n\n'+md(caption);
   }
 
-  const children=()=>n.children.map((c:Node)=>render(c,numbers)).join(['p','span','a','code','pre','li','h1','h2','h3','strong','em'].includes(n.name)?'':'\n\n');
+  const children=async()=>(await mapSeq(n.children,(c:Node)=>render(c,numbers))).join(['p','span','a','code','pre','li','h1','h2','h3','strong','em'].includes(n.name)?'':'\n\n');
   if(n.name==='br')return '  \n';
   if(n.name==='hr')return '\n\n---\n\n';
-  if(n.name==='ul'||n.name==='ol')return n.children.map((child:Node,index:number)=>(n.name==='ol'?String(index+1)+'. ':'- ')+render(child,numbers).replaceAll('\n','\n  ')).join('\n');
-  if(n.name==='blockquote')return children().split('\n').map((line:string)=>'> '+line).join('\n');
-  if(n.name==='pre'){const text=children(),fence='`'.repeat(Math.max(3,...(text.match(/`+/g)??[]).map((s:string)=>s.length+1)));return fence+'\n'+text+'\n'+fence;}
-  if(n.name==='code'){const text=children(),fence='`'.repeat(Math.max(1,...(text.match(/`+/g)??[]).map((s:string)=>s.length+1)));return fence+' '+text+' '+fence;}
-  if(n.name==='a')return '['+children()+']('+a.href.value.replaceAll(' ','%20').replaceAll('(','%28').replaceAll(')','%29')+')';
+  if(n.name==='ul'||n.name==='ol')return (await mapSeq(n.children,async(child:Node,index:number)=>(n.name==='ol'?String(index+1)+'. ':'- ')+(await render(child,numbers)).replaceAll('\n','\n  '))).join('\n');
+  if(n.name==='blockquote')return (await children()).split('\n').map((line:string)=>'> '+line).join('\n');
+  if(n.name==='pre'){const text=await children(),fence='`'.repeat(Math.max(3,...(text.match(/`+/g)??[]).map((s:string)=>s.length+1)));return fence+'\n'+text+'\n'+fence;}
+  if(n.name==='code'){const text=await children(),fence='`'.repeat(Math.max(1,...(text.match(/`+/g)??[]).map((s:string)=>s.length+1)));return fence+' '+text+' '+fence;}
+  if(n.name==='a')return '['+(await children())+']('+a.href.value.replaceAll(' ','%20').replaceAll('(','%28').replaceAll(')','%29')+')';
   if(n.name==='UseValue'){
-   const shown=componentValue(n);recordValue(n,shown);
+   const shown=await componentValue(n);recordValue(n,shown);
    const text=display(shown).replace(/([\\`*_\[\]<>|])/g,'\\$1').replace(/\r?\n/g,' ');
    return text?'*'+text+'*':'';
   }
   if(n.name==='UseReport'){
-   const name=ref('ref'),report=binding(name);
+   const name=ref('ref'),report=await binding(name);
    includedReports.add('reports/'+name);
    artifacts[name+'.html']=buildReportDocument(name,report);
    const label=display(report.title??name).replace(/([\\`*_\[\]<>|])/g,'\\$1').replace(/\r?\n/g,' ');
    return '['+label+']('+name+'.html)';
   }
-  if(n.name==='Grid')return children();
-  if(n.name==='Kpi'){const inner=n.children.map((c:Node)=>render(c,numbers)).join('');return '- **'+md(a.label.value)+'**：'+inner+(a.note?'（'+md(a.note.value)+'）':'');}
-  if(n.name==='Note'){const header=a.title?'**'+md(a.title.value)+'**\n\n':'';return (header+children()).split('\n').map((line:string)=>line?'> '+line:'>').join('\n');}
-  const s=children();return /^h[123]$/.test(n.name)?'#'.repeat(Number(n.name[1]))+' '+s:n.name==='strong'?'**'+s+'**':n.name==='em'?'*'+s+'*':s;
+  if(n.name==='Grid')return await children();
+  if(n.name==='Kpi'){const inner=(await mapSeq(n.children,(c:Node)=>render(c,numbers))).join('');return '- **'+md(a.label.value)+'**：'+inner+(a.note?'（'+md(a.note.value)+'）':'');}
+  if(n.name==='Note'){const header=a.title?'**'+md(a.title.value)+'**\n\n':'';return (header+(await children())).split('\n').map((line:string)=>line?'> '+line:'>').join('\n');}
+  const s=await children();return /^h[123]$/.test(n.name)?'#'.repeat(Number(n.name[1]))+' '+s:n.name==='strong'?'**'+s+'**':n.name==='em'?'*'+s+'*':s;
  }
  function safeHref(raw:string):string{
   const trimmed=raw.trim();
   if(/^(https?:|mailto:|#|\/)/i.test(trimmed))return trimmed.replaceAll(' ','%20').replaceAll('(','%28').replaceAll(')','%29');
   return '#';
  }
- function renderAnswerHtml(n:Node,numbers:FigureNumbers):string{
+ async function renderAnswerHtml(n:Node,numbers:FigureNumbers):Promise<string>{
   if(n.k==='literal')return html(n.value);
-  if(n.k==='iflet'){const v=value(n.test);const yes=v?.tag==='Some'||v!==null&&v!==undefined&&v?.tag!=='None';if(!yes)return n.no.map((c:Node)=>renderAnswerHtml(c,numbers)).join('');scopes.push({[n.name]:v?.tag==='Some'?v.value:v});try{return n.yes.map((c:Node)=>renderAnswerHtml(c,numbers)).join('');}finally{scopes.pop();}}
-  if(n.k==='if')return (value(n.test)?n.yes:n.no).map((c:Node)=>renderAnswerHtml(c,numbers)).join('');
+  if(n.k==='iflet'){const v=await value(n.test);const yes=v?.tag==='Some'||v!==null&&v!==undefined&&v?.tag!=='None';if(!yes)return (await mapSeq(n.no,(c:Node)=>renderAnswerHtml(c,numbers))).join('');scopes.push({[n.name]:v?.tag==='Some'?v.value:v});try{return (await mapSeq(n.yes,(c:Node)=>renderAnswerHtml(c,numbers))).join('');}finally{scopes.pop();}}
+  if(n.k==='if')return (await mapSeq((await value(n.test))?n.yes:n.no,(c:Node)=>renderAnswerHtml(c,numbers))).join('');
   const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));
   const ref=(key:string)=>a[key].path[0];
   if(n.checkedSpec||n.name==='ColumnChart'){
    const input=p.bindings.get(ref('data'))!;
    const isPlainTable=n.name==='Table'&&!input.pivot;
-   const figure=renderChart(n);
+   const figure=await renderChart(n);
    const label=figureLabel(figure.kind,numbers),caption=label+(figure.title?'：'+figure.title:'');
    recordData((figure.kind==='table'?'tables/':'figures/')+(figure.kind==='table'?numbers.tables:numbers.charts),figure.dataText??(figure.kind==='table'?figure.content:''));
    if(isPlainTable){
     const bindingName=ref('data');
     const isViewport=!!input.viewport;
     const vpSlice=isViewport?(n.checkedViewport??{limit:Math.min(input.viewport!.max_limit,10),offset:0}):undefined;
-    const vpData=isViewport?remoteViewport(bindingName,vpSlice!):undefined;
-    const rows=isViewport?vpData!.rows:binding(bindingName);
-    const total=isViewport?vpData!.total:tableCounts(bindingName).total_count;
+    const vpData=isViewport?await remoteViewport(bindingName,vpSlice!):undefined;
+    const rows=isViewport?vpData!.rows:await binding(bindingName);
+    const total=isViewport?vpData!.total:(await tableCounts(bindingName)).total_count;
     const fetched=rows.length;
     const offset=vpSlice?.offset??0;
     const windowSize=vpSlice?.limit??fetched;
@@ -1154,7 +1161,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
     const summary=isViewport
      ?viewportSummary(fetched,total,offset)
      :(fetched<total?`共 ${total} 条，展示 ${fetched} 条`:`共 ${total} 条`);
-    const spec=presentationSpec(n);
+    const spec=await presentationSpec(n);
     const tableHtml=renderPlainTableHtml(n,rows,spec,n.checkedFields);
     const widgetId='table-'+(++tableWidgetIndex);
     answerWidgets.push({
@@ -1169,7 +1176,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    }
    if(figure.kind==='table'){
     const bindingName=ref('data');
-    const pivotWidget=renderPivotTableWidget(n,bindingName);
+    const pivotWidget=await renderPivotTableWidget(n,bindingName);
     const widgetId='table-'+(++tableWidgetIndex);
     answerWidgets.push({
      widgetId,component:'table',binding:bindingName,interactive:'bounded',
@@ -1188,14 +1195,14 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
     const isViewport=!!input.viewport;
     const ovMeta=figure.chartPayload.overview;
     const hasOverview=Boolean(input.viewport?.has_overview&&ovMeta);
-    const total=ovMeta?ovMeta.total:(isViewport?viewportTotal(bindingName):tableCounts(bindingName).total_count);
+    const total=ovMeta?ovMeta.total:(isViewport?await viewportTotal(bindingName):(await tableCounts(bindingName)).total_count);
     const offset=ovMeta?ovMeta.windowOffset:(figure.viewportOffset??n.checkedViewport?.offset??0);
-    const windowSize=ovMeta?ovMeta.windowSize:(figure.viewportWindowSize??n.checkedViewport?.limit??tableCounts(bindingName).fetched_count);
+    const windowSize=ovMeta?ovMeta.windowSize:(figure.viewportWindowSize??n.checkedViewport?.limit??(await tableCounts(bindingName)).fetched_count);
     const fetched=figure.chartPayload.viewGranularity==='overview'
      ?(ovMeta?.globalProfile?.buckets.length??figure.chartPayload.dataRows.length)
      :(input.pivot&&isViewport?Math.min(windowSize,Math.max(0,total-offset)):figure.chartPayload.dataRows.length);
     const maxWindowSize=isViewport?input.viewport!.max_limit:Math.max(fetched,1);
-    const tie=!isViewport?(binding(bindingName) as any)?.[TABLE_BOUNDARY_TIE] as import('./model.ts').BoundaryTieResult|undefined:undefined;
+    const tie=!isViewport?((await binding(bindingName)) as any)?.[TABLE_BOUNDARY_TIE] as import('./model.ts').BoundaryTieResult|undefined:undefined;
     const tieNote=tie?.tied?`第 ${tie.rank} 位按 ${tie.keys.map(key=>tieKeyLabelFor(n,key)).join('、')} 存在榜单外并列项`:undefined;
     const summary=figure.summary??(isViewport
      ?viewportSummary(fetched,total,offset)
@@ -1221,17 +1228,17 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(n.name==='hr')return '<hr />';
   if(n.name==='UseValue'){
    const reference=attrsRef(n);
-   const shown=componentValue(n);recordValue(n,shown);
+   const shown=await componentValue(n);recordValue(n,shown);
    return '<span class="dari-value" data-dari-ref="'+html(reference)+'">'+html(shown)+'</span>';
   }
   if(n.name==='UseReport'){
-   const name=ref('ref'),report=binding(name);
+   const name=ref('ref'),report=await binding(name);
    includedReports.add('reports/'+name);
    artifacts[name+'.html']=buildReportDocument(name,report);
    return '<a class="dari-report-link" href="'+html(name+'.html')+'" target="_blank" rel="noopener noreferrer">'+html(report.title??name)+'</a>';
   }
-  if(n.name==='a')return '<a href="'+html(safeHref(String(a.href.value??'')))+'" target="_blank" rel="noopener noreferrer">'+n.children.map((c:Node)=>renderAnswerHtml(c,numbers)).join('')+'</a>';
-  const body=n.children.map((c:Node)=>renderAnswerHtml(c,numbers)).join('');
+  if(n.name==='a')return '<a href="'+html(safeHref(String(a.href.value??'')))+'" target="_blank" rel="noopener noreferrer">'+(await mapSeq(n.children,(c:Node)=>renderAnswerHtml(c,numbers))).join('')+'</a>';
+  const body=(await mapSeq(n.children,(c:Node)=>renderAnswerHtml(c,numbers))).join('');
   if(n.name==='Answer')return body;
   if(n.name==='Grid'){const cols=Number(a.cols?.value??2);return '<div class="dari-grid dari-grid-'+cols+'">'+body+'</div>';}
   if(n.name==='Kpi')return '<div class="dari-kpi"><span class="dari-kpi-label">'+html(a.label.value)+'</span><span class="dari-kpi-value">'+body+'</span>'+(a.note?'<span class="dari-kpi-note">'+html(a.note.value)+'</span>':'')+'</div>';
@@ -1243,10 +1250,10 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   const refAttr=n.attrs.find((f:Node)=>f.name==='ref');
   return refAttr?.value?.path?.join('.')??'';
  }
- function findWidgetNode(n:Node,targetWidgetId:string,state:{tableIndex:number;chartIndex:number}):{node:Node;component:'table'|'chart'}|undefined{
+ async function findWidgetNode(n:Node,targetWidgetId:string,state:{tableIndex:number;chartIndex:number}):Promise<{node:Node;component:'table'|'chart'}|undefined>{
   if(n.k==='literal')return undefined;
-  if(n.k==='iflet'){const v=value(n.test);const yes=v?.tag==='Some'||v!==null&&v!==undefined&&v?.tag!=='None';if(!yes){for(const c of n.no){const found=findWidgetNode(c,targetWidgetId,state);if(found)return found;}return undefined;}scopes.push({[n.name]:v?.tag==='Some'?v.value:v});try{for(const c of n.yes){const found=findWidgetNode(c,targetWidgetId,state);if(found)return found;}return undefined;}finally{scopes.pop();}}
-  if(n.k==='if'){const branch=value(n.test)?n.yes:n.no;for(const c of branch){const found=findWidgetNode(c,targetWidgetId,state);if(found)return found;}return undefined;}
+  if(n.k==='iflet'){const v=await value(n.test);const yes=v?.tag==='Some'||v!==null&&v!==undefined&&v?.tag!=='None';if(!yes){for(const c of n.no){const found=await findWidgetNode(c,targetWidgetId,state);if(found)return found;}return undefined;}scopes.push({[n.name]:v?.tag==='Some'?v.value:v});try{for(const c of n.yes){const found=await findWidgetNode(c,targetWidgetId,state);if(found)return found;}return undefined;}finally{scopes.pop();}}
+  if(n.k==='if'){const branch=(await value(n.test))?n.yes:n.no;for(const c of branch){const found=await findWidgetNode(c,targetWidgetId,state);if(found)return found;}return undefined;}
   if(n.checkedSpec||n.name==='ColumnChart'){
    const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));
    const input=p.bindings.get(a.data.path[0])!;
@@ -1259,15 +1266,15 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    }
    return undefined;
   }
-  for(const c of n.children??[]){const found=findWidgetNode(c,targetWidgetId,state);if(found)return found;}
+  for(const c of n.children??[]){const found=await findWidgetNode(c,targetWidgetId,state);if(found)return found;}
   return undefined;
  }
- function renderWidgetViewport(widgetId:string,offset:number,windowSize:number):WidgetViewportSliceResult{
+ async function renderWidgetViewport(widgetId:string,offset:number,windowSize:number):Promise<WidgetViewportSliceResult>{
   if(!Number.isSafeInteger(offset)||offset<0)throw Error('Viewport offset must be a non-negative integer');
   if(!Number.isSafeInteger(windowSize)||windowSize<1)throw Error('Viewport windowSize must be a positive integer');
   const answerBinding=p.bindings.get(p.answer);
   if(!answerBinding||answerBinding.kind!=='tree')throw Error('Program has no Answer tree');
-  const match=findWidgetNode(answerBinding.ast.root,widgetId,{tableIndex:0,chartIndex:0});
+  const match=await findWidgetNode(answerBinding.ast.root,widgetId,{tableIndex:0,chartIndex:0});
   if(!match)throw Error((widgetId.startsWith('table-')?'Unknown interactive table widget: ':'Unknown interactive widget: ')+widgetId);
   const {node,component}=match;
   const a=Object.fromEntries(node.attrs.map((f:Node)=>[f.name,f.value]));
@@ -1276,10 +1283,10 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(!input.viewport)throw Error((component==='table'?'Table widget is not a viewport table: ':'Chart widget is not a viewport chart: ')+widgetId);
   if(component==='table'){
    if(windowSize>input.viewport.max_limit)throw Error('Viewport windowSize exceeds max_limit ('+input.viewport.max_limit+')');
-   const vpData=remoteViewport(bindingName,{limit:windowSize,offset});
+   const vpData=await remoteViewport(bindingName,{limit:windowSize,offset});
    const fetched=vpData.fetchedCount,total=vpData.total;
    const summary=viewportSummary(fetched,total,offset);
-   const spec=presentationSpec(node);
+   const spec=await presentationSpec(node);
    const tableHtml=renderPlainTableHtml(node,vpData.rows,spec,node.checkedFields);
    return {widgetId,component:'table',binding:bindingName,offset,windowSize,maxWindowSize:input.viewport.max_limit,total,fetched,summary,tableHtml};
   }
@@ -1287,7 +1294,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(!hasOverview&&windowSize>input.viewport.max_limit)throw Error('Viewport windowSize exceeds max_limit ('+input.viewport.max_limit+')');
   const previous=dataScope;dataScope='answer';
   let figure:import('./host.ts').FigureOutput;
-  try{figure=renderChart(node,{limit:Math.min(windowSize,input.viewport.max_limit),offset,windowSize});}finally{dataScope=previous;}
+  try{figure=await renderChart(node,{limit:Math.min(windowSize,input.viewport.max_limit),offset,windowSize});}finally{dataScope=previous;}
   if(!figure.chartPayload)throw Error('Chart widget did not produce a client payload: '+widgetId);
   const ovMeta=figure.chartPayload.overview;
   const total=ovMeta?.total??tableTotals.get(bindingName)??0;
@@ -1299,16 +1306,16 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   const summary=figure.summary??viewportSummary(fetched,total,effectiveOffset);
   return {widgetId,component:'chart',binding:bindingName,...(figure.chartPayload.overview?{hasOverview:true}:{}),offset:effectiveOffset,windowSize:effectiveWindowSize,maxWindowSize:input.viewport.max_limit,total,fetched,summary,chartPayload:figure.chartPayload};
  }
- function renderAnswer(){
+ async function renderAnswer(){
   if(execution.interactiveAnswer){
    const answerBinding=p.bindings.get(p.answer)!;
    const previous=dataScope;dataScope='answer';
    let answerHtml='';
-   try{answerHtml=renderAnswerHtml(answerBinding.ast.root,answerNumbers);}finally{dataScope=previous;}
+   try{answerHtml=await renderAnswerHtml(answerBinding.ast.root,answerNumbers);}finally{dataScope=previous;}
    const dataDocument=['answer',...includedReports].flatMap(scope=>{const values=valueSections.get(scope);return [...(dataSections.get(scope)??[]),...(values?.length?['## '+scope.replace(/^reports\//,'report/')+'/values\n\n'+values.join('\n')]:[])];}).join('\n\n');
    return {answer:answerHtml,answerHtml,answerWidgets,artifacts,queries,dataDocument,deliveryId:runId,values:Object.fromEntries([...cache].filter(([name])=>!p.bindings.get(name)?.internal))};
   }
-  const answer=binding(p.answer);const dataDocument=['answer',...includedReports].flatMap(scope=>{const values=valueSections.get(scope);return [...(dataSections.get(scope)??[]),...(values?.length?['## '+scope.replace(/^reports\//,'report/')+'/values\n\n'+values.join('\n')]:[])];}).join('\n\n');return {answer,artifacts,queries,dataDocument,deliveryId:runId,values:Object.fromEntries([...cache].filter(([name])=>!p.bindings.get(name)?.internal))};
+  const answer=await binding(p.answer);const dataDocument=['answer',...includedReports].flatMap(scope=>{const values=valueSections.get(scope);return [...(dataSections.get(scope)??[]),...(values?.length?['## '+scope.replace(/^reports\//,'report/')+'/values\n\n'+values.join('\n')]:[])];}).join('\n\n');return {answer,artifacts,queries,dataDocument,deliveryId:runId,values:Object.fromEntries([...cache].filter(([name])=>!p.bindings.get(name)?.internal))};
  }
  return {renderAnswer,renderWidgetViewport,value};
 }

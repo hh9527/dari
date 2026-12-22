@@ -100,7 +100,7 @@ function makeExec(rowsByTag: (plan: any) => Record<string, any>[]): ModelExecuti
  assert.equal(prog.bindings.get('n_col')?.type.name, 'Int');
  assert.equal(prog.bindings.get('n_dist')?.type.name, 'Int');
 
- const res = resolve(prog, {}, {
+ const res = await resolve(prog, {}, {
   model: {
    ...exactModel,
    execute: () => ({rows: [{count: 42}], columns: [{name: 'count', type: 'Int', nullable: false}], max_rows: 1})
@@ -127,7 +127,7 @@ function makeExec(rowsByTag: (plan: any) => Record<string, any>[]): ModelExecuti
  assert.equal(prog.bindings.get('summary')?.type.fields?.total?.name, 'Int');
  assert.equal(prog.bindings.get('summary')?.type.fields?.avg_cpu?.kind, 'option');
 
- const res = resolve(prog, {}, {
+ const res = await resolve(prog, {}, {
   model: {
    ...exactModel,
    execute: () => ({
@@ -154,7 +154,7 @@ function makeExec(rowsByTag: (plan: any) => Record<string, any>[]): ModelExecuti
  assert.equal(prog.bindings.get('row')?.type.kind, 'schema');
  assert.equal(prog.bindings.get('n')?.type.name, 'Int');
 
- const res = resolve(prog, {}, {
+ const res = await resolve(prog, {}, {
   model: makeExec(() => [{n: 7}])
  });
  assert.equal(res.values.n, 7);
@@ -187,7 +187,7 @@ assert.throws(
   data summary = query! { from(demo::DeviceKpi) |> group_by({}) |> project({ n: count() }) |> into_one() };
   answer tree! { Answer [ UseValue(ref = summary.n) ] };
  `, exactModel);
- assert.throws(
+ await assert.rejects(
   () => resolve(prog, {}, {
    model: {
     ...exactModel,

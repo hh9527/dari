@@ -6,40 +6,40 @@ import {discoverConcepts, renderConcepts, unitCatalog} from '../packages/dari-mo
 import {renderInfo} from '../packages/dari-model/src/info-receipt.ts';
 import type {SemanticGraph} from '../packages/dari-model/src/knowledge-graph.ts';
 
-const evalExpr = (expr: string) =>
-  resolve(check(`data x = ${expr}; answer tree! { Answer [UseValue(ref = x)] };`)).values.x;
+const evalExpr = async (expr: string) =>
+  (await resolve(check(`data x = ${expr}; answer tree! { Answer [UseValue(ref = x)] };`))).values.x;
 
 // 1. at_time: HH:MM, HH:MM:SS, DST transition, invalid time rejection
 assert.equal(
-  evalExpr('at_time(LocalDate("2026-07-01"), "06:30", TimeZone("Asia/Shanghai"))'),
+  await evalExpr('at_time(LocalDate("2026-07-01"), "06:30", TimeZone("Asia/Shanghai"))'),
   Date.parse('2026-06-30T22:30:00.000Z'),
 );
 assert.equal(
-  evalExpr('at_time(LocalDate("2026-07-01"), "06:30:15", TimeZone("Asia/Shanghai"))'),
+  await evalExpr('at_time(LocalDate("2026-07-01"), "06:30:15", TimeZone("Asia/Shanghai"))'),
   Date.parse('2026-06-30T22:30:15.000Z'),
 );
 // America/New_York springs forward on 2026-03-08 (UTC-5 -> UTC-4 at 02:00 local).
 assert.equal(
-  evalExpr('at_time(LocalDate("2026-03-08"), "06:30", TimeZone("America/New_York"))'),
+  await evalExpr('at_time(LocalDate("2026-03-08"), "06:30", TimeZone("America/New_York"))'),
   Date.parse('2026-03-08T10:30:00.000Z'),
 );
 assert.equal(
-  evalExpr('at_time(LocalDate("2026-03-08"), "14:30", TimeZone("America/New_York")) - at_time(LocalDate("2026-03-08"), "06:30", TimeZone("America/New_York"))'),
+  await evalExpr('at_time(LocalDate("2026-03-08"), "14:30", TimeZone("America/New_York")) - at_time(LocalDate("2026-03-08"), "06:30", TimeZone("America/New_York"))'),
   8 * 3600 * 1000,
 );
-assert.throws(
+await assert.rejects(
   () => evalExpr('at_time(LocalDate("2026-07-01"), "25:00", TimeZone("UTC"))'),
   /Invalid local time/,
 );
 
 // 2. contains_exact / starts_with_exact / ends_with_exact runtime case sensitivity
-assert.equal(evalExpr('starts_with("CE6881", "ce")'), true);
-assert.equal(evalExpr('starts_with_exact("CE6881", "ce")'), false);
-assert.equal(evalExpr('starts_with_exact("CE6881", "CE")'), true);
-assert.equal(evalExpr('contains_exact("abcDef", "Def")'), true);
-assert.equal(evalExpr('contains_exact("abcDef", "def")'), false);
-assert.equal(evalExpr('ends_with_exact("Switch-A", "-A")'), true);
-assert.equal(evalExpr('ends_with_exact("Switch-A", "-a")'), false);
+assert.equal(await evalExpr('starts_with("CE6881", "ce")'), true);
+assert.equal(await evalExpr('starts_with_exact("CE6881", "ce")'), false);
+assert.equal(await evalExpr('starts_with_exact("CE6881", "CE")'), true);
+assert.equal(await evalExpr('contains_exact("abcDef", "Def")'), true);
+assert.equal(await evalExpr('contains_exact("abcDef", "def")'), false);
+assert.equal(await evalExpr('ends_with_exact("Switch-A", "-A")'), true);
+assert.equal(await evalExpr('ends_with_exact("Switch-A", "-a")'), false);
 
 // 3. Pivot Table value_labels + detailed Schema mismatch diagnostics + @local cleanup
 const intT = {kind: 'scalar', name: 'Int'};
@@ -111,7 +111,7 @@ answer tree! {
   ]
 };
 `;
-const pivotRes = resolve(check(pivotSrc, model), {}, {model});
+const pivotRes = await resolve(check(pivotSrc, model), {}, {model});
 assert.match(pivotRes.answer, /\| 06:00 \| 42 \|/);
 assert.match(pivotRes.answer, /\| hour \| Port-1 \|/);
 
@@ -199,15 +199,15 @@ assert.match(renderInfo({}, {data: {items: [{id: 'ic::MB', kind: 'Type', facts: 
 
 // 5. Unified Instant / Duration / TimeRange / remote in_range & auto conversion
 {
-  const durationExpr = evalExpr('days(2) + hours(3) - minutes(30)');
+  const durationExpr = await evalExpr('days(2) + hours(3) - minutes(30)');
   assert.equal(durationExpr, (2 * 86400 + 3 * 3600 - 30 * 60) * 1000);
-  const durHtml = resolve(check(`
+  const durHtml = (await resolve(check(`
     data d1 = days(7);
     data d2 = minutes(90);
     data d0 = milliseconds(0);
     data ts = Instant("2026-06-15T07:13:44Z");
     answer tree! { Answer [p [UseValue(ref = d1), " | ", UseValue(ref = d2), " | ", UseValue(ref = d0), " | ", UseValue(ref = ts)]] };
-  `)).answer.replaceAll('*', '').replaceAll('\\', '');
+  `))).answer.replaceAll('*', '').replaceAll('\\', '');
   assert.match(durHtml, /7d \| 1h 30m \| 0ms \| 2026-06-15 07:13:44 \+00:00 \[UTC\]/);
 
   assert.throws(() => check(`data x = Instant(1781507624); answer tree! { Answer [] };`), /instant_from_epoch_millis/);
@@ -293,7 +293,7 @@ assert.match(renderInfo({}, {data: {items: [{id: 'ic::MB', kind: 'Type', facts: 
   const projStep = lastIntent.steps.find((s: any) => s.kind === 'project');
   assert.equal(projStep?.body?.fields?.[0]?.value?.kind, 'utc_bucket');
   assert.equal(projStep?.body?.fields?.[0]?.value?.unit, 'Hour');
-  const resolved = resolve(prog, {}, {
+  const resolved = await resolve(prog, {}, {
     model: timeModel,
     context: {epochMillis: Date.parse('2026-06-15T08:00:00Z'), timeZone: 'Asia/Shanghai'},
   });
@@ -304,17 +304,17 @@ assert.match(renderInfo({}, {data: {items: [{id: 'ic::MB', kind: 'Type', facts: 
 
 // 6. Unified DataSize / DataRate families, same-family comparison, cross-metric comparison & integer literals
 {
-  assert.equal(evalExpr('TB(1) > MB(500000)'), true);
-  assert.equal(evalExpr('MB(1000000) == TB(1)'), true);
-  assert.equal(evalExpr('GiB(1).convert!(Bytes)'), 1073741824);
-  assert.equal(evalExpr('MegabytesPerSecond(1).convert!(MegabitsPerSecond)'), 8);
-  assert.equal(evalExpr('BytesPerSecond(125) == KilobitsPerSecond(1)'), true);
-  assert.equal(evalExpr('Ratio(0.8) == Percent(80)'), true);
-  assert.equal(evalExpr('Percent(98) > Ratio(0.95)'), true);
-  assert.equal(evalExpr('ratio(GB(1), MB(500))'), 2);
-  assert.throws(() => evalExpr('Percent(80) == MB(80)'), /Cannot compare/);
-  assert.throws(() => evalExpr('Percent(50) + Ratio(0.2)'), /does not allow Add/);
-  assert.throws(() => evalExpr('MB(500) + GB(1)'), /unit|compatible|type/i);
+  assert.equal(await evalExpr('TB(1) > MB(500000)'), true);
+  assert.equal(await evalExpr('MB(1000000) == TB(1)'), true);
+  assert.equal(await evalExpr('GiB(1).convert!(Bytes)'), 1073741824);
+  assert.equal(await evalExpr('MegabytesPerSecond(1).convert!(MegabitsPerSecond)'), 8);
+  assert.equal(await evalExpr('BytesPerSecond(125) == KilobitsPerSecond(1)'), true);
+  assert.equal(await evalExpr('Ratio(0.8) == Percent(80)'), true);
+  assert.equal(await evalExpr('Percent(98) > Ratio(0.95)'), true);
+  assert.equal(await evalExpr('ratio(GB(1), MB(500))'), 2);
+  await assert.rejects(() => evalExpr('Percent(80) == MB(80)'), /Cannot compare/);
+  await assert.rejects(() => evalExpr('Percent(50) + Ratio(0.2)'), /does not allow Add/);
+  await assert.rejects(() => evalExpr('MB(500) + GB(1)'), /unit|compatible|type/i);
 
   const {sharedTypes} = await import('../packages/dari-core/src/index.ts');
   const {dariHost} = await import('../packages/dari-model/src/dari-host.ts');
@@ -370,7 +370,7 @@ assert.match(renderInfo({}, {data: {items: [{id: 'ic::MB', kind: 'Type', facts: 
   assert.equal(capturedEncoded.parameterTypes.get(2).name, 'MB');
   assert.equal(capturedEncoded.parameterTypes.get(3).name, 'MB');
   assert.ok(params);
-  assert.equal(resolve(prog, {}, {model: qtyModel}).values.rows[0].cap, 500000);
+  assert.equal((await resolve(prog, {}, {model: qtyModel})).values.rows[0].cap, 500000);
 }
 
 console.log('Categories 1-4 core & model fixes passed');

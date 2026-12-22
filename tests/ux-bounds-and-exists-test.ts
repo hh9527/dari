@@ -187,7 +187,7 @@ try {
       };
     },
   };
-  const selfOut = resolve(selfLabelProg, {}, { model: mockSelfModel });
+  const selfOut = await resolve(selfLabelProg, {}, { model: mockSelfModel });
   assert.match(selfOut.answer, /Core-1 \/ 10\.0\.0\.1/);
   assert.match(selfOut.answer, /Edge-1/);
 

@@ -12,15 +12,15 @@ try{
  const shortSource=source.replace('$.nested.value','$.nested?.value');
  const short=check(shortSource,undefined,{host:nullableHost});
  assert.equal(show(short.bindings.get('selected')!.type),'Option(Int)');
- for(const [item,value]of [[{nested:{value:42}},42],[{nested:null},null],[null,null]])assert.equal(resolve(short,{request:{item}}).values.selected,value);
+ for(const [item,value]of [[{nested:{value:42}},42],[{nested:null},null],[null,null]])assert.equal((await resolve(short,{request:{item}})).values.selected,value);
  assert.throws(()=>check(shortSource,undefined,{host}),/requires Option/);
  const nullableLeafHost={...nullableHost,types:{Payload:structuredClone(nullableHost.types.Payload)}};
  nullableLeafHost.types.Payload.fields.item.inner.fields.nested.inner.fields.value={kind:'option',inner:{kind:'scalar',name:'Int'}};
  assert.equal(show(check(shortSource,undefined,{host:nullableLeafHost}).bindings.get('selected')!.type),'Option(Int)');
- assert.equal(resolve(check(shortSource,undefined,{host:nullableLeafHost}),{request:{item:{nested:{value:null}}}}).values.selected,null);
+ assert.equal((await resolve(check(shortSource,undefined,{host:nullableLeafHost}),{request:{item:{nested:{value:null}}}})).values.selected,null);
  const p=check(source,undefined,{host});
  assert.equal(show(p.bindings.get('selected')!.type),'Option(Int)');
- for(const [item,value]of [[{nested:{value:42}},42],[{nested:{value:null}},null],[null,null]])assert.equal(resolve(p,{request:{item}}).values.selected,value);
+ for(const [item,value]of [[{nested:{value:42}},42],[{nested:{value:null}},null],[null,null]])assert.equal((await resolve(p,{request:{item}})).values.selected,value);
  assert.throws(()=>check(source.replace('$.nested.value','$.nested.missing'),undefined,{host}),/Unknown field missing/);
  assert.throws(()=>check(source.replace('$.nested.value','$.nested.value.extra'),undefined,{host}),/Cannot project extra/);
  assert.throws(()=>check(source.replace('$.nested.value','project!(value)'),undefined,{host}),/Unknown macro/);

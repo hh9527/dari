@@ -19,14 +19,14 @@ function files(args:string[]) {
     return [...new Set(paths)];
 }
 
-function exportSql(integration:Integration, source:string, context:Context, inputs:Record<string,unknown>) {
+async function exportSql(integration:Integration, source:string, context:Context, inputs:Record<string,unknown>) {
     const program = check(source,integration.checker,integration.options);
     const evaluate = queryParameters(program,inputs,context);
     const sections:string[] = [];
     const queries = [];
     for (const [name,binding] of program.bindings) {
         if (binding.kind !== 'model') continue;
-        const parameters = evaluate(binding.parameters!);
+        const parameters = await evaluate(binding.parameters!);
         for (const total of binding.includeTotal ? [false,true] : [false]) {
             const {sql,bindings,bindingTypes} = integration.prepare(binding.modelPlan,parameters,total);
             const label = total ? name+'.total' : name;
@@ -109,7 +109,7 @@ export async function generateSql(args:string[]) {
                         integration = await createIntegration({model,dialect,checkOnly:true});
                         integrations.set(model,integration);
                     }
-                    const {queries,text} = exportSql(integration,source,context,inputs);
+                    const {queries,text} = await exportSql(integration,source,context,inputs);
                     writeOutput(join(output,target),text);
                     results.push({file,format,target,queries});
                 } catch (error) {

@@ -36,19 +36,19 @@ const integration = await createIntegration({
 });
 
 try {
-  const execute = () => integration.executor.execute(plan, []);
+  const execute = async () => await integration.executor.execute(plan, []);
   const empty = {rows:[], columns, max_rows, pivot:[]};
-  assert.deepEqual(execute(), empty);
+  assert.deepEqual(await execute(), empty);
   packed = [{pivot_index:null, row_count:0, column_count:0, null_axes:0, duplicate_coordinates:0}];
-  assert.deepEqual(execute(), empty);
+  assert.deepEqual(await execute(), empty);
 
   const populated = {pivot_index:10, row_count:1, column_count:1, null_axes:0, duplicate_coordinates:0, k0:'d0', v0:0};
   packed = [populated];
-  assert.deepEqual(execute(), {...empty, pivot:[{index:10, cells:[['d0', 0]]}]});
+  assert.deepEqual(await execute(), {...empty, pivot:[{index:10, cells:[['d0', 0]]}]});
   packed = [{...populated, row_count:49}];
-  assert.throws(execute, /Pivot index exceeds max_rows/);
+  await assert.rejects(execute, /Pivot index exceeds max_rows/);
   packed = [{...populated, duplicate_coordinates:1}];
-  assert.throws(execute, /Pivot requires unique coordinates/);
+  await assert.rejects(execute, /Pivot requires unique coordinates/);
 } finally {
   await integration.close();
 }

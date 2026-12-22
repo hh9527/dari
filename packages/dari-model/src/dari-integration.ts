@@ -1,27 +1,32 @@
 import {pivotSql} from './sqlite-pivot.ts';
-import {DatabaseSync} from 'node:sqlite';
-import {registerCalendarFunctions,registerSqliteRegexp} from '@local/dari-core';
 import type {ModelCheckPort,ModelExecutionPort,Type,BoundaryTieResult,SqlRow,OverviewBucket,OverviewStat} from '@local/dari-core';
-import {openPostgres} from './postgres-executor.ts';
+import {openPostgres,type PostgresExecutor} from './postgres-executor.ts';
+import {openSqlite,type SqliteExecutor} from './sqlite-executor.ts';
 import {openModel,replayModel,type ModelProofs} from './telora-model.ts';
 import {resolveDialect,type ModelDialect} from './dialect.ts';
 import type {UqlExecutor} from './uql-executor.ts';
 import {dariHost} from './dari-host.ts';
 import {infoContracts} from './dari-info-contract.ts';
 /** Trusted integration loaded by the independent DARI service/LSP, never by draft source. */
-export async function createIntegration(options:{model?:string;database?:string;postgres?:string;postgresEnv?:string;checkOnly?:boolean;proofs?:ModelProofs;dialect?:ModelDialect;uql?:UqlExecutor}){
+export async function createIntegration(options:{model?:string;database?:string;postgres?:string;postgresEnv?:string;checkOnly?:boolean;proofs?:ModelProofs;dialect?:ModelDialect;uql?:UqlExecutor;sqlite?:SqliteExecutor;postgresExecutor?:PostgresExecutor}){
  if(!options.model&&!options.proofs)throw Error('DARI ontology integration requires model');
  const connectionString=options.postgres??(options.postgresEnv?process.env[options.postgresEnv]:undefined);
- if(options.postgresEnv&&!connectionString)throw Error('Missing PostgreSQL connection environment variable '+options.postgresEnv);
+ if(options.postgresEnv&&!connectionString&&!options.postgresExecutor)throw Error('Missing PostgreSQL connection environment variable '+options.postgresEnv);
  if(options.database && connectionString)throw Error('Configure one remote database');
- const dialect=resolveDialect({dialect:options.dialect,postgres:!!connectionString || (!!options.checkOnly && options.dialect==='Postgres')});
+ const dialect=resolveDialect({dialect:options.dialect,postgres:!!connectionString || !!options.postgresExecutor || (!!options.checkOnly && options.dialect==='Postgres')});
  if(dialect==='Uql'&&!options.uql&&!options.checkOnly)throw Error('UQL dialect requires a UQL executor');
  if(options.proofs&&options.proofs.dialect!==dialect)throw Error('Execution dialect differs from checked model');
  const uql=dialect==='Uql'?options.uql:undefined;
  const bridge=await (options.proofs?replayModel(options.proofs):openModel(options.model!,dialect));
- const postgres=connectionString&&!options.checkOnly?openPostgres(connectionString):undefined;
+ const ownedPostgres=!options.postgresExecutor&&connectionString&&!options.checkOnly?openPostgres(connectionString):undefined;
+ const postgres=options.postgresExecutor??ownedPostgres;
  const checker:ModelCheckPort=bridge.model;
- let db:DatabaseSync|undefined;
+ let ownedSqlite:SqliteExecutor|undefined;
+ const getSqlite=()=>{
+  if(options.sqlite)return options.sqlite;
+  if(!options.database)throw Error('Remote IC execution requires a database path');
+  return ownedSqlite??=openSqlite(options.database);
+ };
  function prepare(plan:unknown,parameters:unknown[],total=false,bindingTypes?:string[],viewport?:import('@local/dari-core').ViewportSlice){
   const query=bridge.bind(plan,parameters,total,bindingTypes,viewport);
   if(total||query.isOverview||!query.pivot||query.pivotPacked)return query;
@@ -106,55 +111,28 @@ export async function createIntegration(options:{model?:string;database?:string;
   });
   return {rows,boundaryTie:{tied,rank:spec.limit,keys:spec.display_keys}};
  }
- const executor:ModelExecutionPort={contractId:checker.contractId,implementationId:checker.implementationId,execute(plan,parameters,includeTotal,viewport){
+ const executor:ModelExecutionPort={contractId:checker.contractId,implementationId:checker.implementationId,async execute(plan,parameters,includeTotal,viewport){
   const query=prepare(plan,parameters,false,undefined,viewport);
   if(query.isOverview){
    if(uql){
-    const page=uql.read(query,includeTotal?prepare(plan,parameters,true):undefined);
+    const page=await uql.read(query,includeTotal?prepare(plan,parameters,true):undefined);
     return {rows:[],columns:query.columns,max_rows:query.max_rows,overview:decodeOverviewRows(page.rows,query),total:page.total};
    }
-   if(!postgres&&!options.database)throw Error('Remote IC execution requires a database path');
-   if(!postgres&&!db){
-    const connection=new DatabaseSync(options.database!,{readOnly:true});
-    const functions={registerFunction:connection.function.bind(connection)};
-    registerCalendarFunctions(functions);
-    registerSqliteRegexp(functions);
-    db=connection;
-   }
    if(postgres){
-    const result=postgres.read(query,includeTotal?prepare(plan,parameters,true):undefined);
+    const result=await postgres.read(query,includeTotal?prepare(plan,parameters,true):undefined);
     return {rows:[],columns:query.columns,max_rows:query.max_rows,overview:decodeOverviewRows(result.rows,query),total:result.total};
    }
-   if(!includeTotal){
-    const raw=db!.prepare(query.sql).all(...query.bindings);
-    return {rows:[],columns:query.columns,max_rows:query.max_rows,overview:decodeOverviewRows(raw,query)};
-   }
-   const count=prepare(plan,parameters,true);
-   db!.exec('SAVEPOINT dari_total_rows');
-   try{
-    const raw=db!.prepare(query.sql).all(...query.bindings);
-    const total=db!.prepare(count.sql).get(...count.bindings)?.total;
-    return {rows:[],columns:query.columns,max_rows:query.max_rows,overview:decodeOverviewRows(raw,query),total:typeof total==='number'?total:Number(total??0)};
-   }finally{
-    db!.exec('RELEASE dari_total_rows');
-   }
+   const result=await getSqlite().read(query,includeTotal?prepare(plan,parameters,true):undefined);
+   return {rows:[],columns:query.columns,max_rows:query.max_rows,overview:decodeOverviewRows(result.rows,query),...(includeTotal?{total:result.total}:{})};
   }
   if(uql&&!query.pivot){
-   const page=uql.read(query,includeTotal?prepare(plan,parameters,true):undefined);
+   const page=await uql.read(query,includeTotal?prepare(plan,parameters,true):undefined);
    const {rows,boundaryTie}=finalizeBoundaryTie(page.rows,query.columns,query.boundary_tie);
    return {rows,columns:query.columns,max_rows:query.max_rows,total:page.total,...(boundaryTie?{boundaryTie}:{})};
   }
-  if(!uql&&!postgres&&!options.database)throw Error('Remote IC execution requires a database path');
-  if(!uql&&!postgres&&!db){
-   const connection=new DatabaseSync(options.database!,{readOnly:true});
-   const functions={registerFunction:connection.function.bind(connection)};
-   registerCalendarFunctions(functions);
-   registerSqliteRegexp(functions);
-   db=connection;
-  }
   if(query.pivot){
    const {max_rows,max_columns}=query.pivot;
-   const packed=uql?uql.read(query).rows:postgres?postgres.read(query).rows:db!.prepare(query.sql).all(...query.bindings);
+   const packed=uql?(await uql.read(query)).rows:postgres?(await postgres.read(query)).rows:(await getSqlite().read(query)).rows;
    if(!packed.length)return {rows:[],columns:query.columns,max_rows:query.max_rows??max_rows,pivot:[],...(query.isViewportPivot?{total:0}:{})};
    const axes=packed[0];
    const rowCount=Number(axes.row_count);
@@ -173,25 +151,13 @@ export async function createIntegration(options:{model?:string;database?:string;
    return {rows:[],columns:query.columns,max_rows:query.max_rows??max_rows,pivot,...(query.isViewportPivot?{total:rowCount}:{})};
   }
   if(postgres){
-   const result=postgres.read(query,includeTotal?prepare(plan,parameters,true):undefined);
+   const result=await postgres.read(query,includeTotal?prepare(plan,parameters,true):undefined);
    const {rows,boundaryTie}=finalizeBoundaryTie(result.rows,query.columns,query.boundary_tie);
    return {...result,rows,columns:query.columns,max_rows:query.max_rows,...(boundaryTie?{boundaryTie}:{})};
   }
-  const readPage=()=>{
-   const raw=db!.prepare(query.sql).all(...query.bindings);
-   const {rows,boundaryTie}=finalizeBoundaryTie(raw,query.columns,query.boundary_tie);
-   return {rows,columns:query.columns,max_rows:query.max_rows,...(boundaryTie?{boundaryTie}:{})};
-  };
-  if(!includeTotal)return readPage();
-  const count=prepare(plan,parameters,true);
-  db!.exec('SAVEPOINT dari_total_rows');
-  try{
-   const page=readPage();
-   const total=db!.prepare(count.sql).get(...count.bindings)?.total;
-   return {...page,total:typeof total==='number'?total:undefined};
-  }finally{
-   db!.exec('RELEASE dari_total_rows');
-  }
+  const result=await getSqlite().read(query,includeTotal?prepare(plan,parameters,true):undefined);
+  const {rows,boundaryTie}=finalizeBoundaryTie(result.rows,query.columns,query.boundary_tie);
+  return {rows,columns:query.columns,max_rows:query.max_rows,...(includeTotal?{total:result.total}:{}),...(boundaryTie?{boundaryTie}:{})};
  }};
  const scalar=(name:string):Type=>({kind:'scalar',name});
  const proofCapture: {startProofs():void; resetProofs():void; proofs():ModelProofs}=bridge;
@@ -201,5 +167,5 @@ export async function createIntegration(options:{model?:string;database?:string;
   return {sql,bindings,bindingTypes};
  },bridge:proofCapture,options:{host:dariHost,contextContractId:'dari-context/v2',contextType:{kind:'schema',fields:{now:scalar('Instant'),epochMillis:scalar('Instant'),timeZone:{kind:'option',inner:scalar('String')}}}},inspect:(points:unknown)=>{
   if(!Array.isArray(points))throw Error('inspect expects a list of knowledge points');return infoContracts(bridge.model,points);
- },close:async()=>{db?.close();await Promise.all([postgres?.close(),uql?.close(),bridge.close()]);}};
+ },close:async()=>{await Promise.all([ownedSqlite?.close(),ownedPostgres?.close(),uql?.close(),bridge.close()]);}};
 }

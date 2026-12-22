@@ -13,7 +13,7 @@ answer tree! {Answer [
 ]};
 `;
 const checked=check(source,undefined,{host:dariHost});
-const result=resolve(checked);
+const result=await resolve(checked);
 assert.deepEqual(result.values.rows,[{cls:'A',n:1},{cls:'B',n:2},{cls:'C',n:3}]);
 assert.match(result.dataDocument, /cls,n\n同一标签,1\n同一标签,2\n其他,3/);
 assert.match(result.dataDocument, /\| 同一标签 \| 1 \|/);
@@ -21,7 +21,7 @@ assert.throws(()=>check(source.replace('{value:"A"','{value:1'),undefined,{host:
 
 const summarySource=`data rows=table([{n:0,hidden:99},{n:2,hidden:88},{n:0,hidden:77}]);
 answer tree! {Answer [Table(data=rows,spec={columns:[$.n],labels:{n:"子项数"}})]};`;
-const summary=resolve(check(summarySource,undefined,{host:dariHost}),{},{tableStatistics:true});
+const summary=await resolve(check(summarySource,undefined,{host:dariHost}),{},{tableStatistics:true});
 assert.match(summary.dataDocument,/子项数　非空 3，零值 2，非零 1，最小 0，最大 2，合计 2/);
 assert.doesNotMatch(summary.dataDocument,/hidden|99/);
 assert.doesNotMatch(summary.answer,/仅统计/);
@@ -33,7 +33,7 @@ answer tree! {Answer [LineChart(data=points,spec={
  x:$.hour,series:$.port,value:$.rate,value_labels:{port:$.port.lookup!(picked,["device","iface"])}
 })]};
 `;
-const seriesResult=resolve(check(seriesSource,undefined,{host:dariHost}));
+const seriesResult=await resolve(check(seriesSource,undefined,{host:dariHost}));
 assert.match(seriesResult.dataDocument,/设备甲 \/ 端口一/);
 assert.match(seriesResult.dataDocument,/设备乙 \/ 端口一/);
 assert.deepEqual(seriesResult.values.points.map((row:{port:string})=>row.port),['a','b']);

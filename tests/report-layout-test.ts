@@ -41,7 +41,7 @@ const textNodes = (svg: string): string[] =>
     };
   `;
   const prog = check(src, undefined, { host: dariHost });
-  const out = resolve(prog, {}, { interactiveAnswer: true });
+  const out = await resolve(prog, {}, { interactiveAnswer: true });
   const repHtml = out.artifacts['rep.html'];
   const repSvg = repHtml.match(/<svg\b[\s\S]*?<\/svg>/)?.[0] ?? '';
   assert.ok(repHtml.includes('<span class="card-title">类型分布图</span>'));
@@ -87,7 +87,7 @@ const textNodes = (svg: string): string[] =>
     };
   `;
   const prog = check(src, undefined, { host: dariHost });
-  const out = resolve(prog, {}, {});
+  const out = await resolve(prog, {}, {});
   const svg = out.artifacts['chart_1.svg'];
   assert.ok(!textNodes(svg).includes('120台'), 'explicit labels: false should hide end value labels');
 }
@@ -124,7 +124,7 @@ const textNodes = (svg: string): string[] =>
     answer tree! { Answer [UseReport(ref = rep)] };
   `;
   const prog = check(src, undefined, { host: pctHost });
-  const out = resolve(prog, {}, {});
+  const out = await resolve(prog, {}, {});
   const repHtml = out.artifacts['rep.html'];
   assert.ok(repHtml.includes('29.62%'));
   assert.ok(repHtml.includes('17.40%'), '17.4% should pad to 17.40% for column alignment');
@@ -172,7 +172,7 @@ const textNodes = (svg: string): string[] =>
   `;
   const prog = check(src, undefined, { host: dariHost });
 
-  const repOut = resolve(prog, {}, {});
+  const repOut = await resolve(prog, {}, {});
   const repHtml = repOut.artifacts['rep.html'];
   assert.ok(repHtml.includes('class="report-grid report-grid-2"'));
   assert.ok(repHtml.includes('class="report-kpi"'));
@@ -185,7 +185,7 @@ const textNodes = (svg: string): string[] =>
   assert.ok(repOut.answer.includes('> 仅供参考。'));
   assert.ok(!('error' in readReportPage(repHtml)));
 
-  const htmlOut = resolve(prog, {}, { interactiveAnswer: true });
+  const htmlOut = await resolve(prog, {}, { interactiveAnswer: true });
   assert.ok(htmlOut.answerHtml.includes('class="dari-grid dari-grid-2"'));
   assert.ok(htmlOut.answerHtml.includes('class="dari-kpi"'));
   assert.ok(htmlOut.answerHtml.includes('class="dari-note"'));
@@ -226,7 +226,7 @@ console.log('Report layout tests passed: SVG title suppression, horizontal wrapp
   `;
 
   for (const mode of ['portrait', 'landscape'] as const) {
-    const out = resolve(check(paginatedSrc(mode), undefined, { host: dariHost }), {}, {});
+    const out = await resolve(check(paginatedSrc(mode), undefined, { host: dariHost }), {}, {});
     const repHtml = out.artifacts['rep.html'];
     assert.ok(repHtml.includes(`class="report-deck report-page-${mode}"`), `${mode} deck class`);
     assert.ok(repHtml.includes(`size: A4 ${mode}`), `${mode} @page size`);
@@ -242,7 +242,7 @@ console.log('Report layout tests passed: SVG title suppression, horizontal wrapp
   }
 
   // Explicit scroll mode matches default unpaginated layout
-  const scrollOut = resolve(check(paginatedSrc('scroll'), undefined, { host: dariHost }), {}, {});
+  const scrollOut = await resolve(check(paginatedSrc('scroll'), undefined, { host: dariHost }), {}, {});
   const scrollHtml = scrollOut.artifacts['rep.html'];
   assert.ok(scrollHtml.includes('class="report-sheet"'));
   assert.ok(!scrollHtml.includes('class="report-deck'));

@@ -107,7 +107,7 @@ try{
  payload=Array.from({length:48},(_,hour)=>({
   index:hour,cells:Array.from({length:10},(_,device)=>['d'+device,hour*100+device])
  }));
- const result=run();
+ const result=await run();
  assert.equal(calls,1);
  const [long,wide]=result.dataDocument.split('```csv\n').slice(1).map(block=>block.split('\n```')[0].split('\n'));
  assert.equal(wide.length,49);
@@ -121,7 +121,7 @@ try{
  });
  assert.deepEqual(new Set(long.slice(1)),new Set(expected));
  payload=[{index:0,cells:[['d0',0]]},{index:1,cells:[['d1',2]]}];
- const sparse=run();
+ const sparse=await run();
  assert.match(sparse.dataDocument,/hour,d0,d1\n0,0,\n1,,2/);
  assert.match(sparse.artifacts['overview.html'],/<td>0<\/td><td><\/td>/);
  assert.equal(calls,2);
@@ -137,8 +137,8 @@ try{
    const shape=model.check_type(intent,encoded);
    return {...shape,element:{kind:'schema',fields:{...fields,hour:day}}};
   },
-  execute(){
-   const result=model.execute(undefined,[]);
+  async execute(){
+   const result=await model.execute(undefined,[]);
    return {...result,columns:result.columns.map(column=>column.name==='hour'?{...column,type:'DateTimeUtc'}:column),
     pivot:[{index:'2026-12-05T16:00:00.000Z',cells:[['d0',7]]}]};
   }
@@ -146,7 +146,7 @@ try{
  const dated='data day_format = {time_zone: TimeZone("Asia/Shanghai"), date_style: DateStyle::Date};\n'+source
   .replace('UseReport(ref=overview),LineChart', 'UseReport(ref=overview),Table(data=hourly),LineChart')
   .replaceAll('data=hourly)', 'data=hourly, spec={formats:{hour:day_format}})');
- const formatted=resolve(check(dated,dateModel,{host:dariHost}),{},{model:dateModel});
+ const formatted=await resolve(check(dated,dateModel,{host:dariHost}),{},{model:dateModel});
  assert.match(formatted.artifacts['overview.html'],/<td>2026-12-06<\/td><td>7<\/td>/);
  assert.match(formatted.answer,/\| 2026-12-06 \| 7 \|/);
  assert.match(formatted.dataDocument,/hour,d0\n2026-12-06,7/);
@@ -160,9 +160,9 @@ try{
 {
  const long=source.replace('Table(data=hourly)','LineChart(data=hourly),Table(data=hourly)');
  payload=Array.from({length:100},(_,index)=>({index,cells:[['d0',index]]}));
- const result=resolve(check(long,model,{host:dariHost}),{},{model});
+ const result=await resolve(check(long,model,{host:dariHost}),{},{model});
  assert.equal(result.values.hourly.length,100);
 }
 
 payload=Array.from({length:11},(_,index)=>({index,cells:[['d'+index,index]]}));
-assert.throws(()=>resolve(check(unbounded,model,{host:dariHost}),{},{model}),/Pivot columns exceed max_columns/);
+await assert.rejects(()=>resolve(check(unbounded,model,{host:dariHost}),{},{model}),/Pivot columns exceed max_columns/);

@@ -56,7 +56,7 @@ for (const [val, prec, expected] of vectors) {
     };
   `;
   const prog = check(src, undefined, { host: dariHost });
-  const out = resolve(prog, {}, { interactiveAnswer: true });
+  const out = await resolve(prog, {}, { interactiveAnswer: true });
 
   assert.ok(out.answerHtml.includes('>0.0048Gbit/s<'), 'UseValue should display 0.0048Gbit/s');
   assert.ok(out.answerHtml.includes('>0.0012MB/s<'), 'UseValue should display 0.0012MB/s');

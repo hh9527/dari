@@ -8,8 +8,8 @@ const host={contractId:'unwrap-test',components:[],reportStyle:'',checkFigure(){
 try{
  for(const expr of ['request.n |> unwrap_or(fallback())']){
   const program=check(`data request:Schema({n:Option(Int)})=input();data prepared={n:${expr}};answer tree! {Answer [UseValue(ref=prepared.n)]};`,undefined,{host});
-  calls=0;assert.equal(resolve(program,{request:{n:42}}).answer,'*42*');assert.equal(calls,0);
-  assert.equal(resolve(program,{request:{n:null}}).answer,'*7*');assert.equal(calls,1);
+  calls=0;assert.equal((await resolve(program,{request:{n:42}})).answer,'*42*');assert.equal(calls,0);
+  assert.equal((await resolve(program,{request:{n:null}})).answer,'*7*');assert.equal(calls,1);
  }
  assert.throws(()=>check('data x=ratio(1,2) |> unwrap_or(0.0);answer tree! {Answer []};'),/Option\(T\) and T/);
  assert.throws(()=>check('data x=1 |> unwrap_or(2);answer tree! {Answer []};'),/Option\(T\) and T/);
@@ -38,7 +38,7 @@ const logicDb = new DatabaseSync(':memory:');
 try {
  for (const a of [null, true, false]) {
   for (const b of [true, false]) {
-   const result = resolve(logic, {request:{a,b}});
+   const result = await resolve(logic, {request:{a,b}});
    const both = b ? a : false;
    const either = b ? true : a;
    assert.equal(result.values.both,both);
@@ -57,7 +57,7 @@ answer tree! { Answer [UseValue(ref = selected)] };
 `;
 const fallback = check(fallbackSource);
 for (const [a,b,selected] of [['left','right','left'],['','right',''],[null,'right','right'],[null,null,null]]) {
- assert.equal(resolve(fallback,{request:{a,b}}).values.selected,selected);
+ assert.equal((await resolve(fallback,{request:{a,b}})).values.selected,selected);
 }
 assert.throws(()=>check(fallbackSource.replace('or(request.b)','or("default")')),/fallback requires Option\(String\)/);
 assert.throws(()=>check(fallbackSource.replace('b: Option(String)','b: Option(Int)')),/fallback requires Option\(String\); got Option\(Int\)/);

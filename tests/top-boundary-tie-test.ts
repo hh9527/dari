@@ -132,7 +132,7 @@ const sampleRows = [
     ] };
   `;
   const prog = check(src, model, { host: dariHost });
-  const out = resolve(prog, {}, { model });
+  const out = await resolve(prog, {}, { model });
   assert.ok(out.answer.includes('TIED'));
   assert.ok(out.answer.includes('MULTI_CLEAN'));
   assert.ok(out.answer.includes('BEST_TIED'));

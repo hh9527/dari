@@ -155,7 +155,7 @@ export type RemoteResult={rows:SqlRow[];columns:ResultColumn[];max_rows?:number;
 export type ModelExecutionPort={
     contractId:string;
     implementationId:string;
-    execute(plan:unknown,parameters:unknown[],includeTotal?:boolean,viewport?:ViewportSlice):RemoteResult;
+    execute(plan:unknown,parameters:unknown[],includeTotal?:boolean,viewport?:ViewportSlice):RemoteResult|Promise<RemoteResult>;
 };
 export function findDataset(model:ModelCheckPort,symbol:string):DatasetSymbol|undefined {
     if(Object.hasOwn(model.datasets,symbol))return model.datasets[symbol];

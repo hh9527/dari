@@ -16,12 +16,12 @@ export interface UqlPage {
 /**
  * UQL 远端执行端口。实现由集成方提供，本仓库只定义契约。
  *
- * 引擎必须支持模型渲染出的 UQL 函数、窗口函数和纯位置绑定；`read` 在宿主执行线程上同步返回，
- * 异步引擎须像 PostgreSQL 执行器那样在 worker 中等待。行数不得超过已证明的上界，宿主会复核。
+ * 引擎必须支持模型渲染出的 UQL 函数、窗口函数和纯位置绑定；`read` 原生异步返回 `Promise<UqlPage>`，
+ * I/O 等待期间不占用执行线程（兼容同步返回，宿主统一 `await`）。行数不得超过已证明的上界，宿主会复核。
  */
 export interface UqlExecutor {
   /** 在同一只读快照内执行分页查询；给出 `count` 时同时执行精确计数 */
-  read(page: UqlQuery, count?: UqlQuery): UqlPage;
+  read(page: UqlQuery, count?: UqlQuery): Promise<UqlPage> | UqlPage;
   /** 释放连接与线程；可被重复调用 */
   close(): Promise<void>;
 }

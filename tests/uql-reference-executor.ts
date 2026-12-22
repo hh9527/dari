@@ -101,7 +101,7 @@ export function openUqlReferenceExecutor(database: string): UqlExecutor & {state
   };
   return {
     statements,
-    read(page: UqlQuery, count?: UqlQuery): UqlPage {
+    async read(page: UqlQuery, count?: UqlQuery): Promise<UqlPage> {
       const rows = run(page);
       const total = count ? (run(count)[0]?.total as number | undefined) : undefined;
       return {rows, total: typeof total === 'number' ? total : undefined};

@@ -133,7 +133,7 @@ const src = `
 {
   const { model } = makeModel();
   const prog = check(src, model, { host: dariHost });
-  const out = resolve(prog, {}, { model });
+  const out = await resolve(prog, {}, { model });
   assert.ok(out.answer.startsWith('# 测试交付'));
   assert.equal((out as any).answerHtml, undefined);
   assert.equal((out as any).answerWidgets, undefined);
@@ -143,7 +143,7 @@ const src = `
 {
   const { model, execCalls } = makeModel();
   const prog = check(src, model, { host: dariHost });
-  const out = resolve(prog, {}, { model, interactiveAnswer: true });
+  const out = await resolve(prog, {}, { model, interactiveAnswer: true });
   assert.ok(typeof out.answerHtml === 'string');
   assert.ok(!out.answerHtml.includes('<script'));
   assert.ok(out.answerHtml.includes('<h1>测试交付</h1>'));
@@ -210,7 +210,7 @@ const src = `
 {
   const { model, execCalls } = makeModel();
   const prog = check(src, model, { host: dariHost });
-  const page2 = resolveTableViewport(prog, {}, { model, widgetId: 'table-1', offset: 20, windowSize: 10 });
+  const page2 = await resolveTableViewport(prog, {}, { model, widgetId: 'table-1', offset: 20, windowSize: 10 });
   assert.equal(page2.widgetId, 'table-1');
   assert.equal(page2.component, 'table');
   assert.equal(page2.offset, 20);
@@ -225,7 +225,7 @@ const src = `
   assert.equal(execCalls[0].kind, 'viewport');
 
   // Chart viewport slice
-  const chartSlice = resolveWidgetViewport(prog, {}, { model, widgetId: 'chart-1', offset: 20, windowSize: 10 });
+  const chartSlice = await resolveWidgetViewport(prog, {}, { model, widgetId: 'chart-1', offset: 20, windowSize: 10 });
   assert.equal(chartSlice.widgetId, 'chart-1');
   assert.equal(chartSlice.component, 'chart');
   assert.equal(chartSlice.tableHtml, undefined);
@@ -238,12 +238,12 @@ const src = `
   assert.equal(execCalls.length, 2);
 
   // Rejections
-  assert.throws(() => resolveTableViewport(prog, {}, { model, widgetId: 'table-2', offset: 0, windowSize: 10 }), /not a viewport table/);
-  assert.throws(() => resolveWidgetViewport(prog, {}, { model, widgetId: 'chart-2', offset: 0, windowSize: 10 }), /not a viewport chart/);
-  assert.throws(() => resolveTableViewport(prog, {}, { model, widgetId: 'table-9', offset: 0, windowSize: 10 }), /Unknown interactive table widget/);
-  assert.throws(() => resolveWidgetViewport(prog, {}, { model, widgetId: 'chart-9', offset: 0, windowSize: 10 }), /Unknown interactive widget/);
-  assert.throws(() => resolveTableViewport(prog, {}, { model, widgetId: 'table-1', offset: -1, windowSize: 10 }), /non-negative/);
-  assert.throws(() => resolveTableViewport(prog, {}, { model, widgetId: 'table-1', offset: 0, windowSize: 101 }), /exceeds max_limit/);
+  await assert.rejects(() => resolveTableViewport(prog, {}, { model, widgetId: 'table-2', offset: 0, windowSize: 10 }), /not a viewport table/);
+  await assert.rejects(() => resolveWidgetViewport(prog, {}, { model, widgetId: 'chart-2', offset: 0, windowSize: 10 }), /not a viewport chart/);
+  await assert.rejects(() => resolveTableViewport(prog, {}, { model, widgetId: 'table-9', offset: 0, windowSize: 10 }), /Unknown interactive table widget/);
+  await assert.rejects(() => resolveWidgetViewport(prog, {}, { model, widgetId: 'chart-9', offset: 0, windowSize: 10 }), /Unknown interactive widget/);
+  await assert.rejects(() => resolveTableViewport(prog, {}, { model, widgetId: 'table-1', offset: -1, windowSize: 10 }), /non-negative/);
+  await assert.rejects(() => resolveTableViewport(prog, {}, { model, widgetId: 'table-1', offset: 0, windowSize: 101 }), /exceeds max_limit/);
 }
 
 // 4. Server-side continuous time-axis LineChart uses compact horizontal ticks & keeps full timestamp in dataRows
@@ -372,7 +372,7 @@ const src = `
     };
   `;
   const prog = check(pivotSrc, pivotModel, { host: dariHost });
-  const out = resolve(prog, {}, { model: pivotModel, interactiveAnswer: true });
+  const out = await resolve(prog, {}, { model: pivotModel, interactiveAnswer: true });
   assert.ok(!out.answerHtml.includes('dari-pivot-table'), 'should use unified dari-table-widget');
   assert.ok(out.answerHtml.includes('data-widget-id="table-1"'));
   assert.ok(out.answerHtml.includes('共 24 行 · 2 列'));
@@ -384,8 +384,8 @@ const src = `
   assert.equal(out.answerWidgets?.[1].widgetId, 'table-2');
   assert.equal(out.answerWidgets?.[1].interactive, 'viewport');
   // table-1 (pivot) rejects viewport slicing; table-2 still resolves correctly
-  assert.throws(() => resolveWidgetViewport(prog, {}, { model: pivotModel, widgetId: 'table-1', offset: 0, windowSize: 10 }), /not a viewport table/);
-  const t2 = resolveWidgetViewport(prog, {}, { model: pivotModel, widgetId: 'table-2', offset: 10, windowSize: 10 });
+  await assert.rejects(() => resolveWidgetViewport(prog, {}, { model: pivotModel, widgetId: 'table-1', offset: 0, windowSize: 10 }), /not a viewport table/);
+  const t2 = await resolveWidgetViewport(prog, {}, { model: pivotModel, widgetId: 'table-2', offset: 10, windowSize: 10 });
   assert.equal(t2.widgetId, 'table-2');
   assert.equal(t2.fetched, 10);
   assert.equal(t2.summary, '共 45 条，展示第 11–20 条');
@@ -399,7 +399,7 @@ const src = `
     ${src.replace('Report [', 'Report [\n      p ["汇总 ", UseValue(ref = total_count)],')}
   `;
   const prog = check(reportSrc, model, { host: dariHost });
-  const out = resolve(prog, {}, { model, interactiveAnswer: true });
+  const out = await resolve(prog, {}, { model, interactiveAnswer: true });
   const repHtml = out.artifacts['rep.html'];
   assert.ok(repHtml.includes('class="report-sheet"'));
   assert.ok(repHtml.includes('class="report-card report-table-card"'));

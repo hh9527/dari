@@ -3,12 +3,16 @@ import {readFileSync} from 'node:fs';
 import {availableParallelism} from 'node:os';
 import type {IncomingMessage} from 'node:http';
 import type {Duplex} from 'node:stream';
+import {check,resolveWidgetViewport,validateClientTimeZone} from '@local/dari-core';
 import {resolveSettings,type PluginConfig} from './config.ts';
+import {createIntegration} from './dari-integration.ts';
 import {resolveDialect} from './dialect.ts';
-import {ExecutionPool} from './execution-pool.ts';
 import {isRecord,type AttachmentsService,type FileAttachmentRef,type LogFn,type PluginContext} from './host.ts';
+import {openPostgres,type PostgresExecutor} from './postgres-executor.ts';
+import {openSqlite,type SqliteExecutor} from './sqlite-executor.ts';
 import {PluginWorker} from './plugin-worker.ts';
-import {loadUqlExecutorFactory} from './uql-executor.ts';
+import type {ModelProofs} from './telora-model.ts';
+import {loadUqlExecutor,type UqlExecutor} from './uql-executor.ts';
 import {loadOrCreateDeliveryKey,parseDeliverableHtml,type ParsedDeliverable} from './delivery-html.ts';
 import {acceptWebSocketUpgrade,type WsConnection} from './ws-server.ts';
 
@@ -86,11 +90,45 @@ export function createViewportHandler(options:{
  const dialect=resolveDialect({dialect:c.dialect,postgres:!!postgresEnv});
  const remote={postgresEnv,dialect,uqlExecutor:c.uqlExecutor};
  const needsDataFile=!postgresEnv&&dialect!=='Uql';
- const maxConcurrentExecutions=c.maxConcurrentExecutions??(postgresEnv?8:Math.min(4,availableParallelism()));
- const execution=new ExecutionPool(maxConcurrentExecutions,onClose=>new PluginWorker('',remote,onClose,true));
+ const maxConcurrentExecutions=c.maxConcurrentExecutions??((postgresEnv||dialect==='Uql')?8:Math.min(4,availableParallelism()));
  const models=new Map<string,PluginWorker>();
  const cache=new Map<string,ParsedDeliverable>();
+ const proofsCache=new Map<string,ModelProofs>();
+ let sharedPostgres:PostgresExecutor|undefined;
+ const sharedUql=new Map<string,Promise<UqlExecutor>>();
+ const sharedSqlite=new Map<string,SqliteExecutor>();
  let closed=false;
+
+ function getSharedPostgres():PostgresExecutor{
+  if(closed)throw Error('Web hydration service disposed');
+  if(!sharedPostgres){
+   const conn=process.env[postgresEnv!];
+   if(!conn)throw Error('Missing PostgreSQL connection environment variable '+postgresEnv);
+   sharedPostgres=openPostgres(conn,maxConcurrentExecutions);
+  }
+  return sharedPostgres;
+ }
+ function getSharedUql(modelPath:string):Promise<UqlExecutor>{
+  if(closed)throw Error('Web hydration service disposed');
+  let entry=sharedUql.get(modelPath);
+  if(!entry){
+   entry=loadUqlExecutor(c.uqlExecutor,{model:modelPath}).then(exec=>{
+    if(!exec)throw Error('UQL dialect requires a UQL executor');
+    return exec;
+   });
+   sharedUql.set(modelPath,entry);
+  }
+  return entry;
+ }
+ function getSharedSqlite(dataFile:string):SqliteExecutor{
+  if(closed)throw Error('Web hydration service disposed');
+  let entry=sharedSqlite.get(dataFile);
+  if(!entry){
+   entry=openSqlite(dataFile);
+   sharedSqlite.set(dataFile,entry);
+  }
+  return entry;
+ }
 
  function getModelWorker(modelPath:string){
   if(closed)throw Error('Web hydration service disposed');
@@ -140,34 +178,58 @@ export function createViewportHandler(options:{
   const settings=resolveSettings(manifest.workspaceRoot,options.config);
   if(!settings.model)throw Error('Workspace has no configured DARI model');
   if(needsDataFile&&!settings.dataFile)throw Error('Workspace has no configured DARI dataFile');
+  let nonClosingUql:UqlExecutor|undefined;
   if(dialect==='Uql'){
    if(!c.uqlExecutor)throw Error('UQL dialect requires a UQL executor');
-   await loadUqlExecutorFactory(c.uqlExecutor);
+   const exec=await getSharedUql(settings.model);
+   nonClosingUql={read:(page,count)=>exec.read(page,count),close:async()=>{}};
   }
   const {worker,modelHash}=getModelWorker(settings.model);
   if(manifest.model?.modelHash&&manifest.model.modelHash!==modelHash){
    throw Error('Model has changed since this answer was delivered');
   }
-  const proofs=await worker.request({
-   method:'prepare',
-   source,
-   context:manifest.context,
-   clientTimeZoneStatus:manifest.clientTimeZoneStatus,
-   contextPhase:'submit',
-  });
-  const slice=await execution.request({
-   method:'viewport',
+  const proofsKey=msg.attachmentRef.attachmentId+':'+modelHash;
+  let proofs=proofsCache.get(proofsKey);
+  if(!proofs){
+   proofs=await worker.request({
+    method:'prepare',
+    source,
+    context:manifest.context,
+    clientTimeZoneStatus:manifest.clientTimeZoneStatus,
+    contextPhase:'submit',
+   });
+   if(proofsCache.size>=MAX_LRU_ENTRIES)proofsCache.delete(proofsCache.keys().next().value!);
+   proofsCache.set(proofsKey,proofs!);
+  }else{
+   proofsCache.delete(proofsKey);
+   proofsCache.set(proofsKey,proofs);
+  }
+  const nonClosingPg=postgresEnv?(()=>{const pg=getSharedPostgres();return {read:pg.read,close:async()=>{}};})():undefined;
+  const nonClosingSqlite=needsDataFile?(()=>{const sq=getSharedSqlite(settings.dataFile!);return {read:sq.read,close:async()=>{}};})():undefined;
+  const integration=await createIntegration({
    proofs,
-   model:settings.model,
-   database:needsDataFile?settings.dataFile:undefined,
-   source,
-   context:manifest.context,
-   clientTimeZoneStatus:manifest.clientTimeZoneStatus,
-   contextContractId:manifest.contextContractId,
-   widgetId:msg.widgetId,
-   offset:msg.offset,
-   windowSize:msg.windowSize,
+   dialect,
+   ...(nonClosingPg?{postgresEnv,postgresExecutor:nonClosingPg}:{}),
+   ...(nonClosingUql?{uql:nonClosingUql}:{}),
+   ...(nonClosingSqlite?{database:settings.dataFile,sqlite:nonClosingSqlite}:{}),
   });
+  let slice;
+  try{
+   const program=check(source,integration.checker,integration.options);
+   validateClientTimeZone(program,manifest.context,manifest.clientTimeZoneStatus,'submit');
+   slice=await resolveWidgetViewport(program,{},{
+    widgetId:msg.widgetId,
+    offset:msg.offset,
+    windowSize:msg.windowSize,
+    tableStatistics:false,
+    model:integration.executor,
+    context:manifest.context,
+    clientTimeZoneStatus:manifest.clientTimeZoneStatus,
+    contextContractId:manifest.contextContractId,
+   });
+  }finally{
+   await integration.close();
+  }
   return {
    type:'viewport.result',
    reqId:msg.reqId,
@@ -210,13 +272,18 @@ export function createViewportHandler(options:{
 
  return {
   onMessage,
-  clearCache(){cache.clear();},
+  clearCache(){cache.clear();proofsCache.clear();},
   dispose(){
    closed=true;
    cache.clear();
+   proofsCache.clear();
    for(const model of models.values())model.close();
    models.clear();
-   execution.close();
+   if(sharedPostgres){const pg=sharedPostgres;sharedPostgres=undefined;void pg.close();}
+   for(const sq of sharedSqlite.values())void sq.close();
+   sharedSqlite.clear();
+   for(const pending of sharedUql.values())void pending.then(exec=>exec.close(),()=>{});
+   sharedUql.clear();
   },
  };
 }

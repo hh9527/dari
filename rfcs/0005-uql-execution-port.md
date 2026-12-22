@@ -13,7 +13,7 @@
 ## 设计
 
 - `resolveDialect({dialect, postgres})` 是方言的唯一解析点：缺省沿用连接推导，显式声明必须与连接一致；`ModelDialect` 的拼写与模型枚举一致
-- `UqlExecutor` 是导出的执行契约：同步 `read(page, count?)` 返回 `{rows, total?}`，`close()` 释放资源。形状对齐 `openPostgres` 的返回值，异步引擎由集成方在 worker 中等待。`loadUqlExecutor(path, options)` 按模块路径加载 `openUqlExecutor` 并复核模块契约
+- `UqlExecutor` 是导出的执行契约：异步 `read(page, count?)` 返回 `Promise<{rows, total?}>`（兼容同步返回，宿主统一 `await`），`close()` 释放资源。形状对齐异步 `openPostgres` / `openSqlite` 的返回值，远端 HTTP/RPC 等待期间不占用执行线程。`loadUqlExecutor(path, options)` 按模块路径加载 `openUqlExecutor` 并复核模块契约
 - `createIntegration` 接受 `dialect` 与 `uql`；UQL 下 `execute` 把已绑定的分页与计数查询交给执行器，缺执行器时在打开模型前拒绝。远端 `pivot` 由模型在 UQL 下于检查期拒绝，集成层对残留的 pivot 计划同样拒绝
 - `bind()` 在 UQL 模式下把渲染器的裸 `?` 按文本顺序对应到出现序展开的 `bindings`，并与协议下发的 `:__dari_<index>` 记号一并绑定为位置参数；`?` 数与绑定数不一致时拒绝
 - 插件配置 `dari.dialect` 与 `dari.uqlExecutor` 沿 worker 与 service 两条路径传递；UQL 与 PostgreSQL 远端不要求工作区 `dataFile`

@@ -85,7 +85,7 @@ try {
         data same_end = end == span.end;
         answer tree! { Answer [UseValue(ref = end), UseValue(ref = same_end)] };
       `;
-      const resolved = resolve(check(source,undefined,{host:dariHost}));
+      const resolved = await resolve(check(source,undefined,{host:dariHost}));
       assert.equal(resolved.values.same_end, true);
     }
   }

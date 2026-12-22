@@ -131,14 +131,14 @@ try {
         [grouped.replace('avg(a.cpu_usage)', 'max(a.cpu_usage)'), /60%/],
         [grouped.replace('time_bucket(a.ts, CalendarUnit::Day)', 'time_bucket(a.ts, CalendarUnit::Day, TimeZone("America/New_York"))'), /2026-01-31 05:00:00 .*20%/],
     ] as const) {
-        const output = integrations.map(integration => {
+        const output = await Promise.all(integrations.map(async integration => {
             const program = check(draft, integration.checker, integration.options);
             if(draft.includes('union_all!'))assert.ok(program.bindings.get('rows')?.type.inner?.fields?.Name);
-            return resolve(program, {}, {
+            return (await resolve(program, {}, {
                 model: integration.executor,
                 contextContractId: integration.options.contextContractId
-            }).answer;
-        });
+            })).answer;
+        }));
         assert.equal(output[1], output[0]);
         assert.match(output[1], expected);
     }

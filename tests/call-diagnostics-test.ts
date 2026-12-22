@@ -20,4 +20,4 @@ assert.throws(()=>check(source),error=>{
 });
 const fixed=check(source.replaceAll('rows.port |> unwrap_or("未命名端口")','rows.port'));
 assert.equal(show(fixed.bindings.get('labeled')!.type),'Schema({label: String, port: String})');
-assert.equal(resolve(fixed,{rows:{device:null,port:'PON-1'}}).values.labeled.label,'未登记设备 / PON-1');
+assert.equal((await resolve(fixed,{rows:{device:null,port:'PON-1'}})).values.labeled.label,'未登记设备 / PON-1');

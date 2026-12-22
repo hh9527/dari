@@ -197,7 +197,7 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
   answer tree! { Answer [UseValue(ref = local_total), " / ", UseValue(ref = local_fetched), " / ", UseValue(ref = alias_total), " / ", UseValue(ref = viewed_total)] };
  `;
  const checked=check(src,model);
- const out=resolve(checked,{},{model});
+ const out=await resolve(checked,{},{model});
  assert.equal(out.values.local_total,3);
  assert.equal(out.values.local_fetched,3);
  assert.equal(out.values.alias_total,3);
@@ -332,7 +332,7 @@ if(existsSync(wasmUrl)){
  const ctxSchema={kind:'schema' as const,fields:{epochMillis:{kind:'scalar' as const,name:'Instant'},timeZone:{kind:'option' as const,inner:{kind:'scalar' as const,name:'String'}}}};
  const compiledPost=check(postFieldSrc,ctxModel,{host:dariHost,contextType:ctxSchema,contextContractId:'c1'});
  const nowMs=Date.parse('2026-12-19T12:00:00Z');
- const outPost=resolve(compiledPost,{},{model:ctxModel,contextContractId:'c1',context:{epochMillis:nowMs,timeZone:'Asia/Shanghai'}});
+ const outPost=await resolve(compiledPost,{},{model:ctxModel,contextContractId:'c1',context:{epochMillis:nowMs,timeZone:'Asia/Shanghai'}});
  assert.equal(outPost.values.s,Date.parse('2026-12-18T16:00:00Z'));
  assert.equal(outPost.values.e,nowMs);
 

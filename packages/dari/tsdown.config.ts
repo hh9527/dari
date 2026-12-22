@@ -1,6 +1,6 @@
 import { defineConfig } from 'tsdown';
 
-// 发布主程序以及独立的模型和 PostgreSQL worker。
+// 发布主程序以及独立的模型和 SQLite worker。
 // 库（dari-core / dari-model）在构建期被内联，不单独产出文件。
 export default defineConfig([
   {
@@ -15,14 +15,14 @@ export default defineConfig([
     hash: false,
     unbundle: false,
     outExtensions: () => ({ js: '.mjs' }),
-    deps: { alwaysBundle: [/^@local\/dari/, /^echarts/, /^zrender/, /^tslib$/, /^@js-temporal\//, /^jsbi$/] },
+    deps: { alwaysBundle: [/^@local\/dari/, /^pg$/, /^echarts/, /^zrender/, /^tslib$/, /^@js-temporal\//, /^jsbi$/] },
     loader: { '.md': 'text' },
   },
   {
-    // worker 自带依赖：胶水 + located-input + telora-wasm 打成一个文件。
+    // worker 自带依赖：胶水 + located-input + telora-wasm / dari-core 打成一个文件。
     entry: {
       'model-worker': '../dari-model/src/model-worker.mjs',
-      'postgres-worker': '../dari-model/src/postgres-worker.mjs',
+      'sqlite-worker': '../dari-model/src/sqlite-worker.mjs',
     },
     format: 'esm',
     platform: 'node',
@@ -32,7 +32,7 @@ export default defineConfig([
     dts: false,
     hash: false,
     unbundle: false,
-    deps: { alwaysBundle: [/^pg$/] },
+    deps: { alwaysBundle: [/^@local\/dari/, /^@js-temporal\//, /^jsbi$/] },
     outExtensions: () => ({ js: '.mjs' }),
   },
 ]);
