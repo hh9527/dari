@@ -207,12 +207,33 @@ function extractNumericSamples(entry: unknown, kind: string, axis: 'x' | 'y'): n
     if (kind === 'box' && unwrapped.length >= 5) {
       return [unwrapped[0], unwrapped[2], unwrapped[4]].filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
     }
-    const candidate = axis === 'y'
-      ? (typeof unwrapped[0] === 'number' ? unwrapped[0] : unwrapped[1])
-      : (typeof unwrapped[1] === 'number' ? unwrapped[1] : unwrapped[0]);
-    return typeof candidate === 'number' && Number.isFinite(candidate) ? [candidate] : [];
+    if (kind === 'heatmap' && unwrapped.length >= 3) {
+      return typeof unwrapped[2] === 'number' && Number.isFinite(unwrapped[2]) ? [unwrapped[2]] : [];
+    }
+    if (unwrapped.length >= 2) {
+      const candidate = axis === 'y' ? unwrapped[0] : unwrapped[1];
+      return typeof candidate === 'number' && Number.isFinite(candidate) ? [candidate] : [];
+    }
+    if (unwrapped.length === 1) {
+      return typeof unwrapped[0] === 'number' && Number.isFinite(unwrapped[0]) ? [unwrapped[0]] : [];
+    }
+    return [];
   }
   return [];
+}
+
+function extractAxisCoord(entry: unknown): number | null {
+  const unwrapped =
+    entry && typeof entry === 'object' && !Array.isArray(entry) && 'value' in (entry as Record<string, unknown>)
+      ? (entry as Record<string, unknown>).value
+      : entry;
+  const raw = Array.isArray(unwrapped) ? unwrapped[0] : unwrapped;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if (typeof raw === 'string') {
+    const parsed = Date.parse(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 export function extractStaticZoomProfile(payload: ChartClientPayload): StaticZoomProfile | null {
@@ -229,14 +250,78 @@ export function extractStaticZoomProfile(payload: ChartClientPayload): StaticZoo
   const axisType: 'category' | 'time' | 'value' =
     primaryAxis.type === 'time' ? 'time' : primaryAxis.type === 'value' ? 'value' : 'category';
   const seriesList = asArray<any>(opt.series as any);
+  const isBarLike = BAR_LIKE_KINDS.has(payload.kind);
+  const unitWord: '点' | '条' = POINT_UNIT_KINDS.has(payload.kind) ? '点' : '条';
+
+  if (axisType === 'time' || axisType === 'value') {
+    const points: { x: number; yVals: number[] }[] = [];
+    const xSet = new Set<number>();
+    for (const s of seriesList) {
+      if (!s || !Array.isArray(s.data)) continue;
+      for (const entry of s.data) {
+        const x = extractAxisCoord(entry);
+        if (x === null) continue;
+        xSet.add(x);
+        points.push({ x, yVals: extractNumericSamples(entry, payload.kind, axis) });
+      }
+    }
+    if (xSet.size > 0) {
+      if (xSet.size <= 1) return null;
+      const sortedXs = [...xSet].sort((a, b) => a - b);
+      const total = sortedXs.length;
+      const xPos = new Map<number, number>();
+      for (let i = 0; i < total; i++) xPos.set(sortedXs[i], i);
+      const initialWindow = isBarLike && total > INITIAL_BAR_WINDOW ? INITIAL_BAR_WINDOW : total;
+      const bucketCount = Math.min(80, total);
+      const acc = Array.from({ length: bucketCount }, (_, b) => {
+        const firstPos = Math.floor((b * total) / bucketCount);
+        const lastExclusive = Math.max(firstPos + 1, Math.floor(((b + 1) * total) / bucketCount));
+        const lastPos = Math.min(total - 1, lastExclusive - 1);
+        return { firstPos, lastPos, minVal: Infinity, maxVal: -Infinity, sum: 0, count: 0 };
+      });
+      for (const pt of points) {
+        const pos = xPos.get(pt.x)!;
+        const b = Math.min(bucketCount - 1, Math.floor((pos * bucketCount) / total));
+        const slot = acc[b];
+        for (const v of pt.yVals) {
+          if (v < slot.minVal) slot.minVal = v;
+          if (v > slot.maxVal) slot.maxVal = v;
+          slot.sum += v;
+          slot.count++;
+        }
+      }
+      const buckets: ChartOverviewProfileBucket[] = acc.map((slot) => ({
+        firstPos: slot.firstPos,
+        lastPos: slot.lastPos,
+        min: slot.count > 0 ? slot.minVal : null,
+        avg: slot.count > 0 ? slot.sum / slot.count : null,
+        max: slot.count > 0 ? slot.maxVal : null,
+        count: slot.count,
+      }));
+      return {
+        axis,
+        axisType,
+        total,
+        initialWindow,
+        unitWord,
+        overview: {
+          mode: isBarLike ? 'bar_distribution' : 'envelope',
+          total,
+          windowOffset: 0,
+          windowSize: initialWindow,
+          buckets: bucketCount,
+          globalProfile: { total, buckets },
+        },
+      };
+    }
+  }
+
   const total =
     axisType === 'category' && Array.isArray(primaryAxis.data)
       ? primaryAxis.data.length
       : seriesList.reduce((max, s) => Math.max(max, Array.isArray(s?.data) ? s.data.length : 0), 0);
   if (total <= 1) return null;
 
-  const isBarLike = BAR_LIKE_KINDS.has(payload.kind);
-  const unitWord: '点' | '条' = POINT_UNIT_KINDS.has(payload.kind) ? '点' : '条';
   const initialWindow = isBarLike && total > INITIAL_BAR_WINDOW ? INITIAL_BAR_WINDOW : total;
   const bucketCount = Math.min(80, total);
   const buckets: ChartOverviewProfileBucket[] = [];

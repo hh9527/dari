@@ -113,4 +113,28 @@ const singlePointPayload: ChartClientPayload = {
 };
 assert.equal(extractStaticZoomProfile(singlePointPayload), null);
 
+// 5. Missing values ([ts, null]) must never leak timestamps into Y stats, and mismatched series align by X coord.
+const t0 = Date.UTC(2026, 11, 21, 15);
+const t1 = Date.UTC(2026, 11, 21, 16);
+const t2 = Date.UTC(2026, 11, 21, 17);
+const t3 = Date.UTC(2026, 11, 21, 18);
+const sparsePayload: ChartClientPayload = {
+  ...linePayload,
+  option: {
+    ...linePayload.option,
+    series: [
+      { name: 's1', type: 'line', data: [[t0, null], [t1, 10], [t2, 20], [t3, 30]] },
+      { name: 's2', type: 'line', data: [[t0, 50], [t3, 80]] },
+    ],
+  },
+};
+const sparseProfile = extractStaticZoomProfile(sparsePayload);
+assert.ok(sparseProfile);
+assert.equal(sparseProfile.total, 4);
+assert.equal(sparseProfile.overview.globalProfile?.buckets.length, 4);
+assert.equal(sparseProfile.overview.globalProfile?.buckets[0].min, 50);
+assert.equal(sparseProfile.overview.globalProfile?.buckets[0].max, 50);
+assert.equal(sparseProfile.overview.globalProfile?.buckets[1].max, 10);
+assert.equal(sparseProfile.overview.globalProfile?.buckets[3].max, 80);
+
 console.log('Unified top zoom slider profile and inside-only ECharts hydration passed');
