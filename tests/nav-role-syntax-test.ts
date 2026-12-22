@@ -244,4 +244,29 @@ for (const [label, source, code] of [
  assert.ok(!nestedField.diagnostics.some(d => d.code === 'member-is-nav-role'));
 }
 
+{
+ const source = `data r = query! {
+  from(demo::Hub as h)
+  |> group_by({hub: h.hub_id})
+  |> project({hub: $.hub, name: h.ports.vlans.name, n: count()})
+  |> order_by(asc($.hub)) |> top(5)
+ }; answer tree! { Answer [] };`;
+ const {diagnostics} = analyze(source, model);
+ const diagnosis = diagnostics.find(d => d.code === 'member-is-nav-role');
+ assert.ok(diagnosis, JSON.stringify(diagnostics));
+ assert.equal(diagnosis.at, source.indexOf('h.ports.vlans.name'));
+ assert.match(diagnosis.suggestion ?? '', /connect\(deny_none\(h->ports\) as peer\)/);
+ assert.ok(!diagnostics.some(d => d.code === 'unknown-binding'));
+
+ const repaired = compile(`
+  from(demo::Hub as h)
+  |> connect(deny_none(h->ports) as p)
+  |> connect(deny_none(p->vlans) as v)
+  |> group_by({id: v.vlan_id})
+  |> project({id: $.id, name: v.name, n: count()})
+  |> order_by(asc($.id)) |> top(5)
+ `);
+ assert.deepEqual(repaired.warnings, []);
+}
+
 console.log('Nav-role streaming syntax and diagnostics passed');
