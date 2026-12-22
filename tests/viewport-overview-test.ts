@@ -65,6 +65,11 @@ const barTs = new Date(baseMs + 500 * 600_000).toISOString();
 for (let i = 0; i < 80; i++) {
   insKpi.run(10 + i * 0.9, 50, `bar-${String(i).padStart(2, '0')}`, `Bar-${i}`, 'p-b', 'proj', 't1', barTs);
 }
+// 145 devices at one timestamp for category-axis LineChart & BarChart overflow tests
+const catTs = new Date(baseMs + 600 * 600_000).toISOString();
+for (let i = 0; i < 145; i++) {
+  insKpi.run(5 + (i % 90), 50, `cat-${String(i).padStart(3, '0')}`, `Cat-${String(i).padStart(3, '0')}`, 'p-c', 'proj', 't1', catTs);
+}
 // 150 negative optical power points
 const insOnu = db.prepare('INSERT INTO "PonDeviceOnuKPI" (resId, parentId, projectId, tenantId, ts, onuHwOpticsRxPower) VALUES (?, ?, ?, ?, ?, ?)');
 for (let i = 0; i < 150; i++) {
@@ -144,7 +149,7 @@ try {
   const pivotSrc = `
     data series = query! {
       from(ic::NETWORK_DEVICE_KPI as k)
-      |> filter(k.res_id != ic::NetworkDeviceById("dev-0") && !starts_with(k.device_name, "Bar-"))
+      |> filter(k.res_id != ic::NetworkDeviceById("dev-0") && !starts_with(k.device_name, "Bar-") && !starts_with(k.device_name, "Cat-"))
       |> group_by({ ts: k.ts, dev: k.res_id })
       |> project({ ts: $.ts, dev: $.dev, cpu: avg(k.cpu_usage) })
       |> pivot({
@@ -256,7 +261,7 @@ try {
   assert.throws(() => check(`
     data series = query! {
       from(ic::NETWORK_DEVICE_KPI as k)
-      |> filter(k.res_id != ic::NetworkDeviceById("dev-0") && !starts_with(k.device_name, "Bar-"))
+      |> filter(k.res_id != ic::NetworkDeviceById("dev-0") && !starts_with(k.device_name, "Bar-") && !starts_with(k.device_name, "Cat-"))
       |> group_by({ ts: k.ts, dev: k.res_id })
       |> project({ ts: $.ts, dev: $.dev, cpu: avg(k.cpu_usage) })
       |> pivot({ index: $.ts, columns: $.dev, values: $.cpu, max_columns: 3 })
@@ -269,7 +274,7 @@ try {
   assert.throws(() => check(`
     data long_series = query! {
       from(ic::NETWORK_DEVICE_KPI as k)
-      |> filter(k.res_id != ic::NetworkDeviceById("dev-0") && !starts_with(k.device_name, "Bar-"))
+      |> filter(k.res_id != ic::NetworkDeviceById("dev-0") && !starts_with(k.device_name, "Bar-") && !starts_with(k.device_name, "Cat-"))
       |> group_by({ ts: k.ts, dev: k.res_id })
       |> project({ ts: $.ts, dev: $.dev, cpu: avg(k.cpu_usage) })
       |> order_by(asc($.dev), asc($.ts))
@@ -305,7 +310,71 @@ try {
   assert.equal(w7.chartPayload?.overview, undefined);
   assert.ok(!r7.answerHtml!.includes('data-has-overview="true"'));
 
-  console.log('Viewport overview & pivot|>fit_to_view() e2e tests passed (single-series, pivot, negative dBm, ranked BarChart strip, Pivot Table rejection, long-table rejection, empty overview omitted)');
+  // 8. Category-axis LineChart (145 rows) must reject windowSize > max_limit and report actual slice metadata
+  const catLineSrc = `
+    data cats = query! {
+      from(ic::NETWORK_DEVICE_KPI as k)
+      |> filter(starts_with(k.device_name, "Cat-"))
+      |> project({ name: k.device_name, cpu: k.cpu_usage })
+      |> order_by(asc($.name))
+      |> fit_to_view()
+    };
+    answer tree! {
+      Answer [
+        LineChart(data = cats, spec = { x: $.name, value: $.cpu, title: "分类 CPU 折线" })
+      ]
+    };
+  `;
+  const p8 = check(catLineSrc, integration.checker, integration.options);
+  const r8 = await resolve(p8, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
+  const w8 = r8.answerWidgets![0];
+  assert.equal(Boolean(w8.hasOverview), false);
+  assert.equal(w8.total, 145);
+  assert.equal(w8.offset, 45);
+  assert.equal(w8.windowSize, 100);
+  assert.equal(w8.fetched, 100);
+  assert.equal(w8.chartPayload?.dataRows.length, 100);
+  await assert.rejects(
+    resolveWidgetViewport(p8, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 0, windowSize: 145 }),
+    /Viewport windowSize exceeds max_limit \(100\)/,
+  );
+  const catDetail = await resolveWidgetViewport(p8, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 10, windowSize: 60 });
+  assert.equal(catDetail.offset, 10);
+  assert.equal(catDetail.windowSize, 60);
+  assert.equal(catDetail.fetched, 60);
+  assert.equal(catDetail.chartPayload?.dataRows.length, 60);
+  assert.match(catDetail.summary, /共 145 条，展示第 11–70 条/);
+
+  // 9. BarChart with bar_distribution overview (145 rows) must reject windowSize > max_limit
+  const catBarSrc = `
+    data bar_cats = query! {
+      from(ic::NETWORK_DEVICE_KPI as k)
+      |> filter(starts_with(k.device_name, "Cat-"))
+      |> project({ id: k.res_id, cpu: k.cpu_usage })
+      |> order_by(desc($.cpu), asc($.id))
+      |> fit_to_view()
+    };
+    answer tree! {
+      Answer [
+        BarChart(data = bar_cats, spec = { category: $.id, value: $.cpu, title: "分类 CPU 排行" })
+      ]
+    };
+  `;
+  const p9 = check(catBarSrc, integration.checker, integration.options);
+  const r9 = await resolve(p9, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
+  const w9 = r9.answerWidgets![0];
+  assert.equal(w9.hasOverview, true);
+  assert.equal(w9.total, 145);
+  assert.equal(w9.chartPayload?.overview?.mode, 'bar_distribution');
+  await assert.rejects(
+    resolveWidgetViewport(p9, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 0, windowSize: 145 }),
+    /Viewport windowSize exceeds max_limit \(100\)/,
+  );
+  const barDetail = await resolveWidgetViewport(p9, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 0, windowSize: 50 });
+  assert.equal(barDetail.windowSize, 50);
+  assert.equal(barDetail.fetched, 50);
+
+  console.log('Viewport overview & pivot|>fit_to_view() e2e tests passed (single-series, pivot, negative dBm, ranked BarChart strip, Pivot Table rejection, long-table rejection, empty overview omitted, category LineChart & BarChart max_limit enforcement)');
 } finally {
   await integration.close();
   rmSync(dir, { recursive: true, force: true });

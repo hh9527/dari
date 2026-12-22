@@ -668,7 +668,9 @@ loader.load({
       const requestSlice = (nextOffset: number, nextWindowSize: number) => {
         if (!canHydrate) return;
         const clampedOffset = Math.max(0, nextOffset);
-        const maxAllowed = hasOverview ? Math.max(seg.maxWindowSize, total) : seg.maxWindowSize;
+        const overviewMode = chartPayload && chartPayload.overview ? chartPayload.overview.mode : null;
+        const canZoomBeyondLimit = hasOverview && (overviewMode === "envelope" || overviewMode === "multi_mean");
+        const maxAllowed = canZoomBeyondLimit ? Math.max(seg.maxWindowSize, total) : seg.maxWindowSize;
         const clampedSize = Math.max(1, Math.min(maxAllowed, nextWindowSize));
         const mySeq = ++reqCounter.current;
         setLoading(true);

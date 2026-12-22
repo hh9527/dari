@@ -1290,16 +1290,17 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    const tableHtml=renderPlainTableHtml(node,vpData.rows,spec,node.checkedFields);
    return {widgetId,component:'table',binding:bindingName,offset,windowSize,maxWindowSize:input.viewport.max_limit,total,fetched,summary,tableHtml};
   }
-  const hasOverview=Boolean(input.viewport.has_overview);
-  if(!hasOverview&&windowSize>input.viewport.max_limit)throw Error('Viewport windowSize exceeds max_limit ('+input.viewport.max_limit+')');
+  const ovSpec=await overviewChartSpec(node,input);
+  const supportsOverviewWindow=Boolean(input.viewport.has_overview&&ovSpec.valueField&&ovSpec.isNumericVal&&ovSpec.isTimeSeries);
+  if(!supportsOverviewWindow&&windowSize>input.viewport.max_limit)throw Error('Viewport windowSize exceeds max_limit ('+input.viewport.max_limit+')');
   const previous=dataScope;dataScope='answer';
-  let figure:import('./host.ts').FigureOutput;
+  let figure:import('./host.ts').FigureOutput & {viewportOffset?:number;viewportWindowSize?:number};
   try{figure=await renderChart(node,{limit:Math.min(windowSize,input.viewport.max_limit),offset,windowSize});}finally{dataScope=previous;}
   if(!figure.chartPayload)throw Error('Chart widget did not produce a client payload: '+widgetId);
   const ovMeta=figure.chartPayload.overview;
   const total=ovMeta?.total??tableTotals.get(bindingName)??0;
-  const effectiveOffset=ovMeta?.windowOffset??offset;
-  const effectiveWindowSize=ovMeta?.windowSize??windowSize;
+  const effectiveOffset=ovMeta?.windowOffset??figure.viewportOffset??offset;
+  const effectiveWindowSize=ovMeta?.windowSize??figure.viewportWindowSize??Math.min(windowSize,input.viewport.max_limit);
   const fetched=figure.chartPayload.viewGranularity==='overview'
    ?figure.chartPayload.dataRows.length
    :(input.pivot?Math.min(effectiveWindowSize,Math.max(0,total-effectiveOffset)):figure.chartPayload.dataRows.length);
