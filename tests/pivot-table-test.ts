@@ -28,7 +28,7 @@ const source=`data hourly=query! {
  from(Sample as a)
   |> filter(${Array.from({length:12},(_,i)=>'a.device == "d'+i+'"').join(' || ')})
   |> project({hour:a.hour,device:a.device,rate:a.rate})
-  |> pivot({index:$.hour,columns:$.device,values:$.rate,max_rows:48,max_columns:12})
+  |> pivot({index:$.hour,columns:$.device,values:$.rate,max_rows:48,max_columns:10})
 };
 report overview=tree! {Report(title="Overview") [Table(data=hourly)]};
 answer tree! {Answer [UseReport(ref=overview),LineChart(data=hourly)]};`;
@@ -68,7 +68,7 @@ assert.throws(()=>check(source,nullableAxis,{host:dariHost}),/pivot columns colu
 assert.doesNotThrow(()=>check(unbounded,model,{host:dariHost}));
 const thirteen=source.replace('a.device == "d11"', 'a.device == "d11" || a.device == "d12"');
 assert.doesNotThrow(()=>check(thirteen,model,{host:dariHost}));
-const ranked=unbounded.replace('max_columns:12','max_columns:12,rank_columns:[desc(sum($.rate)),asc($.device)]');
+const ranked=unbounded.replace('max_columns:10','max_columns:10,rank_columns:[desc(sum($.rate)),asc($.device)]');
 assert.doesNotThrow(()=>check(ranked,model,{host:dariHost}));
 assert.throws(()=>check(ranked.replace(',asc($.device)',''),model,{host:dariHost}),/Use rank_columns/);
 const windowRanked=ranked.replace('sum($.rate)','window_measure($.rate)');
@@ -100,15 +100,15 @@ const db=new DatabaseSync(':memory:');
 try{
  const run=()=>resolve(program,{},{model});
  payload=Array.from({length:48},(_,hour)=>({
-  index:hour,cells:Array.from({length:12},(_,device)=>['d'+device,hour*100+device])
+  index:hour,cells:Array.from({length:10},(_,device)=>['d'+device,hour*100+device])
  }));
  const result=run();
  assert.equal(calls,1);
  const [long,wide]=result.dataDocument.split('```csv\n').slice(1).map(block=>block.split('\n```')[0].split('\n'));
  assert.equal(wide.length,49);
- assert.equal(long.length,577);
- assert.equal(wide[0].split(',').length,13);
- assert.equal((result.artifacts['overview.html'].match(/<th>/g)??[]).length,13);
+ assert.equal(long.length,481);
+ assert.equal(wide[0].split(',').length,11);
+ assert.equal((result.artifacts['overview.html'].match(/<th>/g)??[]).length,11);
  const keys=wide[0].split(',').slice(1);
  const expected=wide.slice(1).flatMap(line=>{
   const [hour,...values]=line.split(',');
@@ -120,7 +120,7 @@ try{
  assert.match(sparse.dataDocument,/hour,d0,d1\n0,0,\n1,,2/);
  assert.match(sparse.artifacts['overview.html'],/<td>0<\/td><td><\/td>/);
  assert.equal(calls,2);
- assert.throws(()=>check(source.replace('max_columns:12','max_columns:13'),model,{host:dariHost}),/at most 12 data columns/);
+ assert.throws(()=>check(source.replace('max_columns:10','max_columns:11'),model,{host:dariHost}),/max_columns exceeds expression limit \(1\.\.10\)/);
  assert.throws(()=>check(source.replace('max_rows:48','max_rows:111'),model,{host:dariHost}),/<= 110/);
 
  const day={...sharedTypes.Instant,wireStorage:'DateTimeUtc',codec:instantWireCodec('DateTimeUtc')};
@@ -153,11 +153,11 @@ try{
 }finally{db.close();}
 
 {
- const long=source.replace('max_rows:48','max_rows:500').replace('Table(data=hourly)','LineChart(data=hourly)');
- payload=Array.from({length:500},(_,index)=>({index,cells:[['d0',index]]}));
+ const long=source.replace('max_rows:48','max_rows:400').replace('Table(data=hourly)','LineChart(data=hourly)');
+ payload=Array.from({length:400},(_,index)=>({index,cells:[['d0',index]]}));
  const result=resolve(check(long,model,{host:dariHost}),{},{model});
- assert.equal(result.values.hourly.length,500);
+ assert.equal(result.values.hourly.length,400);
 }
 
-payload=Array.from({length:13},(_,index)=>({index,cells:[['d'+index,index]]}));
+payload=Array.from({length:11},(_,index)=>({index,cells:[['d'+index,index]]}));
 assert.throws(()=>resolve(check(unbounded,model,{host:dariHost}),{},{model}),/Pivot columns exceed max_columns/);

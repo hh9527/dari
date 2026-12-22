@@ -399,7 +399,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   else if(b.ast.k==='call'&&b.ast.name==='input'){try{v=convert(b.type,inputs[name],'parse');}catch(e){throw Error('Invalid input '+name+': '+(e as Error).message);}}
   else if(b.kind==='tree'){const previous=dataScope;dataScope=name===p.answer?'answer':'reports/'+name;try{v=render(b.ast.root);}finally{dataScope=previous;}}
   else if(b.kind==='literal_table'){
-   if(b.result!.maxRows!>500)throw Error('Materialization requires a proven bound <= 500');
+   if(b.result!.maxRows!>MAX_RESULT_ROWS)throw Error('Materialization requires a proven bound <= '+MAX_RESULT_ROWS);
    const rows=b.ast.args[0].items.map((row:Node)=>convert(b.type.inner!,value(row),'parse'));
    v=attachTableCounts(rows,rows.length);
   }
@@ -601,15 +601,26 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(defaults.length)spec.value_labels=Object.fromEntries(defaults);
   if(n.checkedValueLabels){
    spec.value_labels={...spec.value_labels,...Object.fromEntries(Object.entries(n.checkedValueLabels).map(([key,config])=>{
-    const {entries,fallback,keyColumn='value',labelColumns}=config as {entries:Node;fallback?:Node;keyColumn?:string;labelColumns?:string[]};
-    const rows=labelColumns?binding(entries.path[0]):entries.items.map((entry:Node)=>Object.fromEntries(
-     entry.fields.map((field:Node)=>[field.name,value(field.value)])));
+    const {entries,fallback,keyColumn='value',labelColumns,sameViewport}=config as {entries:Node;fallback?:Node;keyColumn?:string;labelColumns?:string[];sameViewport?:boolean};
+    const rows=labelColumns
+     ?(sameViewport&&n.checkedViewport?remoteViewport(entries.path[0],n.checkedViewport).rows:binding(entries.path[0]))
+     :entries.items.map((entry:Node)=>Object.fromEntries(entry.fields.map((field:Node)=>[field.name,value(field.value)])));
+    const unwrapText=(cell:unknown):string|undefined=>{
+     const inner=pivotCell(cell);
+     return inner==null||inner===''?undefined:String(inner);
+    };
     const labels=new Map<unknown,string>();
     for(const row of rows){
      const input=row[keyColumn];
      const labelKey=input&&typeof input==='object'&&typeof input.tag==='string'?display(input):input;
-     if(labels.has(labelKey))throw Error('Duplicate display label key for '+key);
-     labels.set(labelKey,labelColumns?labelColumns.map(column=>row[column]).join(' / '):row.label);
+     const text=labelColumns
+      ?labelColumns.map(column=>unwrapText(row[column])).filter((s):s is string=>s!==undefined).join(' / ')
+      :String(row.label);
+     if(labels.has(labelKey)){
+      if(labels.get(labelKey)!==text)throw Error('Duplicate display label key for '+key);
+      continue;
+     }
+     labels.set(labelKey,text);
     }
     return [key,{fallback:fallback?value(fallback):undefined,entries:[...labels]}];
    }))};

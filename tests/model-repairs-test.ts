@@ -324,7 +324,7 @@ if(existsSync(wasmPath)){
  const bridge=await openModel(wasmPath,'Sqlite');
  try{
   const e2eCases:[string,string,RegExp?][]=[
-   ['remote-row-bound','data r = query! { from(ic::NETWORK_DEVICE as d) |> project({ id: d.id, name: d.device_name }) }; answer tree! { Answer [] };',/500/],
+   ['remote-row-bound','data r = query! { from(ic::NETWORK_DEVICE as d) |> project({ id: d.id, name: d.device_name }) }; answer tree! { Answer [] };',/fit_to_view/],
    ['business-ordering','data r = query! { from(ic::NETWORK_DEVICE as d) |> project({ id: d.id, ip: d.device_ip_address_ipv4 }) |> order_by(asc($.ip)) |> top(5) }; answer tree! { Answer [] };',/order_by_itag|排序/],
    ['model-filter-operation','data r = query! { from(ic::NETWORK_DEVICE as d) |> filter(in_subnet(d.device_name, "10.0.0.0/8")) |> project({ id: d.id }) |> order_by(asc($.id)) |> top(5) }; answer tree! { Answer [] };',/in_subnet|IPv4/],
    ['relation-grain','data r = query! { from(ic::NETWORK_DEVICE as d) |> connect(d->ap_kpis as k) |> connect(d->fans as f) |> group_by(d) |> project({ id: d.id, m: avg(k.hw_ap_eth_port_down_rate_mean) }) |> order_by(desc($.m)) |> top(5) }; answer tree! { Answer [] };',/group_by|主键/],

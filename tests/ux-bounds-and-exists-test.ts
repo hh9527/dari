@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { check, resolve } from '@local/dari-core';
+import { openModel, dariHost } from '@local/dari-model';
+
+const wasmPath = fileURLToPath(new URL('../../lab-ontology/dist/ic-model.wasm', import.meta.url));
+assert.ok(existsSync(wasmPath), 'Expected built ic-model.wasm');
+
+const contextOptions = {
+  host: dariHost,
+  contextContractId: 'test-ctx',
+  contextType: {
+    kind: 'schema' as const,
+    fields: {
+      epochMillis: { kind: 'scalar' as const, name: 'Instant' },
+      timeZone: { kind: 'option' as const, inner: { kind: 'scalar' as const, name: 'String' } },
+    },
+  },
+};
+const bridge = await openModel(wasmPath, 'Sqlite');
+try {
+  // 1. Bounds: top <= 100, pivot max_columns <= 10, pivot max_rows <= 400
+  check(`
+    data rows = query! {
+      from(ic::NETWORK_DEVICE as d)
+      |> project({ id: d.id, name: d.device_name })
+      |> order_by(asc($.id))
+      |> top(100)
+    };
+    answer tree! { Answer [Table(data = rows)] };
+  `, bridge.model, { host: dariHost });
+
+  assert.throws(() => check(`
+    data rows = query! {
+      from(ic::NETWORK_DEVICE as d)
+      |> project({ id: d.id, name: d.device_name })
+      |> order_by(asc($.id))
+      |> top(101)
+    };
+    answer tree! { Answer [Table(data = rows)] };
+  `, bridge.model, { host: dariHost }), /fit_to_view/);
+
+  check(`
+    data ctx = context! { now: Context::Now, tz: Context::ClientTz };
+    data window = rolling_range(ctx.now, days(1));
+    data series = query! {
+      from(ic::NETWORK_DEVICE_KPI as k)
+      |> filter(in_range(k.ts, window))
+      |> connect(deny_none(k->device) as d)
+      |> group_by({ hour: time_bucket(k.ts, BucketUnit::Hour, ctx.tz), dev: d })
+      |> project({ hour: $.hour, dev: d.id, cpu: avg(k.cpu_usage) })
+      |> pivot({ index: $.hour, columns: $.dev, values: $.cpu, max_rows: 400, max_columns: 10, rank_columns: [desc(window_measure($.cpu)), asc($.dev)] })
+    };
+    answer tree! { Answer [LineChart(data = series)] };
+  `, bridge.model, contextOptions);
+
+  assert.throws(() => check(`
+    data ctx = context! { now: Context::Now, tz: Context::ClientTz };
+    data window = rolling_range(ctx.now, days(1));
+    data series = query! {
+      from(ic::NETWORK_DEVICE_KPI as k)
+      |> filter(in_range(k.ts, window))
+      |> connect(deny_none(k->device) as d)
+      |> group_by({ hour: time_bucket(k.ts, BucketUnit::Hour, ctx.tz), dev: d })
+      |> project({ hour: $.hour, dev: d.id, cpu: avg(k.cpu_usage) })
+      |> pivot({ index: $.hour, columns: $.dev, values: $.cpu, max_rows: 48, max_columns: 11, rank_columns: [desc(window_measure($.cpu)), asc($.dev)] })
+    };
+    answer tree! { Answer [LineChart(data = series)] };
+  `, bridge.model, contextOptions), /10/);
+
+  assert.throws(() => check(`
+    data ctx = context! { now: Context::Now, tz: Context::ClientTz };
+    data window = rolling_range(ctx.now, days(1));
+    data series = query! {
+      from(ic::NETWORK_DEVICE_KPI as k)
+      |> filter(in_range(k.ts, window))
+      |> connect(deny_none(k->device) as d)
+      |> group_by({ hour: time_bucket(k.ts, BucketUnit::Hour, ctx.tz), dev: d })
+      |> project({ hour: $.hour, dev: d.id, cpu: avg(k.cpu_usage) })
+      |> pivot({ index: $.hour, columns: $.dev, values: $.cpu, max_rows: 401, max_columns: 5 })
+    };
+    answer tree! { Answer [LineChart(data = series)] };
+  `, bridge.model, contextOptions), /400/);
+
+  // 2. Self-data value_labels with Viewport (fit_to_view), Option(String), and repeated consistent keys
+  const selfLabelProg = check(`
+    data rows = query! {
+      from(ic::NETWORK_DEVICE as d)
+      |> project({ id: d.id, name: d.device_name, ip: d.device_ip_address })
+      |> order_by(asc($.id))
+      |> fit_to_view()
+    };
+    answer tree! {
+      Answer [
+        Table(data = rows, spec = {
+          columns: [$.id, $.ip],
+          value_labels: { id: $.id.lookup!(rows, ["name", "ip"]) }
+        })
+      ]
+    };
+  `, bridge.model, { host: dariHost });
+  assert.ok(selfLabelProg);
+
+  const mockSelfModel = {
+    ...bridge.model,
+    execute(_plan: unknown, _params: unknown[], _includeTotal?: boolean, viewport?: { limit: number; offset: number }) {
+      const all = [
+        { id: 'd1', name: 'Core-1', ip: '10.0.0.1' },
+        { id: 'd1', name: 'Core-1', ip: '10.0.0.1' },
+        { id: 'd2', name: 'Edge-1', ip: null },
+      ];
+      const slice = viewport ? all.slice(viewport.offset, viewport.offset + viewport.limit) : all;
+      return {
+        rows: slice,
+        columns: [
+          { name: 'id', type: 'String', nullable: false },
+          { name: 'name', type: 'String', nullable: false },
+          { name: 'ip', type: 'String', nullable: true },
+        ],
+        max_rows: viewport ? viewport.limit : all.length,
+        ...(viewport ? { total: all.length } : {}),
+      };
+    },
+  };
+  const selfOut = resolve(selfLabelProg, {}, { model: mockSelfModel });
+  assert.match(selfOut.answer, /Core-1 \/ 10\.0\.0\.1/);
+  assert.match(selfOut.answer, /Edge-1/);
+
+  // 3. Actionable syntax and group_by diagnostics
+  assert.throws(
+    () => check('data x = unwrap_or(None, 0); answer tree! { Answer [] };', bridge.model, { host: dariHost }),
+    /\|> unwrap_or\(/,
+  );
+  assert.throws(() => check(`
+    data rows = query! {
+      from(ic::NETWORK_DEVICE as d)
+      |> group_by(allow_none({ a: d.device_name, b: d.manufacturer }))
+      |> project({ a: $.a, b: $.b, n: count() })
+      |> order_by(desc($.n))
+      |> top(5)
+    };
+    answer tree! { Answer [Table(data = rows)] };
+  `, bridge.model, { host: dariHost }), /平铺写出|普通分组/);
+
+  // 4. connect(a->role) allowed AFTER filter(exists(right)) / filter(!exists(right))
+  //    and right projecting site_id does NOT pollute d's identity match!
+  for (const [label, expr, policy] of [
+    ['exists + deny_none', 'exists(right)', 'deny_none'],
+    ['!exists + deny_none', '!exists(right)', 'deny_none'],
+    ['exists + allow_none', 'exists(right)', 'allow_none'],
+  ] as const) {
+    const prog = check(`
+      data right = query! {
+        from(ic::NETWORK_DEVICE as rd)
+        |> connect(deny_none(rd->site) as rs)
+        |> project({ id: rd.id, site_id: rs.site_id })
+      };
+      data rows = query! {
+        from(ic::NETWORK_DEVICE as d)
+        |> filter(${expr})
+        |> connect(${policy}(d->site) as s)
+        |> project({ id: d.id, name: d.device_name, site: s.site_name })
+        |> order_by(asc($.id))
+        |> top(10)
+      };
+      answer tree! { Answer [Table(data = rows)] };
+    `, bridge.model, { host: dariHost });
+    assert.ok(prog, label);
+    const plan = prog.bindings.get('rows')!.modelPlan as any;
+    const sqlText = (plan.checked?.prefix ?? []).map((p: any) => p.sql ?? '').join(' ') + ' ' + (plan.checked?.sql ?? '');
+    assert.match(sqlText, expr.startsWith('!') ? /NOT (?:IN|EXISTS)\b/i : /\b(?:IN|EXISTS)\b/i, `${label}: expected semi/anti join predicate in SQL`);
+    assert.match(sqlText, /l\."input_id".*r\."id"/i, `${label}: expected match strictly on device id`);
+    assert.doesNotMatch(sqlText, /site_id/i.test(sqlText) ? /l\."[^"]*site_id[^"]*"/i : /$^/, `${label}: site_id must not be matched in identity join`);
+  }
+
+  console.log('UX bounds, self-data lookup!, diagnostics, and connect-after-exists tests passed');
+} finally {
+  await bridge.close();
+}

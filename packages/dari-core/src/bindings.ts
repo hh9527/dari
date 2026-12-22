@@ -369,7 +369,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  }
  // Export the identity and the members read by subsequent consumers. All
  // aliases of one node share a selection, scoped to this input of the join.
- function asColumns(input:Relation,site:Node,reserved?:Set<string>,matchIdentity=false):Relation{
+ function asColumns(input:Relation,site:Node,reserved?:Set<string>,matchIdentity=false,matchScope?:ReadonlySet<string>):Relation{
   if(input.dataset.container!=='table')fail(site,'Identity matching requires a table');
   if(input.dataset.schema==='columns')return input;
   const fields:Node[]=[];
@@ -383,14 +383,16 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    if(existing)return existing;
    const selection:Selection={origin,source:id,names:new Map(),fields,columns,reserved};
    const identity=new Set<string>();
-   const source=input.bindings.find(b=>b.name===id)?.value.args[0].path[0];
-   if(!source)fail(site,'Project the grouped keys before matching a grouped input');
-   const dataset=findDataset(model,source),union=model.abstractDatasetUnions?.get(source);
-   const primary=datasetKeys(union)??dataset?.identityKeys;
-   const identityMembers=primary?.length?new Set(primary):evidenceMembers(dataset,union,false);
-   for(const key of evidenceMembers(dataset,union,matchIdentity&&!site.wireSymbol)){
-    const column=selectMember(selection,{...ref(id,site.at),path:[id,key]});
-    if(identityMembers.has(key))identity.add(column);
+   if(!matchScope||matchScope.has(id)){
+    const source=input.bindings.find(b=>b.name===id)?.value.args[0].path[0];
+    if(!source)fail(site,'Project the grouped keys before matching a grouped input');
+    const dataset=findDataset(model,source),union=model.abstractDatasetUnions?.get(source);
+    const primary=datasetKeys(union)??dataset?.identityKeys;
+    const identityMembers=primary?.length?new Set(primary):evidenceMembers(dataset,union,false);
+    for(const key of evidenceMembers(dataset,union,matchIdentity&&!site.wireSymbol)){
+     const column=selectMember(selection,{...ref(id,site.at),path:[id,key]});
+     if(identityMembers.has(key))identity.add(column);
+    }
    }
    const result={...ref('out',site.at),selection,columns:identity};
    rows.set(id,result);
@@ -422,7 +424,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    fail(peer,'Cannot connect model relation '+displayBinding(peer)+' directly on a projected or union_all! result',{
     code:'projected-connect-relation',end:peer.end,
     reason:'投影或 union_all! 后的结果已不再是单一原始模型节点，不能直接按模型 Relation 符号连接。',
-    suggestion:'请将所有模型关系导航 connect(deny_none(anchor->role) as peer) 放在 connect(other_table) / filter(exists(other_table)) / project / union_all! 之前；若需关联已投影结果，请将对端声明为顶层 data right = ...; 后改用单参 connect(deny_none(right) as r) / filter(exists(right)) 做身份匹配。'
+    suggestion:'请将所有模型关系导航 connect(deny_none(anchor->role) as peer) 放在 connect(other_table) / project / union_all! 之前；若需关联已投影结果，请将对端声明为顶层 data right = ...; 后改用单参 connect(deny_none(right) as r) / filter(exists(right)) 做身份匹配。'
    });
   if(!connecting&&!edge&&peer.path[0].includes('::'))
    fail(peer,'exists requires a navigation role or bound result',{code:'exists-endpoints',
@@ -448,7 +450,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     if(row.selection)row.selection.reserved=reserved;
    }
   }
-  left=asColumns(left,op,reserved,!byValue);
+  left=asColumns(left,op,reserved,!byValue,operation.matchScope);
   const right=asColumns(target,peer,reserved);
   const leftOuter=explicitPolicy?.name==='allow_none';
   const mode=connecting?(leftOuter?'left_join':'inner_join'):(negative?'anti_join':'semi_join');
@@ -591,7 +593,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     fail(operation,'Cannot connect model relation '+relLabel+' directly on a projected or union_all! result',{
      code:'projected-connect-relation',end:operation.end,
      reason:'投影或 union_all! 后的结果已不再是单一原始模型节点，不能直接按模型 Relation 符号连接。',
-     suggestion:'请将所有模型关系导航 connect(deny_none(anchor->role) as peer) 放在 connect(other_table) / filter(exists(other_table)) / project / union_all! 之前；若需关联已投影结果，请将对端声明为顶层 data right = ...; 后改用单参 connect(deny_none(right) as r) / filter(exists(right)) 做身份匹配。'
+     suggestion:'请将所有模型关系导航 connect(deny_none(anchor->role) as peer) 放在 connect(other_table) / project / union_all! 之前；若需关联已投影结果，请将对端声明为顶层 data right = ...; 后改用单参 connect(deny_none(right) as r) / filter(exists(right)) 做身份匹配。'
     });
    }
   }
@@ -910,10 +912,75 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   if(binding){
    relation.scope.set(binding.name,relation.row);observe(relation,binding);locals.set(binding.name,relation);
   }
-  for(const operation of steps){
+  const isDerivedExistsExpr=(node:Node|undefined):boolean=>{
+   if(!node)return false;
+   if(node.k==='call'&&node.name==='exists'&&(node.args.length===1||node.args.length===2))return true;
+   if(node.k==='binary')return isDerivedExistsExpr(node.left)||isDerivedExistsExpr(node.right);
+   if(node.k==='unary')return isDerivedExistsExpr(node.value);
+   if(node.k==='call')return node.args.some(isDerivedExistsExpr);
+   return false;
+  };
+  const isModelExistsExpr=(node:Node|undefined):boolean=>{
+   if(!node)return false;
+   if(node.k==='call'&&node.name==='exists'&&(node.args.length===4||node.args.length===5))return true;
+   if(node.k==='binary')return isModelExistsExpr(node.left)||isModelExistsExpr(node.right);
+   if(node.k==='unary')return isModelExistsExpr(node.value);
+   if(node.k==='call')return node.args.some(isModelExistsExpr);
+   return false;
+  };
+  const reorderLeadingDerivedExists=(ops:Node[],initial:Relation):Node[]=>{
+   if(initial.dataset.schema!=='members'||ops.length<2)return ops;
+   const modelSteps:Node[]=[];
+   const derivedSteps:Node[]=[];
+   const prefixAliases=new Set<string>(initial.scope.keys());
+   let sawDerived=false;
+   let movedAfterDerived=false;
+   let stop=ops.length;
+   for(let i=0;i<ops.length;i++){
+    const raw=ops[i];
+    let step=raw;const aliases:string[]=[];
+    while(step.k==='alias'){aliases.push(step.name);step=step.value;}
+    if(step.k!=='call'){stop=i;break;}
+    if(step.name==='filter'&&step.args.length===1){
+     const derived=isDerivedExistsExpr(step.args[0]);
+     const modeled=isModelExistsExpr(step.args[0]);
+     if(derived&&modeled){stop=i;break;}
+     if(derived){
+      sawDerived=true;
+      derivedSteps.push({...step,matchScopeAliases:new Set(prefixAliases)});
+      continue;
+     }
+     modelSteps.push(raw);
+     if(sawDerived)movedAfterDerived=true;
+     continue;
+    }
+    if(step.name==='connect'&&step.args.length===3){
+     modelSteps.push(raw);
+     if(sawDerived)movedAfterDerived=true;
+     else for(const a of aliases)prefixAliases.add(a);
+     continue;
+    }
+    stop=i;break;
+   }
+   if(!movedAfterDerived)return ops;
+   // Record matchScope using exact internal node IDs later when executing derived steps.
+   return [...modelSteps,...derivedSteps,...ops.slice(stop)];
+  };
+  const orderedSteps=reorderLeadingDerivedExists(steps,relation);
+  const snapshotMatchScope=(rel:Relation,aliases:ReadonlySet<string>|undefined):Set<string>|undefined=>{
+   if(!aliases)return undefined;
+   const ids=new Set<string>();
+   for(const [name,row] of rel.scope){
+    if(aliases.has(name)&&row.path?.[0])ids.add(row.path[0]);
+   }
+   if(!ids.size&&rel.row.path?.[0])ids.add(rel.row.path[0]);
+   return ids;
+  };
+  for(const operation of orderedSteps){
    let step=operation;const bindings:Node[]=[];
    while(step.k==='alias'){bindings.unshift(step);step=step.value;}
    if(bindings.some(binding=>binding.peerPrefix))step={...step,wirePeer:true};
+   if(step.matchScopeAliases)step={...step,matchScope:snapshotMatchScope(relation,step.matchScopeAliases)};
    relation=apply(relation,step);
    for(const binding of bindings){
     const peer=step.name==='connect'?relation.steps.at(-1)?.peerRow:undefined;

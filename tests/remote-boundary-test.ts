@@ -57,13 +57,13 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
  const f=fixture([sample('Z',null),sample('A'),sample('M')]);
 
   const direct=f.run(remote(3)+answer('Table(data=raw)'));assert.equal(f.trace.calls,1);assert.deepEqual(direct.values.raw[0],{id:'Z',rate:0.12,phase:'Up',active:true,clock:Date.parse('2026-11-16T00:00:00.000Z'),epoch:1794787200000,n:null});
-  const before=f.trace.calls;f.run(remote(500)+answer('"unused"'));assert.equal(f.trace.calls,before);
+  const before=f.trace.calls;f.run(remote(100)+answer('"unused"'));assert.equal(f.trace.calls,before);
 }
 {
- const f=fixture(Array.from({length:500},(_,i)=>sample(String(i))));
-  assert.throws(()=>check(remote(501)+answer('"unused"'),f.model),/500|bound/);
-  const full=check(remote(500,'id:a.id')+answer('Table(data=raw)'),f.model,{host:dariHost});
-  assert.equal(resolve(full,{},{model:f.model}).values.raw.length,500);
+ const f=fixture(Array.from({length:100},(_,i)=>sample(String(i))));
+  assert.throws(()=>check(remote(101)+answer('"unused"'),f.model),/100|bound/);
+  const full=check(remote(100,'id:a.id')+answer('Table(data=raw)'),f.model,{host:dariHost});
+  assert.equal(resolve(full,{},{model:f.model}).values.raw.length,100);
   assert.equal(check(remote(50)+answer('Table(data=raw)'),f.model).bindings.get('raw')?.result?.maxRows,50);
 }
 {

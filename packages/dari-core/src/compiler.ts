@@ -16,7 +16,7 @@ import {faultDiagnostic,DiagnosticCollector,DiagnosticFailure,UpstreamTypeUnavai
 import {findDataset,encodeIntent,proofTarget,verifyReceipt,storage,ModelCheckFailure,normalizeModelDiagnostic} from './model.ts';
 import type {ModelCheckPort as ModelPort,ModelDiagnostic,CheckedIntent,IntentType,QueryExprType,QueryOperation,ScanSource} from './model.ts';
 import {parse,Fault,type FaultDetails,type Node} from './syntax.ts';
-import {presentationLimit,MAX_RESULT_ROWS,MAX_PIVOT_TABLE_COLUMNS,type ResultContract,type Ordering} from './plan.ts';
+import {presentationLimit,MAX_TOP_ROWS,MAX_RESULT_ROWS,MAX_PIVOT_COLUMNS,MAX_PIVOT_TABLE_COLUMNS,type ResultContract,type Ordering} from './plan.ts';
 import {primaryCodecs} from './primary-codecs.ts';
 import type {HostPort} from './host.ts';
 export const editorFunctions=[
@@ -832,10 +832,16 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const dataset=typeof first==='string'?datasets.get(first):undefined;
    const dimension=dataset?.dimensions?.find(d=>d.keys.length===parts.length&&
     d.keys.every(key=>refs.some(ref=>ref&&ref.path[0]===first&&ref.path[1]===key)));
-   if(!dimension||parts.some(part=>part.value.k!=='ref'))return err(record,'Group key record must match a published dimension',{
-    code:'dimension-key',reason:'键对象须完整使用同一个数据集维度的成员。',
-    suggestion:'单列分组可直接写 group_by(allow_none(node.field)) 或 group_by({field: node.field})（不要在 allow_none/deny_none 的单列键对象里改名）；复合维度键请用 info 查看完整键。'
-   });
+   if(!dimension||parts.some(part=>part.value.k!=='ref')){
+    if(wrapped&&parts.length>1)return err(record,'Group key record inside '+value.name+' must match a single published composite dimension',{
+     code:'dimension-key',reason:value.name+'({...}) 仅用于模型发布的单一复合维度，不能把多个普通分组列打包进同一个对象。',
+     suggestion:'多列普通分组请平铺写出并分别处理可空性，例如 group_by({a: allow_none(node.a), b: node.b})。'
+    });
+    return err(record,'Group key record must match a published dimension',{
+     code:'dimension-key',reason:'分组键对象须完整匹配同一个数据集发布的复合维度；普通多列分组无需套用嵌套对象。',
+     suggestion:'普通多列分组请平铺写 group_by({k1: node.col1, k2: node.col2})；单列可空分组写 group_by({field: allow_none(node.field)}) 或 group_by(allow_none(node.field))；复合维度键请用 dari_kg_info 查看完整键。'
+    });
+   }
    if(wrapped&&value.args.length!==1)return err(value,value.name+' requires one key record');
    if(dimension.nullable_keys.length&&!wrapped)return err(value,'Nullable dimension '+dimension.name+' requires allow_none or deny_none',{
     code:'dimension-null-policy',suggestion:'将完整键写入 allow_none({...}) 或 deny_none({...})。'
@@ -1939,9 +1945,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const literalOffset=step.args.slice(1).findIndex((arg:Node)=>arg.k==='literal');
     const countIdx=literalOffset>=0?1+literalOffset:-1;
     const count=countIdx>=0?step.args[countIdx]:undefined;
-    if(step.args.length<3||countIdx<2||!count||count.k!=='literal'||!Number.isInteger(count.value)||count.value<1||count.value>MAX_RESULT_ROWS||step.args.slice(countIdx+1).some((arg:Node)=>arg.k==='literal'))err(step,step.name+' requires partition keys, ordering, a static count in 1..500, and optional stability tie-breakers',{
+    if(step.args.length<3||countIdx<2||!count||count.k!=='literal'||!Number.isInteger(count.value)||count.value<1||count.value>MAX_TOP_ROWS||step.args.slice(countIdx+1).some((arg:Node)=>arg.k==='literal'))err(step,step.name+' requires partition keys, ordering, a static count in 1..'+MAX_TOP_ROWS+', and optional stability tie-breakers',{
      code:'partition-signature',end:step.end,
-     reason:'签名格式为 rows |> '+step.name+'(分区, 业务排序..., 每组行数[, 稳定次键...])。',
+     reason:'签名格式为 rows |> '+step.name+'(分区, 业务排序..., 每组行数[, 稳定次键...])；每组行数面向业务排名取前 N。',
      suggestion:'用法：rows |> '+step.name+'({key: rows.col}, desc(rows.metric), 5, asc(rows.id))。见 ops::'+step.name+'。'
     });
     const partition=step.args[0];
@@ -1988,7 +1994,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }else if(step.name==='order_by'){
     if(!step.args.length)err(step,'order_by requires an ordering');
     const terms=settle(step.args,(term:Node)=>{
-     if(term.k!=='call'||!['asc','desc'].includes(term.name)||term.args.length!==1)err(term,'Use asc/desc with a model member or projected field');
+     if(term.k!=='call'||!['asc','desc'].includes(term.name)||term.args.length!==1)err(term,'Use asc/desc with a model member or projected field',{
+      code:'order-by-direction',end:term.end,
+      reason:'order_by 的每个排序键都必须显式包上 asc(...) 或 desc(...)。',
+      suggestion:'例如 order_by(desc($.value), asc($.id))。'
+     });
      return {direction:term.name==='desc'?'Desc' as const:'Asc' as const,value:expression(term.args[0])};
     });
     steps.push({kind:'order_by',terms});
@@ -2024,7 +2034,21 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     };
     const budget=(key:string)=>{
      const field=fields.get(key);
-     if(field?.k!=='literal'||!Number.isInteger(field.value)||field.value<1||field.value>MAX_RESULT_ROWS)return err(field??options,'pivot '+key+' requires a static integer 1..500');
+     if(key==='max_columns'){
+      if(field?.k!=='literal'||!Number.isInteger(field.value)||field.value<1||field.value>MAX_PIVOT_COLUMNS)
+       return err(field??options,'pivot max_columns exceeds expression limit (1..'+MAX_PIVOT_COLUMNS+')',{
+        code:'pivot-columns-bound',end:(field??options).end,
+        reason:'多线图表与透视宽表最多同时清晰表达 '+MAX_PIVOT_COLUMNS+' 条序列。',
+        suggestion:'按业务范围筛选对象、改用长表配合 order_by(...) |> fit_to_view()，或在任务明确要求排名时使用 rank_columns 选出前 N 条序列；若业务范围本身超出能力边界，如实说明。'
+       });
+      return field.value;
+     }
+     if(field?.k!=='literal'||!Number.isInteger(field.value)||field.value<1||field.value>MAX_RESULT_ROWS)
+      return err(field??options,'pivot max_rows exceeds expression limit (1..'+MAX_RESULT_ROWS+')',{
+       code:'pivot-rows-bound',end:(field??options).end,
+       reason:'透视表与趋势曲线最多支持 '+MAX_RESULT_ROWS+' 个时间/索引点。',
+       suggestion:'可按更粗的时间粒度分桶（如按小时/按天）或收窄观察窗口；明细清单改用长表配合 order_by(...) |> fit_to_view()。'
+      });
      return field.value;
     };
     const index=axis('index'),columns=axis('columns'),values=axis('values');
@@ -2073,10 +2097,20 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      err(step,'nth requires a positive integer position, starting at 1');
     steps.push({kind:'nth',count:position.value});
    }else if(step.name==='truncate'){
-    if(step.args.length!==1||step.args[0].k!=='literal'||!Number.isInteger(step.args[0].value)||step.args[0].value<1||step.args[0].value>MAX_RESULT_ROWS)err(step,'truncate requires a static integer 1..500');
+    if(step.args.length!==1||step.args[0].k!=='literal'||!Number.isInteger(step.args[0].value)||step.args[0].value<1||step.args[0].value>MAX_TOP_ROWS)
+     err(step,'truncate requires a static integer 1..'+MAX_TOP_ROWS,{
+      code:'top-bound',end:step.end,
+      reason:'truncate/top 仅用于有明确业务规模的短列表/排名；大结果集不应静态全拉。',
+      suggestion:'浏览有序明细或长列表请改用 order_by(...) |> fit_to_view()（自动按视口分页并报告精确总数）；请勿为了过检静默截短用户要求的业务范围。'
+     });
     steps.push({kind:'take',count:step.args[0].value});
    }else if(step.name==='top'){
-    if(!step.args.length||step.args[0].k!=='literal'||!Number.isInteger(step.args[0].value)||step.args[0].value<1||step.args[0].value>MAX_RESULT_ROWS)err(step,'top requires a static integer 1..500 followed by optional asc/desc tie-breakers');
+    if(!step.args.length||step.args[0].k!=='literal'||!Number.isInteger(step.args[0].value)||step.args[0].value<1||step.args[0].value>MAX_TOP_ROWS)
+     err(step,'top requires a static integer 1..'+MAX_TOP_ROWS+' followed by optional asc/desc tie-breakers',{
+      code:'top-bound',end:step.end,
+      reason:'top(N) 仅用于业务排名（Top N）；长明细列表超出排名算子的表达范围。',
+      suggestion:'浏览有序明细或长列表请改用 order_by(...) |> fit_to_view()（自动按视口分页并报告精确总数）；请勿为了过检静默截短用户要求的业务范围。'
+     });
     const tieBreak=settle(step.args.slice(1),(term:Node)=>{
      if(term.k!=='call'||!['asc','desc'].includes(term.name)||term.args.length!==1)err(term,'top tie-breakers require asc/desc with a model member or projected field');
      return {direction:term.name==='desc'?'Desc' as const:'Asc' as const,value:expression(term.args[0])};
@@ -2197,7 +2231,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   if(labelFields.length){
    const labels=configObject(labelFields[0].value);
    if(labels.k!=='object')err(labels,'value_labels requires field names mapped to lookup entries');
-   const checked:Record<string,{entries:Node;fallback?:Node;keyColumn?:string;labelColumns?:string[]}>=Object.create(null);
+   const checked:Record<string,{entries:Node;fallback?:Node;keyColumn?:string;labelColumns?:string[];sameViewport?:boolean}>=Object.create(null);
+   const ownerDataRef=owner.attrs?.find((a:Node)=>a.name==='data')?.value;
+   const ownerDataName=ownerDataRef?.k==='ref'&&ownerDataRef.path.length===1?ownerDataRef.path[0]:undefined;
    for(const field of labels.fields){
     if(Object.hasOwn(checked,field.name))err(field,'Duplicate value_labels field '+field.name);
     const expression=field.value;
@@ -2211,13 +2247,17 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const input=lookup.args[1];
     const table=input.k==='ref'&&input.path.length===1?p.bindings.get(input.path[0]):undefined;
     if(table?.type.kind==='unknown')continue;
-    if(table?.type.kind==='viewport'){
-     err(input,'Display label table '+input.path[0]+' must be a bounded Table (use top(N)), not a Viewport (fit_to_view())');
+    const isSelfData=input.k==='ref'&&input.path.length===1&&ownerDataName!==undefined&&input.path[0]===ownerDataName;
+    if(table?.type.kind==='viewport'&&!isSelfData){
+     err(input,'Display label table '+input.path[0]+' must be a bounded Table (use top(N)), not a Viewport (fit_to_view())',{
+      code:'label-table-viewport',
+      suggestion:'外部标签表须为有界 Table；若展示标签列已在当前组件数据中，直接引用组件自身 data 表（例如 $.id.lookup!('+ownerDataName+', ["name"])）。'
+     });
      continue;
     }
-    if(table?.type.kind==='table'){
+    if(table?.type.kind==='table'||(table?.type.kind==='viewport'&&isSelfData)){
      const maxRows=table.result?.maxRows;
-     if(maxRows===undefined||maxRows>MAX_RESULT_ROWS)
+     if(!isSelfData&&(maxRows===undefined||maxRows>MAX_RESULT_ROWS))
       err(input,'Display label table '+input.path[0]+' requires a proven bound <= '+MAX_RESULT_ROWS+
        (maxRows===undefined?', but has no proven bound':', but has a bound of '+maxRows),{code:'presentation-bound'});
      const columns=table.type.inner?.fields;
@@ -2229,14 +2269,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       const location=selection?.items?.[index]??selection??input;
       const actual=Object.hasOwn(columns??{},column)?columns![column]:undefined;
       if(!actual)return err(location,'Display label table '+input.path[0]+' has no column '+column);
-      if(!same(actual,scalar('String')))err(location,'Display label column '+column+' requires nonnullable String; got '+show(actual));
+      if(!same(present(actual),scalar('String')))err(location,'Display label column '+column+' requires String or Option(String); got '+show(actual));
      });
      const expected=present(fields[field.name]);
      const keyColumn=columns?.value?'value':field.name;
      if(!Object.hasOwn(columns??{},keyColumn))return err(input,'Display label table '+input.path[0]+' is missing key column value for '+field.name);
      if(!same(columns![keyColumn],expected))
       err(input,'Display label table '+input.path[0]+' key column '+keyColumn+' for '+field.name+' requires '+show(expected)+'; got '+show(columns![keyColumn]));
-     checked[field.name]={entries:input,fallback,keyColumn,labelColumns};
+     checked[field.name]={entries:input,fallback,keyColumn,labelColumns,...(isSelfData&&table.type.kind==='viewport'?{sameViewport:true}:{})};
      continue;
     }
     if(lookup.args.length!==2)err(lookup,'Display label columns require a data table');

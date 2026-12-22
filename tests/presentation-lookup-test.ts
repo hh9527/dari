@@ -38,7 +38,7 @@ assert.match(seriesResult.dataDocument,/设备甲 \/ 端口一/);
 assert.match(seriesResult.dataDocument,/设备乙 \/ 端口一/);
 assert.deepEqual(seriesResult.values.points.map((row:{port:string})=>row.port),['a','b']);
 assert.throws(()=>check(seriesSource.replace('"device","iface"','"device","missing"'),undefined,{host:dariHost}),/has no column missing/);
-assert.throws(()=>check(seriesSource.replaceAll('iface:"端口一"','iface:1'),undefined,{host:dariHost}),/column iface requires nonnullable String; got Int/);
+assert.throws(()=>check(seriesSource.replaceAll('iface:"端口一"','iface:1'),undefined,{host:dariHost}),/column iface requires String or Option\(String\); got Int/);
 
 const line = (labels: string) => `data rows=table([{bucket:1,cpu:23}]);
 answer tree! {Answer [LineChart(data=rows,spec={x:$.bucket,value:$.cpu,${labels}})]};`;

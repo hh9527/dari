@@ -12,7 +12,7 @@ const plan = {
     sql:'SELECT hour, device, rate FROM samples',
     bindings:[],
     columns,
-    pivot:{index:'hour', columns:'device', values:'rate', max_rows, max_columns:12},
+    pivot:{index:'hour', columns:'device', values:'rate', max_rows, max_columns:10},
   },
   constants:new Map(),
   parameterTypes:new Map(),

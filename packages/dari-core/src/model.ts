@@ -296,10 +296,7 @@ const MODEL_DIAG_MARKER='\n@model-diag ';
 export function renderModelDiagnosticSuggestion(code:string|undefined,params:Record<string,unknown>|undefined,fallback?:string):string|undefined {
  if(fallback)return fallback;
  if(code==='remote-row-bound'){
-  const maxRows=typeof params?.max_rows==='number'?params.max_rows:500;
-  return typeof params?.actual_rows==='number'
-   ?`在 query! 末尾补充 order_by(...) |> fit_to_view()（交给组件滑窗展示），或通过 order_by(...) |> top(N)（N <= ${maxRows}）/ group_by(...) 收敛结果规模`
-   :`在 query! 中添加 order_by(...) |> fit_to_view()（交给组件滑窗展示）、order_by(...) |> top(N)（N <= ${maxRows}），或通过已证明有限域的维度分组收敛结果规模`;
+  return '在 query! 末尾补充 order_by(...) |> fit_to_view()（交给组件滑窗展示并报精确总数），业务排名用 order_by(...) |> top(N)，或通过已证明有限域的维度 group_by 收敛规模';
  }
  if(code==='multipath-connect-usage'){
   return '若仅需按目标条件筛选来源行，请改用 filter(exists(...))；若需按目标分组计数，请用 connect(deny_none(...)) 后按目标 group_by 并对来源完整键 count_distinct。';
