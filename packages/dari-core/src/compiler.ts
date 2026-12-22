@@ -2383,9 +2383,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    attributeType('data',pivotTable.type);
    const limit=presentationLimit('Table',true);
    const {max_rows,max_columns,rank_columns}=pivotTable.pivot;
-   if(max_rows>limit||max_columns>MAX_PIVOT_TABLE_COLUMNS){
+   if((max_rows!==undefined&&max_rows>limit)||max_columns>MAX_PIVOT_TABLE_COLUMNS){
     const issues=[];
-    if(max_rows>limit)issues.push('Table input data ('+attrs.data.path[0]+') requires a proven bound <= '+limit+' (max_rows='+max_rows+')');
+    if(max_rows!==undefined&&max_rows>limit)issues.push('Table input data ('+attrs.data.path[0]+') requires a proven bound <= '+limit+' (max_rows='+max_rows+')');
     if(max_columns>MAX_PIVOT_TABLE_COLUMNS)issues.push('Pivot Table allows at most '+MAX_PIVOT_TABLE_COLUMNS+' data columns (max_columns='+max_columns+')');
     err(attrs.data,issues.join(' / '),{code:'presentation-bound',
      reason:'表格的行列预算由 pivot 的 max_rows 和 max_columns 决定。',

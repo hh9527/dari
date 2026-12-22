@@ -228,7 +228,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(b.pivot){
    const {index,columns,values,max_rows,max_columns}=b.pivot;
    const packed=result.pivot;
-   if(!Array.isArray(packed)||packed.length>max_rows||result.rows.length)throw Error('Invalid pivot payload: '+name);
+   if(!Array.isArray(packed)||max_rows===undefined||packed.length>max_rows||result.rows.length)throw Error('Invalid pivot payload: '+name);
    const indices=new Set<unknown>(),keys=new Set<unknown>(),rows:SqlRow[]=[];
    for(const row of packed){
     if(row.index==null||indices.has(row.index)||!Array.isArray(row.cells)||!row.cells.length||row.cells.length>max_columns)throw Error('Invalid pivot index or cells: '+name);

@@ -252,13 +252,13 @@ export function datasetCatalog(graph:SemanticGraph,namespace:string,contracts:Re
 }
 type Points=ReturnType<typeof knowledgePoints>;
 type Point=Points extends Map<string,infer P>?P:never;
-type Property={name:string;field:string;dimensions:string[];measures:string[];counters:string[];types:string[]};
-type Candidate={entity:string;dataset:string;subject:string;property:Property;words:string[]};
-type DiscoveryIndex={points:Points;entities:Map<string,string[]>;datasets:Map<string,string[]>;datasetsByEntity:Map<string,Set<string>>;properties:Candidate[];values:Point[]};
+type DiscoveryMember={name:string;field:string;dimensions:string[];measures:string[];counters:string[];types:string[]};
+type Candidate={entity:string;dataset:string;subject:string;member:DiscoveryMember;words:string[]};
+type DiscoveryIndex={points:Points;entities:Map<string,string[]>;datasets:Map<string,string[]>;datasetsByEntity:Map<string,Set<string>>;members:Candidate[];values:Point[]};
 const cache=new WeakMap<SemanticGraph,DiscoveryIndex>();
 function discoveryIndex(graph:SemanticGraph):DiscoveryIndex {
   const cached=cache.get(graph);if(cached)return cached;
-  const points=knowledgePoints(graph),entities=new Map<string,string[]>(),properties:Candidate[]=[];
+  const points=knowledgePoints(graph),entities=new Map<string,string[]>(),members:Candidate[]=[];
   const datasets=new Map<string,string[]>();
   const datasetsByEntity=new Map<string,Set<string>>();
   for(const p of points.values())if(p.kind==='Entity')entities.set(p.id,p.words);
@@ -275,16 +275,16 @@ function discoveryIndex(graph:SemanticGraph):DiscoveryIndex {
       let datasets=datasetsByEntity.get(entity);
       if(!datasets)datasetsByEntity.set(entity,datasets=new Set());
       datasets.add(datasetId);
-      for(const raw of Array.isArray(dataset.props)?dataset.props:[]){
-        if(!record(raw)||typeof raw.name!=='string'||typeof raw.field!=='string'||['dimensions','measures','counters','types'].some(k=>!Array.isArray(raw[k])||raw[k].some((s:unknown)=>typeof s!=='string')))throw new Error('Invalid conceptual property in '+datasetId);
-        const property:Property={name:raw.name,field:semanticId(raw.field),dimensions:raw.dimensions.map(semanticId),measures:raw.measures.map(semanticId),counters:raw.counters.map(semanticId),types:raw.types};
-        const refs=[property.field,...property.dimensions,...property.measures,...property.counters];
-        if(refs.some(ref=>!points.has(ref)))throw new Error('Unresolved conceptual property in '+datasetId);
-        properties.push({entity,dataset:datasetId,subject:subjectField,property,words:unique([property.name,...refs.flatMap(ref=>points.get(ref)?.words??[])])});
+      for(const raw of Array.isArray(dataset.members)?dataset.members:[]){
+        if(!record(raw)||typeof raw.name!=='string'||typeof raw.field!=='string'||['dimensions','measures','counters','types'].some(k=>!Array.isArray(raw[k])||raw[k].some((s:unknown)=>typeof s!=='string')))throw new Error('Invalid conceptual member in '+datasetId);
+        const member:DiscoveryMember={name:raw.name,field:semanticId(raw.field),dimensions:raw.dimensions.map(semanticId),measures:raw.measures.map(semanticId),counters:raw.counters.map(semanticId),types:raw.types};
+        const refs=[member.field,...member.dimensions,...member.measures,...member.counters];
+        if(refs.some(ref=>!points.has(ref)))throw new Error('Unresolved conceptual member in '+datasetId);
+        members.push({entity,dataset:datasetId,subject:subjectField,member,words:unique([member.name,...refs.flatMap(ref=>points.get(ref)?.words??[])])});
       }
     }
   }
-  const result={points,entities,datasets,datasetsByEntity,properties,values:[...points.values()].filter(p=>p.kind==='Value')};cache.set(graph,result);return result;
+  const result={points,entities,datasets,datasetsByEntity,members,values:[...points.values()].filter(p=>p.kind==='Value')};cache.set(graph,result);return result;
 }
 function terms(raw:unknown,key:string,optional=false):string[]{
   if(raw===undefined&&optional)return [];
@@ -294,10 +294,10 @@ function terms(raw:unknown,key:string,optional=false):string[]{
 
 // Cross-dataset suggestions require the complete member term in one published name.
 // The entity term ranks suggestions without expanding the requested entity's scope.
-function memberCandidates(properties:Candidate[], scoped:ReadonlySet<Candidate>, entity:string, member:string[]):Candidate[]{
+function memberCandidates(members:Candidate[], scoped:ReadonlySet<Candidate>, entity:string, member:string[]):Candidate[]{
   const scope=entity.replace(/::(?:ALL|SOURCE)$/iu,'').split('::').at(-1)!;
   const context=lexicalWords(scope);
-  const hits=properties.flatMap(p=>{
+  const hits=members.flatMap(p=>{
     if(scoped.has(p))return [];
     let score=0;
     for(const name of p.words){
@@ -310,10 +310,10 @@ function memberCandidates(properties:Candidate[], scoped:ReadonlySet<Candidate>,
       if((context.length&&overlap===context.length)||exact)score=Math.max(score,overlap*2+Number(exact)+1);
     }
     return score?[{p,score}]:[];
-  }).sort((a,b)=>b.score-a.score||compare(a.p.dataset+'/'+a.p.property.name,b.p.dataset+'/'+b.p.property.name));
+  }).sort((a,b)=>b.score-a.score||compare(a.p.dataset+'/'+a.p.member.name,b.p.dataset+'/'+b.p.member.name));
   const seen=new Set<string>();
   return hits.filter(({p,score})=>{
-    const key=p.dataset+'/'+p.property.field;
+    const key=p.dataset+'/'+p.member.field;
     if(score!==hits[0].score||seen.has(key))return false;
     seen.add(key);
     return true;
@@ -323,7 +323,7 @@ function memberCandidates(properties:Candidate[], scoped:ReadonlySet<Candidate>,
 function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   if(!record(args)||Object.keys(args).some(k=>!['entity','member','value'].includes(k)))throw new Error('each query accepts {entity:string,member?:[...],value?:[...]}');
   if(typeof args.entity!=='string'||!args.entity.trim()||args.entity.length>200)throw new Error('query entity requires one nonempty term (at most 200 characters)');
-  const entity=[args.entity],props=terms(args.member,'member',true),values=terms(args.value,'value',true);
+  const entity=[args.entity],memberTerms=terms(args.member,'member',true),values=terms(args.value,'value',true);
   const phrase=normalizeLexical(args.entity.trim());
   const matchesSymbol=(name?:string)=>name!==undefined&&[name,name.split('::').at(-1)!]
     .some(term=>normalizeLexical(term)===phrase);
@@ -333,7 +333,7 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   const abstractDatasetUnions=(exact.length?exact:unions.filter(union=>
     union.names.some(name=>normalizeLexical(name)===phrase)
   )).map(union=>({...union,datasets:union.datasets.map(id=>'datasets/'+encodePart(id))}));
-  const summaryOnly=!props.length&&!values.length;
+  const summaryOnly=!memberTerms.length&&!values.length;
   const index=discoveryIndex(graph),matchedEntities=new Map<string,{q:string;score:number}[]>();
   const unmatched:{entity:string[];member:string[];value:string[]}={entity:[],member:[],value:[]};
   let classificationMatches: {candidate:Candidate; dimension:string; value:Point}[]=[];
@@ -363,9 +363,9 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
       const exactValues=index.values.filter(value=>
         [decodeURIComponent(value.id.split('/').at(-1)!),...value.names]
           .some(name=>normalizeLexical(name.trim())===query.phrase));
-      classificationMatches=index.properties.flatMap(candidate=>exactValues
-        .filter(value=>candidate.property.types.includes(value.root))
-        .flatMap(value=>candidate.property.dimensions
+      classificationMatches=index.members.flatMap(candidate=>exactValues
+        .filter(value=>candidate.member.types.includes(value.root))
+        .flatMap(value=>candidate.member.dimensions
           .filter(id=>{
             const fact=index.points.get(id)!.fact;
             return fact.filterable===true&&fact.type===value.root&&fact.ops?.includes('Eq');
@@ -382,7 +382,7 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   const allUnits=quantUnitsList();
   const quantityAlias:Record<string,string>={bit_rate:'data_rate',byte_rate:'data_rate',data_size_dec:'data_size',data_size_bin:'data_size'};
   const unitQuery=/[\p{L}\p{N}]/u.test(args.entity)?lexicalQuery(args.entity):undefined;
-  const unitQueryMatched=props.length>0?[]:phrase==='quant'?allUnits:allUnits.filter(u=>{
+  const unitQueryMatched=memberTerms.length>0?[]:phrase==='quant'?allUnits:allUnits.filter(u=>{
     const targets=[
       u.name,
       ...(u.quantity?[u.quantity]:[]),
@@ -393,8 +393,8 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   });
   const metricMatchedCandidates:Candidate[]=[];
   if(unitQuery&&!matchedEntities.size&&!classificationMatches.length&&!abstractDatasetUnions.length){
-    for(const p of index.properties){
-      const memberRefs=[...p.property.dimensions,...p.property.measures];
+    for(const p of index.members){
+      const memberRefs=[...p.member.dimensions,...p.member.measures];
       const matchesSemantic=memberRefs.some(ref=>{
         const fact=index.points.get(ref)?.fact;
         if(!fact)return false;
@@ -412,7 +412,7 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   }
   const unitNamesInMetricHits=new Set<string>();
   for(const p of metricMatchedCandidates){
-    for(const ref of [...p.property.dimensions,...p.property.measures]){
+    for(const ref of [...p.member.dimensions,...p.member.measures]){
       const fact=index.points.get(ref)?.fact;
       for(const s of [fact?.quant,fact?.quant_name,fact?.unit,fact?.type]){
         if(typeof s==='string')unitNamesInMetricHits.add(s.split('/').at(-1)!);
@@ -426,43 +426,43 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
     if(idx!==-1)unmatched.entity.splice(idx,1);
   }
   const unionDatasets=new Set(abstractDatasetUnions.flatMap(union=>union.datasets));
-  const candidates=index.properties.filter(p=>unionDatasets.has(p.dataset)||
+  const candidates=index.members.filter(p=>unionDatasets.has(p.dataset)||
     scopes.has(scopeKey(p.entity,p.dataset)));
   const scoped=new Set(candidates);
-  const selected=new Map<Candidate,{props:string[];values:{q:string;id:string;type:string;facts:Record<string,any>}[]}>();
-  const select=(p:Candidate)=>{let match=selected.get(p);if(!match)selected.set(p,match={props:[],values:[]});return match;};
+  const selected=new Map<Candidate,{members:string[];values:{q:string;id:string;type:string;facts:Record<string,any>}[]}>();
+  const select=(p:Candidate)=>{let match=selected.get(p);if(!match)selected.set(p,match={members:[],values:[]});return match;};
   if(!summaryOnly)for(const {candidate} of classificationMatches)select(candidate);
   if(summaryOnly)for(const candidate of metricMatchedCandidates)select(candidate);
-  for(const q of props){
+  for(const q of memberTerms){
     if(!/[\p{L}\p{N}]/u.test(q)){unmatched.member.push(q);continue;}
     const query=lexicalQuery(q);
     const hits=candidates.map(p=>({p,matched:matchLexical(query,fields(p.words)).hits.length})).filter(hit=>hit.matched);
     const complete=hits.some(hit=>hit.matched===query.terms.length);
     if(!complete){
-      const related=memberCandidates(index.properties,scoped,args.entity,query.terms);
-      for(const candidate of related)select(candidate).props.push(q);
+      const related=memberCandidates(index.members,scoped,args.entity,query.terms);
+      for(const candidate of related)select(candidate).members.push(q);
       if(related.length||!hits.length)unmatched.member.push(q);
     }
     // Preserve fuzzy scoped hits when a compound term has no complete match.
-    for(const hit of hits)if(!complete||hit.matched===query.terms.length)select(hit.p).props.push(q);
+    for(const hit of hits)if(!complete||hit.matched===query.terms.length)select(hit.p).members.push(q);
   }
   for(const q of values){
     if(!/[\p{L}\p{N}]/u.test(q)){unmatched.value.push(q);continue;}
-    const query=lexicalQuery(q),hits=index.values.map(p=>({p,score:matchLexical(query,fields(p.words)).score})).filter(h=>h.score>0&&candidates.some(c=>c.property.types.includes(h.p.root))).sort((a,b)=>b.score-a.score||compare(a.p.id,b.p.id));
+    const query=lexicalQuery(q),hits=index.values.map(p=>({p,score:matchLexical(query,fields(p.words)).score})).filter(h=>h.score>0&&candidates.some(c=>c.member.types.includes(h.p.root))).sort((a,b)=>b.score-a.score||compare(a.p.id,b.p.id));
     if(!hits.length)unmatched.value.push(q);
-    for(const hit of hits)for(const p of candidates)if(p.property.types.includes(hit.p.root))select(p).values.push({q,id:hit.p.id,type:hit.p.root,facts:hit.p.fact});
+    for(const hit of hits)for(const p of candidates)if(p.member.types.includes(hit.p.root))select(p).values.push({q,id:hit.p.id,type:hit.p.root,facts:hit.p.fact});
   }
   const results=[...selected].map(([p,matched])=>({
-    ...p.property,entity:p.entity,dataset:p.dataset,subject:p.subject,matched,
+    ...p.member,entity:p.entity,dataset:p.dataset,subject:p.subject,matched,
     ...(!scoped.has(p)&&{outsideScope:true}),
     classifications:classificationMatches.filter(match=>match.candidate===p).map(({dimension,value})=>({dimension,variant:decodeURIComponent(value.id.split('/').at(-1)!)})),
-    entries:unique([...p.property.dimensions,...p.property.measures,...p.property.counters]).map(id=>{
+    entries:unique([...p.member.dimensions,...p.member.measures,...p.member.counters]).map(id=>{
       const fact=index.points.get(id)!.fact;
       const type=typeof fact.type==='string'?fact.type
         :['Count','CountDistinct'].includes(fact.aggregate)?'Int'
         :typeof fact.output_type==='string'?({Integer:'Int',Number:'Float',Text:'String',Boolean:'Bool'} as Record<string,string>)[fact.output_type]??fact.output_type
-        :p.property.types.length===1?p.property.types[0]:'未声明类型';
-      const label=index.points.get(id)!.names.find(name=>name!==p.property.name);
+        :p.member.types.length===1?p.member.types[0]:'未声明类型';
+      const label=index.points.get(id)!.names.find(name=>name!==p.member.name);
       return {id,type,...(label?{label}:{}),kind:id.includes('/dimensions/')?'dimension':'measure'};
     })
   })).sort((a,b)=>(scores.get(b.dataset)??0)-(scores.get(a.dataset)??0)||compare(a.entity+'/'+a.dataset+'/'+a.name,b.entity+'/'+b.dataset+'/'+b.name));

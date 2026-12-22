@@ -157,7 +157,7 @@ try {
         attachments: {
           async saveFile() { throw Error('read-only'); },
           fileHostPath: () => undefined,
-          async *readFileStream(ref) {
+          async *readFileStream(ref: { attachmentId: string }) {
             const data = store.get(ref.attachmentId);
             if (!data) throw Error('Attachment not found');
             yield data;

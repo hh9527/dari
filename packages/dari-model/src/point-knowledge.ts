@@ -43,7 +43,7 @@ function getPoint(graph:SemanticGraph,id:string):Point {
   if(!point)throw new Error('Not a public knowledge point: '+id);
   return point;
 }
-const navigation=new Set(['props','peers','reference_locations','referenced_by','related','traversable','bindings','binding','group','dimension_groups','measure_groups','types','datasets','entities','dimensions','measures','time_roles','business_links','relations','fields','roles']);
+const navigation=new Set(['members','peers','reference_locations','referenced_by','related','traversable','bindings','binding','group','dimension_groups','measure_groups','types','datasets','entities','dimensions','measures','time_roles','business_links','relations','fields','roles']);
 function publicRef(value:any):any {
   if(typeof value!=='string')return value;
   try{return semanticId(value);}catch{return value;}

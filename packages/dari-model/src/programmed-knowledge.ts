@@ -319,16 +319,16 @@ export function buildKnowledgeFromData(data: Record<string, any>): ModelKnowledg
       };
     }
 
-    const props: { name: string; field: string; dimensions: string[]; measures: string[]; counters: string[]; types: string[] }[] = [];
+    const members: { name: string; field: string; dimensions: string[]; measures: string[]; counters: string[]; types: string[] }[] = [];
     if (subjects.length) {
-      const propMap = new Map<
+      const memberMap = new Map<
         string,
         { name: string; field: string; dimensions: string[]; measures: string[]; counters: string[]; types: string[] }
       >();
       for (const [id, d] of Object.entries(dimensions)) {
         const f = d.field as string | undefined;
         if (!f) continue;
-        const p = propMap.get(f) || {
+        const p = memberMap.get(f) || {
           name: decodeURIComponent(f.split('/').at(-1)!),
           field: f,
           dimensions: [],
@@ -338,7 +338,7 @@ export function buildKnowledgeFromData(data: Record<string, any>): ModelKnowledg
         };
         p.dimensions.push(memberAddr(dsId, 'dimensions', id));
         if (typeof d.type === 'string' && !p.types.includes(d.type)) p.types.push(d.type);
-        propMap.set(f, p);
+        memberMap.set(f, p);
       }
       for (const [id, m] of Object.entries(measures)) {
         const f = (m.field || m.anchor_field) as string | undefined;
@@ -346,12 +346,12 @@ export function buildKnowledgeFromData(data: Record<string, any>): ModelKnowledg
         const isCounter = m.aggregate === 'Count';
         const key = isCounter ? memberAddr(dsId, 'measures', id) : f;
         const name = isCounter ? id : decodeURIComponent(f.split('/').at(-1)!);
-        const p = propMap.get(key) || { name, field: f, dimensions: [], measures: [], counters: [], types: [] };
+        const p = memberMap.get(key) || { name, field: f, dimensions: [], measures: [], counters: [], types: [] };
         p[isCounter ? 'counters' : 'measures'].push(memberAddr(dsId, 'measures', id));
         if (typeof m.type === 'string' && !p.types.includes(m.type)) p.types.push(m.type);
-        propMap.set(key, p);
+        memberMap.set(key, p);
       }
-      for (const p of propMap.values()) props.push(p);
+      for (const p of memberMap.values()) members.push(p);
     }
 
     const desc = (spec && spec.description) || (parentSpec && parentSpec.description);
@@ -365,7 +365,7 @@ export function buildKnowledgeFromData(data: Record<string, any>): ModelKnowledg
         ...(desc && desc.label ? { names: [desc.label] } : {}),
         ...(desc && desc.summary ? { doc: desc.summary } : {}),
         ...(subjects.length ? { subjects } : {}),
-        ...(props.length ? { props } : {}),
+        ...(members.length ? { members } : {}),
         fields,
         dimensions,
         measures,

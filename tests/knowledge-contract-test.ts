@@ -13,7 +13,7 @@ function observation(dataset:string,entity:string,source:string,field:string,lab
   return {source,subjects:[{entity:'entities/'+entity,field:root+'fields/id'}],
     fields:{id:{},cpu_usage:{},mem_usage:{}},
     dimensions:{[field]:{type:'Float',names:[label]},mem_usage:{type:'Float'}},
-    props:['cpu_usage','mem_usage'].map(name=>({name,field:root+'fields/'+name,
+    members:['cpu_usage','mem_usage'].map(name=>({name,field:root+'fields/'+name,
       dimensions:[root+'dimensions/'+(name==='cpu_usage'?field:name)],measures:[],counters:[],types:[]}))};
 }
 const graph:SemanticGraph={

@@ -133,7 +133,7 @@ const g: SemanticGraph = {
       grain: ['id'],
       subjects: [{entity: 'entities/Disk', field: 'datasets/server_disk#fields/id'}],
       fields: {id: {}}, dimensions: {}, measures: {},
-      props: [],
+      members: [],
     },
     server_device: {fields: {id: {}}, dimensions: {}, measures: {}},
     site: {subjects: [{entity: 'entities/Site', field: 'datasets/site#fields/id'}], fields: {id: {}}, dimensions: {}, measures: {}},
@@ -144,7 +144,7 @@ const g: SemanticGraph = {
       fields: {id: {}, speed: {}},
       dimensions: {},
       measures: {speed: {aggregate: 'Avg', metric: 'bit_rate', quant: 'MegabitsPerSecond'}},
-      props: [{name: 'speed', field: 'datasets/storage_port#fields/speed', dimensions: [], measures: ['datasets/storage_port#measures/speed'], counters: [], types: []}],
+      members: [{name: 'speed', field: 'datasets/storage_port#fields/speed', dimensions: [], measures: ['datasets/storage_port#measures/speed'], counters: [], types: []}],
     },
   },
   relations: {
