@@ -5,6 +5,11 @@ export function precision(value:unknown):number|undefined {
  if(!Number.isInteger(value)||Number(value)<0||Number(value)>12)throw Error('precision requires an integer 0..12');
  return Number(value);
 }
+function autoFractionDigits(scaled:number):number {
+ const abs=Math.abs(scaled);
+ if(!Number.isFinite(abs)||abs===0||abs>=0.01||abs<1e-12)return 2;
+ return Math.min(12,-Math.floor(Math.log10(abs))+1);
+}
 export function formatValue(type:Type|undefined,value:unknown,override?:number,timeFormat?:TimeFormat):unknown {
  if(value===null||value===undefined)return value;
  if(type?.kind==='option')return formatValue(type.inner,value,override,timeFormat);
@@ -14,7 +19,8 @@ export function formatValue(type:Type|undefined,value:unknown,override?:number,t
  let base=type,policy=type?.presentation;
  while(base?.inner){base=base.inner;policy??=base.presentation;}
  if(!policy&&base?.name==='Int')return String(value);
- const digits=precision(override??policy?.precision)??2;
- const text=new Intl.NumberFormat('en-US',{useGrouping:false,maximumFractionDigits:digits}).format(value*(policy?.multiplier??1));
+ const scaled=value*(policy?.multiplier??1);
+ const digits=precision(override??policy?.precision)??autoFractionDigits(scaled);
+ const text=new Intl.NumberFormat('en-US',{useGrouping:false,maximumFractionDigits:digits}).format(scaled);
  return (text==='-0'?'0':text)+(policy?.suffix??'');
 }

@@ -127,12 +127,18 @@ function formatDuration(ms: number): string {
   return sign + parts.join(' ');
 }
 
+function autoFractionDigits(scaled: number): number {
+  const abs = Math.abs(scaled);
+  if (!Number.isFinite(abs) || abs === 0 || abs >= 0.01 || abs < 1e-12) return 2;
+  return Math.min(12, -Math.floor(Math.log10(abs)) + 1);
+}
+
 function formatNumber(value: unknown, meta?: ChartNumericFormat): string {
   if (value === null || value === undefined) return '';
   if (typeof value !== 'number') return String(value);
   if (meta?.isDuration) return formatDuration(value);
   if (meta?.isInt && !meta.suffix && meta.precision === undefined) return String(value);
-  const digits = meta?.precision ?? 2;
+  const digits = meta?.precision ?? autoFractionDigits(value);
   const text = new Intl.NumberFormat('en-US', {
     useGrouping: false,
     maximumFractionDigits: digits,

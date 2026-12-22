@@ -607,7 +607,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
      if(frac.length>maxFrac)maxFrac=frac.length;
      return {intPart:match[1],frac,sfx:match[3]};
     });
-    if(valid&&count>1&&maxFrac>0&&maxFrac<=6){
+    if(valid&&count>1&&maxFrac>0&&maxFrac<=4){
      rows.forEach((r,rowIdx)=>{
       const p=parsed[rowIdx];
       if(p&&p.frac.length<maxFrac)r.cells[colIdx].inner=p.intPart+'.'+p.frac.padEnd(maxFrac,'0')+p.sfx;
