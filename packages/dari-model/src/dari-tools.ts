@@ -12,6 +12,7 @@ import type {TimeContext} from './time-context.ts';
 import {loadUqlExecutorFactory} from './uql-executor.ts';
 import {resolveDialect} from './dialect.ts';
 import {buildDeliverableHtml,loadOrCreateDeliveryKey} from './delivery-html.ts';
+import {DARI_REPORT_PATH} from './web-hydration.ts';
 
 
 export function createDariTools(options:{config:PluginConfig['dari'];interactiveAnswer?:boolean;deliveryKey?:Buffer;knowledge:Knowledge;timeContext:TimeContext;attachments?:()=>AttachmentsService|undefined}){
@@ -153,7 +154,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];interactive
    exec.signal?.throwIfAborted();
    if(typeof result.dataDocument!=='string'||typeof result.deliveryId!=='string')throw Error('DARI service must provide deliveryId and dataDocument');
    const links=new Map<string,string>(),fileUrls=new Map<string,string>(),apiPaths=new Map<string,string>(),artifacts=result.artifacts as Record<string,string>;
-   const publish=async(name:string,content:string):Promise<FileAttachmentRef>=>{const attachments=options.attachments?.();if(!attachments)throw Error('Attachments service unavailable');const file=await attachments.saveFile({name,data:Buffer.from(content)});const path=attachments.fileHostPath(file);if(!path)throw Error('Attachment has no displayable path');fileUrls.set(name,pathToFileURL(path).href);apiPaths.set(name,'/api/file?path='+encodeURIComponent(path));links.set(name,encodeURI(path).replaceAll('(','%28').replaceAll(')','%29').replaceAll('#','%23').replaceAll('?','%3F'));return file;};
+   const publish=async(name:string,content:string):Promise<FileAttachmentRef>=>{const attachments=options.attachments?.();if(!attachments)throw Error('Attachments service unavailable');const file=await attachments.saveFile({name,data:Buffer.from(content)});const path=attachments.fileHostPath(file);if(!path)throw Error('Attachment has no displayable path');fileUrls.set(name,pathToFileURL(path).href);apiPaths.set(name,name.endsWith('.html')?DARI_REPORT_PATH+'?'+new URLSearchParams({id:file.attachmentId,name:file.name,bytes:String(file.bytes)}).toString():'/api/file?path='+encodeURIComponent(path));links.set(name,encodeURI(path).replaceAll('(','%28').replaceAll(')','%29').replaceAll('#','%23').replaceAll('?','%3F'));return file;};
    for(const [name,content]of Object.entries(artifacts))if(name.endsWith('.svg'))await publish(name,content);
    for(const [name,content]of Object.entries(artifacts))if(name.endsWith('.html')){let html=content;for(const [file,url]of links)html=html.replaceAll('src="'+file+'"','src="'+url.replaceAll('&','&amp;').replaceAll('"','&quot;')+'"');await publish(name,html);}
    const agent=exec.agent as {inject?:(message:unknown)=>void}|undefined;

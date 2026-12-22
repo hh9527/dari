@@ -12,6 +12,9 @@ import {
   loadOrCreateDeliveryKey,
   acceptWebSocketUpgrade,
   createViewportHandler,
+  createReportHandler,
+  installWebHydration,
+  DARI_REPORT_PATH,
 } from '@local/dari-model';
 
 const dir = mkdtempSync(join(tmpdir(), 'dari-hydration-'));
@@ -134,6 +137,79 @@ try {
   ws.close();
   handler.dispose();
   await new Promise<void>(resolve => server.close(() => resolve()));
+
+  // 3b. Authenticated /api/dari/report route serves inline-styled HTML with safe CSP
+  {
+    const reportHtml = '<!doctype html><html lang="zh-CN"><head><style>body{color:#0f172a}</style></head><body>ok</body></html>';
+    const reportBuf = Buffer.from(reportHtml, 'utf8');
+    const store = new Map<string, Buffer>([['rep-1', reportBuf]]);
+    let registeredRoute: any;
+    let disposedRoute = false;
+    const handle = installWebHydration({
+      ctx: {
+        webServer: {
+          registerUpgrade: () => () => {},
+          register(route: any) {
+            registeredRoute = route;
+            return () => { disposedRoute = true; };
+          },
+        },
+        attachments: {
+          async saveFile() { throw Error('read-only'); },
+          fileHostPath: () => undefined,
+          async *readFileStream(ref) {
+            const data = store.get(ref.attachmentId);
+            if (!data) throw Error('Attachment not found');
+            yield data;
+          },
+        },
+        get() { return undefined; },
+        effect() {},
+      } as any,
+      secretKey: k1,
+    });
+    assert.equal(registeredRoute?.kind, 'exact');
+    assert.equal(registeredRoute?.path, DARI_REPORT_PATH);
+    assert.equal(registeredRoute?.auth, 'required');
+
+    const okUrl = `http://127.0.0.1${DARI_REPORT_PATH}?id=rep-1&name=device_report.html&bytes=${reportBuf.length}`;
+    const okRes = await registeredRoute.resource(new Request(okUrl));
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.headers.get('Content-Security-Policy'), "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:");
+    assert.equal(okRes.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.match(okRes.headers.get('Content-Type') ?? '', /^text\/html; charset=utf-8/i);
+    assert.equal(await okRes.text(), reportHtml);
+
+    const headRes = await registeredRoute.resource(new Request(okUrl, { method: 'HEAD' }));
+    assert.equal(headRes.status, 200);
+    assert.equal(await headRes.text(), '');
+
+    const badExt = await registeredRoute.resource(new Request(`http://127.0.0.1${DARI_REPORT_PATH}?id=rep-1&name=report.svg&bytes=${reportBuf.length}`));
+    assert.equal(badExt.status, 400);
+
+    const badRef = await registeredRoute.resource(new Request(`http://127.0.0.1${DARI_REPORT_PATH}?id=rep-1&name=../evil.html&bytes=${reportBuf.length}`));
+    assert.equal(badRef.status, 400);
+
+    const missing = await registeredRoute.resource(new Request(`http://127.0.0.1${DARI_REPORT_PATH}?id=missing&name=report.html&bytes=10`));
+    assert.equal(missing.status, 404);
+
+    // Direct createReportHandler non-HTML check
+    store.set('not-html', Buffer.from('<script>alert(1)</script>', 'utf8'));
+    const direct = createReportHandler(() => ({
+      async saveFile() { throw Error('read-only'); },
+      fileHostPath: () => undefined,
+      async *readFileStream(ref) {
+        const data = store.get(ref.attachmentId);
+        if (!data) throw Error('Attachment not found');
+        yield data;
+      },
+    }));
+    const notHtmlRes = await direct(new Request(`http://127.0.0.1${DARI_REPORT_PATH}?id=not-html&name=x.html&bytes=${Buffer.byteLength('<script>alert(1)</script>')}`));
+    assert.equal(notHtmlRes.status, 400);
+
+    handle.dispose();
+    assert.equal(disposedRoute, true);
+  }
 
   // 4. Full real IC Wasm + SQLite + built dsh-plugin-dari worker E2E cold recovery
   const bundlePath = fileURLToPath(new URL('../../../../dist/dsh-plugin-dari/lib/index.mjs', import.meta.url));

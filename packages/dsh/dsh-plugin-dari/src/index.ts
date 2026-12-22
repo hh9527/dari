@@ -87,7 +87,7 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): void {
 // Finite host capabilities consumed by the isolated DARI service.
 export {dariHost} from '@local/dari-model';
 
-export {createIntegration,createViewportHandler,acceptWebSocketUpgrade,installWebHydration} from '@local/dari-model';
+export {createIntegration,createViewportHandler,createReportHandler,DARI_REPORT_PATH,acceptWebSocketUpgrade,installWebHydration} from '@local/dari-model';
 
 // 同一个 bundle 既是 DSH 插件，也是它拉起的 DARI service；由环境变量区分角色。
 if (process.env.DARI_SERVICE === '1') {

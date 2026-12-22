@@ -1,5 +1,5 @@
 import {CHART_ROW_ID,toLabel} from './chart/shared.ts';
-import {createTimeRange,sharedTypes,type ComponentContract,type ChartClientPayload,type ChartNumericFormat,type ChartTimeFormat} from '@local/dari-core';
+import {createTimeRange,sharedTypes,type ComponentContract,type ChartClientPayload,type ChartNumericFormat,type ChartTimeFormat,type FigureRenderOptions} from '@local/dari-core';
 import {temporal,timeSemantic,formatTime,formatAxisTime,timeParts,embeddedTimeZone,validateTimeFormat,type TimeFormat} from './time-display.ts';
 import {formatValue,precision,type Type} from './display-values.ts';
 import {COMPONENT_KINDS,componentSpec} from './chart/components.ts';
@@ -96,7 +96,8 @@ function formatChart(option:any,fields:Record<string,Type>,spec:any,digits?:numb
  for(const axis of [...axes(option.xAxis),...axes(option.yAxis)])if(axis.type==='value'){
   const isValue=spec.kind==='bar'||spec.kind==='grouped_bar'?axes(option.xAxis).includes(axis):axes(option.yAxis).includes(axis);
   const secondary=axes(option.yAxis).indexOf(axis)===1;const type=secondary?fields[spec.second?.value]:isValue?base:fields[spec.x],suffix=count?'':secondary?(presentation(type??scalar('Float'))?.suffix??spec.second?.unit??''):spec.stack==='percent'&&isValue?'%':isValue?(policy?.suffix??spec.unit??''):(presentation(type??scalar('Float'))?.suffix??'');
-  axis.axisLabel={...axis.axisLabel,formatter:(v:number)=>fmt(v,count?scalar('Int'):type,suffix)};
+  const tickSuffix=suffix&&suffix!=='%'&&typeof axis.name==='string'&&axis.name.includes(suffix)?'':suffix;
+  axis.axisLabel={...axis.axisLabel,formatter:(v:number)=>fmt(v,count?scalar('Int'):type,tickSuffix)};
  }
  option.tooltip={...option.tooltip,valueFormatter:(v:unknown)=>Array.isArray(v)?v.map(x=>fmt(x)).join(', '):fmt(v)};
  for(const series of axes(option.series)){
@@ -247,7 +248,7 @@ const host={
      throw Error('value_labels requires a supported category or series field: '+key);
    }
   }if(name==='NetworkGraph'&&(!nodes?.id||!nodes.depth&&!(nodes.x&&nodes.y)))throw Error('NetworkGraph requires a nodes table with id and depth or x/y');if(name!=='NetworkGraph'&&nodes)throw Error('Only NetworkGraph accepts nodes');},
- renderFigure(name:string,raw:Record<string,unknown>,rows:Record<string,unknown>[],fields:Record<string,Type>,nodes?:Record<string,unknown>[]){
+ renderFigure(name:string,raw:Record<string,unknown>,rows:Record<string,unknown>[],fields:Record<string,Type>,nodes?:Record<string,unknown>[],options?:FigureRenderOptions){
   const normalized=presentationSpec(raw,name,fields);stacking(normalized,fields);const wide=wideSeries(name,normalized,fields,rows);
   const spec=validate(name,wide.spec,wide.fields);
   const labels=Object.fromEntries(Object.entries((raw.value_labels??{}) as Record<string,{entries:[unknown,string][];fallback?:string}>).map(([key,mapping])=>[key,{...mapping,entries:new Map(mapping.entries)}]));
@@ -279,9 +280,12 @@ const host={
   };
   const categoryLabelMap=chartLabels(parsed.spec.x);
   const seriesLabelMap=chartLabels(parsed.spec.series);
-  const {option,height}=buildOption(renderRows,parsed.spec,nodes,{
+  const optionSpec=options?.suppressTitle?{...parsed.spec,title:null}:parsed.spec;
+  const {option,height}=buildOption(renderRows,optionSpec,nodes,{
    category:categoryLabelMap, series:seriesLabelMap
   });
+  const uiFont='-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif';
+  (option as any).textStyle={fontFamily:uiFont,...(option as any).textStyle};
   const digits=precision(raw.precision);
   formatChart(option,wide.fields,parsed.spec,digits);
   const timeFormatMeta=resolveChartTimeFormat(wide.fields,parsed.spec,wide.rows,(raw.formats??{}) as Record<string,TimeFormat>);

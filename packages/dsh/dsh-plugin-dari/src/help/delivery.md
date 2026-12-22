@@ -8,7 +8,9 @@ UseValue(ref = a.b.c) 只接受直接标量引用，字面量、调用、算术�
 
 图表和 Table 可直接内联在 Answer 或 Report 中，如 `BarChart(data = rows, spec = {...})`。组件配置见 `syntax::spec`。
 
-报告写 `report report = tree! { Report(title = "标题") [...] };`，Answer 用 UseReport(ref = report) 交付链接。title 用于 document.title 和链接名，默认取报告绑定名；正文标题用 h1、h2、h3，图表标题用 spec.title。支持 section、h1、h2、h3、p、div、span、ul、ol、li、blockquote、pre、code、strong、em、a、br、hr、UseValue；报告归档源码和 context。
+报告写 `report report = tree! { Report(title = "标题") [...] };`，Answer 用 UseReport(ref = report) 交付链接。title 用于 document.title 和链接名，默认取报告绑定名；正文标题用 h1、h2、h3，图表标题用 spec.title。支持 section、h1、h2、h3、p、div、span、ul、ol、li、blockquote、pre、code、strong、em、a、br、hr、UseValue、Grid、Kpi、Note；报告归档源码和 context。
+
+排版组件：`Grid(cols = 2) [...]`（静态整数 2–4，默认 2，窄屏自动折单列，打印保留分栏）、`Kpi(label = "指标名", note = "可选口径") [UseValue(ref = total)]`、`Note(title = "可选标题") [...]`。报告首屏可先放 `Grid` 摘要指标与主图，分域短图可用 `Grid(cols = 2)` 并排，统计口径与范围说明用 `Note` 收纳为次要说明块或置于文末。
 
 Answer 用 SVG 附件与 Markdown 图片展示图表，用 Markdown 展示 Table。Report 内嵌图表并将 Table 渲染为 HTML 表格。两处共享同次执行的数据。SVG 内嵌最终图表输入的 CSV 和 `spec`。
 

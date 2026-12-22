@@ -15,6 +15,8 @@ import {
   distinct,
   fontUnits,
   wrapSlots,
+  visualSlots,
+  wrapVisualSlots,
   chartFrame,
   LABEL_FONT,
   needsSlantedTicks,
@@ -456,10 +458,15 @@ export const buildOption = (
   const hasLegend = (grouped || seriesNames.length > 1) && spec.kind !== 'pie' && spec.kind !== 'heatmap';
   const frame = chartFrame(spec.title, hasLegend ? seriesNames.map(displaySeries) : [], labelFont, layout.titleFont);
   const horizontal = spec.kind === 'bar';
+  const horizontalSlots = horizontal
+    ? Math.min(12.5, Math.max(5, Math.ceil(Math.max(0, ...categories.map(key => visualSlots(displayCategory(categoryLabel(key))))))))
+    : 0;
   const isContinuousTime =
     (spec.kind === 'line' || spec.kind === 'area') &&
     ['Rfc3339', 'DateTimeTz', 'EpochMillis'].includes(spec.x_type ?? '');
-  const categoryLines = Math.max(1, ...categories.map(name => wrapSlots(displayCategory(categoryLabel(name)), horizontal ? 8 : 6).split('\n').length));
+  const categoryLines = Math.max(1, ...categories.map(name => (horizontal
+    ? wrapVisualSlots(displayCategory(categoryLabel(name)), 12)
+    : wrapSlots(displayCategory(categoryLabel(name)), 6)).split('\n').length));
   const heatmapLines = Math.max(1, ...seriesNames.map(name => wrapSlots(name, 8).split('\n').length));
   const bodyHeight = (horizontal ? Math.max(1, categories.length) * Math.max(frame.row, categoryLines * frame.line + frame.gap)
     : spec.kind === 'heatmap' ? Math.max(1, seriesNames.length) * Math.max(frame.row, heatmapLines * frame.line + frame.gap)
@@ -467,7 +474,7 @@ export const buildOption = (
     + (horizontal && grouped ? categories.length * (Math.max(1, seriesNames.length) - 1) * frame.row + Math.max(0, categories.length - 1) * frame.gap : 0);
   const labelSpace = categoryLines * frame.line + (!horizontal && layout.slantTicks ? labelFont * 6 : 0);
   const bottom = horizontal
-    ? frame.bottom
+    ? Math.ceil(frame.line * 2.5)
     : isContinuousTime
       ? Math.max(frame.bottom, frame.line * 4)
       : Math.max(frame.bottom, labelSpace + frame.line * (spec.kind === 'heatmap' ? 4 : 2));
@@ -481,15 +488,16 @@ export const buildOption = (
     formatter: (name:string) => wrapSlots(displaySeries(name), 12),
     textStyle: {fontSize: labelFont, lineHeight: frame.line, width: labelFont * 12, overflow: 'break' as const, color: '#1c2b3a'},
   };
+  const defaultHorizontalLabels = horizontal && !grouped && seriesNames.length === 1 && spec.second == null && spec.style?.labels !== false;
+  const showLabels = spec.style?.labels === true || defaultHorizontalLabels;
   const grid = {
-    left: labelFont * (horizontal || spec.kind === 'heatmap' ? 10 : 6),
-    right: labelFont * 3, top: frame.top, bottom, containLabel: false, outerBoundsMode: 'none' as const,
+    left: horizontal ? Math.round(labelFont * (horizontalSlots + 1.5)) : labelFont * (spec.kind === 'heatmap' ? 10 : 6),
+    right: horizontal && showLabels ? Math.round(labelFont * 5) : labelFont * 3, top: frame.top, bottom, containLabel: false, outerBoundsMode: 'none' as const,
   };
 
   // 表达开关：色板可被覆盖，数值标签按需打开，堆叠只在 column / area 上有意义。
   const palette = spec.style?.colors !== undefined && spec.style.colors.length > 0 ? spec.style.colors : SERIES_COLORS;
   const pick = (index: number): string => palette[index % palette.length];
-  const showLabels = spec.style?.labels === true;
   // 断点：缺失点在折线上连成直线还是断开。不写就是断开——缺口是"这段没有数据"，
   // 连起来会读成"这段数据是平的"。
   const connectNulls = supports(spec.kind, 'connectNulls') && spec.connectNulls === true;
@@ -612,19 +620,19 @@ export const buildOption = (
     data: categories.map(categoryLabel),
     name: axisName(spec.xLabel, null),
     nameLocation: 'middle' as const,
-    nameGap: frame.line * (horizontal ? 6 : 2),
+    nameGap: horizontal ? Math.round(labelFont * (horizontalSlots + 0.5)) : frame.line * 2,
     nameTextStyle: { fontSize: labelFont, color: '#5b6b7c' },
     axisLabel: {
       fontSize: labelFont,
-      color: '#1c2b3a',
+      color: '#1e293b',
       // 类别在横轴上、又挤的时候斜排；横条的类别在纵轴上，保持水平。
       rotate: !horizontal && layout.slantTicks ? 45 : 0,
       lineHeight: frame.line,
-      formatter: (name:string) => wrapSlots(displayCategory(name), horizontal ? 8 : 6),
+      formatter: (name:string) => horizontal ? wrapVisualSlots(displayCategory(name), 12) : wrapSlots(displayCategory(name), 6),
       interval: 0,
       hideOverlap: false,
     },
-    axisLine: { lineStyle: { color: '#d8e0ea' } },
+    axisLine: { lineStyle: { color: '#cbd5e1' } },
     axisTick: { show: false },
   };
   // 竖着排的类别轴自上而下：第一项在最上面。
@@ -648,14 +656,14 @@ export const buildOption = (
     type: 'value' as const,
     name: spec.valueMin === undefined ? axisName(spec.valueLabel, spec.unit) : `${axisName(spec.valueLabel, spec.unit) ?? ''}（轴起点 ${spec.valueMin}${spec.unit ?? ''}）`,
     nameLocation: 'middle' as const,
-    nameGap: frame.line * 2,
-    nameTextStyle: { fontSize: labelFont, color: '#5b6b7c' },
+    nameGap: horizontal ? Math.round(frame.line * 1.65) : frame.line * 2,
+    nameTextStyle: { fontSize: Math.max(10, labelFont - 1), color: '#94a3b8' },
     // 百分比堆叠时数据已经归一化到 100，轴上标成百分比。
     axisLabel: stack === 'percent'
       // 上限是 110（给堆叠顶部留一成余量，否则那条 100% 的线会压在轴顶上像被截断），
       // 但 110 这个刻度没有意义，隐掉它——读者看到的刻度仍是 0–100%。
-      ? { fontSize: labelFont, color: '#1c2b3a', formatter: '{value}%', showMaxLabel: false }
-      : { fontSize: labelFont, color: '#1c2b3a' },
+      ? { fontSize: Math.max(10, labelFont - 1), color: '#64748b', formatter: '{value}%', showMaxLabel: false }
+      : { fontSize: Math.max(10, labelFont - 1), color: '#64748b' },
     // 百分比堆叠的总和恒为 100%，堆叠顶部因此是一条水平线。若轴正好停在 100，那条线就压在轴顶上，
     // 看起来像"图被截断了"。放宽 max 会让那个怪数字直接变成刻度（108%、110%…），所以改用
     // boundaryGap：值域向上扩一成，刻度仍收在 100%。
@@ -674,7 +682,7 @@ export const buildOption = (
     splitNumber: Math.max(1, layout.tickCount - 1),
     axisLine: { show: false },
     axisTick: { show: false },
-    splitLine: { lineStyle: { color: '#eef2f7' } },
+    splitLine: { lineStyle: { color: '#edf2f7', type: 'dashed' as const } },
   };
 
   const colorAt = colorResolver(seriesNames);
@@ -694,17 +702,20 @@ export const buildOption = (
       })
       : raw;
     const color = colorAt(name, index);
+    const barRadius = (spec.kind === 'bar' || spec.kind === 'column') && stack === undefined
+      ? (horizontal ? [0, 4, 4, 0] : [4, 4, 0, 0])
+      : undefined;
     const base = {
       name: name === '' ? axisName(spec.valueLabel, spec.unit) ?? 'value' : name,
       data: data.map((value, categoryIndex) => categoryColors !== null && value !== null
-        ? {value,itemStyle:{color:categoryColors.get(categoryLabel(categories[categoryIndex]))!}}
+        ? {value,itemStyle:{color:categoryColors.get(categoryLabel(categories[categoryIndex]))!,...(barRadius ? {borderRadius: barRadius} : {})}}
         : value),
-      itemStyle: { color },
+      itemStyle: { color, ...(barRadius ? { borderRadius: barRadius } : {}) },
       connectNulls,
       // 堆叠只在 column / area 上有意义：同一个 stack 名的序列会叠在一起。
       stack: stack === undefined ? undefined : 'total',
       label: showLabels
-        ? { show: true, fontSize: Math.max(9, labelFont - 2), color: '#3d4d5c', position: spec.kind === 'bar' ? 'right' as const : 'top' as const }
+        ? { show: true, fontSize: Math.max(10, labelFont - 1), fontWeight: 500, color: '#334155', distance: 6, position: spec.kind === 'bar' ? 'right' as const : 'top' as const }
         : undefined,
     };
     if (spec.kind === 'line' || spec.kind === 'area') {
@@ -935,7 +946,7 @@ export const buildOption = (
           // 圈数就是雷达的刻度档数，太密会糊成一团蛛网。
           splitNumber: Math.max(2, Math.min(layout.tickCount, 6)),
           axisLine: { lineStyle: { color: '#d8e0ea' } },
-          splitLine: { lineStyle: { color: '#eef2f7' } },
+          splitLine: { lineStyle: { color: '#edf2f7', type: 'dashed' as const } },
           splitArea: { show: false },
         },
         series: [{ type: 'radar' as const, data }],

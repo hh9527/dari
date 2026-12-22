@@ -13,6 +13,8 @@ import {loadOrCreateDeliveryKey,parseDeliverableHtml,type ParsedDeliverable} fro
 import {acceptWebSocketUpgrade,type WsConnection} from './ws-server.ts';
 
 export const DARI_WS_PATH='/api/dari/ws';
+export const DARI_REPORT_PATH='/api/dari/report';
+const REPORT_CSP="sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:";
 const MAX_DELIVERABLE_BYTES=16*1024*1024;
 const MAX_LRU_ENTRIES=32;
 
@@ -218,17 +220,56 @@ export function createViewportHandler(options:{
  };
 }
 
+export function createReportHandler(attachments:()=>AttachmentsService|undefined){
+ const noStore={'X-Content-Type-Options':'nosniff','Cache-Control':'private, no-store'};
+ const fail=(method:string,status:number,text:string)=>new Response(method==='HEAD'?null:text,{status,headers:noStore});
+ return async(request:Request):Promise<Response>=>{
+  if(request.method!=='GET'&&request.method!=='HEAD')return fail(request.method,405,'method not allowed');
+  const params=new URL(request.url).searchParams;
+  const attachmentId=params.get('id')??'';
+  const name=params.get('name')??'';
+  const bytesRaw=params.get('bytes');
+  const bytes=bytesRaw!==null&&/^\d+$/.test(bytesRaw)?Number(bytesRaw):NaN;
+  const ref={attachmentId,name,bytes};
+  if(!isValidAttachmentRef(ref)||!name.endsWith('.html')||/[\\/]/.test(name)){
+   return fail(request.method,400,'invalid report reference');
+  }
+  const store=attachments();
+  if(!store)return fail(request.method,503,'attachments service unavailable');
+  let html:string;
+  try{
+   html=await readAttachmentText(store,ref,request.signal);
+  }catch(error){
+   const code=(error as NodeJS.ErrnoException|undefined)?.code;
+   const message=error instanceof Error?error.message:String(error);
+   if(code==='ENOENT'||/not found/i.test(message))return fail(request.method,404,'report not found');
+   return fail(request.method,400,message);
+  }
+  if(!/^\s*<!doctype html>/i.test(html))return fail(request.method,400,'invalid html report');
+  const headers={
+   'Content-Type':'text/html; charset=utf-8',
+   'Content-Security-Policy':REPORT_CSP,
+   'X-Content-Type-Options':'nosniff',
+   'Cache-Control':'private, max-age=31536000, immutable',
+   'Content-Length':String(Buffer.byteLength(html,'utf8')),
+  };
+  return new Response(request.method==='HEAD'?null:html,{status:200,headers});
+ };
+}
+
 export function installWebHydration(options:{
  ctx:PluginContext;
  config?:PluginConfig;
  secretKey?:Buffer;
  log?:LogFn;
  wsPath?:string;
+ reportPath?:string;
 }):WebHydrationHandle{
  const webServer=options.ctx.webServer??options.ctx.get('webServer');
  if(!webServer)throw Error('webServer service unavailable for DARI WebSocket hydration');
+ const getAttachments=()=>options.ctx.attachments??options.ctx.get('attachments');
  const handler=createViewportHandler({
-  attachments:()=>options.ctx.attachments??options.ctx.get('attachments'),
+  attachments:getAttachments,
   config:options.config,
   secretKey:options.secretKey,
   log:options.log,
@@ -240,7 +281,14 @@ export function installWebHydration(options:{
    acceptWebSocketUpgrade(req,socket,head,{onMessage:handler.onMessage});
   },
  });
+ const disposeReport=typeof webServer.register==='function'?webServer.register({
+  kind:'exact',
+  path:options.reportPath??DARI_REPORT_PATH,
+  auth:'required',
+  resource:createReportHandler(getAttachments),
+ }):undefined;
  const dispose=()=>{
+  try{disposeReport?.();}catch{}
   try{disposeRoute?.();}catch{}
   handler.dispose();
  };

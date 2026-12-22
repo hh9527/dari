@@ -24,6 +24,7 @@ export type ChartClientPayload={
  dataColumns:string[];
  dataRows:(string|number|boolean|null)[][];
 };
+export type FigureRenderOptions={suppressTitle?:boolean};
 export type FigureOutput={kind:'chart'|'table';content:string;html?:string;tableHtml?:string;summary?:string;title?:string;dataText?:string;chartPayload?:ChartClientPayload};
 export type HostPort={
  contractId:string;
@@ -32,7 +33,7 @@ export type HostPort={
  components:readonly string[];
  componentContracts?:Record<string,ComponentContract>;
  checkFigure(name:string,spec:Record<string,unknown>,fields:Record<string,Type>,nodes?:Record<string,Type>):void;
- renderFigure(name:string,spec:Record<string,unknown>,rows:Record<string,unknown>[],fields:Record<string,Type>,nodes?:Record<string,unknown>[]):FigureOutput;
+ renderFigure(name:string,spec:Record<string,unknown>,rows:Record<string,unknown>[],fields:Record<string,Type>,nodes?:Record<string,unknown>[],options?:FigureRenderOptions):FigureOutput;
  functions:Record<string,{check(args:Type[],constants:unknown[]):Type;run(args:unknown[]):unknown}>;
  reportStyle:string;
  cleanChartSvg?(svg:string):string;

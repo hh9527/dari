@@ -2453,6 +2453,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   settle(n.attrs,(attribute:Node)=>{if(!signature[n.name].includes(attribute.name)&&!optionalAttrs.includes(attribute.name))err(attribute,'Unknown attribute '+attribute.name+' on '+n.name);});
   for(const key of optionalAttrs)if(attrs[key]){if(attrs[key].k!=='literal'||typeof attrs[key].value!=='string')err(attrs[key],key+' requires static text');}
   if(n.name==='a'){if(attrs.href?.k!=='literal'||typeof attrs.href.value!=='string'||! /^(https?:|mailto:|#|\/)/.test(attrs.href.value))err(n,'Link href requires a static http, mailto, fragment or absolute path');}
+  if(n.name==='Grid'&&attrs.cols){if(attrs.cols.k!=='literal'||typeof attrs.cols.value!=='number'||!Number.isInteger(attrs.cols.value)||attrs.cols.value<2||attrs.cols.value>4)err(attrs.cols,'Grid cols requires a static integer 2..4');}
+  if(n.name==='Kpi'){
+   if(attrs.label&&(attrs.label.k!=='literal'||typeof attrs.label.value!=='string'))err(attrs.label,'Kpi label requires static text');
+   if(attrs.note&&(attrs.note.k!=='literal'||typeof attrs.note.value!=='string'))err(attrs.note,'Kpi note requires static text');
+  }
   if(n.name==='UseValue'){
    if(attrs.precision){try{n.checkedPrecision=precision(constant(attrs.precision));}catch(e){err(attrs.precision,(e as Error).message);}}
    if(attrs.ref){

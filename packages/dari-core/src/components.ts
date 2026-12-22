@@ -17,7 +17,10 @@ export const builtinComponents:Record<string,ComponentContract>={
  UseValue:{description:'展示已准备好的标量引用，保留数据来源',children:false,attributes:{ref:attribute('Scalar | Option(Scalar)','直接引用 data、局部值或其字段；计算和默认值处理在前序完成',true),precision:attribute('Int','展示的小数位数'),format:attribute('TimeFormat','与被引用值类型匹配的时间展示格式')}},
  Table:{description:'展示有明确行数上界的表格',children:false,attributes:{data:attribute('Table(Schema) | Pivot(Index, Key, Value)','普通表格最多 '+MAX_RESULT_ROWS+' 行，透视表最多 '+MAX_PRESENTATION_ROWS+' 行',true),spec:attribute('Schema','表格配置：columns、labels、title、precision、formats、scales、value_labels')}},
  ColumnChart:{description:'柱图',children:false,attributes:{data:attribute('Table(Schema)','有界表数据引用',true),x:attribute('Projection','横轴字段选择器，如 $.name',true),value:attribute('Projection','数值字段选择器，如 $.value',true)}},
- UseReport:{description:'引用独立报告，链接名使用报告的 title',children:false,attributes:{ref:attribute('Report','已声明的 report 引用',true)}}
+ UseReport:{description:'引用独立报告，链接名使用报告的 title',children:false,attributes:{ref:attribute('Report','已声明的 report 引用',true)}},
+ Grid:{description:'多列网格排版容器（用于并排展示指标卡片、图表或表格卡片）',children:true,attributes:{cols:attribute('Int','列数（2–4，默认 2）')}},
+ Kpi:{description:'摘要指标卡片，子节点放指标值（通常用 UseValue）',children:true,attributes:{label:attribute('String','指标名称',true),note:attribute('String','补充说明或口径')}},
+ Note:{description:'次要说明块（用于统计口径、数据范围或补充备注）',children:true,attributes:{title:attribute('String','说明块标题')}}
 };
 export function componentContract(name:string,host?:HostPort):ComponentContract|undefined{
  if(host?.components.includes(name))return (name==='Table'?builtinComponents.Table:host.componentContracts?.[name])??{

@@ -110,7 +110,7 @@ export const needsSlantedTicks = (categories: readonly string[], font = LABEL_FO
 export const fontUnits = (font: number) => ({
   line: Math.ceil(font * 1.5),
   row: Math.ceil(font * 2.5),
-  bar: Math.ceil(font * 1.5),
+  bar: Math.ceil(font * 1.25),
   gap: Math.ceil(font),
   body: Math.ceil(font * 20),
 });
@@ -119,6 +119,35 @@ export const fontUnits = (font: number) => ({
 export const wrapSlots = (text: string, capacity: number): string => text.split('\n').flatMap(line => {
   const chars = [...line];
   return chars.length === 0 ? [''] : Array.from({length: Math.ceil(chars.length / capacity)}, (_, i) => chars.slice(i * capacity, (i + 1) * capacity).join(''));
+}).join('\n');
+
+/** 按粗略字宽估算槽位数：ASCII 按 0.58 个全角槽，其余字符按 1 个全角槽。 */
+export const visualWidth = (ch: string): number => (ch.codePointAt(0)! <= 0x7f ? 0.58 : 1);
+
+/** 取多行文本中最长一行的视觉槽宽度。 */
+export const visualSlots = (text: string): number =>
+  Math.max(0, ...text.split('\n').map(line => [...line].reduce((sum, ch) => sum + visualWidth(ch), 0)));
+
+/** 按视觉字宽换行，保留全部原始字符（不做裁剪或丢弃）。 */
+export const wrapVisualSlots = (text: string, capacity: number): string => text.split('\n').flatMap(line => {
+  const chars = [...line];
+  if (chars.length === 0) return [''];
+  const lines: string[] = [];
+  let current = '';
+  let used = 0;
+  for (const ch of chars) {
+    const w = visualWidth(ch);
+    if (current.length > 0 && used + w > capacity) {
+      lines.push(current);
+      current = ch;
+      used = w;
+    } else {
+      current += ch;
+      used += w;
+    }
+  }
+  if (current.length > 0) lines.push(current);
+  return lines;
 }).join('\n');
 
 /** 标题和图例占独立行，绘图区只使用剩余的独立空间。 */
@@ -131,7 +160,8 @@ export const chartFrame = (title: string | null, names: readonly string[], font:
   const legendRows = Math.ceil(names.length / legendColumns);
   const legendLines = Math.max(1, ...names.map(name => wrapSlots(name, 12).split('\n').length));
   const legendHeight = legendRows * Math.max(u.row, legendLines * u.line + u.gap);
-  return {titleText, legendTop: u.gap + titleHeight, top: u.gap + titleHeight + legendHeight + u.gap, bottom: u.line * 3, legendColumns, ...u};
+  const top = titleText === null && names.length === 0 ? u.gap : u.gap + titleHeight + legendHeight + u.gap;
+  return {titleText, legendTop: u.gap + titleHeight, top, bottom: u.line * 3, legendColumns, ...u};
 };
 
 /** 第二个度量：让同一张图里再画一条线，并给它一个独立的右侧数值轴。

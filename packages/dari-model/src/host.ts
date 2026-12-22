@@ -43,7 +43,15 @@ export interface WebUpgradeRouteLike {
   auth?: 'required' | 'anonymous' | 'deny';
 }
 
+export interface WebResourceRouteLike {
+  kind: 'exact' | 'prefix';
+  path: string;
+  resource: (request: Request, peer?: any) => Promise<Response>;
+  auth?: 'required' | 'anonymous' | 'deny';
+}
+
 export interface WebServerServiceLike {
+  register?(route: WebResourceRouteLike): () => void;
   registerUpgrade(route: WebUpgradeRouteLike): () => void;
 }
 

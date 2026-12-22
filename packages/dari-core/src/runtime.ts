@@ -539,6 +539,68 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   const footer='<footer class="report-footer"><span>生成时间 '+tsText+'</span><span>内含分析源码与执行上下文归档</span></footer>';
   return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+titleText+'</title><style>'+(p.host?.reportStyle??'')+'</style></head><body><main class="report-sheet">'+header+report.html+footer+'</main>\n<script type="text/plain" id="dari-source">'+source+'</script>\n<script type="application/json" id="dari-context">'+json(archive)+'</script></body></html>';
  }
+ function addHtmlClass(attrStr:string,cls:string):string{
+  if(/\bclass="([^"]*)"/i.test(attrStr))return attrStr.replace(/\bclass="([^"]*)"/i,(_,prev)=>'class="'+prev+' '+cls+'"');
+  return ' class="'+cls+'"'+attrStr;
+ }
+ function enhanceReportTableHtml(rawTable:string,classes:string[],isPivot:boolean):string{
+  const withTableClass=rawTable.replace(/<table(?=\s|>)/i,'<table class="'+classes.join(' ')+'"');
+  return withTableClass.replace(/<tbody>([\s\S]*?)<\/tbody>/i,(_,tbody:string)=>{
+   const rowMatches=[...tbody.matchAll(/<tr([^>]*)>([\s\S]*?)<\/tr>/gi)];
+   if(!rowMatches.length)return '<tbody>'+tbody+'</tbody>';
+   const rows=rowMatches.map(m=>({
+    attrs:m[1],
+    cells:[...m[2].matchAll(/<td([^>]*)>([\s\S]*?)<\/td>/gi)].map(c=>({attrs:c[1],inner:c[2]})),
+   }));
+   const colCount=Math.max(0,...rows.map(r=>r.cells.length));
+   for(let colIdx=0;colIdx<colCount;colIdx++){
+    const isNumeric=classes.includes('num-col-'+(colIdx+1))||(isPivot&&colIdx>=1&&classes.includes('pivot-num'));
+    if(!isNumeric)continue;
+    let suffix:string|undefined;
+    let maxFrac=0;
+    let valid=true;
+    let count=0;
+    const parsed=rows.map(r=>{
+     const cell=r.cells[colIdx];
+     if(!cell)return null;
+     const text=cell.inner.trim();
+     if(!text)return null;
+     const match=/^(-?\d+)(?:\.(\d+))?(.*)$/.exec(text);
+     if(!match||match[3].includes('<')){valid=false;return null;}
+     count++;
+     if(suffix===undefined)suffix=match[3];
+     else if(suffix!==match[3]){valid=false;return null;}
+     const frac=match[2]??'';
+     if(frac.length>maxFrac)maxFrac=frac.length;
+     return {intPart:match[1],frac,sfx:match[3]};
+    });
+    if(valid&&count>1&&maxFrac>0&&maxFrac<=6){
+     rows.forEach((r,rowIdx)=>{
+      const p=parsed[rowIdx];
+      if(p&&p.frac.length<maxFrac)r.cells[colIdx].inner=p.intPart+'.'+p.frac.padEnd(maxFrac,'0')+p.sfx;
+     });
+    }
+   }
+   const canGroup=!isPivot&&rows.length>=4&&!classes.includes('num-col-1')&&!classes.includes('mono-col-1');
+   const hasConsecutiveRepeat=canGroup&&rows.some((r,i)=>i>0&&r.cells[0]&&rows[i-1].cells[0]&&r.cells[0].inner.trim()!==''&&r.cells[0].inner===rows[i-1].cells[0].inner);
+   let prevFirst:string|null=null;
+   const renderedRows=rows.map((r,rowIdx)=>{
+    let rowAttrs=r.attrs;
+    if(hasConsecutiveRepeat&&r.cells[0]){
+     const key=r.cells[0].inner;
+     if(key.trim()!==''&&key===prevFirst){
+      r.cells[0].attrs=addHtmlClass(r.cells[0].attrs,'group-repeat');
+     }else{
+      r.cells[0].attrs=addHtmlClass(r.cells[0].attrs,'group-lead');
+      if(rowIdx>0)rowAttrs=addHtmlClass(rowAttrs,'group-start');
+     }
+     prevFirst=key;
+    }
+    return '<tr'+rowAttrs+'>'+r.cells.map(c=>'<td'+c.attrs+'>'+c.inner+'</td>').join('')+'</tr>';
+   }).join('');
+   return '<tbody>'+renderedRows+'</tbody>';
+  });
+ }
  function reportNode(n:Node,numbers:FigureNumbers):string {
   if(n.k==='literal')return html(n.value);
   if(n.k==='if')return (value(n.test)?n.yes:n.no).map((c:Node)=>reportNode(c,numbers)).join('');
@@ -551,7 +613,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    return '<span class="dari-ref" data-dari-ref="'+html(reference)+'" title="'+html(title)+'">'+html(shown)+'</span>';
   }
   if(n.checkedSpec||n.name==='ColumnChart'){
-   const figure=renderChart(n);
+   const figure=renderChart(n,undefined,{suppressTitle:true});
    const label=figureLabel(figure.kind,numbers);recordData((figure.kind==='table'?'tables/':'figures/')+(figure.kind==='table'?numbers.tables:numbers.charts),figure.dataText??(figure.kind==='table'?figure.content:''));
    const titleHtml=figure.title?'<span class="card-title">'+html(figure.title)+'</span>':'';
    if(figure.kind==='table'){
@@ -573,16 +635,29 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
      });
     }
     const rawTable=figure.tableHtml??figure.html??'';
-    const styledTableHtml=rawTable.replace(/<table(?=\s|>)/i,'<table class="'+classes.join(' ')+'"');
+    const styledTableHtml=enhanceReportTableHtml(rawTable,classes,!!input?.pivot);
     const summaryHtml=figure.summary?'<p>'+html(figure.summary)+'</p>':'';
     return '<figure class="report-card report-table-card"><figcaption class="report-card-header"><span class="card-heading"><span class="item-no">'+label+'</span>'+titleHtml+'</span>'+summaryHtml+'</figcaption><div class="table-scroll">'+styledTableHtml+'</div></figure>';
    }
    const svg=p.host?.cleanChartSvg?p.host.cleanChartSvg(figure.content):cleanSvgFallback(figure.content);
    return '<figure class="report-card report-chart-card"><figcaption class="report-card-header"><span class="card-heading"><span class="item-no">'+label+'</span>'+titleHtml+'</span></figcaption><div class="report-chart-body">'+svg+'</div></figure>';
   }
+  const extraAttrs=(exclude:string[])=>Object.entries(attrs).filter(([key])=>!exclude.includes(key)).map(([key,node]:[string,any])=>' '+key+'="'+html(node.value)+'"').join('');
+  const mergedClass=(base:string)=>attrs.class?.value?base+' '+String(attrs.class.value):base;
+  const children=()=>n.children.map((c:Node)=>reportNode(c,numbers)).join('');
+  if(n.name==='Grid'){
+   const cols=Number(attrs.cols?.value??2);
+   return '<div class="'+html(mergedClass('report-grid report-grid-'+cols))+'"'+extraAttrs(['cols','class'])+'>'+children()+'</div>';
+  }
+  if(n.name==='Kpi'){
+   return '<div class="'+html(mergedClass('report-kpi'))+'"'+extraAttrs(['label','note','class'])+'><div class="report-kpi-label">'+html(attrs.label.value)+'</div><div class="report-kpi-value">'+children()+'</div>'+(attrs.note?'<div class="report-kpi-note">'+html(attrs.note.value)+'</div>':'')+'</div>';
+  }
+  if(n.name==='Note'){
+   return '<aside class="'+html(mergedClass('report-note'))+'"'+extraAttrs(['title','class'])+'>'+(attrs.title?'<div class="report-note-title">'+html(attrs.title.value)+'</div>':'')+children()+'</aside>';
+  }
   const tag=n.name==='Report'?'article':n.name;
-  const attributes=Object.entries(attrs).filter(([key])=>n.name!=='Report'||key!=='title').map(([key,node]:[string,any])=>' '+key+'="'+html(node.value)+'"').join('');
-  return '<'+tag+attributes+'>'+n.children.map((c:Node)=>reportNode(c,numbers)).join('')+(['br','hr'].includes(tag)?'':'</'+tag+'>');
+  const attributes=extraAttrs(n.name==='Report'?['title']:[]);
+  return '<'+tag+attributes+'>'+children()+(['br','hr'].includes(tag)?'':'</'+tag+'>');
  }
  function presented(t:Type|undefined,v:any,digits?:number,format?:TimeFormat):any {
   if(t?.kind==='option')return presented(t.inner,v?.tag==='Some'?v.value:v?.tag==='None'?null:v,digits,format);
@@ -683,7 +758,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   }
   return lines.length?'\n\n仅统计已展示的 '+rows.length+' 行，按原始数值计算\n\n'+lines.join('\n'):'';
  }
- function renderChart(n:Node,overrideViewport?:import('./model.ts').ViewportSlice):import('./host.ts').FigureOutput {
+ function renderChart(n:Node,overrideViewport?:import('./model.ts').ViewportSlice,renderOptions?:import('./host.ts').FigureRenderOptions):import('./host.ts').FigureOutput {
   const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));const ref=(key:string)=>a[key].path[0];
   const input=p.bindings.get(ref('data'))!;
   const viewportData=input.viewport?remoteViewport(ref('data'),overrideViewport??n.checkedViewport??{limit:Math.min(input.viewport.max_limit,n.name==='Table'?(dataScope==='answer'?10:20):100),offset:0}):undefined;
@@ -772,7 +847,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
      row[pivot.values]=pivotCell(raw[i][pivot.values]);
     }
    }
-   try{return withTotal(p.host.renderFigure(n.name,presentationSpec(n),data,n.checkedFields,nodes));}
+   try{return withTotal(p.host.renderFigure(n.name,presentationSpec(n),data,n.checkedFields,nodes,renderOptions));}
    catch(error){
     const asset=[...p.bindings].filter(([,b])=>b.kind==='tree'&&b.ast.root.at<=n.at).sort((a,b)=>b[1].ast.root.at-a[1].ast.root.at)[0]?.[0];
     const message=n.name+'(data = '+ref('data')+'): '+(error as Error).message;
@@ -834,6 +909,9 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    const label=display(report.title??name).replace(/([\\`*_\[\]<>|])/g,'\\$1').replace(/\r?\n/g,' ');
    return '['+label+']('+name+'.html)';
   }
+  if(n.name==='Grid')return children();
+  if(n.name==='Kpi'){const inner=n.children.map((c:Node)=>render(c,numbers)).join('');return '- **'+md(a.label.value)+'**：'+inner+(a.note?'（'+md(a.note.value)+'）':'');}
+  if(n.name==='Note'){const header=a.title?'**'+md(a.title.value)+'**\n\n':'';return (header+children()).split('\n').map((line:string)=>line?'> '+line:'>').join('\n');}
   const s=children();return /^h[123]$/.test(n.name)?'#'.repeat(Number(n.name[1]))+' '+s:n.name==='strong'?'**'+s+'**':n.name==='em'?'*'+s+'*':s;
  }
  function safeHref(raw:string):string{
@@ -946,6 +1024,9 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(n.name==='a')return '<a href="'+html(safeHref(String(a.href.value??'')))+'" target="_blank" rel="noopener noreferrer">'+n.children.map((c:Node)=>renderAnswerHtml(c,numbers)).join('')+'</a>';
   const body=n.children.map((c:Node)=>renderAnswerHtml(c,numbers)).join('');
   if(n.name==='Answer')return body;
+  if(n.name==='Grid'){const cols=Number(a.cols?.value??2);return '<div class="dari-grid dari-grid-'+cols+'">'+body+'</div>';}
+  if(n.name==='Kpi')return '<div class="dari-kpi"><span class="dari-kpi-label">'+html(a.label.value)+'</span><span class="dari-kpi-value">'+body+'</span>'+(a.note?'<span class="dari-kpi-note">'+html(a.note.value)+'</span>':'')+'</div>';
+  if(n.name==='Note')return '<aside class="dari-note">'+(a.title?'<div class="dari-note-title">'+html(a.title.value)+'</div>':'')+body+'</aside>';
   if(/^(h[123]|p|ul|ol|li|blockquote|pre|code|strong|em|span)$/.test(n.name))return '<'+n.name+'>'+body+'</'+n.name+'>';
   return body;
  }
