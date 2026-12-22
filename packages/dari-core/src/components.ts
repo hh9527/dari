@@ -10,7 +10,7 @@ export const commonAttributes:Record<string,AttributeContract>={
 };
 const content=(description:string):ComponentContract=>({description,children:true,attributes:{}});
 export const builtinComponents:Record<string,ComponentContract>={
- Answer:content('交付给用户的回答根节点'),Report:content('独立报告根节点，通过 UseReport 引用'),
+ Answer:content('交付给用户的回答根节点'),Report:{...content('独立报告根节点，通过 UseReport 引用'),attributes:{page:attribute('String','页面版式："scroll"（默认，不分页）、"portrait"（纵向分页）或 "landscape"（横向分页）；分页模式下顶层 hr 分页')}},
  section:content('内容分节'),h1:content('一级标题'),h2:content('二级标题'),h3:content('三级标题'),p:content('段落'),div:content('块级内容容器'),span:content('行内容器'),ul:content('无序列表'),ol:content('有序列表'),li:content('列表项'),blockquote:content('引用块'),pre:content('预格式化文本'),code:content('代码文本'),strong:content('强调内容'),em:content('斜体强调内容'),
  a:{...content('静态超链接'),attributes:{href:attribute('String','静态 http、mailto、片段或绝对路径链接',true)}},
  br:{description:'换行',children:false,attributes:{}},hr:{description:'分隔线',children:false,attributes:{}},

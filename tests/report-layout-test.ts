@@ -197,3 +197,61 @@ const textNodes = (svg: string): string[] =>
 }
 
 console.log('Report layout tests passed: SVG title suppression, horizontal wrapping & labels, table alignment & grouping, Grid/Kpi/Note');
+
+// 5. Report page modes ("scroll" | "portrait" | "landscape") and explicit top-level hr pagination
+{
+  const paginatedSrc = (mode: 'portrait' | 'landscape' | 'scroll') => `
+    data split = True;
+    data items = table([{name: "A", n: 10}, {name: "B", n: 20}]);
+    report rep = tree! {
+      Report(title = "分页报告", page = "${mode}") [
+        h1 ["第一页总览"],
+        p ["概览段落"],
+        Note(title = "说明") [
+          p ["上方"],
+          hr,
+          p ["下方"]
+        ],
+        hr,
+        h2 ["第二页详情"],
+        Table(data = items, spec = { title: "明细" }),
+        if split [
+          hr,
+          h2 ["第三页总结"],
+          p ["收尾"]
+        ] else []
+      ]
+    };
+    answer tree! { Answer [UseReport(ref = rep)] };
+  `;
+
+  for (const mode of ['portrait', 'landscape'] as const) {
+    const out = resolve(check(paginatedSrc(mode), undefined, { host: dariHost }), {}, {});
+    const repHtml = out.artifacts['rep.html'];
+    assert.ok(repHtml.includes(`class="report-deck report-page-${mode}"`), `${mode} deck class`);
+    assert.ok(repHtml.includes(`size: A4 ${mode}`), `${mode} @page size`);
+    assert.ok(repHtml.includes('data-page="1"'));
+    assert.ok(repHtml.includes('data-page="2"'));
+    assert.ok(repHtml.includes('data-page="3"'));
+    assert.ok(!repHtml.includes('data-page="4"'), 'nested hr inside Note must not create a page');
+    assert.ok(repHtml.includes('第 1 / 3 页'));
+    assert.ok(repHtml.includes('第 3 / 3 页'));
+    assert.ok(repHtml.includes('<aside class="report-note"><div class="report-note-title">说明</div><p>上方</p><hr></hr><p>下方</p></aside>') || repHtml.includes('<hr>'), 'nested hr stays rendered inside Note');
+    assert.ok(!repHtml.includes(' page="'), 'page attribute must not leak onto DOM');
+    assert.ok(!('error' in readReportPage(repHtml)), `${mode} archive must parse cleanly`);
+  }
+
+  // Explicit scroll mode matches default unpaginated layout
+  const scrollOut = resolve(check(paginatedSrc('scroll'), undefined, { host: dariHost }), {}, {});
+  const scrollHtml = scrollOut.artifacts['rep.html'];
+  assert.ok(scrollHtml.includes('class="report-sheet"'));
+  assert.ok(!scrollHtml.includes('class="report-deck'));
+  assert.ok(!scrollHtml.includes('size: A4 '));
+
+  // Invalid page value rejected at compile time
+  assert.throws(
+    () => check(`report bad = tree! { Report(title = "x", page = "a5") [p ["x"]] }; answer tree! { Answer [UseReport(ref = bad)] };`, undefined, { host: dariHost }),
+    /Report page requires "scroll", "portrait" or "landscape"/,
+  );
+  console.log('Report page modes tests passed: scroll/portrait/landscape, top-level hr pagination, nested hr preservation, validation');
+}

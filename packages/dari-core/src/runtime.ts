@@ -526,7 +526,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')} (${tz})`;
   }catch{return iso;}
  }
- function buildReportDocument(name:string,report:{title?:string;html:string}):string{
+ function buildReportDocument(name:string,report:{title?:string;page?:'scroll'|'portrait'|'landscape';pages?:string[];html:string}):string{
   const json=(v:unknown)=>JSON.stringify(v).replaceAll('<','\\u003c');
   const captured=contextLoaded?contextSnapshot:context??null;
   const archive={version:1,context:{run:runId,batch:runId,sourceHash:createHash('sha256').update(p.source).digest('hex'),startedAt,model:p.model?{hash:p.modelImplementationId,domain:p.modelContractId}:null,captures:[{binding:'context',at:{line:1,column:1},value:captured},{binding:'input',at:{line:1,column:1},value:inputs}],acquisitions}};
@@ -534,10 +534,43 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   const titleText=html(report.title??name);
   const tsText=html(formatReportTimestamp(startedAt,captured));
   const topbar='<div class="report-topbar"><span class="report-eyebrow">分析报告</span><span class="report-meta">'+tsText+'</span></div>';
+  const mode=report.page??'scroll';
+  if((mode==='portrait'||mode==='landscape')&&Array.isArray(report.pages)){
+   const total=report.pages.length;
+   const pageSections=report.pages.map((rawPage,i)=>{
+    let body=rawPage;
+    if(i===0&&!/^\s*<h[123][\s>]/i.test(body))body='<h1>'+titleText+'</h1>'+body;
+    const footer='<footer class="report-page-footer"><span class="report-page-doc">'+titleText+'</span><span class="report-page-meta">'+(i===total-1?'生成时间 '+tsText+' · ':'')+'第 '+(i+1)+' / '+total+' 页</span></footer>';
+    return '<section class="report-page" data-page="'+(i+1)+'">'+(i===0?topbar:'')+'<div class="report-page-body">'+body+'</div>'+footer+'</section>';
+   }).join('');
+   const pageMargin=mode==='landscape'?'10mm':'12mm';
+   const printRule='\n@media print { @page { size: A4 '+mode+'; margin: '+pageMargin+'; } }';
+   return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+titleText+'</title><style>'+(p.host?.reportStyle??'')+printRule+'</style></head><body><main class="report-deck report-page-'+mode+'">'+pageSections+'</main>\n<script type="text/plain" id="dari-source">'+source+'</script>\n<script type="application/json" id="dari-context">'+json(archive)+'</script></body></html>';
+  }
   const hasLeadingH1=/^<article(?:\s[^>]*)?>\s*<h1[\s>]/i.test(report.html);
   const header=hasLeadingH1?topbar:'<header class="report-header">'+topbar+'<h1>'+titleText+'</h1></header>';
   const footer='<footer class="report-footer"><span>生成时间 '+tsText+'</span><span>内含分析源码与执行上下文归档</span></footer>';
   return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+titleText+'</title><style>'+(p.host?.reportStyle??'')+'</style></head><body><main class="report-sheet">'+header+report.html+footer+'</main>\n<script type="text/plain" id="dari-source">'+source+'</script>\n<script type="application/json" id="dari-context">'+json(archive)+'</script></body></html>';
+ }
+ function renderPaginatedReport(n:Node,numbers:FigureNumbers):string[]{
+  const buckets:string[][]=[[]];
+  const pushChild=(c:Node):void=>{
+   if(c.k==='literal'){buckets[buckets.length-1].push(html(c.value));return;}
+   if(c.k==='if'){(value(c.test)?c.yes:c.no).forEach(pushChild);return;}
+   if(c.k==='iflet'){
+    const v=value(c.test),yes=v!==null&&v!==undefined&&v?.tag!=='None';
+    if(!yes){c.no.forEach(pushChild);return;}
+    scopes.push({[c.name]:v?.tag==='Some'?v.value:v});
+    try{c.yes.forEach(pushChild);}finally{scopes.pop();}
+    return;
+   }
+   if(c.name==='hr'){buckets.push([]);return;}
+   buckets[buckets.length-1].push(reportNode(c,numbers));
+  };
+  n.children.forEach(pushChild);
+  const pages=buckets.map(parts=>parts.join(''));
+  const nonEmpty=pages.length>1?pages.filter(page=>page.trim()!==''):pages;
+  return nonEmpty.length?nonEmpty:[''];
  }
  function addHtmlClass(attrStr:string,cls:string):string{
   if(/\bclass="([^"]*)"/i.test(attrStr))return attrStr.replace(/\bclass="([^"]*)"/i,(_,prev)=>'class="'+prev+' '+cls+'"');
@@ -656,7 +689,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    return '<aside class="'+html(mergedClass('report-note'))+'"'+extraAttrs(['title','class'])+'>'+(attrs.title?'<div class="report-note-title">'+html(attrs.title.value)+'</div>':'')+children()+'</aside>';
   }
   const tag=n.name==='Report'?'article':n.name;
-  const attributes=extraAttrs(n.name==='Report'?['title']:[]);
+  const attributes=extraAttrs(n.name==='Report'?['title','page']:[]);
   return '<'+tag+attributes+'>'+children()+(['br','hr'].includes(tag)?'':'</'+tag+'>');
  }
  function presented(t:Type|undefined,v:any,digits?:number,format?:TimeFormat):any {
@@ -882,7 +915,12 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(n.k==='if')return (value(n.test)?n.yes:n.no).map((c:Node)=>render(c,numbers)).join('\n\n');
   const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));
   const ref=(key:string)=>a[key].path[0];
-  if(n.name==='Report')return {kind:'report',title:a.title?.value,html:reportNode(n,{charts:0,tables:0})};
+  if(n.name==='Report'){
+   const page=(a.page?.value as 'scroll'|'portrait'|'landscape'|undefined)??'scroll';
+   if(page==='scroll')return {kind:'report',title:a.title?.value,page,html:reportNode(n,{charts:0,tables:0})};
+   const pages=renderPaginatedReport(n,{charts:0,tables:0});
+   return {kind:'report',title:a.title?.value,page,pages,html:pages.join('')};
+  }
   if(n.checkedSpec||n.name==='ColumnChart'){
    const figure=renderChart(n),label=figureLabel(figure.kind,numbers),caption=label+(figure.title?'：'+figure.title:'');recordData((figure.kind==='table'?'tables/':'figures/')+(figure.kind==='table'?numbers.tables:numbers.charts),figure.dataText??(figure.kind==='table'?figure.content:''));
    if(figure.kind==='table')return '**'+md(caption)+'**\n\n'+figure.content;
