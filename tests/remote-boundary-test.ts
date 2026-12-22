@@ -85,7 +85,7 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
    return true;
   });
 }
-console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, ordering, codecs, empty results and independent 500/110 bounds passed');
+console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, ordering, codecs, empty results and independent 400/110 bounds passed');
 
 {
  const f=fixture([sample('A'),sample('B')]);

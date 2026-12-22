@@ -2667,11 +2667,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(shape.element.kind!=='schema'||shape.maxRows!==undefined&&(!Number.isInteger(shape.maxRows)||shape.maxRows<0))err(d,'Model query must publish a record Schema and valid result bound');
    for(const t of Object.values(shape.element.fields!)){const base=present(t);if(!['scalar','nominal'].includes(base.kind))err(d,'Model columns must be logical scalars');}
    if(shape.maxRows===undefined||shape.maxRows>MAX_RESULT_ROWS){
-    const status=shape.maxRows===undefined?'尚未证明行数上界':'已证明至多 '+shape.maxRows+' 行，超出远端上限';
-    err(d,'Remote execution requires a proven result bound <= '+MAX_RESULT_ROWS,{
+    const msg=shape.maxRows===undefined
+     ?'Remote execution requires a proven result bound (unbounded)'
+     :'Remote execution requires a proven result bound <= '+MAX_RESULT_ROWS;
+    const status=shape.maxRows===undefined?'尚未落入有限视界':'静态上界为 '+shape.maxRows+' 行，超出单次表达范围';
+    err(d,msg,{
      code:'query-bound',
      reason:(d.owner??d.name)+' '+status+'。本地下游不能限制远端取数',
-     suggestion:'在远端阶段结束前按业务口径建立上界：展示有序清单或图表滑窗可用 order_by(...) |> fit_to_view()；需要业务排名用 order_by(...) |> top(n)（n <= '+MAX_RESULT_ROWS+'）'
+     suggestion:'在远端阶段结束前把结果收口到有限视界：展示有序清单或图表滑窗用 order_by(...) |> fit_to_view()；业务排名用 order_by(...) |> top(n)（n <= '+MAX_TOP_ROWS+'）；统计汇总用 group_by(...) / count()；多线趋势用 pivot（线数 <= '+MAX_PIVOT_COLUMNS+'、点数 <= '+MAX_RESULT_ROWS+'）'
     });
    }
    if(intent.steps.some(s=>s.kind==='order_by')){let key='_dari_remote_order';while(Object.hasOwn(shape.element.fields!,key))key+='_';modelOrdering=[{key,direction:'asc'}];}

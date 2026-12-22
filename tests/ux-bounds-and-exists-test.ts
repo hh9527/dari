@@ -41,6 +41,53 @@ try {
     answer tree! { Answer [Table(data = rows)] };
   `, bridge.model, { host: dariHost }), /fit_to_view/);
 
+  // Unbounded independent query reports finite-horizon guidance with top(n) (n <= 100) and no stale 500
+  assert.throws(() => check(`
+    data rows = query! {
+      from(ic::NETWORK_DEVICE as d)
+      |> project({ id: d.id, name: d.device_name })
+    };
+    answer tree! { Answer [Table(data = rows)] };
+  `, bridge.model, { host: dariHost }), (error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    assert.match(message, /有限视界[\s\S]*n <= 100[\s\S]*线数 <= 10、点数 <= 400/);
+    assert.ok(!/\b500\b/.test(message), `Unexpected stale 500 in diagnostic: ${message}`);
+    return true;
+  });
+
+  // dari-core query-bound diagnostic when model returns unbounded maxRows
+  const { proofTarget } = await import('@local/dari-core');
+  const sampleBounded = check(`
+    data rows = query! {
+      from(ic::NETWORK_DEVICE as d)
+      |> project({ id: d.id, name: d.device_name })
+      |> order_by(asc($.id))
+      |> top(1)
+    };
+    answer tree! { Answer [Table(data = rows)] };
+  `, bridge.model, { host: dariHost });
+  const sampleShape = sampleBounded.bindings.get('rows')?.result;
+  assert.ok(sampleShape);
+  const unboundedModel = {
+    ...bridge.model,
+    check_type(intent: Parameters<typeof bridge.model.check_type>[0], encoded: Parameters<typeof bridge.model.check_type>[1]) {
+      return {
+        element: sampleShape.element,
+        container: 'table' as const,
+        receipt: proofTarget(intent, bridge.model.contractId, encoded),
+        maxRows: undefined,
+        plan: null,
+      };
+    },
+  };
+  assert.throws(() => check(`
+    data rows = query! {
+      from(ic::NETWORK_DEVICE as d)
+      |> project({ id: d.id, name: d.device_name })
+    };
+    answer tree! { Answer [Table(data = rows)] };
+  `, unboundedModel, { host: dariHost }), /Remote execution requires a proven result bound \(unbounded\)[\s\S]*有限视界[\s\S]*n <= 100[\s\S]*线数 <= 10、点数 <= 400/);
+
   check(`
     data ctx = context! { now: Context::Now, tz: Context::ClientTz };
     data window = rolling_range(ctx.now, days(1));

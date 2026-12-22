@@ -78,7 +78,7 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
                     order=step.terms;ordered=true;
                 }else if(step.kind==='take'){
                     const count=step.count;
-                    if((!ordered&&!Object.values(output).every(e=>member(e).kind==='measure'))||!Number.isInteger(count)||count<1||count>MAX_RESULT_ROWS)fail('Model query requires order_by and a static take <= 500');
+                    if((!ordered&&!Object.values(output).every(e=>member(e).kind==='measure'))||!Number.isInteger(count)||count<1||count>MAX_RESULT_ROWS)fail('Model query requires order_by and a static take <= '+MAX_RESULT_ROWS);
                     take=count;
                 }else fail('Unsupported model operation '+(step as {kind:string}).kind);
                 consumed.add(step.id);
