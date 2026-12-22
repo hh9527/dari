@@ -54,9 +54,21 @@ export type QueryExprType =
     {kind:'call';name:string;args:QueryExprType[]} |
     {kind:'binary';op:string;left:QueryExprType;right:QueryExprType} |
     {kind:'unary';op:string;value:QueryExprType};
-export type PivotOptions = {index:string;columns:string;values:string;max_rows:number;max_columns:number;rank_columns?:'SumDescKeyAsc'|'WindowMeasureDescKeyAsc'|'FirstLastDeclineDescKeyAsc'};
-export type ViewportContract = {default_limit:number;max_limit:number};
-export type ViewportSlice = {limit:number;offset:number};
+export type PivotOptions = {index:string;columns:string;values:string;max_rows?:number;max_columns:number;rank_columns?:'SumDescKeyAsc'|'WindowMeasureDescKeyAsc'|'FirstLastDeclineDescKeyAsc'};
+export type ViewportContract = {default_limit:number;max_limit:number;has_overview?:boolean};
+export type ViewportSlice = {limit:number;offset:number;mode?:'slice'|'overview';windowSize?:number;buckets?:number};
+export type OverviewStat = {min:number|null;avg:number|null;max:number|null;count:number};
+export type OverviewBucket = {
+    bucket:number;
+    count:number;
+    first_pos:number;
+    last_pos:number;
+    axis?:Record<string,{first:unknown;last:unknown}>;
+    metrics?:Record<string,OverviewStat>;
+    first_index?:unknown;
+    last_index?:unknown;
+    series?:Record<string,OverviewStat>;
+};
 export type BoundaryTieContract = {limit:number;keys:string[];displayKeys:string[]};
 export type BoundaryTieResult = {tied:boolean;rank:number;keys:string[]};
 export type QueryOperation =
@@ -138,7 +150,7 @@ export type ModelCheckPort = {
     check_type(intent:IntentType,encoded:EncodedIntent):CheckedIntent;
 };
 /** Backend rows use the published column encoding; execution never re-plans the query. */
-export type RemoteResult={rows:SqlRow[];columns:ResultColumn[];max_rows?:number;pivot?:{index:unknown;cells:[unknown,unknown][]}[];total?:number;boundaryTie?:BoundaryTieResult};
+export type RemoteResult={rows:SqlRow[];columns:ResultColumn[];max_rows?:number;pivot?:{index:unknown;cells:[unknown,unknown][]}[];overview?:OverviewBucket[];total?:number;boundaryTie?:BoundaryTieResult};
 /** The adapter owns lowering, backend connections and execution. */
 export type ModelExecutionPort={
     contractId:string;
@@ -263,7 +275,11 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'count_distinct':body={column:step.column};break;
                 case 'lookup_identity':body={identity:step.identity,domain:step.domain,label:step.label};break;
                 case 'distinct':case 'include_empty':case 'viewport':body={};break;
-                case 'pivot':body=mark(step.options,step.options);break;
+                case 'pivot':{
+                    const {max_rows,...rest}=step.options;
+                    body=mark({...rest,...(max_rows===undefined?{}:{max_rows})},step.options);
+                    break;
+                }
                 default:throw Error('Unsupported model operation '+(step as {kind:string}).kind);
             }
             if(body&&typeof body==='object'&&!evidence.has(body))mark(body,step);

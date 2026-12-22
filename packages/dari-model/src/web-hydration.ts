@@ -134,7 +134,7 @@ export function createViewportHandler(options:{
   const widget=manifest.widgets.find(w=>w.widgetId===msg.widgetId);
   if(!widget)throw Error('Unknown widgetId: '+msg.widgetId);
   if(widget.interactive!=='viewport')throw Error('Widget is not viewport-interactive: '+msg.widgetId);
-  if(msg.windowSize>widget.maxWindowSize){
+  if(!(widget as {hasOverview?:boolean}).hasOverview&&msg.windowSize>widget.maxWindowSize){
    throw Error('windowSize exceeds maxWindowSize ('+widget.maxWindowSize+')');
   }
   const settings=resolveSettings(manifest.workspaceRoot,options.config);
@@ -179,6 +179,7 @@ export function createViewportHandler(options:{
    total:slice.total,
    fetched:slice.fetched,
    summary:slice.summary,
+   ...(slice.hasOverview!==undefined?{hasOverview:slice.hasOverview}:{}),
    ...(slice.tableHtml!==undefined?{tableHtml:slice.tableHtml}:{}),
    ...(slice.chartPayload!==undefined?{chartPayload:slice.chartPayload}:{}),
   };

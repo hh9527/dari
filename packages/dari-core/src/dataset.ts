@@ -71,7 +71,7 @@ export function joinDataset(left:Dataset,right:Dataset):Dataset {
 }
 
 export function inferDataset(input:Dataset,operation:Node):Dataset {
- if(input.container!=='table')throw new Fault(input.container==='pivot'?'pivot is terminal':input.container==='viewport'?'fit_to_view() must end the query':input.container==='scalar'?'count and count_distinct return Int directly and must end the query':input.container==='one'?'into_one must end the query':'into_opt must end the query',operation.at);
+ if(input.container!=='table'&&!(input.container==='pivot'&&operation.name==='fit_to_view'))throw new Fault(input.container==='pivot'?'pivot is terminal or followed by fit_to_view()':input.container==='viewport'?'fit_to_view() must end the query':input.container==='scalar'?'count and count_distinct return Int directly and must end the query':input.container==='one'?'into_one must end the query':'into_opt must end the query',operation.at);
  const name=operation.name;
  if(input.counts&&!['project','order_by','into_opt','into_one','lookup_identity','pivot'].includes(name)){
   if(input.counts==='partition'&&['top','truncate'].includes(name))return input;

@@ -15,7 +15,7 @@ export const operatorGroups = {
     include_empty: "单一无载荷枚举键的 group_by |> project({键, 计数}) |> include_empty() 补齐未出现的枚举值，计数填 0。",
   },
   '透视与选列': {
-    pivot: "`pivot` 放在 `query!` 的投影之后，作为末尾管道算子。按行轴和系列键 group_by，投影两键和聚合值。原始采样可按原时刻和系列分组，确认坐标唯一时 max 保留原值。图例与 Pivot Table 显示名均可通过 `value_labels` 配置（LineChart 支持 `$.port.lookup!(labels, [\"device\", \"name\"])`，Pivot Table `spec` 支持 `title`、`formats`、`value_labels`），外部标签表须为有界表（引用自身 `data` 表时可配合 `fit_to_view()`），键列为 value 或同名 port。\n\n```dari\nfrom(demo::SAMPLE as s)\n|> group_by({hour: s.hour, port: s.port})\n|> project({hour: s.hour, port: s.port, rate: avg(s.rate)})\n|> pivot({\n    index: $.hour,\n    columns: $.port,\n    values: $.rate,\n    max_rows: 400,\n    max_columns: 10\n})\n```\n\n`max_columns`（线数）上限为 10，`max_rows`（索引点数）上限为 400（用于透视 Table 时上限为 110 行），两轴独立受限于表达范围，无需计算 `线数 × 点数`。全量趋势省略 `rank_columns`，超出表达范围时报错。仅在要求排名选线时加 `rank_columns: [desc(window_measure($.rate)), asc($.port)]`，此时最多保留 max_columns 条线。`window_measure($.rate)` 按序列在整窗复用 `rate` 的聚合定义。若投影为 `avg(采样列)`，排名按整窗原始有效采样的均值，图上各点仍是桶内均值。",
+    pivot: "`pivot` 放在 `query!` 的投影之后，作为末尾管道算子（或后接 `|> fit_to_view()` 供 `LineChart` 滑窗与缩放）。按行轴和系列键 group_by，投影两键和聚合值。原始采样可按原时刻和系列分组，确认坐标唯一时 max 保留原值。图例与 Pivot Table 显示名均可通过 `value_labels` 配置（LineChart 支持 `$.port.lookup!(labels, [\"device\", \"name\"])`，Pivot Table `spec` 支持 `title`、`formats`、`value_labels`），外部标签表须为有界表（引用自身 `data` 表时可配合 `fit_to_view()`），键列为 value 或同名 port。\n\n```dari\nfrom(demo::SAMPLE as s)\n|> group_by({ts: s.ts, port: s.port})\n|> project({ts: $.ts, port: $.port, rate: avg(s.rate)})\n|> pivot({\n    index: $.ts,\n    columns: $.port,\n    values: $.rate,\n    max_columns: 10,\n    rank_columns: [desc(window_measure($.rate)), asc($.port)]\n})\n|> fit_to_view()\n```\n\n`max_columns`（线数）上限为 10。后接 `fit_to_view()` 时省略 `max_rows`，由视口与 80 桶概览自动管理时间轴滑窗和缩放（仅用于 `LineChart`）；不接 `fit_to_view()` 时需显式写 `max_rows <= 400`（用于透视 `Table` 时上限为 110 行），两轴独立受限于表达范围，无需计算 `线数 × 点数`。`rank_columns` 在完整观察窗上选线，滑动/缩放时图例保持稳定。",
     window_measure: "在 `pivot` 的 `rank_columns` 中写 `desc(window_measure($.value))`，按整窗重算该投影的聚合。",
     first_last_decline: "在 `pivot` 的 `rank_columns` 中写 `desc(first_last_decline($.value))`，按首个有效值减末个有效值的正降幅排名。",
   },
@@ -30,7 +30,7 @@ export const operatorGroups = {
     is_empty: "`is_empty(table)` 判断有界结果表是否为空，也可判断已构造的时间区间。",
     or: "`a |> or(b)` 取两个同类型可空值中的首个非空值，返回 `Option(T)`。可用于远端投影和谓词。布尔值 `False` 也属于非空值，逻辑或用 `||`。",
     unwrap_or: "`可选值 |> unwrap_or(默认值)` 给空值指定同类型默认值，只在左侧为空时求默认值。",
-    "lookup!": "`value.lookup!(labels)` 或 `$.id.lookup!(labels, [\"col1\", \"col2\"])` 按静态映射或数据表查找，返回可选值。标签列支持 `String` 或 `Option(String)`；直接引用组件自身 `data` 表时可配合 `fit_to_view()` 使用，引用外部表时须为有界 `Table`。组件选择器可写 `$.cls.lookup!(labels) |> unwrap_or(\"其他\")`，键列为 `value` 或同名字段且与输入类型一致、同键标签须一致。",
+    "lookup!": "`value.lookup!(labels)` 或 `$.id.lookup!(labels, [\"col1\", \"col2\"])` 按静态映射或数据表查找，返回可选值。标签列支持 `String` 或 `Option(String)`；直接引用组件自身 `data` 表时可配合 `fit_to_view()` 使用（自身表已含展示名列时优先直接查自身，如 `$.port_id.lookup!(port_cmp, [\"olt_name\", \"port_name\"])`，避免另建 `top(100)` 外部标签表造成截断漏标回退原始 ID），引用外部表时须为有界 `Table`。组件选择器可写 `$.cls.lookup!(labels) |> unwrap_or(\"其他\")`，键列为 `value` 或同名字段且与输入类型一致、同键标签须一致。",
   },
   '排序方向与文本匹配': {
     asc: "`asc(字段)` 在排序中指定升序。",

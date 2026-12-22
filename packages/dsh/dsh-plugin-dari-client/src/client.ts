@@ -59,6 +59,19 @@ loader.load({
 .dari-table-controls button:disabled { opacity: 0.45; cursor: not-allowed; }
 .dari-table-notice { font-size: 12px; color: var(--dsw-alias-label-tertiary, #64748b); }
 .dari-table-notice[data-error="true"] { color: #b91c1c; }
+.dari-overview-slider { padding: 4px 12px 8px; border-top: 1px solid var(--dsw-alias-border-l1, #edf1f5); background: var(--dsw-alias-bg-layer-2, #f8fafc); user-select: none; }
+.dari-overview-track { position: relative; height: 34px; width: 100%; border: 1px solid var(--dsw-alias-border-l2, #dce3ec); border-radius: 5px; background: #ffffff; overflow: hidden; cursor: pointer; touch-action: none; }
+.dari-overview-track svg { display: block; width: 100%; height: 100%; }
+.dari-overview-window { position: absolute; top: 0; bottom: 0; background: rgba(59, 130, 246, 0.16); border-left: 2px solid #2563eb; border-right: 2px solid #2563eb; cursor: grab; box-sizing: border-box; }
+.dari-overview-window:active { cursor: grabbing; }
+.dari-overview-grip { position: absolute; top: 0; bottom: 0; width: 10px; cursor: ew-resize; }
+.dari-overview-grip-left { left: -6px; }
+.dari-overview-grip-right { right: -6px; }
+.dari-overview-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-top: 4px; font-size: 11px; color: var(--dsw-alias-label-secondary, #475569); }
+.dari-overview-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; background: #e0f2fe; color: #0369a1; font-weight: 500; }
+.dari-overview-badge[data-mode="detail"] { background: #dcfce7; color: #166534; }
+.dari-overview-action { font-size: 11px; padding: 1px 7px; border-radius: 4px; border: 1px solid #cbd5e1; background: #ffffff; color: #1e293b; cursor: pointer; }
+.dari-overview-action:disabled { opacity: 0.45; cursor: not-allowed; }
 `;
 
     function ensureStyles(): void {
@@ -164,6 +177,7 @@ loader.load({
             widgetId,
             binding: node.getAttribute("data-binding") || "",
             interactive,
+            hasOverview: node.getAttribute("data-has-overview") === "true" || Boolean(meta && meta.hasOverview),
             offset: toInt(node.getAttribute("data-offset"), 0),
             windowSize: Math.max(1, toInt(node.getAttribute("data-window-size"), widgetKind === "chart" ? 100 : 10)),
             maxWindowSize: Math.max(1, toInt(node.getAttribute("data-max-window-size"), 100)),
@@ -317,6 +331,229 @@ loader.load({
       }
     }
 
+    function DariOverviewSlider(props: any): any {
+      const { total, offset, windowSize, maxWindowSize, hasOverview, overview, viewGranularity, loading, onChange } = props;
+      const trackRef = React.useRef ? React.useRef(null) : { current: null };
+      const timerRef = React.useRef ? React.useRef(null) : { current: null };
+      const [draft, setDraft] = React.useState(null);
+      const isTimeSeries = Boolean(overview && (overview.mode === "envelope" || overview.mode === "multi_mean"));
+      const minWin = Math.max(1, Math.min(total, isTimeSeries ? 10 : 5));
+      const maxWin = Math.max(minWin, hasOverview && isTimeSeries ? total : Math.min(maxWindowSize, total));
+
+      const activeOffset = draft ? draft.offset : offset;
+      const activeWin = draft ? draft.windowSize : windowSize;
+      const clampedWin = Math.max(minWin, Math.min(maxWin, activeWin));
+      const clampedOffset = Math.max(0, Math.min(Math.max(0, total - clampedWin), activeOffset));
+
+      React.useEffect(() => {
+        setDraft(null);
+      }, [offset, windowSize, total]);
+
+      React.useEffect(() => {
+        return () => {
+          if (timerRef.current) clearTimeout(timerRef.current);
+        };
+      }, []);
+
+      const scheduleCommit = (nextOff: number, nextWin: number) => {
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => {
+          onChange(nextOff, nextWin);
+        }, 180);
+      };
+
+      const startDrag = (kind: "move" | "left" | "right", evt: any) => {
+        evt.preventDefault();
+        evt.stopPropagation();
+        const track = trackRef.current;
+        if (!track || total <= 0) return;
+        const rect = track.getBoundingClientRect();
+        const width = Math.max(1, rect.width);
+        const startX = evt.clientX;
+        const initOff = clampedOffset;
+        const initWin = clampedWin;
+        let lastOff = initOff;
+        let lastWin = initWin;
+
+        const onMove = (moveEvt: any) => {
+          const deltaRows = Math.round(((moveEvt.clientX - startX) / width) * total);
+          if (kind === "move") {
+            lastWin = initWin;
+            lastOff = Math.max(0, Math.min(total - lastWin, initOff + deltaRows));
+          } else if (kind === "left") {
+            const right = initOff + initWin;
+            const candOff = Math.max(0, Math.min(right - minWin, initOff + deltaRows));
+            const candWin = Math.min(maxWin, right - candOff);
+            lastWin = candWin;
+            lastOff = Math.max(0, right - candWin);
+          } else {
+            const candWin = Math.max(minWin, Math.min(maxWin, initWin + deltaRows));
+            lastWin = Math.min(candWin, total - initOff);
+            lastOff = initOff;
+          }
+          setDraft({ offset: lastOff, windowSize: lastWin });
+          scheduleCommit(lastOff, lastWin);
+        };
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          if (timerRef.current) {
+            clearTimeout(timerRef.current);
+            timerRef.current = null;
+          }
+          if (lastOff !== offset || lastWin !== windowSize) {
+            onChange(lastOff, lastWin);
+          }
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      };
+
+      const onTrackClick = (evt: any) => {
+        const track = trackRef.current;
+        if (!track || total <= 0) return;
+        const rect = track.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (evt.clientX - rect.left) / Math.max(1, rect.width)));
+        const center = Math.round(ratio * total);
+        const nextOff = Math.max(0, Math.min(total - clampedWin, center - Math.round(clampedWin / 2)));
+        setDraft({ offset: nextOff, windowSize: clampedWin });
+        onChange(nextOff, clampedWin);
+      };
+
+      const leftPct = total > 0 ? (clampedOffset / total) * 100 : 0;
+      const widthPct = total > 0 ? Math.max(2, (clampedWin / total) * 100) : 100;
+
+      const profileBuckets = overview && overview.globalProfile && Array.isArray(overview.globalProfile.buckets)
+        ? overview.globalProfile.buckets
+        : [];
+      let silhouette: any = null;
+      if (profileBuckets.length > 0) {
+        const vals: number[] = [];
+        for (const b of profileBuckets) {
+          if (typeof b.min === "number") vals.push(b.min);
+          if (typeof b.max === "number") vals.push(b.max);
+          if (typeof b.avg === "number") vals.push(b.avg);
+        }
+        const vMin = vals.length ? Math.min(...vals, overview.mode === "bar_distribution" ? 0 : Math.min(...vals)) : 0;
+        const vMax = vals.length ? Math.max(...vals) : 1;
+        const span = vMax > vMin ? vMax - vMin : 1;
+        const yOf = (v: number) => 30 - ((v - vMin) / span) * 26;
+        if (overview.mode === "bar_distribution") {
+          const bw = 1000 / profileBuckets.length;
+          silhouette = React.createElement(
+            "svg",
+            { viewBox: "0 0 1000 34", preserveAspectRatio: "none" },
+            ...profileBuckets.map((b: any, i: number) => {
+              const v = typeof b.avg === "number" ? b.avg : (typeof b.max === "number" ? b.max : vMin);
+              const y = yOf(v);
+              return React.createElement("rect", {
+                key: `b-${i}`,
+                x: i * bw + 1,
+                y,
+                width: Math.max(1, bw - 2),
+                height: Math.max(1, 32 - y),
+                fill: "#cbd5e1",
+              });
+            }),
+          );
+        } else {
+          const meanPts = profileBuckets
+            .map((b: any, i: number) => {
+              const v = typeof b.avg === "number" ? b.avg : null;
+              if (v === null) return null;
+              const x = profileBuckets.length === 1 ? 500 : (i / (profileBuckets.length - 1)) * 1000;
+              return `${x.toFixed(1)},${yOf(v).toFixed(1)}`;
+            })
+            .filter(Boolean)
+            .join(" ");
+          const upperPts = profileBuckets.map((b: any, i: number) => {
+            const v = typeof b.max === "number" ? b.max : (typeof b.avg === "number" ? b.avg : vMin);
+            const x = profileBuckets.length === 1 ? 500 : (i / (profileBuckets.length - 1)) * 1000;
+            return `${x.toFixed(1)},${yOf(v).toFixed(1)}`;
+          });
+          const lowerPts = [...profileBuckets].reverse().map((b: any, i: number) => {
+            const idx = profileBuckets.length - 1 - i;
+            const v = typeof b.min === "number" ? b.min : (typeof b.avg === "number" ? b.avg : vMin);
+            const x = profileBuckets.length === 1 ? 500 : (idx / (profileBuckets.length - 1)) * 1000;
+            return `${x.toFixed(1)},${yOf(v).toFixed(1)}`;
+          });
+          silhouette = React.createElement(
+            "svg",
+            { viewBox: "0 0 1000 34", preserveAspectRatio: "none" },
+            React.createElement("polygon", {
+              points: [...upperPts, ...lowerPts].join(" "),
+              fill: "rgba(148, 163, 184, 0.28)",
+            }),
+            meanPts
+              ? React.createElement("polyline", {
+                  points: meanPts,
+                  fill: "none",
+                  stroke: "#64748b",
+                  strokeWidth: 1.5,
+                  vectorEffect: "non-scaling-stroke",
+                })
+              : null,
+          );
+        }
+      }
+
+      const rangeLabel = `#${clampedOffset + 1} – #${Math.min(total, clampedOffset + clampedWin)} / ${total}`;
+      const isOverviewActive = viewGranularity === "overview" || (isTimeSeries && hasOverview && clampedWin > maxWindowSize);
+      const badgeText = isOverviewActive
+        ? "80 桶概览（拉窄手柄查看精确明细）"
+        : "精确明细";
+      const showReset = isTimeSeries ? (clampedOffset > 0 || clampedWin < total) : clampedOffset > 0;
+
+      return React.createElement(
+        "div",
+        { className: "dari-overview-slider" },
+        React.createElement(
+          "div",
+          { ref: trackRef, className: "dari-overview-track", onClick: onTrackClick },
+          silhouette,
+          React.createElement(
+            "div",
+            {
+              className: "dari-overview-window",
+              style: { left: `${leftPct}%`, width: `${Math.min(100 - leftPct, widthPct)}%` },
+              onPointerDown: (e: any) => startDrag("move", e),
+              onClick: (e: any) => e.stopPropagation(),
+            },
+            React.createElement("div", {
+              className: "dari-overview-grip dari-overview-grip-left",
+              onPointerDown: (e: any) => startDrag("left", e),
+            }),
+            React.createElement("div", {
+              className: "dari-overview-grip dari-overview-grip-right",
+              onPointerDown: (e: any) => startDrag("right", e),
+            }),
+          ),
+        ),
+        React.createElement(
+          "div",
+          { className: "dari-overview-meta" },
+          React.createElement("span", null, rangeLabel),
+          React.createElement(
+            "span",
+            { className: "dari-overview-badge", "data-mode": isOverviewActive ? "overview" : "detail" },
+            badgeText,
+          ),
+          showReset
+            ? React.createElement(
+                "button",
+                {
+                  type: "button",
+                  className: "dari-overview-action",
+                  disabled: loading,
+                  onClick: () => (isTimeSeries ? onChange(0, total) : onChange(0, clampedWin)),
+                },
+                isTimeSeries ? "看全貌" : "回到头部",
+              )
+            : React.createElement("span", null, ""),
+        ),
+      );
+    }
+
     function DariChartWidget(props: any): any {
       const seg = props.segment;
       const manifest = props.manifest;
@@ -346,7 +583,7 @@ loader.load({
         const el = containerRef.current;
         if (!el) return;
         if (mountedRef.current) {
-          const ok = mountedRef.current.update(chartPayload);
+          const ok = mountedRef.current.update(chartPayload, { disableLocalZoom: canHydrate });
           if (!ok) {
             mountedRef.current.dispose();
             mountedRef.current = null;
@@ -354,13 +591,13 @@ loader.load({
           }
           return;
         }
-        const instance = mountEcharts(el, chartPayload);
+        const instance = mountEcharts(el, chartPayload, { disableLocalZoom: canHydrate });
         if (!instance) {
           setChartFailed(true);
           return;
         }
         mountedRef.current = instance;
-      }, [viewMode, chartPayload, chartFailed]);
+      }, [viewMode, chartPayload, chartFailed, canHydrate]);
 
       React.useEffect(() => {
         return () => {
@@ -376,15 +613,14 @@ loader.load({
         Boolean(manifest && manifest.deliveryId && manifest.sessionId) &&
         Boolean(source.attachmentRef && source.wsPath);
 
-      const localRows: string[] = Array.isArray(seg.bodyRowsHtml) ? seg.bodyRowsHtml : [];
-      const canLocalPaginate = !canHydrate && localRows.length > 10;
-      const [localOffset, setLocalOffset] = React.useState(0);
-      const [localPageSize, setLocalPageSize] = React.useState(10);
+      const hasOverview = Boolean(seg.hasOverview || (chartPayload && chartPayload.overview));
+      const useOverviewSlider = canHydrate && total > 1;
 
       const requestSlice = (nextOffset: number, nextWindowSize: number) => {
         if (!canHydrate) return;
         const clampedOffset = Math.max(0, nextOffset);
-        const clampedSize = Math.max(1, Math.min(seg.maxWindowSize, nextWindowSize));
+        const maxAllowed = hasOverview ? Math.max(seg.maxWindowSize, total) : seg.maxWindowSize;
+        const clampedSize = Math.max(1, Math.min(maxAllowed, nextWindowSize));
         const mySeq = ++reqCounter.current;
         setLoading(true);
         setNotice("加载中…");
@@ -428,7 +664,7 @@ loader.load({
       const canNext = offset + windowSize < total && !loading;
       const sizes = windowOptionsFor(seg.maxWindowSize, windowSize, [20, 50, 100]);
       const hasDataTable = Boolean(chartPayload && Array.isArray(chartPayload.dataColumns) && chartPayload.dataColumns.length > 0);
-      const showControls = hasDataTable || canHydrate;
+      const showControls = hasDataTable || (canHydrate && !useOverviewSlider);
 
       let bodyContent: any;
       if (viewMode === "data" && hasDataTable) {
@@ -497,6 +733,7 @@ loader.load({
           "data-dari-widget": "chart",
           "data-widget-id": seg.widgetId,
           "data-interactive": seg.interactive,
+          "data-has-overview": hasOverview ? "true" : "false",
         },
         React.createElement(
           "div",
@@ -536,7 +773,7 @@ loader.load({
                       ),
                     )
                   : null,
-                canHydrate
+                canHydrate && !useOverviewSlider
                   ? React.createElement(
                       "button",
                       {
@@ -547,8 +784,8 @@ loader.load({
                       "上一页",
                     )
                   : null,
-                canHydrate ? React.createElement("span", null, `第 ${currentPage} / ${totalPages} 页`) : null,
-                canHydrate
+                canHydrate && !useOverviewSlider ? React.createElement("span", null, `第 ${currentPage} / ${totalPages} 页`) : null,
+                canHydrate && !useOverviewSlider
                   ? React.createElement(
                       "button",
                       {
@@ -559,7 +796,7 @@ loader.load({
                       "下一页",
                     )
                   : null,
-                canHydrate
+                canHydrate && !useOverviewSlider
                   ? React.createElement(
                       "label",
                       { style: { display: "inline-flex", alignItems: "center", gap: "4px", marginLeft: "6px" } },
@@ -581,6 +818,19 @@ loader.load({
             : null,
         ),
         bodyContent,
+        useOverviewSlider
+          ? React.createElement(DariOverviewSlider, {
+              total,
+              offset,
+              windowSize,
+              maxWindowSize: seg.maxWindowSize,
+              hasOverview,
+              overview: chartPayload ? chartPayload.overview : null,
+              viewGranularity: chartPayload ? chartPayload.viewGranularity : "detail",
+              loading,
+              onChange: (nextOff: number, nextWin: number) => requestSlice(nextOff, nextWin),
+            })
+          : null,
         notice
           ? React.createElement(
               "div",
@@ -614,15 +864,14 @@ loader.load({
         Boolean(manifest && manifest.deliveryId && manifest.sessionId) &&
         Boolean(source.attachmentRef && source.wsPath);
 
-      const localRows: string[] = Array.isArray(seg.bodyRowsHtml) ? seg.bodyRowsHtml : [];
-      const canLocalPaginate = !canHydrate && localRows.length > 10;
-      const [localOffset, setLocalOffset] = React.useState(0);
-      const [localPageSize, setLocalPageSize] = React.useState(10);
+      const hasOverview = Boolean(seg.hasOverview || (chartPayload && chartPayload.overview));
+      const useOverviewSlider = canHydrate && total > 1;
 
       const requestSlice = (nextOffset: number, nextWindowSize: number) => {
         if (!canHydrate) return;
         const clampedOffset = Math.max(0, nextOffset);
-        const clampedSize = Math.max(1, Math.min(seg.maxWindowSize, nextWindowSize));
+        const maxAllowed = hasOverview ? Math.max(seg.maxWindowSize, total) : seg.maxWindowSize;
+        const clampedSize = Math.max(1, Math.min(maxAllowed, nextWindowSize));
         const mySeq = ++reqCounter.current;
         setLoading(true);
         setNotice("加载中…");
@@ -703,6 +952,7 @@ loader.load({
           "data-dari-widget": "table",
           "data-widget-id": seg.widgetId,
           "data-interactive": seg.interactive,
+          "data-has-overview": hasOverview ? "true" : "false",
         },
         React.createElement(
           "div",

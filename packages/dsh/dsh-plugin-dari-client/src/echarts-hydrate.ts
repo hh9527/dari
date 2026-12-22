@@ -70,6 +70,29 @@ export interface ChartFormatMeta {
   seriesValueAxes?: number[];
 }
 
+export interface ChartOverviewProfileBucket {
+  firstPos: number;
+  lastPos: number;
+  min: number | null;
+  avg: number | null;
+  max: number | null;
+  count: number;
+  firstLabel?: string;
+  lastLabel?: string;
+}
+
+export interface ChartOverviewPayload {
+  mode: 'envelope' | 'multi_mean' | 'bar_distribution';
+  total: number;
+  windowOffset: number;
+  windowSize: number;
+  buckets: number;
+  globalProfile?: {
+    total: number;
+    buckets: ChartOverviewProfileBucket[];
+  };
+}
+
 export interface ChartClientPayload {
   kind: string;
   title?: string;
@@ -79,6 +102,8 @@ export interface ChartClientPayload {
   format: ChartFormatMeta;
   dataColumns: string[];
   dataRows: (string | number | boolean | null)[][];
+  overview?: ChartOverviewPayload;
+  viewGranularity?: 'detail' | 'overview';
 }
 
 const wrapSlots = (text: string, capacity: number): string =>
@@ -303,7 +328,10 @@ function cloneOption(value: unknown): any {
   return JSON.parse(JSON.stringify(value));
 }
 
-export function hydrateChartOption(payload: ChartClientPayload): Record<string, unknown> {
+export function hydrateChartOption(
+  payload: ChartClientPayload,
+  options?: { disableLocalZoom?: boolean },
+): Record<string, unknown> {
   const option = cloneOption(payload.option);
   const fmt = payload.format || {};
   const catLabels = fmt.categoryLabels || {};
@@ -478,7 +506,44 @@ export function hydrateChartOption(payload: ChartClientPayload): Record<string, 
     };
   }
 
-  if (X_ZOOM_KINDS.has(payload.kind) && xAxes.length > 0) {
+  if (payload.viewGranularity === 'overview') {
+    const showTime = fmt.time ? createTimeFormatter(fmt.time) : null;
+    if (showTime) option.useUTC = true;
+    option.tooltip = {
+      ...option.tooltip,
+      trigger: 'axis',
+      confine: true,
+      formatter: (input: unknown) => {
+        const points = asArray<any>(input).filter((p) => p?.seriesName !== '_ov_base' && p?.seriesName !== '极值包络');
+        if (!points.length) return '';
+        const first = points[0];
+        const header = showTime && first.axisValue !== undefined
+          ? showTime(first.axisValue)
+          : String(first.axisValueLabel ?? first.name ?? '');
+        const lines = [escapeHtml(header)];
+        for (const p of points) {
+          const valArr = Array.isArray(p.value) ? p.value : null;
+          const metaArr = !valArr && Array.isArray(p.data?.meta) ? p.data.meta : null;
+          const avg = valArr ? valArr[1] : (p.data && typeof p.data === 'object' ? p.data.value : p.value);
+          const min = valArr ? valArr[2] : metaArr?.[0];
+          const max = valArr ? valArr[3] : metaArr?.[1];
+          const cnt = valArr ? valArr[4] : metaArr?.[2];
+          const label = displaySeries(String(p.seriesName ?? ''));
+          const avgText = avg !== null && avg !== undefined ? formatNumber(Number(avg), valueMeta) : '—';
+          if (typeof min === 'number' && typeof max === 'number') {
+            const rangeText = `${formatNumber(min, valueMeta)} ~ ${formatNumber(max, valueMeta)}`;
+            const cntText = typeof cnt === 'number' && cnt > 0 ? `，n=${cnt}` : '';
+            lines.push(`${escapeHtml(label)}: ${escapeHtml(avgText)}（范围 ${escapeHtml(rangeText)}${escapeHtml(cntText)}）`);
+          } else {
+            lines.push(`${escapeHtml(label)}: ${escapeHtml(avgText)}`);
+          }
+        }
+        return lines.join('<br/>');
+      },
+    };
+  }
+
+  if (!options?.disableLocalZoom && X_ZOOM_KINDS.has(payload.kind) && xAxes.length > 0) {
     const catCount = Array.isArray(xAxes[0]?.data) ? xAxes[0].data.length : 0;
     const isCategoricalBars =
       payload.kind === 'column' ||
@@ -539,7 +604,7 @@ export function hydrateChartOption(payload: ChartClientPayload): Record<string, 
         ...range,
       },
     ];
-  } else if (Y_ZOOM_KINDS.has(payload.kind) && yAxes.length > 0) {
+  } else if (!options?.disableLocalZoom && Y_ZOOM_KINDS.has(payload.kind) && yAxes.length > 0) {
     const catCount = Array.isArray(yAxes[0]?.data) ? yAxes[0].data.length : 0;
     if (catCount > 1) {
       const range =
@@ -583,19 +648,23 @@ export function hydrateChartOption(payload: ChartClientPayload): Record<string, 
 }
 
 export interface MountedChart {
-  update(payload: ChartClientPayload): boolean;
+  update(payload: ChartClientPayload, options?: { disableLocalZoom?: boolean }): boolean;
   resize(): void;
   dispose(): void;
 }
 
-export function mountEcharts(el: HTMLElement, payload: ChartClientPayload): MountedChart | null {
+export function mountEcharts(
+  el: HTMLElement,
+  payload: ChartClientPayload,
+  options?: { disableLocalZoom?: boolean },
+): MountedChart | null {
   let chart: echarts.ECharts | null = null;
   let observer: ResizeObserver | null = null;
   try {
     const width = el.clientWidth > 0 ? el.clientWidth : payload.width;
     const height = effectiveChartHeight(payload);
     chart = echarts.init(el, undefined, { renderer: 'svg', width, height });
-    chart.setOption(hydrateChartOption(payload), true);
+    chart.setOption(hydrateChartOption(payload, options), true);
     if (typeof ResizeObserver === 'function') {
       observer = new ResizeObserver(() => {
         try {
@@ -608,12 +677,12 @@ export function mountEcharts(el: HTMLElement, payload: ChartClientPayload): Moun
       observer.observe(el);
     }
     return {
-      update(nextPayload: ChartClientPayload): boolean {
+      update(nextPayload: ChartClientPayload, nextOptions?: { disableLocalZoom?: boolean }): boolean {
         try {
           if (!chart) return false;
           const nextHeight = effectiveChartHeight(nextPayload);
           el.style.minHeight = `${nextHeight}px`;
-          chart.setOption(hydrateChartOption(nextPayload), true);
+          chart.setOption(hydrateChartOption(nextPayload, nextOptions ?? options), true);
           const nextWidth = el.clientWidth > 0 ? el.clientWidth : nextPayload.width;
           chart.resize({ width: nextWidth, height: nextHeight });
           return true;

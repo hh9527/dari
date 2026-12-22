@@ -21,7 +21,7 @@ type WireMember={id:string;symbol:string;kind:'dimension'|'measure';logical:stri
 type WireDataset={id:string;symbol:string;row_type?:string|null;identity_keys?:string[]|null;grain_keys?:string[]|null;identity_attributes?:string[]|null;identity_targets?:IdentityTarget[];identity_lifts?:IdentityLift[];dimensions?:GroupingDimension[];members:WireMember[]};
 type Fragment={sql:string;bindings?:any[]|null};
 type Statement=Fragment&{prefix?:Fragment[]|null};
-type WireTemplate=Statement&{pivot_column_bound?:number|null;pivot_rank?:Statement|null;pivot_packed?:boolean|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;viewport?:import('../../dari-core/src/model.ts').ViewportContract|null;boundary_tie?:{limit:number;keys:string[];display_keys:string[]}|null;container:'table'|'option'|'viewport';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(ResultColumn&{logical:string;measure?:WireMeasure|null})[];min_rows?:number|null;max_rows:number|null;key_columns?:string[]|null};
+type WireTemplate=Statement&{pivot_column_bound?:number|null;pivot_rank?:Statement|null;pivot_packed?:boolean|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;viewport?:import('../../dari-core/src/model.ts').ViewportContract|null;overview_prefix?:Fragment[]|null;overview_sql?:string|null;overview_numeric_cols?:string[]|null;overview_axis_cols?:string[]|null;boundary_tie?:{limit:number;keys:string[];display_keys:string[]}|null;container:'table'|'option'|'viewport';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(ResultColumn&{logical:string;measure?:WireMeasure|null})[];min_rows?:number|null;max_rows:number|null;key_columns?:string[]|null};
 export class ModelAbiTimeout extends Error {
     readonly modelAbiOperation: string;
     constructor(operation: string) {
@@ -344,7 +344,16 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
     function bind(plan:unknown,parameters:unknown[],total=false,bindingTypes?:string[],viewport?:import('../../dari-core/src/model.ts').ViewportSlice){
             const {checked,constants,parameterTypes}=plan as {checked:WireTemplate;constants:Map<number,unknown>;parameterTypes:Map<number,Type>};
             const bindings:any[]=[];
-            const vpSlice=!total&&checked.viewport?(viewport??{limit:checked.viewport.default_limit,offset:0}):undefined;
+            const isOverview=!total&&viewport?.mode==='overview';
+            const ovBuckets=isOverview?Math.max(1,Math.min(100,viewport!.buckets??80)):0;
+            const ovWindow=isOverview?(viewport!.windowSize??0):0;
+            const ovOffset=isOverview?viewport!.offset:0;
+            if(isOverview){
+                if(!checked.overview_sql)throw Error('Model transform does not provide overview SQL for this viewport');
+                if(!Number.isSafeInteger(ovOffset)||ovOffset<0)throw Error('Overview offset must be a non-negative integer: '+ovOffset);
+                if(!Number.isSafeInteger(ovWindow)||ovWindow<0)throw Error('Overview windowSize must be a non-negative integer: '+ovWindow);
+            }
+            const vpSlice=!total&&!isOverview&&checked.viewport?(viewport??{limit:checked.viewport.default_limit,offset:0}):undefined;
             if(vpSlice&&checked.viewport){
                 if(!Number.isSafeInteger(vpSlice.limit)||vpSlice.limit<1||vpSlice.limit>checked.viewport.max_limit)throw Error('Viewport limit out of bounds: '+vpSlice.limit);
                 if(!Number.isSafeInteger(vpSlice.offset)||vpSlice.offset<0)throw Error('Viewport offset must be a non-negative integer: '+vpSlice.offset);
@@ -362,16 +371,23 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             // PostgreSQL reuses `$n` handles, SQLite renders `?n` handles, and the protocol
             // adds `:__dari_n` parameters; UQL additionally renders bare positional `?` whose
             // values come from the occurrence-ordered `allocated` array in text order.
-            const template=total?checked.total_sql:checked.sql;
-            if(!template)throw Error('Model transform contradicts published total row count capability');
+            const template=total?checked.total_sql:isOverview?checked.overview_sql:checked.sql;
+            if(!template)throw Error(total?'Model transform contradicts published total row count capability':'Model transform missing SQL template');
             const positional=dialect==='Uql';
             const pattern=positional
-                ?/'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(?:epoch_)?(\d+)|:__dari_viewport_(limit|offset)|\?/g
-                :/'(?:''|[^'])*'|"(?:""|[^"])*"|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(\d+)|:__dari_viewport_(limit|offset)/g;
+                ?/'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(?:epoch_)?(\d+)|:__dari_viewport_(limit|offset)|:__dari_overview_(offset|window|buckets)|\?/g
+                :/'(?:''|[^'])*'|"(?:""|[^"])*"|--[^\n]*|\/\*[\s\S]*?\*\/|[?$](\d+)|:__dari_(\d+)|:__dari_viewport_(limit|offset)|:__dari_overview_(offset|window|buckets)/g;
             const bindSql=(template:string, allocated:NonNullable<WireTemplate["bindings"]>):string=>{
                 const positions=new Map<string,number>();
                 let occurrences=0;
-                const sql=template.replace(pattern,(token,constant,parameter,viewportParam)=>{
+                const sql=template.replace(pattern,(token,constant,parameter,viewportParam,overviewParam)=>{
+                if(overviewParam!==undefined){
+                    if(!isOverview)throw Error('Unexpected overview parameter in non-overview query');
+                    const value=overviewParam==='offset'?ovOffset:overviewParam==='window'?ovWindow:ovBuckets;
+                    append(value,sharedTypes.Int);
+                    positions.set(token,bindings.length);
+                    return dialect==='Postgres'?'$'+bindings.length:'?';
+                }
                 if(viewportParam!==undefined){
                     if(!vpSlice)throw Error('Unexpected viewport parameter in non-viewport query');
                     const value=viewportParam==='limit'?vpSlice.limit:vpSlice.offset;
@@ -432,9 +448,10 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             };
             const statement=(source:Statement)=>[...(source.prefix??[]),source]
                 .map(part=>bindSql(part.sql,part.bindings??[])).join('');
-            const sql=statement({...checked,sql:template,bindings:total?checked.total_bindings??checked.bindings:checked.bindings});
+            const effectivePrefix=isOverview?(checked.overview_prefix??checked.prefix):checked.prefix;
+            const sql=statement({...checked,prefix:effectivePrefix,sql:template,bindings:total?checked.total_bindings??checked.bindings:checked.bindings});
             const rankSql=checked.pivot_rank?statement(checked.pivot_rank):undefined;
-            return {sql,rankSql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined,pivotPacked:checked.pivot_packed===true,boundary_tie:total?undefined:(checked.boundary_tie??undefined)};
+            return {sql,rankSql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined,pivotPacked:checked.pivot_packed===true,isViewportPivot:Boolean(checked.viewport&&checked.pivot),isOverview,isPivotOverview:Boolean(isOverview&&checked.pivot),overviewNumericCols:checked.overview_numeric_cols??[],overviewAxisCols:checked.overview_axis_cols??[],boundary_tie:total?undefined:(checked.boundary_tie??undefined)};
     }
     return {model,bind,stats,contract,codecs,
         proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,templates:[...(templates??[])]};},

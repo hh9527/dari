@@ -3,9 +3,9 @@ export type {Type,Program,Binding,CheckOptions,CheckedReference} from './compile
 export {resolve,resolveWidgetViewport,resolveTableViewport,queryParameters,DeferredParameter,validateClientTimeZone} from './runtime.ts';
 export type {AnswerWidgetMeta,WidgetViewportSliceResult,TableViewportSliceResult} from './runtime.ts';
 export type {DatabasePort,SqlRow} from './database.ts';
-export type {ModelPort,ModelCheckPort,ModelExecutionPort,DatasetSymbol,MemberSymbol,RelationSymbol,IntentType,CheckedIntent,ModelShape,ProofReceipt,EncodedIntent,RemoteResult,ValueCodec,ViewportContract,ViewportSlice,BoundaryTieContract,BoundaryTieResult} from './model.ts';
+export type {ModelPort,ModelCheckPort,ModelExecutionPort,DatasetSymbol,MemberSymbol,RelationSymbol,IntentType,CheckedIntent,ModelShape,ProofReceipt,EncodedIntent,RemoteResult,ValueCodec,ViewportContract,ViewportSlice,OverviewBucket,OverviewStat,BoundaryTieContract,BoundaryTieResult} from './model.ts';
 export {storage,MODEL_ABI_VERSION,encodeIntent,proofTarget,verifyReceipt} from './model.ts';
-export type {HostPort,FigureOutput,FigureRenderOptions,ChartClientPayload,ChartFormatMeta,ChartNumericFormat,ChartTimeFormat} from './host.ts';
+export type {HostPort,FigureOutput,FigureRenderOptions,ChartClientPayload,ChartOverviewPayload,ChartOverviewProfileBucket,ChartFormatMeta,ChartNumericFormat,ChartTimeFormat} from './host.ts';
 export {DiagnosticFailure,renderDiagnostics} from './diagnostics.ts';
 export type {Diagnostic} from './diagnostics.ts';
 export {parse,tokenize,Fault} from './syntax.ts';

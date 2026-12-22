@@ -2003,16 +2003,21 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     });
     steps.push({kind:'order_by',terms});
    }else if(step.name==='pivot'){
-    if(step!==n.steps.at(-1))err(step,'pivot must be terminal');
+    const followedByViewport=step===n.steps.at(-2)&&n.steps.at(-1)?.name==='fit_to_view';
+    if(step!==n.steps.at(-1)&&!followedByViewport)err(step,'pivot must be terminal or followed by fit_to_view()');
     const [options]=step.args;
     if(step.args.length!==1||options.k!=='object')err(step,'pivot requires a record of axis projections and budgets');
     const fields=new Map<string,Node>(options.fields.map((field:Node)=>[field.name,field.value]));
     const rank=fields.get('rank_columns');
-    const size=rank?6:5;
-    const required=['index','columns','values','max_rows','max_columns'];
+    const hasMaxRows=fields.has('max_rows');
+    const required=followedByViewport
+     ?['index','columns','values','max_columns']
+     :['index','columns','values','max_rows','max_columns'];
+    const allowed=new Set(['index','columns','values','max_rows','max_columns','rank_columns']);
     const missing=required.filter(key=>!fields.has(key));
-    const unexpected=[...fields.keys()].filter(key=>!required.includes(key)&&key!=='rank_columns');
-    if(missing.length||unexpected.length||fields.size!==size||options.fields.length!==size){
+    const unexpected=[...fields.keys()].filter(key=>!allowed.has(key));
+    const expectedSize=required.length+(followedByViewport&&hasMaxRows?1:0)+(rank?1:0);
+    if(missing.length||unexpected.length||fields.size!==expectedSize||options.fields.length!==expectedSize){
      const duplicates=options.fields.map((field:Node)=>field.name).filter((key:string,i:number,names:string[])=>names.indexOf(key)!==i);
      const details=[
       missing.length?'missing '+missing.join(', '):'',
@@ -2020,7 +2025,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       duplicates.length?'duplicate '+[...new Set(duplicates)].join(', '):''
      ].filter(Boolean);
      err(options,'Invalid pivot options ('+details.join('; ')+')',{
-      suggestion:'index、columns 和 values 均使用 $.字段 选择当前输入的投影列，max_rows 和 max_columns 均使用静态整数'
+      suggestion:'index、columns 和 values 均使用 $.字段 选择当前输入的投影列，max_columns 使用静态整数；末尾接 fit_to_view() 时可省略 max_rows'
      });
     }
     const axis=(key:string)=>{
@@ -2071,7 +2076,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       err(rank,'Use rank_columns: [desc(sum($.'+values+')), asc($.'+columns+')] or rank_columns: [desc(window_measure($.'+values+')), asc($.'+columns+')] or rank_columns: [desc(first_last_decline($.'+values+')), asc($.'+columns+')] to select the top max_columns keys across the full window');
      }
     }
-    const pivotOptions={index,columns,values,max_rows:budget('max_rows'),max_columns:budget('max_columns'),
+    const pivotOptions={index,columns,values,...(hasMaxRows||!followedByViewport?{max_rows:budget('max_rows')}:{}),max_columns:budget('max_columns'),
      ...(rank?{rank_columns:rank.items[0].args[0].name==='window_measure'?'WindowMeasureDescKeyAsc' as const:rank.items[0].args[0].name==='first_last_decline'?'FirstLastDeclineDescKeyAsc' as const:'SumDescKeyAsc' as const}:{})};
     options.modelPivotOptions=pivotOptions;
     modelLocations.set(pivotOptions,options);
@@ -2349,9 +2354,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const attrs:Record<string,Node>=Object.create(null);for(const a of n.attrs){if(Object.hasOwn(attrs,a.name))err(a,'Duplicate attribute '+a.name);attrs[a.name]=a.value;}
   function extractViewportSlice(spec:Record<string,any>,data:Binding,specNode:Node):{limit:number;offset:number}|undefined {
    if(Object.hasOwn(spec,'page_size')||Object.hasOwn(spec,'page'))
-    err(specNode,'page_size and page are not configurable in spec; fit_to_view() automatically fits Table (10 rows in Answer, 20 rows in Report) and charts to 100 rows');
+    err(specNode,'page_size and page are not configurable in spec; fit_to_view() automatically fits Table (10 rows in Answer, 20 rows in Report) and charts automatically manage viewport/overview');
    if(!data.viewport)return undefined;
-   return {limit:Math.min(data.viewport.max_limit,n.name==='Table'?(activeContainer==='report'?20:10):100),offset:0};
+   const isBar=(n.name==='BarChart'||n.name==='GroupedBarChart')&&data.viewport.has_overview;
+   return {limit:Math.min(data.viewport.max_limit,n.name==='Table'?(activeContainer==='report'?20:10):(isBar?20:100)),offset:0};
   }
   function presentationBound(key:string,binding:Binding):Fault|undefined {
    if(key==='data'&&binding.viewport)return;
@@ -2371,6 +2377,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const pivotTable=n.name==='Table'&&attrs.data?.k==='ref'&&attrs.data.path.length===1
    ?p.bindings.get(attrs.data.path[0]):undefined;
   if(pivotTable?.pivot){
+   if(pivotTable.viewport)err(attrs.data,'Pivot Table does not support fit_to_view(); use LineChart for windowed multi-series trends, or specify max_rows <= '+presentationLimit('Table',true)+' for a Pivot Table');
    if(n.children.length)err(n,'Table cannot have children');
    for(const key of Object.keys(attrs))if(!['data','spec',...Object.keys(commonAttributes)].includes(key))err(attrs[key],'Unknown Pivot Table attribute '+key);
    attributeType('data',pivotTable.type);
@@ -2439,6 +2446,17 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const specification=attrs.spec??{k:'object',at:n.at,fields:Object.entries(attrs).filter(([key])=>!['data','nodes'].includes(key)).map(([name,value])=>({k:'field',name,value,at:value.at}))};
    const spec=figureSpec(specification,fields,n,env,pivotAxes);
    const viewport=extractViewportSlice(spec,data,attrs.spec??n);
+   if((n.name==='LineChart'||n.name==='AreaChart')&&data.viewport&&!data.pivot&&typeof spec.series==='string'){
+    finding(new Fault(
+     n.name+' with fit_to_view() does not support long-table series ('+spec.series+'); use pivot(...) |> fit_to_view() for multi-series windowed trends',
+     attrs.spec?.at??n.at,
+     {
+      code:'viewport-long-table-series',
+      reason:'长表多序列按平坦行号切分视口或分桶时，会混叠不同系列并截断后续系列',
+      suggestion:'多序列长时序请改用 group_by({ts, series}) |> project(...) |> pivot({ index: ..., columns: ..., values: ..., max_columns: 10 }) |> fit_to_view()，再传入 LineChart（省略 spec.x/series/value）',
+     },
+    ));
+   }
    if(pivotAxes)Object.assign(spec,pivotAxes.axes);
    try{p.host.checkFigure(n.name,spec,fields,nodes?.type.inner!.fields);}catch(e){finding(new Fault((e as Error).message,attrs.spec?.at??n.at));}
    if(diagnostics.hasErrors(checkpoint))throw new UpstreamTypeUnavailable();
@@ -2623,9 +2641,19 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(type)p.references.push({at:ref.at,path:ref.displayPath,type,rootType:shape.element});
    });
    const pivot=intent.steps.find(s=>s.kind==='pivot');
+   const viewportStep=intent.steps.find(s=>s.kind==='viewport');
    if(pivot?.kind==='pivot'){
     const wanted=pivot.options,actual=shape.pivot;
-    if(!actual||Object.entries(wanted).some(([key,value])=>actual[key as keyof typeof actual]!==value)||(actual.rank_columns??undefined)!==wanted.rank_columns||shape.maxRows!==wanted.max_rows)err(d,'Model result does not match the authored pivot contract');
+    const expectedMaxRows=viewportStep?shape.viewport?.max_limit:wanted.max_rows;
+    const fieldsMismatch=!actual
+     ||actual.index!==wanted.index
+     ||actual.columns!==wanted.columns
+     ||actual.values!==wanted.values
+     ||actual.max_columns!==wanted.max_columns
+     ||(actual.rank_columns??undefined)!==wanted.rank_columns
+     ||(!viewportStep&&actual.max_rows!==wanted.max_rows)
+     ||shape.maxRows!==expectedMaxRows;
+    if(fieldsMismatch)err(d,'Model result does not match the authored pivot contract');
     const axisOptions=d.value.steps.at(-1)?.args?.[0]?.fields as Node[]|undefined;
     settle(['index','columns'] as const,axis=>{
      const name=wanted[axis],actual=shape.element.fields?.[name];
@@ -2649,7 +2677,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const counted=!!countedStep;
    if(counted&&!shape.hasTotal)err(countedStep,'truncate requires model support for an exact total; use top for a ranked result');
    const take=intent.steps.find(s=>s.kind==='take');
-   const viewportStep=intent.steps.find(s=>s.kind==='viewport');
    if(viewportStep){
     if(conversion)err(conversion,'Cannot apply '+conversion.name+' after fit_to_view()');
     if(shape.container!=='viewport'||!shape.viewport||!shape.hasTotal||!Number.isSafeInteger(shape.viewport.default_limit)||!Number.isSafeInteger(shape.viewport.max_limit)||shape.viewport.default_limit<1||shape.viewport.default_limit>shape.viewport.max_limit||shape.viewport.max_limit>MAX_RESULT_ROWS)err(modelLocations.get(viewportStep)??d,'Model returned an invalid viewport contract');

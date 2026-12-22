@@ -62,8 +62,8 @@ export function validateClientTimeZone(p:Program, context:unknown, status:unknow
  if(diagnostics.length)throw Error(renderDiagnostics(p.source,diagnostics,phase==='check'?'CheckFailed':'SubmitFailed'));
 }
 
-export type AnswerWidgetMeta={widgetId:string;component:'table'|'chart';binding:string;interactive:'viewport'|'bounded';title?:string;offset:number;windowSize:number;maxWindowSize:number;total:number;fetched:number;summary:string;tieNote?:string;chartPayload?:import('./host.ts').ChartClientPayload};
-export type WidgetViewportSliceResult={widgetId:string;component:'table'|'chart';binding:string;offset:number;windowSize:number;maxWindowSize:number;total:number;fetched:number;summary:string;tableHtml?:string;chartPayload?:import('./host.ts').ChartClientPayload};
+export type AnswerWidgetMeta={widgetId:string;component:'table'|'chart';binding:string;interactive:'viewport'|'bounded';hasOverview?:boolean;title?:string;offset:number;windowSize:number;maxWindowSize:number;total:number;fetched:number;summary:string;tieNote?:string;chartPayload?:import('./host.ts').ChartClientPayload};
+export type WidgetViewportSliceResult={widgetId:string;component:'table'|'chart';binding:string;hasOverview?:boolean;offset:number;windowSize:number;maxWindowSize:number;total:number;fetched:number;summary:string;tableHtml?:string;chartPayload?:import('./host.ts').ChartClientPayload};
 export type TableViewportSliceResult=WidgetViewportSliceResult;
 type Execution = {tableStatistics?:boolean;interactiveAnswer?:boolean;context?:unknown;clientTimeZoneStatus?:unknown;contextContractId?:string;model?:ModelExecutionPort};
 
@@ -150,26 +150,65 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
  const tableTotals=new Map<string,number>();
  const tableBoundaryTies=new Map<string,import('./model.ts').BoundaryTieResult>();
  const remoteRows=new Map<string,SqlRow[]>();
- const viewportRows=new Map<string,{rows:SqlRow[];total:number;viewport:import('./model.ts').ViewportSlice}>();
+ const viewportRows=new Map<string,{rows:SqlRow[];overview?:import('./model.ts').OverviewBucket[];total:number;fetchedCount:number;viewport:import('./model.ts').ViewportSlice}>();
  function remoteViewport(name:string,viewport:import('./model.ts').ViewportSlice){
   const b=p.bindings.get(name)!,vp=b.viewport!;
-  const key=name+':'+viewport.limit+':'+viewport.offset;
+  const isOverview=viewport.mode==='overview';
+  const ovBuckets=Math.max(1,Math.min(100,viewport.buckets??80));
+  const ovWindow=viewport.windowSize??0;
+  const key=isOverview
+   ?name+':ov:'+viewport.offset+':'+ovWindow+':'+ovBuckets
+   :name+':'+viewport.limit+':'+viewport.offset;
   const cached=viewportRows.get(key);if(cached)return cached;
-  if(!Number.isSafeInteger(viewport.limit)||viewport.limit<1||viewport.limit>vp.max_limit)throw Error('Viewport limit out of bounds: '+name);
   if(!Number.isSafeInteger(viewport.offset)||viewport.offset<0)throw Error('Viewport offset must be non-negative: '+name);
+  if(isOverview){
+   if(!vp.has_overview)throw Error('Model does not support overview for viewport: '+name);
+   if(!Number.isSafeInteger(ovWindow)||ovWindow<0)throw Error('Overview windowSize must be a non-negative integer: '+name);
+   const parameters=b.parameters!.map(value),startedAt=new Date().toISOString(),start=performance.now();queries++;
+   const reqSlice:import('./model.ts').ViewportSlice={limit:vp.max_limit,offset:viewport.offset,mode:'overview',windowSize:ovWindow,buckets:ovBuckets};
+   const result=model!.execute(b.modelPlan,parameters,true,reqSlice);
+   const total=result.total;
+   if(!result||!Array.isArray(result.overview)||result.overview.length>ovBuckets||total===undefined||!Number.isSafeInteger(total)||total<0)throw Error('Model transform contradicts published viewport overview contract: '+name);
+   tableTotals.set(name,total);
+   acquisitions.push({binding:name,kind:'remote',parameters,startedAt,elapsedMillis:performance.now()-start,rowCount:result.overview.length});
+   const entry={rows:[],overview:result.overview,total,fetchedCount:result.overview.length,viewport:reqSlice};
+   viewportRows.set(key,entry);return entry;
+  }
+  if(!Number.isSafeInteger(viewport.limit)||viewport.limit<1||viewport.limit>vp.max_limit)throw Error('Viewport limit out of bounds: '+name);
   const parameters=b.parameters!.map(value),startedAt=new Date().toISOString(),start=performance.now();queries++;
   const result=model!.execute(b.modelPlan,parameters,true,viewport);
   const wire=b.result!.element;
   const expected=Object.entries(wire.fields!).map(([name,t])=>({name,...storage(t)}));
   if(!result||!Array.isArray(result.rows)||!Array.isArray(result.columns)||result.max_rows===undefined||!Number.isInteger(result.max_rows)||result.max_rows<0||result.max_rows>vp.max_limit||result.columns.length!==expected.length||result.columns.some((c,i)=>c.name!==expected[i].name||c.type!==expected[i].type||c.nullable!==expected[i].nullable))throw Error('Model transform contradicts published viewport type/bound: '+name);
   const total=result.total;
-  if(total===undefined||!Number.isSafeInteger(total)||total<0||result.rows.length>viewport.limit||result.rows.length!==Math.min(viewport.limit,Math.max(0,total-viewport.offset)))throw Error('Model transform contradicts published viewport total row count: '+name);
+  if(total===undefined||!Number.isSafeInteger(total)||total<0)throw Error('Model transform contradicts published viewport total row count: '+name);
   tableTotals.set(name,total);
+  if(b.pivot){
+   const {index,columns,values,max_columns}=b.pivot;
+   const packed=result.pivot;
+   if(!Array.isArray(packed)||packed.length>viewport.limit||result.rows.length||packed.length!==Math.min(viewport.limit,Math.max(0,total-viewport.offset)))throw Error('Invalid pivot viewport payload: '+name);
+   const indices=new Set<unknown>(),keys=new Set<unknown>(),decoded:SqlRow[]=[];
+   for(const row of packed){
+    if(row.index==null||indices.has(row.index)||!Array.isArray(row.cells)||!row.cells.length||row.cells.length>max_columns)throw Error('Invalid pivot index or cells: '+name);
+    indices.add(row.index);
+    const seen=new Set<unknown>();
+    for(const cell of row.cells){
+     if(!Array.isArray(cell)||cell.length!==2||cell[0]==null||seen.has(cell[0]))throw Error('Invalid or duplicate pivot column: '+name);
+     seen.add(cell[0]);keys.add(cell[0]);
+     if(keys.size>max_columns)throw Error('Pivot columns exceed max_columns ('+max_columns+'), got '+keys.size);
+     decoded.push(decodeRemoteRow(name,wire,{[index]:row.index,[columns]:cell[0],[values]:cell[1]},decoded.length+1));
+    }
+   }
+   const rows=attachTableCounts(decoded,total);
+   acquisitions.push({binding:name,kind:'remote',parameters,startedAt,elapsedMillis:performance.now()-start,rowCount:packed.length});
+   const entry={rows,total,fetchedCount:packed.length,viewport};viewportRows.set(key,entry);return entry;
+  }
+  if(result.rows.length>viewport.limit||result.rows.length!==Math.min(viewport.limit,Math.max(0,total-viewport.offset)))throw Error('Model transform contradicts published viewport total row count: '+name);
   const fields=wire.fields!;
   for(const row of result.rows)if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).length!==expected.length||Object.keys(row).some(key=>!Object.hasOwn(fields,key)))throw Error('Model result Schema does not match the published fields: '+name);
   const rows=attachTableCounts(result.rows.map((row,index)=>decodeRemoteRow(name,wire,row,index+1)),total);
   acquisitions.push({binding:name,kind:'remote',parameters,startedAt,elapsedMillis:performance.now()-start,rowCount:rows.length});
-  const entry={rows,total,viewport};viewportRows.set(key,entry);return entry;
+  const entry={rows,total,fetchedCount:rows.length,viewport};viewportRows.set(key,entry);return entry;
  }
  function viewportTotal(name:string):number {
   const cached=tableTotals.get(name);if(cached!==undefined)return cached;
@@ -791,17 +830,114 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   }
   return lines.length?'\n\n仅统计已展示的 '+rows.length+' 行，按原始数值计算\n\n'+lines.join('\n'):'';
  }
+ function overviewProfileBuckets(buckets:import('./model.ts').OverviewBucket[],valueField:string,xField:string,isPivot:boolean,multiplier=1,axisFormatter?:(v:unknown)=>string|undefined):import('./host.ts').ChartOverviewProfileBucket[]{
+  const scale=(v:number|null)=>v===null||!Number.isFinite(v)?null:Number((v*multiplier).toPrecision(12));
+  return buckets.map(b=>{
+   let min:number|null=null,avg:number|null=null,max:number|null=null,count=b.count;
+   if(isPivot&&b.series){
+    const stats=Object.values(b.series).filter(s=>s.count>0);
+    if(stats.length){
+     const mins=stats.map(s=>s.min).filter((v):v is number=>typeof v==='number');
+     const maxs=stats.map(s=>s.max).filter((v):v is number=>typeof v==='number');
+     const avgs=stats.map(s=>s.avg).filter((v):v is number=>typeof v==='number');
+     min=mins.length?Math.min(...mins):null;
+     max=maxs.length?Math.max(...maxs):null;
+     avg=avgs.length?avgs.reduce((a,c)=>a+c,0)/avgs.length:null;
+    }
+   }else{
+    const stat=b.metrics?.[valueField];
+    if(stat){min=stat.min;avg=stat.avg;max=stat.max;count=stat.count||b.count;}
+   }
+   const rawFirst=isPivot?b.first_index:b.axis?.[xField]?.first;
+   const rawLast=isPivot?b.last_index:b.axis?.[xField]?.last;
+   const firstLabel=rawFirst!==undefined&&rawFirst!==null?(axisFormatter?axisFormatter(rawFirst):String(rawFirst)):undefined;
+   const lastLabel=rawLast!==undefined&&rawLast!==null?(axisFormatter?axisFormatter(rawLast):String(rawLast)):undefined;
+   return {firstPos:b.first_pos,lastPos:b.last_pos,min:scale(min),avg:scale(avg),max:scale(max),count,...(firstLabel!==undefined?{firstLabel}:{}),...(lastLabel!==undefined?{lastLabel}:{})};
+  });
+ }
+ function overviewChartSpec(n:Node,input:any){
+  const spec=presentationSpec(n);
+  const fields=n.checkedFields as Record<string,Type>|undefined;
+  const xField:string|undefined=input.pivot?input.pivot.index:(spec.x??spec.category);
+  const valueField:string|undefined=input.pivot?input.pivot.values:spec.value;
+  const seriesField:string|undefined=input.pivot?input.pivot.columns:spec.series;
+  const xType=xField&&fields?.[xField]?(fields[xField].kind==='option'?fields[xField].inner:fields[xField]):undefined;
+  const isTime=Boolean(xType&&(xType.name==='Instant'||xType.name==='LocalDate'||['EpochMillis','DateTimeUtc','DateTimeTz'].includes(xType.modelLogical??'')));
+  const isNumericX=Boolean(xType&&xType.kind==='scalar'&&(xType.name==='Int'||xType.name==='Float'));
+  const isTimeSeries=(n.name==='LineChart'||n.name==='AreaChart')&&(Boolean(input.pivot)||isTime||isNumericX);
+  const isBar=n.name==='BarChart'||n.name==='GroupedBarChart';
+  const valType=valueField&&fields?.[valueField]?(fields[valueField].kind==='option'?fields[valueField].inner:fields[valueField]):undefined;
+  const isNumericVal=Boolean(input.pivot||(valType&&(valType.kind==='scalar'&&(valType.name==='Int'||valType.name==='Float')||valType.presentation||valType.inner?.kind==='scalar'&&(valType.inner.name==='Int'||valType.inner.name==='Float'))));
+  const multiplier=valType?.presentation?.multiplier??1;
+  const axisFormatter=xField&&fields?.[xField]&&isTime
+   ?(v:unknown)=>{const s=presented(fields[xField],v,undefined,spec.formats?.[xField]);return s===undefined?undefined:String(s);}
+   :undefined;
+  return {spec,xField,valueField,seriesField,isTimeSeries,isBar,isNumericVal,multiplier,axisFormatter};
+ }
  function renderChart(n:Node,overrideViewport?:import('./model.ts').ViewportSlice,renderOptions?:import('./host.ts').FigureRenderOptions):import('./host.ts').FigureOutput {
   const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));const ref=(key:string)=>a[key].path[0];
   const input=p.bindings.get(ref('data'))!;
-  const viewportData=input.viewport?remoteViewport(ref('data'),overrideViewport??n.checkedViewport??{limit:Math.min(input.viewport.max_limit,n.name==='Table'?(dataScope==='answer'?10:20):100),offset:0}):undefined;
+  const ovSpec=overviewChartSpec(n,input);
+  const hasOverview=Boolean(input.viewport?.has_overview&&ovSpec.valueField&&ovSpec.isNumericVal);
+  const maxLimit=input.viewport?.max_limit??100;
+  let globalOv:{rows:SqlRow[];overview?:import('./model.ts').OverviewBucket[];total:number;fetchedCount:number;viewport:import('./model.ts').ViewportSlice}|undefined;
+  let activeOv:{rows:SqlRow[];overview?:import('./model.ts').OverviewBucket[];total:number;fetchedCount:number;viewport:import('./model.ts').ViewportSlice}|undefined;
+  let activeOffset=overrideViewport?.offset??n.checkedViewport?.offset??0;
+  let activeWindowSize=overrideViewport?(overrideViewport.windowSize??overrideViewport.limit):(n.checkedViewport?.limit??(ovSpec.isBar&&hasOverview?20:Math.min(maxLimit,n.name==='Table'?(dataScope==='answer'?10:20):100)));
+  let overviewMode:'envelope'|'multi_mean'|null=null;
+  let viewportData:{rows:SqlRow[];overview?:import('./model.ts').OverviewBucket[];total:number;fetchedCount:number;viewport:import('./model.ts').ViewportSlice}|undefined;
+  if(input.viewport){
+   if(hasOverview&&ovSpec.isTimeSeries){
+    globalOv=remoteViewport(ref('data'),{limit:maxLimit,offset:0,mode:'overview',windowSize:0,buckets:80});
+    const total=globalOv.total;
+    if(!overrideViewport){
+     if(total>maxLimit){activeOffset=0;activeWindowSize=total;}
+     else{activeOffset=0;activeWindowSize=Math.max(1,Math.min(maxLimit,total||maxLimit));}
+    }else{
+     activeOffset=Math.max(0,Math.min(overrideViewport.offset,Math.max(0,total-1)));
+     activeWindowSize=Math.max(1,Math.min(overrideViewport.windowSize??overrideViewport.limit,Math.max(1,total-activeOffset)));
+    }
+    if(activeWindowSize>maxLimit&&total>maxLimit){
+     overviewMode=input.pivot?'multi_mean':'envelope';
+     activeOv=(activeOffset===0&&activeWindowSize>=total)
+      ?globalOv
+      :remoteViewport(ref('data'),{limit:maxLimit,offset:activeOffset,mode:'overview',windowSize:activeWindowSize,buckets:80});
+     viewportData=activeOv;
+    }else{
+     viewportData=remoteViewport(ref('data'),{limit:Math.min(maxLimit,Math.max(1,activeWindowSize)),offset:activeOffset});
+    }
+   }else if(hasOverview&&ovSpec.isBar){
+    const barLimit=Math.min(maxLimit,Math.max(1,activeWindowSize));
+    viewportData=remoteViewport(ref('data'),{limit:barLimit,offset:activeOffset});
+    if(viewportData.total>barLimit||activeOffset>0){
+     globalOv=remoteViewport(ref('data'),{limit:maxLimit,offset:0,mode:'overview',windowSize:0,buckets:80});
+    }
+    activeWindowSize=barLimit;
+   }else{
+    viewportData=remoteViewport(ref('data'),overrideViewport??n.checkedViewport??{limit:Math.min(maxLimit,n.name==='Table'?(dataScope==='answer'?10:20):100),offset:0});
+    activeOffset=viewportData.viewport.offset;
+    activeWindowSize=viewportData.viewport.limit;
+   }
+  }
   const limit=presentationLimit(n.name,!!input.pivot);
   if(!viewportData){
    for(const key of ['data','nodes'])if(a[key]){const b=p.bindings.get(ref(key));if(b?.result?.maxRows===undefined||b.result.maxRows>limit||(!b.pivot&&binding(ref(key)).length>limit))throw Error('Presentation requires a proven and actual bound <= '+limit);}
-  }else if(viewportData.rows.length>viewportData.viewport.limit||viewportData.viewport.limit>input.viewport!.max_limit){
+  }else if(!overviewMode&&(viewportData.fetchedCount>viewportData.viewport.limit||viewportData.viewport.limit>input.viewport!.max_limit)){
    throw Error('Viewport presentation exceeds viewport bound');
   }
   const dataRows=(name:string)=>viewportData&&name===ref('data')?viewportData.rows:binding(name);
+  const effectiveSummary=():string=>{
+   if(!viewportData)return '';
+   if(overviewMode){
+    const bucketCount=activeOv?.overview?.length??0;
+    const isFull=activeOffset===0&&activeWindowSize>=viewportData.total;
+    const rangeText=isFull?'':`第 ${activeOffset+1}–${Math.min(viewportData.total,activeOffset+activeWindowSize)} 点，`;
+    return overviewMode==='multi_mean'
+     ?`共 ${viewportData.total} 个时间点，${rangeText}按 ${bucketCount} 桶聚合展示（各线均值）`
+     :`共 ${viewportData.total} 点，${rangeText}按 ${bucketCount} 桶聚合展示（均值与极值包络）`;
+   }
+   return viewportSummary(viewportData.fetchedCount,viewportData.total,viewportData.viewport.offset);
+  };
   const withTotal=(figure:import('./host.ts').FigureOutput):import('./host.ts').FigureOutput=>{
    const tie=!viewportData?(dataRows(ref('data')) as any)?.[TABLE_BOUNDARY_TIE] as import('./model.ts').BoundaryTieResult|undefined:undefined;
    const tieNote=tie?.tied?`第 ${tie.rank} 位按 ${tie.keys.map(key=>tieKeyLabelFor(n,key)).join('、')} 存在榜单外并列项`:'';
@@ -810,10 +946,28 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
      if(!tieNote)return figure;
      return {...figure,title:figure.title?figure.title+'（'+tieNote+'）':tieNote,dataText:tieNote+'\n\n'+(figure.dataText??'')};
     }
-    const summary=viewportSummary(viewportData.rows.length,viewportData.total,viewportData.viewport.offset);
-    return {...figure,title:figure.title?figure.title+'（'+summary+'）':summary,dataText:summary+'\n\n'+(figure.dataText??'')};
+    const summary=effectiveSummary();
+    let chartPayload=figure.chartPayload;
+    const total=viewportData.total;
+    if(chartPayload&&hasOverview&&total>0&&(ovSpec.isTimeSeries||ovSpec.isBar)){
+     const profile=globalOv?.overview?{total,buckets:overviewProfileBuckets(globalOv.overview,ovSpec.valueField!,ovSpec.xField??'',!!input.pivot,ovSpec.multiplier,ovSpec.axisFormatter)}:undefined;
+     const mode:'envelope'|'multi_mean'|'bar_distribution'=ovSpec.isBar?'bar_distribution':(input.pivot?'multi_mean':'envelope');
+     chartPayload={
+      ...chartPayload,
+      viewGranularity:overviewMode?'overview':'detail',
+      overview:{
+       mode,
+       total,
+       windowOffset:activeOffset,
+       windowSize:activeWindowSize,
+       buckets:80,
+       ...(profile?{globalProfile:profile}:{}),
+      },
+     };
+    }
+    return {...figure,summary,chartPayload,title:figure.title?figure.title+'（'+summary+'）':summary,dataText:summary+'\n\n'+(figure.dataText??'')};
    }
-   const fetched_count=viewportData?viewportData.rows.length:tableCounts(ref('data')).fetched_count;
+   const fetched_count=viewportData?viewportData.fetchedCount:tableCounts(ref('data')).fetched_count;
    const total_count=viewportData?viewportData.total:tableCounts(ref('data')).total_count;
    const offset=viewportData?viewportData.viewport.offset:0;
    const baseSummary=viewportData
@@ -871,16 +1025,21 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(n.checkedSpec&&p.host){
    const rows=(name:string)=>dataRows(name).map((row:any)=>Object.fromEntries(Object.entries(row).map(([k,v]:[string,any])=>[k,v&&typeof v==='object'&&typeof v.tag==='string'?display(v):v])));
    // Resolve inputs outside the rendering catch: an upstream failure keeps its own location.
-   const data=rows(ref('data')).map((row:any)=>({...row,...Object.fromEntries((n.checkedPaths??[]).map((path:string[])=>[path.join('.'),readProjection(row,path)]))})),nodes=a.nodes?rows(ref('nodes')):undefined;
-   if(pivot){
-    const raw:SqlRow[]=binding(ref('data'));
+   const data=overviewMode?[]:rows(ref('data')).map((row:any)=>({...row,...Object.fromEntries((n.checkedPaths??[]).map((path:string[])=>[path.join('.'),readProjection(row,path)]))})),nodes=a.nodes?rows(ref('nodes')):undefined;
+   if(pivot&&!overviewMode){
+    const raw:SqlRow[]=dataRows(ref('data'));
     const labels=pivotLabels(raw,pivot.columns,pivot.index);
     for(const [i,row] of data.entries()){
      row[pivot.columns]=labels.get(JSON.stringify(raw[i][pivot.columns]));
      row[pivot.values]=pivotCell(raw[i][pivot.values]);
     }
    }
-   try{return withTotal(p.host.renderFigure(n.name,presentationSpec(n),data,n.checkedFields,nodes,renderOptions));}
+   const mergedOptions:import('./host.ts').FigureRenderOptions={
+    ...renderOptions,
+    ...(overviewMode&&activeOv?.overview?{overview:{mode:overviewMode,total:viewportData!.total,windowOffset:activeOffset,windowSize:activeWindowSize,buckets:activeOv.overview,xField:ovSpec.xField!,valueField:ovSpec.valueField!,...(ovSpec.seriesField?{seriesField:ovSpec.seriesField}:{})}}:{}),
+    ...(!overviewMode&&ovSpec.isBar&&dataScope!=='answer'&&globalOv?.overview&&viewportData&&viewportData.total>activeWindowSize?{barOverviewStrip:{total:viewportData.total,windowOffset:activeOffset,windowSize:activeWindowSize,buckets:globalOv.overview,valueField:ovSpec.valueField!}}:{}),
+   };
+   try{return withTotal(p.host.renderFigure(n.name,presentationSpec(n),data,n.checkedFields,nodes,mergedOptions));}
    catch(error){
     const asset=[...p.bindings].filter(([,b])=>b.kind==='tree'&&b.ast.root.at<=n.at).sort((a,b)=>b[1].ast.root.at-a[1].ast.root.at)[0]?.[0];
     const message=n.name+'(data = '+ref('data')+'): '+(error as Error).message;
@@ -1017,30 +1176,32 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    if(figure.chartPayload){
     const bindingName=ref('data');
     const isViewport=!!input.viewport;
-    const vpSlice=isViewport?(n.checkedViewport??{limit:Math.min(input.viewport!.max_limit,100),offset:0}):undefined;
-    const vpData=isViewport?remoteViewport(bindingName,vpSlice!):undefined;
-    const rows=isViewport?vpData!.rows:binding(bindingName);
-    const total=isViewport?vpData!.total:tableCounts(bindingName).total_count;
-    const fetched=rows.length;
-    const offset=vpSlice?.offset??0;
-    const windowSize=vpSlice?.limit??fetched;
+    const ovMeta=figure.chartPayload.overview;
+    const hasOverview=Boolean(input.viewport?.has_overview&&ovMeta);
+    const total=ovMeta?ovMeta.total:(isViewport?viewportTotal(bindingName):tableCounts(bindingName).total_count);
+    const offset=ovMeta?ovMeta.windowOffset:(n.checkedViewport?.offset??0);
+    const windowSize=ovMeta?ovMeta.windowSize:(n.checkedViewport?.limit??tableCounts(bindingName).fetched_count);
+    const fetched=figure.chartPayload.viewGranularity==='overview'
+     ?(ovMeta?.globalProfile?.buckets.length??figure.chartPayload.dataRows.length)
+     :(input.pivot&&isViewport?Math.min(windowSize,Math.max(0,total-offset)):figure.chartPayload.dataRows.length);
     const maxWindowSize=isViewport?input.viewport!.max_limit:Math.max(fetched,1);
-    const tie=!isViewport?(rows as any)?.[TABLE_BOUNDARY_TIE] as import('./model.ts').BoundaryTieResult|undefined:undefined;
+    const tie=!isViewport?(binding(bindingName) as any)?.[TABLE_BOUNDARY_TIE] as import('./model.ts').BoundaryTieResult|undefined:undefined;
     const tieNote=tie?.tied?`第 ${tie.rank} 位按 ${tie.keys.map(key=>tieKeyLabelFor(n,key)).join('、')} 存在榜单外并列项`:undefined;
-    const summary=isViewport
+    const summary=figure.summary??(isViewport
      ?viewportSummary(fetched,total,offset)
-     :(fetched<total?`共 ${total} 条，展示 ${fetched} 条`:`共 ${total} 条`);
+     :(fetched<total?`共 ${total} 条，展示 ${fetched} 条`:`共 ${total} 条`));
     const cleanTitle=figure.chartPayload.title;
     const cleanCaption=label+(cleanTitle?'：'+cleanTitle:'');
     const widgetId='chart-'+(++chartWidgetIndex);
     answerWidgets.push({
      widgetId,component:'chart',binding:bindingName,interactive:isViewport?'viewport':'bounded',
+     ...(hasOverview?{hasOverview:true}:{}),
      ...(cleanTitle?{title:cleanTitle}:{}),offset,windowSize,maxWindowSize,total,fetched,summary,
      ...(tieNote?{tieNote}:{}),
      chartPayload:figure.chartPayload,
     });
     const badge=tieNote?'<span class="dari-tie-badge">'+html(tieNote)+'</span>':'';
-    return '<section class="dari-chart-widget" data-dari-widget="chart" data-widget-id="'+html(widgetId)+'" data-binding="'+html(bindingName)+'" data-interactive="'+(isViewport?'viewport':'bounded')+'" data-offset="'+offset+'" data-window-size="'+windowSize+'" data-max-window-size="'+maxWindowSize+'" data-total="'+total+'" data-fetched="'+fetched+'">'+
+    return '<section class="dari-chart-widget" data-dari-widget="chart" data-widget-id="'+html(widgetId)+'" data-binding="'+html(bindingName)+'" data-interactive="'+(isViewport?'viewport':'bounded')+'"'+(hasOverview?' data-has-overview="true"':'')+' data-offset="'+offset+'" data-window-size="'+windowSize+'" data-max-window-size="'+maxWindowSize+'" data-total="'+total+'" data-fetched="'+fetched+'">'+
      '<div class="dari-table-header"><div class="dari-table-header-left"><span class="dari-table-caption">'+html(cleanCaption)+'</span><span class="dari-table-summary" data-dari-role="summary">'+html(summary)+'</span>'+badge+'</div></div>'+
      '<div class="dari-chart-body" data-dari-role="body"><img src="'+name+'.svg" alt="'+html(caption)+'" /></div></section>';
    }
@@ -1103,20 +1264,30 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   const bindingName=a.data.path[0];
   const input=p.bindings.get(bindingName)!;
   if(!input.viewport)throw Error((component==='table'?'Table widget is not a viewport table: ':'Chart widget is not a viewport chart: ')+widgetId);
-  if(windowSize>input.viewport.max_limit)throw Error('Viewport windowSize exceeds max_limit ('+input.viewport.max_limit+')');
-  const vpData=remoteViewport(bindingName,{limit:windowSize,offset});
-  const fetched=vpData.rows.length,total=vpData.total;
-  const summary=viewportSummary(fetched,total,offset);
   if(component==='table'){
+   if(windowSize>input.viewport.max_limit)throw Error('Viewport windowSize exceeds max_limit ('+input.viewport.max_limit+')');
+   const vpData=remoteViewport(bindingName,{limit:windowSize,offset});
+   const fetched=vpData.fetchedCount,total=vpData.total;
+   const summary=viewportSummary(fetched,total,offset);
    const spec=presentationSpec(node);
    const tableHtml=renderPlainTableHtml(node,vpData.rows,spec,node.checkedFields);
    return {widgetId,component:'table',binding:bindingName,offset,windowSize,maxWindowSize:input.viewport.max_limit,total,fetched,summary,tableHtml};
   }
+  const hasOverview=Boolean(input.viewport.has_overview);
+  if(!hasOverview&&windowSize>input.viewport.max_limit)throw Error('Viewport windowSize exceeds max_limit ('+input.viewport.max_limit+')');
   const previous=dataScope;dataScope='answer';
   let figure:import('./host.ts').FigureOutput;
-  try{figure=renderChart(node,{limit:windowSize,offset});}finally{dataScope=previous;}
+  try{figure=renderChart(node,{limit:Math.min(windowSize,input.viewport.max_limit),offset,windowSize});}finally{dataScope=previous;}
   if(!figure.chartPayload)throw Error('Chart widget did not produce a client payload: '+widgetId);
-  return {widgetId,component:'chart',binding:bindingName,offset,windowSize,maxWindowSize:input.viewport.max_limit,total,fetched,summary,chartPayload:figure.chartPayload};
+  const ovMeta=figure.chartPayload.overview;
+  const total=ovMeta?.total??tableTotals.get(bindingName)??0;
+  const effectiveOffset=ovMeta?.windowOffset??offset;
+  const effectiveWindowSize=ovMeta?.windowSize??windowSize;
+  const fetched=figure.chartPayload.viewGranularity==='overview'
+   ?figure.chartPayload.dataRows.length
+   :(input.pivot?Math.min(effectiveWindowSize,Math.max(0,total-effectiveOffset)):figure.chartPayload.dataRows.length);
+  const summary=figure.summary??viewportSummary(fetched,total,effectiveOffset);
+  return {widgetId,component:'chart',binding:bindingName,...(figure.chartPayload.overview?{hasOverview:true}:{}),offset:effectiveOffset,windowSize:effectiveWindowSize,maxWindowSize:input.viewport.max_limit,total,fetched,summary,chartPayload:figure.chartPayload};
  }
  function renderAnswer(){
   if(execution.interactiveAnswer){

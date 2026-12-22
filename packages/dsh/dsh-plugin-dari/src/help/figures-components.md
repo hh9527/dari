@@ -8,8 +8,8 @@
 
 类别标签逐项显示，长名称和图例按完整文本换行，渲染层按换行数预留空间。单序列图和宽表多序列保留输入行，允许标签重复。显式长表序列、Heatmap 和 RadarChart 要求坐标唯一。Sankey 和 NetworkGraph 逐行保留平行边，NetworkGraph 要求节点 id 唯一。Histogram 分桶、BoxPlot 计算分布统计，堆叠图按声明加总。
 
-图表和 Table 接受空结果并显示“无数据”，Table 保留表头。`spec` 的结构和字段选择在检查期确定，所选字段须存在于输入行。Table 的 `columns: [$.label, $.n]` 决定列顺序，也接受 `["label", "n"]`。裸标识 `[label, n]` 表示静态绑定引用。`labels: {label: "类别", n: "数值"}` 覆盖表头。显示格式见 `syntax::formats`。输入为 `fit_to_view()` 结果时，组件按视口自动适配展示（`Table` 在 `Answer` 中前 10 条、在 `Report` 中前 20 条，图表前 100 条），无需在 `spec` 中指定页大小，并自动标注当前展示条数与精确总数。
+图表和 Table 接受空结果并显示“无数据”，Table 保留表头。`spec` 的结构和字段选择在检查期确定，所选字段须存在于输入行。Table 的 `columns: [$.label, $.n]` 决定列顺序，也接受 `["label", "n"]`。裸标识 `[label, n]` 表示静态绑定引用。`labels: {label: "类别", n: "数值"}` 覆盖表头。显示格式见 `syntax::formats`。输入为 `fit_to_view()` 结果时，组件按视口自动适配（`Table` 在 `Answer` 中前 10 条、`Report` 中前 20 条；时序图支持全局 80 桶概览与缩略轴滑窗缩放，柱图展示 Top 20 并附全量分布缩略条），无需在 `spec` 中指定页大小或采样方式，并自动标注口径与精确总数。
 
 ## 类别与系列标签
 
-枚举默认显示模型发布的名称。`spec.value_labels` 可覆盖表格单元格、分类轴、饼图扇区和系列图例的标签，如 `value_labels: {cls: $.cls.lookup!(class_labels) |> unwrap_or("其他")}` 或多列拼接 `value_labels: {id: $.id.lookup!(labels, ["device", "slot"])}`。标签列支持 `String` 或 `Option(String)`；直接引用当前组件自身 `data` 表时可配合 `fit_to_view()` 使用（无需另建标签表），引用外部表时须为有界 `Table`；查找键列为 `value` 或同名字段，与输入字段的业务类型一致，且同键对应的展示标签须一致。未命中时默认显示原值。分类和系列按原值对齐，同名标签可以同时显示。查找见 `ops::lookup!`。
+枚举默认显示模型发布的名称。`spec.value_labels` 可覆盖表格单元格、分类轴、饼图扇区和系列图例的标签，如 `value_labels: {cls: $.cls.lookup!(class_labels) |> unwrap_or("其他")}` 或多列拼接 `value_labels: {id: $.id.lookup!(labels, ["device", "slot"])}`。标签列支持 `String` 或 `Option(String)`；直接引用当前组件自身 `data` 表时可配合 `fit_to_view()` 使用（例如 `value_labels: {port_id: $.port_id.lookup!(port_cmp, ["olt_name", "port_name"])}`）——若自身 `fit_to_view()` 表已包含展示名列，优先直接查自身表，不要另建 `top(100)` 外部标签表导致超出 100 项时回退显示原始 ID。引用外部表时须为有界 `Table`；查找键列为 `value` 或同名字段，与输入字段的业务类型一致，且同键对应的展示标签须一致。未命中时默认显示原值。分类和系列按原值对齐，同名标签可以同时显示。查找见 `ops::lookup!`。

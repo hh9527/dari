@@ -5,6 +5,7 @@ import {formatValue,precision,type Type} from './display-values.ts';
 import {COMPONENT_KINDS,componentSpec} from './chart/components.ts';
 import {parseChartSpec,parseTableSpec,missingColumns,shapeProblem} from './chart/spec.ts';
 import {buildOption,CHART_WIDTH} from './chart/option.ts';
+import {buildOverviewChartOption,appendBarOverviewStrip} from './chart/overview.ts';
 import {renderEchartsSvg} from './chart/echarts.ts';
 import {embedFigureCsv,csv} from './chart/svg-data.ts';
 import {tableMarkdown} from './view/table.ts';
@@ -260,6 +261,46 @@ const host={
    return {kind:'table' as const,content:content.embedded,html:renderMarkdown(content.embedded,()=>{throw Error('Unexpected table fence');}),title:t.title??'Table'};
   }
   const parsed=parseChartSpec(spec);if('error'in parsed)throw Error(parsed.error);
+  const uiFont='-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif';
+  const digits=precision(raw.precision);
+  if(options?.overview){
+   const ovPolicy=wide.fields[options.overview.valueField]?presentation(wide.fields[options.overview.valueField]):undefined;
+   const unitSuffix=ovPolicy?.suffix??parsed.spec.unit??'';
+   const seriesLabels=parsed.spec.series&&Object.hasOwn(labels,parsed.spec.series)
+    ?new Map([...labels[parsed.spec.series].entries].map(([k,v])=>[String(k),v]))
+    :undefined;
+   const built=buildOverviewChartOption(options.overview,parsed.spec,wide.fields,{
+    suppressTitle:options.suppressTitle,
+    seriesLabels,
+    valueMultiplier:ovPolicy?.multiplier??1,
+    unitSuffix,
+   });
+   (built.option as any).textStyle={fontFamily:uiFont,...(built.option as any).textStyle};
+   const timeFormatMeta=resolveChartTimeFormat(wide.fields,parsed.spec,[],(raw.formats??{}) as Record<string,TimeFormat>);
+   const valueMeta=numericFormatMeta(wide.fields[options.overview.valueField],unitSuffix,digits);
+   const chartPayload:ChartClientPayload={
+    kind:parsed.spec.kind,
+    ...(parsed.spec.title?{title:parsed.spec.title}:{}),
+    width:CHART_WIDTH,
+    height:built.height,
+    option:stripJsonFunctions(built.option) as Record<string,unknown>,
+    format:{
+     value:valueMeta,
+     ...(timeFormatMeta?{time:timeFormatMeta}:{}),
+     ...(seriesLabels&&seriesLabels.size?{seriesLabels:Object.fromEntries(seriesLabels)}:{}),
+     horizontal:false,
+     xType:parsed.spec.x_type??null,
+     seriesValueAxes:(Array.isArray((built.option as any).series)?(built.option as any).series:[]).map(()=>0),
+    },
+    dataColumns:built.dataColumns,
+    dataRows:built.dataRows,
+    viewGranularity:'overview',
+   };
+   const fence='\x60'.repeat(3);
+   const csvObjs=built.dataRows.map(r=>Object.fromEntries(built.dataColumns.map((c,i)=>[c,r[i]])));
+   const dataText=fence+'csv\n'+csv(csvObjs,built.dataColumns)+'\n'+fence;
+   return {kind:'chart' as const,dataText,chartPayload,content:embedFigureCsv(renderEchartsSvg(built.option,CHART_WIDTH,built.height),{rows:csvObjs,spec:{component:name,...raw,precision:digits,default_precision:2}}),title:parsed.spec.title??name};
+  }
   const renderRows=wide.rows.map(row=>{const copy:Record<string,unknown>={...row};if(temporal(wide.fields[parsed.spec.x])&&!['Rfc3339','DateTimeTz','EpochMillis'].includes(parsed.spec.x_type??''))copy[parsed.spec.x]=formatValue(wide.fields[parsed.spec.x],copy[parsed.spec.x],undefined,(raw.formats as any)?.[parsed.spec.x]);if(parsed.spec.x_type==='String'&&copy[parsed.spec.x]!=null)copy[parsed.spec.x]=String(copy[parsed.spec.x]);for(const key of new Set([parsed.spec.value,parsed.spec.second?.value,...(parsed.spec.kind==='scatter'?[parsed.spec.x]:[])])){if(!key||!wide.fields[key])continue;const policy=presentation(wide.fields[key]);if(policy&&typeof copy[key]==='number')copy[key]=Number((Number(copy[key])*policy.multiplier).toPrecision(12));}return copy;});
   const policy=wide.fields[parsed.spec.value]?presentation(wide.fields[parsed.spec.value]):undefined;
   if(policy){if(parsed.spec.unit&&parsed.spec.unit!==policy.suffix)throw Error(`Figure unit conflicts with the value type presentation (type unit is "${policy.suffix}"; omit spec.unit to use it automatically)`);parsed.spec.unit=policy.suffix;}
@@ -281,15 +322,18 @@ const host={
   const categoryLabelMap=chartLabels(parsed.spec.x);
   const seriesLabelMap=chartLabels(parsed.spec.series);
   const optionSpec=options?.suppressTitle?{...parsed.spec,title:null}:parsed.spec;
-  const {option,height}=buildOption(renderRows,optionSpec,nodes,{
+  const built=buildOption(renderRows,optionSpec,nodes,{
    category:categoryLabelMap, series:seriesLabelMap
   });
-  const uiFont='-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif';
+  const option=built.option;
+  let height=built.height;
   (option as any).textStyle={fontFamily:uiFont,...(option as any).textStyle};
-  const digits=precision(raw.precision);
   formatChart(option,wide.fields,parsed.spec,digits);
   const timeFormatMeta=resolveChartTimeFormat(wide.fields,parsed.spec,wide.rows,(raw.formats??{}) as Record<string,TimeFormat>);
   formatTimeChart(option,wide.fields,parsed.spec,wide.rows,(raw.formats??{}) as Record<string,TimeFormat>,seriesLabelMap);
+  if(options?.barOverviewStrip){
+   height=appendBarOverviewStrip(option as Record<string,unknown>,height,options.barOverviewStrip,policy?.multiplier??1);
+  }
   if((option as any).visualMap){const values=renderRows.map(row=>row[parsed.spec.value]).filter((v):v is number=>typeof v==='number');if(values.length)(option as any).visualMap.text=[Math.max(...values),Math.min(...values)].map(v=>String(formatValue({kind:'scalar',name:'Float',presentation:{multiplier:1,suffix:policy?.suffix??parsed.spec.unit??'',precision:policy?.precision}},v,digits)));}
   const used=new Set<string>();
   const collect=(v:unknown):void=>{if(typeof v==='string'&&Object.hasOwn(fields,v))used.add(v);else if(Array.isArray(v))v.forEach(collect);else if(v&&typeof v==='object')Object.values(v).forEach(collect);};

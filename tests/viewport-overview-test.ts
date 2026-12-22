@@ -1,0 +1,286 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+import { check, resolve, resolveWidgetViewport } from '@local/dari-core';
+import { createIntegration } from '@local/dari-model';
+
+const wasmPath = fileURLToPath(new URL('../../lab-ontology/dist/ic-model.wasm', import.meta.url));
+assert.ok(existsSync(wasmPath), 'Expected built ic-model.wasm');
+
+const dir = mkdtempSync(join(tmpdir(), 'dari-overview-'));
+const dbPath = join(dir, 'test.sqlite');
+
+const db = new DatabaseSync(dbPath);
+db.exec(`
+  CREATE TABLE "NetworkDeviceKPI" (
+    "cpuUsage" REAL,
+    "memUsage" REAL,
+    "resId" TEXT NOT NULL,
+    "deviceName" TEXT NOT NULL,
+    "parentId" TEXT NOT NULL,
+    "projectId" TEXT NOT NULL,
+    "tenantId" TEXT NOT NULL,
+    "ts" TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE "PonDeviceOnuKPI" (
+    "ifInBandRate" REAL,
+    "resId" TEXT NOT NULL,
+    "cpuUsage" REAL,
+    "downBipError" INTEGER,
+    "hwGponOntOpticsOltRxOntPower" REAL,
+    "ifHCInOctetsSpeed" REAL,
+    "ifHCOutOctetsSpeed" REAL,
+    "ifOutBandRate" REAL,
+    "memUsage" REAL,
+    "onuHwOpticsRxPower" REAL,
+    "onuHwOpticsTxPower" REAL,
+    "onuhwOpticsTemperature" REAL,
+    "parentId" TEXT NOT NULL,
+    "projectId" TEXT NOT NULL,
+    "temperature" REAL,
+    "tenantId" TEXT NOT NULL,
+    "ts" TEXT NOT NULL
+  ) STRICT;
+`);
+
+const baseMs = Date.parse('2026-12-01T00:00:00.000Z');
+const insKpi = db.prepare('INSERT INTO "NetworkDeviceKPI" VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+// 240 timestamps for dev-0 (single-series), plus 150 timestamps for dev-1..dev-4 (multi-series pivot)
+for (let i = 0; i < 240; i++) {
+  const ts = new Date(baseMs + i * 300_000).toISOString();
+  const cpu = i === 180 ? 96.5 : 20 + (i % 30);
+  insKpi.run(cpu, 45 + (i % 20), 'dev-0', 'Core-0', 'p-0', 'proj', 't1', ts);
+}
+for (let i = 0; i < 150; i++) {
+  const ts = new Date(baseMs + i * 600_000).toISOString();
+  for (let d = 1; d <= 4; d++) {
+    insKpi.run(d * 15 + (i % 10), 50, `dev-${d}`, `Edge-${d}`, `p-${d}`, 'proj', 't1', ts);
+  }
+}
+// 80 devices at one timestamp for ranked BarChart
+const barTs = new Date(baseMs + 500 * 600_000).toISOString();
+for (let i = 0; i < 80; i++) {
+  insKpi.run(10 + i * 0.9, 50, `bar-${String(i).padStart(2, '0')}`, `Bar-${i}`, 'p-b', 'proj', 't1', barTs);
+}
+// 150 negative optical power points
+const insOnu = db.prepare('INSERT INTO "PonDeviceOnuKPI" (resId, parentId, projectId, tenantId, ts, onuHwOpticsRxPower) VALUES (?, ?, ?, ?, ?, ?)');
+for (let i = 0; i < 150; i++) {
+  const ts = new Date(baseMs + i * 300_000).toISOString();
+  insOnu.run('onu-1', 'olt-1', 'proj', 't1', ts, -12 + (i % 9));
+}
+db.close();
+
+const integration = await createIntegration({ model: wasmPath, database: dbPath, dialect: 'Sqlite' });
+try {
+  // 1. Single-series time-series fit_to_view(): initial overview + zoom to detail + sub-window overview + Report SVG
+  const singleSrc = `
+    data trend = query! {
+      from(ic::NETWORK_DEVICE_KPI as k)
+      |> filter(k.res_id == ic::NetworkDeviceById("dev-0"))
+      |> project({ ts: k.ts, cpu: k.cpu_usage })
+      |> order_by(asc($.ts))
+      |> fit_to_view()
+    };
+    report rep = tree! {
+      Report(title = "趋势报告") [
+        LineChart(data = trend, spec = { x: $.ts, value: $.cpu, title: "Core-0 CPU" })
+      ]
+    };
+    answer tree! {
+      Answer [
+        LineChart(data = trend, spec = { x: $.ts, value: $.cpu, title: "Core-0 CPU" }),
+        UseReport(ref = rep)
+      ]
+    };
+  `;
+  const p1 = check(singleSrc, integration.checker, integration.options);
+  const r1 = resolve(p1, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
+  const w1 = r1.answerWidgets![0];
+  assert.equal(w1.component, 'chart');
+  assert.equal(w1.interactive, 'viewport');
+  assert.equal(w1.hasOverview, true);
+  assert.equal(w1.total, 240);
+  assert.equal(w1.chartPayload?.viewGranularity, 'overview');
+  assert.equal(w1.chartPayload?.overview?.mode, 'envelope');
+  assert.equal(w1.chartPayload?.dataRows.length, 80);
+  assert.equal(w1.chartPayload?.overview?.globalProfile?.buckets.length, 80);
+  assert.match(w1.summary, /共 240 点，按 80 桶聚合展示/);
+  assert.ok(r1.answerHtml.includes('data-has-overview="true"'));
+  // Spike 96.5% MUST survive inside globalProfile!
+  assert.ok(w1.chartPayload!.overview!.globalProfile!.buckets.some((b) => (b.max ?? 0) >= 96));
+
+  // Zoom in to 60 points -> exact detail rows
+  const detailSlice = resolveWidgetViewport(p1, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 40, windowSize: 60 });
+  assert.equal(detailSlice.hasOverview, true);
+  assert.equal(detailSlice.chartPayload?.viewGranularity, 'detail');
+  assert.equal(detailSlice.fetched, 60);
+  assert.equal(detailSlice.chartPayload?.dataRows.length, 60);
+  assert.match(detailSlice.summary, /共 240 条，展示第 41–100 条/);
+
+  // Zoom out to 160 points -> sub-window 80-bucket overview
+  const subOv = resolveWidgetViewport(p1, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 20, windowSize: 160 });
+  assert.equal(subOv.chartPayload?.viewGranularity, 'overview');
+  assert.equal(subOv.chartPayload?.dataRows.length, 80);
+  assert.match(subOv.summary, /第 21–180 点，按 80 桶聚合展示/);
+
+  // Report static SVG contains envelope sampling annotation
+  assert.ok(r1.artifacts['rep.html'].includes('共 240 点，按 80 桶聚合展示'));
+
+  // 2. Multi-series pivot({ ..., max_columns: 3, rank_columns }) |> fit_to_view()
+  const pivotSrc = `
+    data series = query! {
+      from(ic::NETWORK_DEVICE_KPI as k)
+      |> filter(k.res_id != ic::NetworkDeviceById("dev-0") && !starts_with(k.device_name, "Bar-"))
+      |> group_by({ ts: k.ts, dev: k.res_id })
+      |> project({ ts: $.ts, dev: $.dev, cpu: avg(k.cpu_usage) })
+      |> pivot({
+        index: $.ts,
+        columns: $.dev,
+        values: $.cpu,
+        max_columns: 3,
+        rank_columns: [desc(window_measure($.cpu)), asc($.dev)]
+      })
+      |> fit_to_view()
+    };
+    answer tree! {
+      Answer [
+        LineChart(data = series, spec = { title: "Top 3 设备 CPU 趋势" })
+      ]
+    };
+  `;
+  const p2 = check(pivotSrc, integration.checker, integration.options);
+  const r2 = resolve(p2, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
+  const w2 = r2.answerWidgets![0];
+  assert.equal(w2.hasOverview, true);
+  assert.equal(w2.total, 150);
+  assert.equal(w2.chartPayload?.viewGranularity, 'overview');
+  assert.equal(w2.chartPayload?.overview?.mode, 'multi_mean');
+  assert.equal(w2.chartPayload?.dataRows.length, 80);
+  const ovSeriesNames = ((w2.chartPayload?.option?.series as any[]) ?? []).map((s) => s.name).sort();
+  assert.deepEqual(ovSeriesNames, ['dev-2', 'dev-3', 'dev-4']);
+
+  // Zoom pivot to 40 timestamps -> exact 40 timestamps × 3 devices with identical series set
+  const pvDetail = resolveWidgetViewport(p2, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, widgetId: 'chart-1', offset: 30, windowSize: 40 });
+  assert.equal(pvDetail.chartPayload?.viewGranularity, 'detail');
+  assert.equal(pvDetail.total, 150);
+  assert.equal(pvDetail.fetched, 40);
+  assert.equal(pvDetail.chartPayload?.dataRows.length, 120);
+  const detSeriesNames = ((pvDetail.chartPayload?.option?.series as any[]) ?? []).map((s) => s.name).sort();
+  assert.deepEqual(detSeriesNames, ['dev-2', 'dev-3', 'dev-4']);
+
+  // 3. Negative values render dashed min/max envelope lines instead of negative stack
+  const negSrc = `
+    data rx = query! {
+      from(ic::PON_ONU_KPI as k)
+      |> filter(k.res_id == ic::PonElementById("onu-1"))
+      |> project({ ts: k.onu_kpi_ts, power: k.onu_hw_optics_rx_power })
+      |> order_by(asc($.ts))
+      |> fit_to_view()
+    };
+    answer tree! {
+      Answer [
+        LineChart(data = rx, spec = { x: $.ts, value: $.power, title: "ONU 收光功率" })
+      ]
+    };
+  `;
+  const p3 = check(negSrc, integration.checker, integration.options);
+  const r3 = resolve(p3, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
+  const w3 = r3.answerWidgets![0];
+  assert.equal(w3.chartPayload?.viewGranularity, 'overview');
+  const negSeries = (w3.chartPayload?.option?.series as any[]) ?? [];
+  assert.deepEqual(negSeries.map((s) => s.name), ['均值', '最大值', '最小值']);
+
+  // 4. Ranked BarChart returns Top 20 + global profile + static Report SVG distribution strip
+  const barSrc = `
+    data devs = query! {
+      from(ic::NETWORK_DEVICE_KPI as k)
+      |> filter(starts_with(k.device_name, "Bar-"))
+      |> project({ id: k.res_id, cpu: k.cpu_usage })
+      |> order_by(desc($.cpu), asc($.id))
+      |> fit_to_view()
+    };
+    report brep = tree! {
+      Report(title = "排行报告") [
+        BarChart(data = devs, spec = { category: $.id, value: $.cpu, title: "设备 CPU 排行" })
+      ]
+    };
+    answer tree! {
+      Answer [
+        BarChart(data = devs, spec = { category: $.id, value: $.cpu, title: "设备 CPU 排行" }),
+        UseReport(ref = brep)
+      ]
+    };
+  `;
+  const p4 = check(barSrc, integration.checker, integration.options);
+  const r4 = resolve(p4, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
+  const w4 = r4.answerWidgets![0];
+  assert.equal(w4.hasOverview, true);
+  assert.equal(w4.total, 80);
+  assert.equal(w4.windowSize, 20);
+  assert.equal(w4.fetched, 20);
+  assert.equal(w4.chartPayload?.viewGranularity, 'detail');
+  assert.equal(w4.chartPayload?.overview?.mode, 'bar_distribution');
+  assert.equal(w4.chartPayload?.overview?.globalProfile?.buckets.length, 80);
+  assert.ok(r4.artifacts['brep.html'].includes('全量 80 条分布'));
+
+  // 5. Pivot Table still rejects fit_to_view()
+  assert.throws(() => check(`
+    data series = query! {
+      from(ic::NETWORK_DEVICE_KPI as k)
+      |> filter(k.res_id != ic::NetworkDeviceById("dev-0") && !starts_with(k.device_name, "Bar-"))
+      |> group_by({ ts: k.ts, dev: k.res_id })
+      |> project({ ts: $.ts, dev: $.dev, cpu: avg(k.cpu_usage) })
+      |> pivot({ index: $.ts, columns: $.dev, values: $.cpu, max_columns: 3 })
+      |> fit_to_view()
+    };
+    answer tree! { Answer [Table(data = series)] };
+  `, integration.checker, integration.options), /Pivot Table does not support fit_to_view/);
+
+  // 6. Long-table multi-series LineChart rejects fit_to_view()
+  assert.throws(() => check(`
+    data long_series = query! {
+      from(ic::NETWORK_DEVICE_KPI as k)
+      |> filter(k.res_id != ic::NetworkDeviceById("dev-0") && !starts_with(k.device_name, "Bar-"))
+      |> group_by({ ts: k.ts, dev: k.res_id })
+      |> project({ ts: $.ts, dev: $.dev, cpu: avg(k.cpu_usage) })
+      |> order_by(asc($.dev), asc($.ts))
+      |> fit_to_view()
+    };
+    answer tree! {
+      Answer [
+        LineChart(data = long_series, spec = { x: $.ts, value: $.cpu, series: $.dev, title: "多设备 CPU" })
+      ]
+    };
+  `, integration.checker, integration.options), /does not support long-table series/);
+
+  // 7. Empty fit_to_view() result omits hasOverview and overview payload
+  const emptySrc = `
+    data empty_cpu = query! {
+      from(ic::NETWORK_DEVICE_KPI as k)
+      |> filter(k.res_id == ic::NetworkDeviceById("dev-none"))
+      |> project({ ts: k.ts, cpu: k.cpu_usage })
+      |> order_by(asc($.ts))
+      |> fit_to_view()
+    };
+    answer tree! {
+      Answer [
+        LineChart(data = empty_cpu, spec = { x: $.ts, value: $.cpu, title: "空设备 CPU" })
+      ]
+    };
+  `;
+  const p7 = check(emptySrc, integration.checker, integration.options);
+  const r7 = resolve(p7, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
+  const w7 = r7.answerWidgets![0];
+  assert.equal(w7.total, 0);
+  assert.equal(w7.hasOverview, undefined);
+  assert.equal(w7.chartPayload?.overview, undefined);
+  assert.ok(!r7.answerHtml!.includes('data-has-overview="true"'));
+
+  console.log('Viewport overview & pivot|>fit_to_view() e2e tests passed (single-series, pivot, negative dBm, ranked BarChart strip, Pivot Table rejection, long-table rejection, empty overview omitted)');
+} finally {
+  await integration.close();
+  rmSync(dir, { recursive: true, force: true });
+}

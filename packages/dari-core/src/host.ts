@@ -14,6 +14,27 @@ export type ChartFormatMeta={
  xType?:string|null;
  seriesValueAxes?:number[];
 };
+export type ChartOverviewProfileBucket={
+ firstPos:number;
+ lastPos:number;
+ min:number|null;
+ avg:number|null;
+ max:number|null;
+ count:number;
+ firstLabel?:string;
+ lastLabel?:string;
+};
+export type ChartOverviewPayload={
+ mode:'envelope'|'multi_mean'|'bar_distribution';
+ total:number;
+ windowOffset:number;
+ windowSize:number;
+ buckets:number;
+ globalProfile?:{
+  total:number;
+  buckets:ChartOverviewProfileBucket[];
+ };
+};
 export type ChartClientPayload={
  kind:string;
  title?:string;
@@ -23,8 +44,29 @@ export type ChartClientPayload={
  format:ChartFormatMeta;
  dataColumns:string[];
  dataRows:(string|number|boolean|null)[][];
+ overview?:ChartOverviewPayload;
+ viewGranularity?:'detail'|'overview';
 };
-export type FigureRenderOptions={suppressTitle?:boolean};
+export type FigureRenderOptions={
+ suppressTitle?:boolean;
+ overview?:{
+  mode:'envelope'|'multi_mean';
+  total:number;
+  windowOffset:number;
+  windowSize:number;
+  buckets:import('./model.ts').OverviewBucket[];
+  xField:string;
+  valueField:string;
+  seriesField?:string;
+ };
+ barOverviewStrip?:{
+  total:number;
+  windowOffset:number;
+  windowSize:number;
+  buckets:import('./model.ts').OverviewBucket[];
+  valueField:string;
+ };
+};
 export type FigureOutput={kind:'chart'|'table';content:string;html?:string;tableHtml?:string;summary?:string;title?:string;dataText?:string;chartPayload?:ChartClientPayload};
 export type HostPort={
  contractId:string;
