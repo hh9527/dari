@@ -72,6 +72,9 @@ loader.load({
 .dari-overview-badge[data-mode="detail"] { background: #dcfce7; color: #166534; }
 .dari-overview-action { font-size: 11px; padding: 1px 7px; border-radius: 4px; border: 1px solid #cbd5e1; background: #ffffff; color: #1e293b; cursor: pointer; }
 .dari-overview-action:disabled { opacity: 0.45; cursor: not-allowed; }
+@keyframes dari-spin { to { transform: rotate(360deg); } }
+.dari-loading-spinner { display: inline-block; width: 12px; height: 12px; flex: 0 0 12px; border: 2px solid var(--dsw-alias-border-l2, #cbd5e1); border-top-color: #2563eb; border-radius: 50%; animation: dari-spin 0.7s linear infinite; opacity: 0; pointer-events: none; transition: opacity 120ms ease; }
+.dari-loading-spinner[data-loading="true"] { opacity: 1; }
 `;
 
     function ensureStyles(): void {
@@ -572,6 +575,14 @@ loader.load({
       const mountedRef = React.useRef ? React.useRef(null as MountedChart | null) : { current: null as MountedChart | null };
       const reqCounter = React.useRef ? React.useRef(0) : { current: 0 };
 
+      const canHydrate =
+        seg.interactive === "viewport" &&
+        Boolean(manifest && manifest.deliveryId && manifest.sessionId) &&
+        Boolean(source.attachmentRef && source.wsPath);
+
+      const hasOverview = Boolean(seg.hasOverview || (chartPayload && chartPayload.overview));
+      const useOverviewSlider = canHydrate && total > 1;
+
       React.useEffect(() => {
         if (viewMode !== "chart" || !chartPayload || chartFailed) {
           if (mountedRef.current) {
@@ -608,14 +619,6 @@ loader.load({
         };
       }, []);
 
-      const canHydrate =
-        seg.interactive === "viewport" &&
-        Boolean(manifest && manifest.deliveryId && manifest.sessionId) &&
-        Boolean(source.attachmentRef && source.wsPath);
-
-      const hasOverview = Boolean(seg.hasOverview || (chartPayload && chartPayload.overview));
-      const useOverviewSlider = canHydrate && total > 1;
-
       const requestSlice = (nextOffset: number, nextWindowSize: number) => {
         if (!canHydrate) return;
         const clampedOffset = Math.max(0, nextOffset);
@@ -623,7 +626,7 @@ loader.load({
         const clampedSize = Math.max(1, Math.min(maxAllowed, nextWindowSize));
         const mySeq = ++reqCounter.current;
         setLoading(true);
-        setNotice("加载中…");
+        setNotice("");
         setNoticeError(false);
         getWsClient(source.wsPath)
           .request({
@@ -744,6 +747,13 @@ loader.load({
             seg.caption ? React.createElement("span", { className: "dari-table-caption" }, seg.caption) : null,
             summary ? React.createElement("span", { className: "dari-table-summary" }, summary) : null,
             seg.tieNote ? React.createElement("span", { className: "dari-tie-badge" }, seg.tieNote) : null,
+            canHydrate
+              ? React.createElement("span", {
+                  className: "dari-loading-spinner",
+                  "data-loading": loading ? "true" : "false",
+                  "aria-label": loading ? "加载中" : undefined,
+                })
+              : null,
           ),
           showControls
             ? React.createElement(
@@ -864,17 +874,18 @@ loader.load({
         Boolean(manifest && manifest.deliveryId && manifest.sessionId) &&
         Boolean(source.attachmentRef && source.wsPath);
 
-      const hasOverview = Boolean(seg.hasOverview || (chartPayload && chartPayload.overview));
-      const useOverviewSlider = canHydrate && total > 1;
+      const localRows: string[] = Array.isArray(seg.bodyRowsHtml) ? seg.bodyRowsHtml : [];
+      const canLocalPaginate = !canHydrate && localRows.length > 10;
+      const [localOffset, setLocalOffset] = React.useState(0);
+      const [localPageSize, setLocalPageSize] = React.useState(10);
 
       const requestSlice = (nextOffset: number, nextWindowSize: number) => {
         if (!canHydrate) return;
         const clampedOffset = Math.max(0, nextOffset);
-        const maxAllowed = hasOverview ? Math.max(seg.maxWindowSize, total) : seg.maxWindowSize;
-        const clampedSize = Math.max(1, Math.min(maxAllowed, nextWindowSize));
+        const clampedSize = Math.max(1, Math.min(seg.maxWindowSize, nextWindowSize));
         const mySeq = ++reqCounter.current;
         setLoading(true);
-        setNotice("加载中…");
+        setNotice("");
         setNoticeError(false);
         getWsClient(source.wsPath)
           .request({
@@ -952,7 +963,6 @@ loader.load({
           "data-dari-widget": "table",
           "data-widget-id": seg.widgetId,
           "data-interactive": seg.interactive,
-          "data-has-overview": hasOverview ? "true" : "false",
         },
         React.createElement(
           "div",
@@ -963,6 +973,13 @@ loader.load({
             seg.caption ? React.createElement("span", { className: "dari-table-caption" }, seg.caption) : null,
             summary ? React.createElement("span", { className: "dari-table-summary" }, summary) : null,
             seg.tieNote ? React.createElement("span", { className: "dari-tie-badge" }, seg.tieNote) : null,
+            canHydrate
+              ? React.createElement("span", {
+                  className: "dari-loading-spinner",
+                  "data-loading": loading ? "true" : "false",
+                  "aria-label": loading ? "加载中" : undefined,
+                })
+              : null,
           ),
           showPagination
             ? React.createElement(

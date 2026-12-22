@@ -29,7 +29,7 @@
     }
   },
   "scripts": {
-    "build": "tsdown",
+    "build": "tsc --noEmit && tsdown",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
