@@ -22,7 +22,7 @@ data targets = query! {
     |> project({key: deny_none($.owner_id)})
 };
 data rows = query! {
-    from(demo::Candidate::SOURCE as c)
+    from(demo::CANDIDATE as c)
     |> project({owner: deny_none(c.owner_id), name: c.name})
     |> filter(exists(targets))
     |> order_by(asc($.name)) |> top(100)

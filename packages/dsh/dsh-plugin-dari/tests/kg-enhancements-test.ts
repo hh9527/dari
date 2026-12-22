@@ -45,10 +45,20 @@ const requestContracts = async (points: any[]) => {
         continue;
       }
     }
-    if (p.relation === 'storage_device_site') out[p.id] = {symbol: 'ic::STORAGE_DEVICE_SITE', from: 'ic::StorageDevice::SOURCE', to: 'ic::Site::SOURCE'};
+    if (p.relation === 'storage_device_site') {
+      out[p.id] = {
+        symbol: 'ic::relations::STORAGE_DEVICE_SITE',
+        from: 'ic::STORAGE_DEVICE',
+        to: 'ic::SITE',
+        fromRole: 'site',
+        toRole: 'storage_devices',
+        fromCardinality: 'Many0',
+        toCardinality: 'Optional',
+      };
+    }
     if (p.type === 'types/NetworkSlotFunctionType') out[p.id] = {typeSymbol: 'ic::NetworkSlotFunctionType', variants: ['ic::NetworkSlotFunctionType::MainBoard']};
-    if (p.dataset === 'storage_device') out[p.id] = {dataset: 'ic::StorageDevice::SOURCE'};
-    if (p.dataset === 'site') out[p.id] = {dataset: 'ic::Site::SOURCE'};
+    if (p.dataset === 'storage_device') out[p.id] = {dataset: 'ic::STORAGE_DEVICE'};
+    if (p.dataset === 'site') out[p.id] = {dataset: 'ic::SITE'};
   }
   return out;
 };
@@ -57,18 +67,24 @@ const exec = {callId: 'c1', agent: {session: {id: 's1'}}} as any;
 const info = async (ids: string[]) => (tools.find(t => t.name === 'dari_kg_info')!.execute({ids} as never, exec)) as Promise<any>;
 
 try {
-  const r1 = await info(['help::UNITS', 'help::ic::UNITS', 'help::ic::TYPES', 'help::ic::RELATIONS']);
-  assert.equal(r1.data.manuals.length, 4);
+  const r1 = await info(['help::UNITS', 'help::ic::UNITS', 'help::ic::TYPES', 'help::ic::RELATIONS', 'help::DATASETS', 'help::TYPES']);
+  assert.equal(r1.data.manuals.length, 6);
   assert.match(r1.data.manuals[0].body, /MB\(Float\)/);
+  assert.doesNotMatch(r1.data.manuals[0].body, /ic::MB/);
   assert.match(r1.data.manuals[2].body, /ic::NetworkSlotFunctionType/);
-  assert.match(r1.data.manuals[3].body, /ic::STORAGE_DEVICE_SITE/);
+  assert.match(r1.data.manuals[3].body, /ic::relations::STORAGE_DEVICE_SITE/);
+  assert.match(r1.data.manuals[4].body, /\| `ic::STORAGE_DEVICE` \|/);
+  assert.match(r1.data.manuals[4].body, /STORAGE_DEVICE -> SITE \[dir=both, taillabel="storage_devices 0\.\.\*", headlabel="site 0\.\.1"\]/);
+  assert.match(r1.data.manuals[5].body, /ic::NetworkSlotFunctionType/);
 
   const r2 = await info(['BytesPerSecond', 'ic::MB']);
   assert.deepEqual(r2.data.errors, []);
   assert.equal(r2.data.items.length, 2);
 
   const r3 = await info(['ops::STORAGE_DEVICE_SITE', 'ic::SlotFunctionType']);
-  assert.match(r3.data.errors.find((e: any) => e.id === 'ops::STORAGE_DEVICE_SITE')!.error, /ic::STORAGE_DEVICE_SITE/);
+  const opsErr = r3.data.errors.find((e: any) => e.id === 'ops::STORAGE_DEVICE_SITE')!.error;
+  assert.match(opsErr, /dari_kg_routes/);
+  assert.match(opsErr, /->role/);
   assert.match(r3.data.errors.find((e: any) => e.id === 'ic::SlotFunctionType')!.error, /NetworkSlotFunctionType/);
 
   console.log('dsh-plugin-dari KG catalogs, Quant lookup and symbol suggestions passed');

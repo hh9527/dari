@@ -156,8 +156,8 @@ const g: SemanticGraph = {
   },
   abstractDatasetUnions: new Map([
     ['ic::AbstractDevice', {
-      id: 'ic::AbstractDevice', all: 'ic::AbstractDevice::ALL', rowType: 'ic::AbstractDevice', names: [], datasets: ['server_device'],
-      relations: [{symbol: 'ic::DEVICE_BELONGS_TO_TENANT', peer: 'tenant', cardinality: null as any, members: []}],
+      id: 'ic::AbstractDevice', all: 'ic::ALL_DEVICES', rowType: 'ic::AbstractDevice', names: [], datasets: ['server_device'],
+      relations: [{symbol: 'ic::relations::DEVICE_BELONGS_TO_TENANT', peer: 'tenant', cardinality: null as any, members: []}],
     }],
   ]),
   types: {}, tools: {}, items: [],
@@ -176,13 +176,13 @@ assert.equal(diskTenant.status, 'connected');
 const contracts = infoContracts({
   contractId: 'm', implementationId: 'm', datasets: {},
   relations: {},
-  inheritedRelations: [{id: 'inh', symbol: 'source_inh', inherited_from: 'ic::NETWORK_DEVICE_HAS_NETWORK_SLOT', from: 'd1', to: 'd2'}],
+  inheritedRelations: [{id: 'inh', symbol: 'source_inh', inherited_from: 'ic::relations::NETWORK_DEVICE_HAS_NETWORK_SLOT', from: 'd1', to: 'd2'}],
 } as any, [
   {id: 'relations/inh', kind: 'Relation', relation: 'inh'},
   {id: 'ic::MB', kind: 'Symbol', symbol: 'ic::MB'},
   {id: 'BytesPerSecond', kind: 'Symbol', symbol: 'BytesPerSecond'},
 ]);
-assert.equal((contracts['relations/inh'] as any).symbol, 'ic::NETWORK_DEVICE_HAS_NETWORK_SLOT');
+assert.equal((contracts['relations/inh'] as any).symbol, 'ic::relations::NETWORK_DEVICE_HAS_NETWORK_SLOT');
 assert.equal((contracts['ic::MB'] as any).typeContract.typeSymbol, 'MB');
 assert.ok((contracts['ic::MB'] as any).typeContract.convertTargets.includes('TB'));
 assert.equal((contracts['BytesPerSecond'] as any).typeContract.conversionUnit.quantity, 'data_rate');

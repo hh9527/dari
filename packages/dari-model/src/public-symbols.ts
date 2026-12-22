@@ -65,7 +65,7 @@ export function publicSymbols(model:ModelCheckPort){
   for(const dataset of datasets.values()){
     const root='datasets/'+encodePart(dataset.id);
     index.set(dataset.symbol,{knowledgeId:root});
-    if(dataset.rowType&&(!index.has(dataset.rowType)||dataset.symbol===dataset.rowType+'::SOURCE')){
+    if(dataset.rowType&&(!index.has(dataset.rowType)||!model.virtualSubDatasets?.has(dataset.id))){
       index.set(dataset.rowType,{knowledgeId:root});
     }
     for(const member of Object.values(dataset.members)){

@@ -4,7 +4,7 @@
 
 ```dari
 data recent = query! {
-    from(demo::Event::SOURCE as e)
+    from(demo::EVENT as e)
     |> filter(e.occurred_at >= start_at)
     |> project({id: e.id, occurred_at: e.occurred_at})
 };

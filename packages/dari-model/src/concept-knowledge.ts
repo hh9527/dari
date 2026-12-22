@@ -34,7 +34,7 @@ export function unitCatalog(namespace?:string){
     byQuantity.set(key,list);
   }
   const lines:string[]=[
-    '内置量纲类型（Quant）可直接以短名或带命名空间形式使用（如 `MB(1024)`、`TB(1)`、`Percent(98)` 或 `'+(namespace??'ic')+'::MB(1024)`）。',
+    '内置量纲类型（Quant）可直接以短名'+(namespace?'或带命名空间形式':'')+'使用（如 `MB(1024)`、`TB(1)`、`Percent(98)`'+(namespace?' 或 `'+namespace+'::MB(1024)`':'')+'）。',
     '多数 Quant 底层为 `Float`（同时接受整数或浮点字面量）；同量纲族的不同单位（如 `MB` 与 `TB`、`BytesPerSecond` 与 `MegabitsPerSecond`、`Percent` 与 `Ratio`）可直接比较，显式单位换算使用 `convert!(expr, TargetUnit)`。',
     '',
   ];
@@ -109,32 +109,146 @@ function traitSummary(union:UnionSet){
   const traits=unionTraits(union).map(t=>'`'+t.symbol+'`');
   return traits.length?' · Trait '+traits.join('、'):'';
 }
+function fmtCardinality(card:unknown):string{
+  if(card==='One')return '1';
+  if(card==='Optional')return '0..1';
+  if(card==='Many0')return '0..*';
+  if(card==='Many1')return '1..*';
+  return '';
+}
+function dotNode(sym:string,prefix:string):string{
+  const stripped=sym.startsWith(prefix)?sym.slice(prefix.length):sym;
+  const short=stripped.endsWith('::SOURCE')?stripped.slice(0,-'::SOURCE'.length):stripped;
+  return /^[A-Za-z_][A-Za-z_0-9]*$/.test(short)?short:'"'+short.replace(/"/g,'\\"')+'"';
+}
+function escapeDot(text:string):string{
+  return text.replace(/\\/g,'\\\\').replace(/"/g,'\\"');
+}
+function escapeCell(text:string):string{
+  return text.replace(/\|/g,'\\|').replace(/\r?\n/g,' ');
+}
 export function datasetCatalog(graph:SemanticGraph,namespace:string,contracts:Record<string,unknown>){
   const prefix=namespace+'::';
-  const unions:string[]=[],datasets:string[]=[];
   const symbol=(id:string)=>{
     const contract=contracts[id];
     return record(contract)&&typeof contract.dataset==='string'?contract.dataset:undefined;
   };
-  for(const union of graph.abstractDatasetUnions?.values()??[]){
+  const unionRows:string[]=[];
+  const allUnions=[...(graph.abstractDatasetUnions?.values()??[])];
+  for(const union of allUnions){
     const name=union.all??union.id;
     if(!name.startsWith(prefix))continue;
-    const members=union.datasets.map(symbol).filter(Boolean).map(id=>'`'+id+'`');
-    unions.push('- `'+name+'` · '+(union.names.find(n=>/\p{Script=Han}/u.test(n))??union.names[0]??union.rowType)+traitSummary(union)+
-      (members.length?'\n  - '+members.join('、'):''));
+    const desc=escapeCell(union.names.find(n=>/\p{Script=Han}/u.test(n))??union.names[0]??union.rowType??'');
+    const members=union.datasets.map(symbol).filter((s):s is string=>!!s).map(id=>'`'+id+'`').join('、')||'—';
+    const traits=unionTraits(union).map(t=>'`'+t.symbol+'`').join('、')||'—';
+    unionRows.push(`| \`${name}\` | ${desc} | ${members} | ${traits} |`);
   }
+  const datasetEntries:{name:string;row:string}[]=[];
   for(const [id,dataset] of Object.entries(graph.datasets)){
     const name=symbol(id);
     if(!name?.startsWith(prefix))continue;
     const subset=graph.virtualSubDatasets?.get(id);
     const parent=subset&&symbol(subset.parent);
     const fields=extensionFields(dataset);
-    const label=Array.isArray(dataset.names)?dataset.names[0]:undefined;
-    const extension=fields.length?' · Extension `'+fields.join('`、`')+'`':'';
-    datasets.push('- `'+name+'`'+(label?' · '+label:'')+(parent?' · Subset ← `'+parent+'`':'')+extension);
+    const label=escapeCell(Array.isArray(dataset.names)&&typeof dataset.names[0]==='string'?dataset.names[0]:'');
+    const kind=parent?`Subset ← \`${parent}\``:fields.length?'Extension':'Dataset';
+    const ext=fields.length?fields.map(f=>'`'+f+'`').join('、'):'—';
+    datasetEntries.push({name,row:`| \`${name}\` | ${label||'—'} | ${kind} | ${ext} |`});
   }
-  return [unions.length?['### UnionSet',...unions].join('\n'):'',
-    datasets.length?['### Dataset 与 Subset',...datasets.sort()].join('\n'):''].filter(Boolean).join('\n\n');
+  datasetEntries.sort((a,b)=>compare(a.name,b.name));
+
+  // Collect non-inherited dataset relations and union-level relations for UML-style DOT.
+  const dotLines:string[]=[];
+  const seenEdges=new Set<string>();
+  const formatEdge=(fromSym:string,toSym:string,fromRole?:string,toRole?:string,fromCard?:unknown,toCard?:unknown,fallbackLabel?:string,note?:string):string=>{
+    const a=dotNode(fromSym,prefix),b=dotNode(toSym,prefix);
+    const fc=fmtCardinality(fromCard),tc=fmtCardinality(toCard);
+    const tailText=[toRole,fc].filter(Boolean).join(' ');
+    const headText=[fromRole,tc].filter(Boolean).join(' ');
+    const attrs:string[]=[];
+    if(fromRole&&toRole){
+      attrs.push('dir=both',`taillabel="${escapeDot(tailText)}"`,`headlabel="${escapeDot(headText)}"`);
+      if(note)attrs.push(`label="${escapeDot(note)}"`);
+    }else if(fromRole){
+      attrs.push(`headlabel="${escapeDot(headText)}"`);
+      if(note)attrs.push(`label="${escapeDot(note)}"`);
+    }else if(toRole){
+      attrs.push('dir=back',`taillabel="${escapeDot(tailText)}"`);
+      if(note)attrs.push(`label="${escapeDot(note)}"`);
+    }else{
+      if(fc)attrs.push(`taillabel="${escapeDot(fc)}"`);
+      if(tc)attrs.push(`headlabel="${escapeDot(tc)}"`);
+      const label=[fallbackLabel,note].filter(Boolean).join(' · ');
+      if(label)attrs.push(`label="${escapeDot(label)}"`);
+    }
+    return `  ${a} -> ${b}${attrs.length?' ['+attrs.join(', ')+']':''}`;
+  };
+  const directEdges:{key:string;line:string}[]=[];
+  for(const [key,contract] of Object.entries(contracts)){
+    if(!key.startsWith('relations/')||!record(contract))continue;
+    const sym=contract.symbol,from=contract.from,to=contract.to;
+    if(typeof sym!=='string'||!sym.startsWith(prefix)||typeof from!=='string'||typeof to!=='string')continue;
+    if(contract.inherited_from)continue;
+    const fromRole=typeof contract.fromRole==='string'&&contract.fromRole?contract.fromRole:undefined;
+    const toRole=typeof contract.toRole==='string'&&contract.toRole?contract.toRole:undefined;
+    const dedup=[from,to,fromRole??'',toRole??'',sym].join('\0');
+    if(seenEdges.has(dedup))continue;
+    seenEdges.add(dedup);
+    directEdges.push({key:dedup,line:formatEdge(from,to,fromRole,toRole,contract.fromCardinality,contract.toCardinality,sym)});
+  }
+  directEdges.sort((a,b)=>compare(a.key,b.key));
+  for(const e of directEdges)dotLines.push(e.line);
+
+  const allByRowType=new Map<string,string>();
+  for(const u of allUnions){
+    if(u.all&&u.rowType){
+      const sig=(u.relations??[]).map(r=>`${r.symbol}:${r.peer}`).sort().join('|');
+      allByRowType.set(u.rowType,sig);
+    }
+  }
+  const unionLines:string[]=[];
+  for(const u of allUnions){
+    const name=u.all??u.id;
+    if(!name.startsWith(prefix)||!u.relations?.length)continue;
+    const sig=u.relations.map(r=>`${r.symbol}:${r.peer}`).sort().join('|');
+    if(!u.all&&u.rowType&&allByRowType.get(u.rowType)===sig)continue;
+    for(const r of u.relations){
+      const peer=symbol('datasets/'+encodePart(r.peer))??symbol(r.peer);
+      if(!peer||!peer.startsWith(prefix))continue;
+      const absent=r.members.filter(m=>m.absent).map(m=>{
+        const ds=symbol('datasets/'+encodePart(m.dataset))??symbol(m.dataset)??m.dataset;
+        return dotNode(ds,prefix);
+      });
+      const note=absent.length?'不含 '+absent.join('、'):undefined;
+      unionLines.push(formatEdge(name,peer,r.fromRole,r.toRole,r.cardinality?.from,r.cardinality?.to,r.symbol,note));
+    }
+  }
+
+  const sections:string[]=[];
+  if(unionRows.length){
+    sections.push(['### UnionSet 与 Trait','| UnionSet | 说明 | 成员 | Trait |','|---|---|---|---|',...unionRows].join('\n'));
+  }
+  if(datasetEntries.length){
+    sections.push(['### Dataset、Subset 与 Extension','| 数据集 | 说明 | 形态 / 继承 | Extension 字段 |','|---|---|---|---|',...datasetEntries.map(e=>e.row)].join('\n'));
+  }
+  const totalEdges=dotLines.length+unionLines.length;
+  if(totalEdges>200){
+    sections.push(`### 关系拓扑\n\n基础与联合关系共 ${totalEdges} 条，超出全图展开上限；请使用 \`dari_kg_routes\` 按需查询路径与 \`->role\`。`);
+  }else if(totalEdges>0){
+    const graphLines=[
+      '```dot',
+      `digraph ${namespace} {`,
+      `  // 节点短名加前缀 ${prefix} 即为公开符号（Subset 自动继承父集关系）`,
+      '  // UML 端点示例：A -> B [dir=both, taillabel="as 0..*", headlabel="b 0..1"]',
+      '  //   a->b 得 0..1 个 B；b->as 得 0..* 个 A（无 taillabel 仅支持起点->终点单向导航）',
+      ...dotLines,
+      ...(unionLines.length?['','  // UnionSet 公共关系',...unionLines]:[]),
+      '}',
+      '```',
+    ];
+    sections.push(['### 关系拓扑（UML 风格 DOT）',graphLines.join('\n')].join('\n\n'));
+  }
+  return sections.join('\n\n');
 }
 type Points=ReturnType<typeof knowledgePoints>;
 type Point=Points extends Map<string,infer P>?P:never;
@@ -489,8 +603,7 @@ export function renderConcepts(_args:unknown,value:{data:ReturnType<typeof disco
       nearSymbols.push('`'+sym+'`');
     }
   }
-  const firstSym=Object.values(contracts).map(c=>c?.dataset).find(s=>typeof s==='string'&&s.includes('::'));
-  const helpDatasetsId=firstSym?'help::'+firstSym.split('::')[0]+'::DATASETS':'help::DATASETS';
+  const helpDatasetsId='help::DATASETS';
   if(!lines.length){
     lines.push('未找到匹配项。');
     if(unmatchedParts.length)lines.push('未命中项：'+unmatchedParts.join('；'));

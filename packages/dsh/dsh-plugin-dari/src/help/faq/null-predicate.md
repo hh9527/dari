@@ -3,7 +3,7 @@
 `&&` 和 `||` 使用三值逻辑。任一操作数可空时结果为 `Option(Bool)`。未知与假做 `&&` 得假，未知与真做 `||` 得真。先计算完整条件，再决定如何处理未知。
 
 ```dari
-from(demo::Event::SOURCE as e)
+from(demo::EVENT as e)
 |> filter(e.a == 3 || e.b == 4)
 |> filter(deny_none(e.a != 3))
 ```

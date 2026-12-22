@@ -3,7 +3,7 @@
 `query!` 内在 `from`、`from_union!`、`union_all!`、`connect` 和 `exists` 中用 `as <名称>` 直接命名图节点；`project` 之后统一使用 `$.列名`。
 
 ```dari
-from(demo::Port::SOURCE as p)
+from(demo::PORT as p)
 |> filter(p.up == True)
 |> connect(deny_none(p->device) as dev)
 |> filter(exists(dev->alarms as al, al.severity == demo::Severity::Critical))

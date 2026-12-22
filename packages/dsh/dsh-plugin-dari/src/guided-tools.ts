@@ -159,7 +159,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         .filter(h=>h.score>0).sort((a,b)=>b.score-a.score).slice(0,3).map(h=>h.item.label);
       const hint=candidates.length?' 相近候选：'+candidates.join('、')+'。':'';
       return (id.includes('::')||/^[A-Za-z_][A-Z][A-Za-z0-9_]*$/.test(id))
-        ?[{id,error:'未找到公开符号 '+id+'，请从 discover 或 info 复制完整符号。'+hint+'可用 help::ic::DATASETS / TYPES / RELATIONS / UNITS 查看目录。'}]
+        ?[{id,error:'未找到公开符号 '+id+'，请从 discover 或 info 复制完整符号。'+hint+'可用 help::DATASETS / help::TYPES / help::UNITS 查看目录，关系路径请用 dari_kg_routes 发现。'}]
         :[{...error,id}];
     });
     if(!data.errors.length)delete data.errors;
@@ -178,9 +178,9 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         const manual=manuals.get(canonicalManualId(id));
         return manual?[{...manual,id}]:[];
       });
-      const catalogs=manualIds.filter(id=>/^help::[a-zA-Z_]\w*::DATASETS$/.test(id));
-      const typeCatalogs=manualIds.filter(id=>/^help::[a-zA-Z_]\w*::TYPES$/.test(id));
-      const relationCatalogs=manualIds.filter(id=>/^help::[a-zA-Z_]\w*::RELATIONS$/.test(id));
+      const catalogs=manualIds.filter(id=>id==='help::DATASETS'||/^help::[a-zA-Z_]\w*::DATASETS$/.test(id));
+      const typeCatalogs=manualIds.filter(id=>id==='help::TYPES'||/^help::[a-zA-Z_]\w*::TYPES$/.test(id));
+      const relationCatalogs=manualIds.filter(id=>id==='help::RELATIONS'||/^help::[a-zA-Z_]\w*::RELATIONS$/.test(id));
       const unitCatalogs=manualIds.filter(id=>id==='help::UNITS'||/^help::[a-zA-Z_]\w*::UNITS$/.test(id));
       for(const id of unitCatalogs){
         const parts=id.split('::');
@@ -193,6 +193,10 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         const catalogContracts=contractsForIndex(index,'dari_kg_'+name,args,exec);
         if(catalogContracts){
           const {knowledge:graph,canonicalTypeIds}=index;
+          const relationIds=[...new Set<string>([
+            ...((relationCatalogs.length||catalogs.length)?Object.keys(graph.relations):[]),
+            ...(catalogs.length?Object.values(index.contractModel?.relations??{}).map(r=>r.id):[]),
+          ])];
           const points:any[]=[
             ...Object.keys(graph.datasets).map(dataset=>({id:semanticId('datasets/'+encodePart(dataset)),kind:'Dataset',dataset})),
             ...(catalogs.length?Object.keys(graph.datasets).map(dataset=>({id:dataset,kind:'Dataset',dataset})):[]),
@@ -201,11 +205,23 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
               const canonical=canonicalTypeIds?.get(key);
               return {id:key,kind:'Type',type:canonical?'types/'+encodePart(canonical):key};
             }):[]),
-            ...(relationCatalogs.length?Object.keys(graph.relations).map(relation=>({id:semanticId('relations/'+encodePart(relation)),kind:'Relation',relation})):[]),
+            ...relationIds.map(relation=>({id:semanticId('relations/'+encodePart(relation)),kind:'Relation',relation})),
           ];
           const contracts=await catalogContracts(points);
+          const inferNamespace = (): string | undefined => {
+            for (const c of Object.values(contracts as Record<string, any>)) {
+              const sym = c?.dataset ?? c?.typeSymbol ?? c?.type ?? c?.symbol;
+              if (typeof sym === 'string' && sym.includes('::')) return sym.split('::')[0];
+            }
+            return undefined;
+          };
+          const resolveNamespace = (id: string): string | undefined => {
+            const parts = id.split('::');
+            return parts.length === 3 ? parts[1] : inferNamespace();
+          };
           for(const id of catalogs){
-            const namespace=id.split('::')[1];
+            const namespace=resolveNamespace(id);
+            if(!namespace)continue;
             const catalog=datasetCatalog(graph,namespace,contracts);
             if(!catalog)continue;
             const guide=manuals.get('faq::WORK_WITH_DATASET');
@@ -213,27 +229,31 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
             help.push({id,title:namespace+' 数据集目录',body});
           }
           for(const id of typeCatalogs){
-            const namespace=id.split('::')[1];
+            const namespace=resolveNamespace(id);
+            if(!namespace)continue;
             const catalog=typeCatalog(graph,namespace,contracts);
             if(catalog)help.push({id,title:namespace+' 业务类型目录',body:catalog});
           }
           for(const id of relationCatalogs){
-            const namespace=id.split('::')[1];
+            const namespace=resolveNamespace(id);
+            if(!namespace)continue;
             const catalog=relationCatalog(graph,namespace,contracts);
             if(catalog)help.push({id,title:namespace+' 关系目录',body:catalog});
           }
         }
       }
-      const helpErrors=manualIds.filter(id=>!help.some(item=>item.id===id)).map(id=>{
+      const helpById=new Map(help.map(item=>[item.id,item]));
+      const orderedHelp=manualIds.flatMap(id=>{const item=helpById.get(id);return item?[item]:[];});
+      const helpErrors=manualIds.filter(id=>!helpById.has(id)).map(id=>{
         if(id.startsWith('ops::')&&/^[A-Z0-9_]+$/.test(id.slice(5))){
           const target=id.slice(5);
-          return {id,error:'`'+id+'` 不是内置算子 ID（ops:: 为小写算子名，如 ops::connect）；模型关系/枚举请改查 `ic::'+target+'` 或查看 `help::ic::RELATIONS` / `help::ic::TYPES`。'};
+          return {id,error:'`'+id+'` 不是内置算子 ID（ops:: 为小写算子名，如 ops::connect）；模型关系路径请用 dari_kg_routes 发现（优先用 ->role 导航），枚举请查 help::TYPES。'};
         }
-        return {id,error:'请按 dari-work 目录选择完整的参考或 FAQ 条目 ID（模型目录可用 `help::ic::DATASETS`、`help::ic::TYPES`、`help::ic::RELATIONS`、`help::UNITS`）。'};
+        return {id,error:'请按 dari-work 目录选择完整的参考或 FAQ 条目 ID（模型目录可用 `help::DATASETS`、`help::TYPES`、`help::UNITS`）。'};
       });
-      if(!modelIds.length)return {ok:true,data:{items:[],manuals:help,errors:helpErrors}};
+      if(!modelIds.length)return {ok:true,data:{items:[],manuals:orderedHelp,errors:helpErrors}};
       const {model,data}=await modelInfo(modelIds,exec,'dari_kg_'+name,args);
-      return {ok:true,model,data:{...data,manuals:help,errors:[...(data.errors??[]),...helpErrors]}};
+      return {ok:true,model,data:{...data,manuals:orderedHelp,errors:[...(data.errors??[]),...helpErrors]}};
     }
     const entry=knowledge.ensureWorkspace(exec);
     const index=await knowledge.ensureIndex(entry);
@@ -290,8 +310,8 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
     },
     {
       name:'dari_kg_routes',
-      description:'Find shortest relationship paths between Datasets or published abstract unions (Type::ALL). Equal endpoints request a nonempty path back to the same type. Copy the exact public Dataset symbols shown by dari_kg_discover or dari_kg_info, for example {from:"demo::Event::SOURCE",to:"demo::Asset::SOURCE"}. Optional via is an ordered array of public Dataset symbols. Results show the relation symbols, declared direction, cardinality and model guards. Read relevant measure constraints with dari_kg_info and validate the query with dari_check.',
-      parameters:{type:'object',properties:{from:{type:'string',description:'Public source Dataset or union symbol, e.g. demo::Event::SOURCE'},to:{type:'string',description:'Public target Dataset or union symbol, e.g. demo::Asset::SOURCE'},via:{type:'array',items:{type:'string',description:'Public Dataset symbol'}}},required:['from','to'],additionalProperties:false},
+      description:'Find shortest relationship paths between Datasets or published abstract unions. Equal endpoints request a nonempty path back to the same type. Copy the exact public Dataset symbols shown by dari_kg_discover or dari_kg_info, for example {from:"demo::EVENT",to:"demo::ASSET"}. Optional via is an ordered array of public Dataset symbols. Results show the relation symbols, declared direction, cardinality and model guards. Read relevant measure constraints with dari_kg_info and validate the query with dari_check.',
+      parameters:{type:'object',properties:{from:{type:'string',description:'Public source Dataset or union symbol, e.g. demo::EVENT'},to:{type:'string',description:'Public target Dataset or union symbol, e.g. demo::ASSET'},via:{type:'array',items:{type:'string',description:'Public Dataset symbol'}}},required:['from','to'],additionalProperties:false},
       output:{schema:OBJECT_OUTPUT,render:renderRoutes},
       async execute(raw,exec){
         exec.signal?.throwIfAborted();

@@ -4,7 +4,7 @@
 
 ```dari
 data latest = query! {
-    from(demo::Sample::SOURCE as s)
+    from(demo::SAMPLE as s)
     |> project({device: s.device_id, ts: s.ts, slot: s.slot_id, value: s.value})
     |> top_per({device: $.device}, desc($.ts), 1, asc($.slot))
     |> order_by(asc($.device))

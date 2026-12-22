@@ -31,8 +31,10 @@ assert(!manuals.has('ops::truncate'));
 assert(!manuals.has('ops::truncate_per'));
 assert.match(manuals.get('ops::fit_to_view')!.body, /faq::INTERMEDIATE_QUERY/);
 assert.match(manuals.get('ops::time_bucket')!.body, /HourOfDay/);
-assert.match(skill, /help::ic::DATASETS/);
-assert.doesNotMatch(skill.replaceAll('help::ic::DATASETS',''), /help::|query_local!|每个顶层/);
+assert.match(skill, /help::DATASETS/);
+assert.doesNotMatch(skill, /\bic::/);
+const stripCatalogs = (text: string) => text.replaceAll('help::DATASETS', '').replaceAll('help::TYPES', '').replaceAll('help::UNITS', '');
+assert.doesNotMatch(stripCatalogs(skill), /help::|query_local!|每个顶层/);
 assert(!manuals.has('ops::join'));
 assert.deepEqual([...manuals.keys()].filter(id=>/^figures::[A-Z]/.test(id)).sort(),
   [...dariHost.components].map(name=>'figures::'+name).sort());
@@ -42,7 +44,7 @@ listed.push(...[...skill.matchAll(/^- .* `(faq::[A-Z_]+)`$/gm)].map(match => mat
 assert.deepEqual(listed.sort(), [...manuals.keys()].filter(id => !id.startsWith('help::')).sort());
 for (const {id, title, body} of manuals.values()) {
   assert(title && body);
-  for (const [target] of body.replaceAll('help::ic::DATASETS','').matchAll(/(?:help|syntax|faq|ops|figures)::[A-Za-z_][A-Za-z_0-9]*!?/g)) {
+  for (const [target] of stripCatalogs(body).matchAll(/(?:help|syntax|faq|ops|figures)::[A-Za-z_][A-Za-z_0-9]*!?/g)) {
     assert(manuals.has(target), `${id} links to ${target}`);
   }
   assert(body.split('\n').length + 2 <= 100, id);

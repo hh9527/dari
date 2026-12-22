@@ -4,14 +4,14 @@
 
 ```dari
 data ranked = query! {
-    from(demo::Device::SOURCE as d)
+    from(demo::DEVICE as d)
     |> project({device: d.id, score: d.score})
     |> order_by(desc($.score))
     |> top(10, asc($.device))
 };
 
 data details = query! {
-    from(demo::Event::SOURCE as e)
+    from(demo::EVENT as e)
     |> project({device: e.device_id, event: e.id, ts: e.ts})
     |> filter(exists(ranked))
     |> order_by(desc($.ts), asc($.event))

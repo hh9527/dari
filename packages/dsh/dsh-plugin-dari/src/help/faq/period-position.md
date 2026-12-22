@@ -7,7 +7,7 @@
 ```dari
 data ctx = context! { tz: Context::ClientTz };
 data rows = query! {
-    from(demo::Sample::SOURCE as a)
+    from(demo::SAMPLE as a)
     |> group_by({
         day: time_bucket(a.ts, BucketUnit::Day, ctx.tz),
         hour: time_bucket(a.ts, BucketUnit::HourOfDay, ctx.tz)

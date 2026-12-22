@@ -4,7 +4,7 @@
 
 ```dari
 data hits = query! {
-    from(demo::Event::SOURCE as e)
+    from(demo::EVENT as e)
     |> filter(e.active == True)
     |> project({id: e.id})
 };

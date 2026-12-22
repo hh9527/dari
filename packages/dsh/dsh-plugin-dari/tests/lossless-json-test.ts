@@ -77,14 +77,25 @@ if (existsSync(wasmPath)) {
     };
 
     for (const ids of [
-      ['ic::NetworkInterfaceKpi::SOURCE', 'ic::NetworkPort::SOURCE', 'ic::NetworkDevice::SOURCE'],
-      ['ic::NetworkDevice::SOURCE'],
+      ['ic::NETWORK_INTERFACE_KPI', 'ic::NETWORK_PORT', 'ic::NETWORK_DEVICE'],
+      ['ic::NETWORK_DEVICE'],
+      ['help::DATASETS'],
       ['help::ic::DATASETS'],
       ['help::ic::RELATIONS'],
       ['help::ic::TYPES'],
     ]) {
       const out = await call('dari_kg_info', { ids });
       assert.equal(out.ok, true);
+      if (ids[0] === 'help::DATASETS' || ids[0] === 'help::ic::DATASETS') {
+        const body = ((out as any).data.manuals[0]?.body ?? '') as string;
+        assert.match(body, /### UnionSet 与 Trait/);
+        assert.match(body, /### Dataset、Subset 与 Extension/);
+        assert.match(body, /digraph ic \{/);
+        assert.match(body, /taillabel=/);
+        assert.match(body, /headlabel=/);
+        assert.doesNotMatch(body, /::SOURCE|::ALL\b/);
+        assert.doesNotMatch(body, /PHYSICAL_PORT -> NETWORK_DEVICE/);
+      }
     }
 
     for (const queries of [
@@ -96,8 +107,8 @@ if (existsSync(wasmPath)) {
     }
 
     const routesOut = await call('dari_kg_routes', {
-      from: 'ic::NetworkInterfaceKpi::SOURCE',
-      to: 'ic::NetworkDevice::SOURCE',
+      from: 'ic::NETWORK_INTERFACE_KPI',
+      to: 'ic::NETWORK_DEVICE',
     });
     assert.equal(routesOut.ok, true);
 

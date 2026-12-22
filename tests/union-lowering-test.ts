@@ -32,7 +32,7 @@ if (!existsSync(wasmUrl)) {
         data ctx = context! { now: Context::Now, tz: Context::ClientTz };
         data window = rolling_range(ctx.now, days(7));
         data hit = query! {
-          from(ic::CurrentAlarm::SOURCE as a)
+          from(ic::CURRENT_ALARM as a)
           |> filter(in_range(a.alarm_occur_utc_raw, window))
           |> connect(deny_none(a->main_device) as d)
           |> group_by(d)
@@ -48,7 +48,7 @@ if (!existsSync(wasmUrl)) {
       // 2. Direct AbstractDevice::ALL + order_by + fit_to_view()
       assert.ok(check(`
         data rows = query! {
-          from(ic::AbstractDevice::ALL as d)
+          from(ic::ALL_DEVICES as d)
           |> project({id: d.device_id, name: d.name, kind: d.resource_kind})
           |> order_by(asc($.id)) |> fit_to_view()
         };
@@ -58,7 +58,7 @@ if (!existsSync(wasmUrl)) {
       // 3. Single-branch constant pruning + order_by + fit_to_view()
       assert.ok(check(`
         data rows = query! {
-          from(ic::AbstractDevice::ALL as d)
+          from(ic::ALL_DEVICES as d)
           |> filter(d.resource_kind == ic::ResourceKind::NetworkDevice)
           |> project({id: d.device_id, name: d.name})
           |> order_by(asc($.id)) |> fit_to_view()
@@ -69,7 +69,7 @@ if (!existsSync(wasmUrl)) {
       // 4. AbstractDevice::ALL + distinct() + order_by + fit_to_view()
       assert.ok(check(`
         data rows = query! {
-          from(ic::AbstractDevice::ALL as d)
+          from(ic::ALL_DEVICES as d)
           |> project({kind: d.resource_kind})
           |> distinct()
           |> order_by(asc($.kind)) |> fit_to_view()
@@ -82,7 +82,7 @@ if (!existsSync(wasmUrl)) {
         data ctx = context! { now: Context::Now, tz: Context::ClientTz };
         data window = rolling_range(ctx.now, days(1));
         data series = query! {
-          from(ic::DeviceCpuSample::ALL as s)
+          from(ic::DEVICE_CPU_SAMPLES as s)
           |> filter(in_range(s.ts, window))
           |> group_by({device: s.name, hour: time_bucket(s.ts, BucketUnit::Hour, ctx.tz)})
           |> project({device: $.device, hour: $.hour, cpu: avg(s.cpu_usage)})
@@ -96,19 +96,19 @@ if (!existsSync(wasmUrl)) {
         data ctx = context! { now: Context::Now, tz: Context::ClientTz };
         data window = rolling_range(ctx.now, days(7));
         data n = query! {
-          from(ic::CurrentAlarm::SOURCE as a)
+          from(ic::CURRENT_ALARM as a)
           |> filter(in_range(a.alarm_occur_utc_raw, window))
           |> filter(exists(a->main_device as d, d.resource_kind == ic::ResourceKind::NetworkDevice))
           |> count()
         };
         data m = query! {
-          from(ic::CurrentAlarm::SOURCE as a)
+          from(ic::CURRENT_ALARM as a)
           |> filter(in_range(a.alarm_occur_utc_raw, window))
           |> filter(!exists(a->main_device))
           |> count()
         };
         data all_dev = query! {
-          from(ic::AbstractDevice::ALL as d) |> count()
+          from(ic::ALL_DEVICES as d) |> count()
         };
         answer tree! { Answer [UseValue(ref = n), " / ", UseValue(ref = m), " / ", UseValue(ref = all_dev)] };
       `, bridge.model, contextOptions));
@@ -117,8 +117,8 @@ if (!existsSync(wasmUrl)) {
       assert.ok(check(`
         data rows = query! {
           union_all!(ic::AbstractDevice, [
-            from(ic::NetworkDevice::SOURCE as n) |> filter(contains(n.device_name, "SW")),
-            from(ic::StorageDevice::SOURCE as s) |> filter(contains(s.name, "存储"))
+            from(ic::NETWORK_DEVICE as n) |> filter(contains(n.device_name, "SW")),
+            from(ic::STORAGE_DEVICE as s) |> filter(contains(s.name, "存储"))
           ] as d)
           |> project({id: d.device_id, name: d.name, kind: d.resource_kind})
           |> order_by(asc($.kind), asc($.id)) |> fit_to_view()
@@ -131,7 +131,7 @@ if (!existsSync(wasmUrl)) {
         data ctx = context! { now: Context::Now, tz: Context::ClientTz };
         data window = rolling_range(ctx.now, days(7));
         data rows = query! {
-          from(ic::CurrentAlarm::SOURCE as a)
+          from(ic::CURRENT_ALARM as a)
           |> filter(in_range(a.alarm_occur_utc_raw, window))
           |> connect(deny_none(a->main_device) as d)
           |> filter(d.resource_kind == ic::ResourceKind::NetworkDevice)
@@ -143,9 +143,9 @@ if (!existsSync(wasmUrl)) {
 
       // 9. Incoming allow_none rejected by model with structured abstract-union diagnostic
       const denied = analyze(`
-        data u = query! { from_union!(ic::AbstractDevice, ic::AbstractDevice::ALL) };
+        data u = query! { from_union!(ic::AbstractDevice, ic::ALL_DEVICES) };
         data r = query! {
-          from(ic::CurrentAlarm::SOURCE as a)
+          from(ic::CURRENT_ALARM as a)
           |> connect(allow_none(a->main_device), u as dev)
           |> project({id: a.alarm_csn})
         };

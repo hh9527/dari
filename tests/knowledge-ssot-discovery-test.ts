@@ -252,7 +252,7 @@ const missText = discoverTool.output.render(missArgs as never, missRes as never)
 assert.match(missText, /未找到匹配项。/);
 assert.match(missText, /未命中项：entity: devce/);
 assert.match(missText, /相近候选：.*demo::Device::SOURCE/);
-assert.match(missText, /help::demo::DATASETS/);
+assert.match(missText, /help::DATASETS/);
 
 const directMiss = discoverConcepts(graph, {queries: [{entity: 'devce'}]});
 assert.ok(directMiss.queries[0].nearCandidates?.some(c => c.id === 'datasets/device'));

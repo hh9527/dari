@@ -218,8 +218,8 @@ function validate(name:string,raw:Record<string,unknown>,fields:Record<string,Ty
  const spec=componentSpec(settings,kind) as Record<string,unknown>,columns=Object.keys(fields);
  if(kind==='table'){const t=parseTableSpec(spec);const missing=[...(t.columns??[]),...Object.keys(t.labels)].filter(k=>!columns.includes(k));if(missing.length)throw Error('Unknown table columns: '+missing.join(', '));return spec;}
  const p=parseChartSpec(spec);if('error'in p)throw Error(p.error);
- const policy=fields[p.spec.value]?presentation(fields[p.spec.value]):undefined;if(policy&&p.spec.unit&&p.spec.unit!==policy.suffix)throw Error('Figure unit conflicts with the value type presentation');
- if(p.spec.second){const secondary=fields[p.spec.second.value]?presentation(fields[p.spec.second.value]):undefined;if(secondary&&p.spec.second.unit&&p.spec.second.unit!==secondary.suffix)throw Error('Figure second unit conflicts with the value type presentation');}
+ const policy=fields[p.spec.value]?presentation(fields[p.spec.value]):undefined;if(policy&&p.spec.unit&&p.spec.unit!==policy.suffix)throw Error(`Figure unit conflicts with the value type presentation (type unit is "${policy.suffix}"; omit spec.unit to use it automatically)`);
+ if(p.spec.second){const secondary=fields[p.spec.second.value]?presentation(fields[p.spec.second.value]):undefined;if(secondary&&p.spec.second.unit&&p.spec.second.unit!==secondary.suffix)throw Error(`Figure second unit conflicts with the value type presentation (type unit is "${secondary.suffix}"; omit spec.second.unit to use it automatically)`);}
  const missing=missingColumns(p.spec,columns,1);if(missing.length)throw Error('Unknown figure columns: '+missing.join(', '));
  for(const key of [p.spec.value,p.spec.size,p.spec.second?.value,...(p.spec.kind==='scatter'?[p.spec.x]:[])])if(key&&fields[key]&&!['Int','Float'].includes(storage(fields[key])))throw Error('Figure numeric mapping '+key+' must have Int/Float representation');
 
@@ -261,7 +261,7 @@ const host={
   const parsed=parseChartSpec(spec);if('error'in parsed)throw Error(parsed.error);
   const renderRows=wide.rows.map(row=>{const copy:Record<string,unknown>={...row};if(temporal(wide.fields[parsed.spec.x])&&!['Rfc3339','DateTimeTz','EpochMillis'].includes(parsed.spec.x_type??''))copy[parsed.spec.x]=formatValue(wide.fields[parsed.spec.x],copy[parsed.spec.x],undefined,(raw.formats as any)?.[parsed.spec.x]);if(parsed.spec.x_type==='String'&&copy[parsed.spec.x]!=null)copy[parsed.spec.x]=String(copy[parsed.spec.x]);for(const key of new Set([parsed.spec.value,parsed.spec.second?.value,...(parsed.spec.kind==='scatter'?[parsed.spec.x]:[])])){if(!key||!wide.fields[key])continue;const policy=presentation(wide.fields[key]);if(policy&&typeof copy[key]==='number')copy[key]=Number((Number(copy[key])*policy.multiplier).toPrecision(12));}return copy;});
   const policy=wide.fields[parsed.spec.value]?presentation(wide.fields[parsed.spec.value]):undefined;
-  if(policy){if(parsed.spec.unit&&parsed.spec.unit!==policy.suffix)throw Error('Figure unit conflicts with the value type presentation');parsed.spec.unit=policy.suffix;}
+  if(policy){if(parsed.spec.unit&&parsed.spec.unit!==policy.suffix)throw Error(`Figure unit conflicts with the value type presentation (type unit is "${policy.suffix}"; omit spec.unit to use it automatically)`);parsed.spec.unit=policy.suffix;}
   if(parsed.spec.second){const secondary=wide.fields[parsed.spec.second.value]?presentation(wide.fields[parsed.spec.second.value]):undefined;if(secondary)parsed.spec.second.unit=secondary.suffix;}
   if(parsed.spec.series!==null&&!renderRows.every(row=>(row as Record<symbol,unknown>)[CHART_ROW_ID]!==undefined)&&temporal(wide.fields[parsed.spec.x])&&!['Rfc3339','DateTimeTz','EpochMillis'].includes(parsed.spec.x_type??'')){
    const labels=new Map<unknown,unknown>();

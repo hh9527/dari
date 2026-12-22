@@ -422,7 +422,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    fail(peer,'Cannot connect model relation '+displayBinding(peer)+' directly on a projected or union_all! result',{
     code:'projected-connect-relation',end:peer.end,
     reason:'投影或 union_all! 后的结果已不再是单一原始模型节点，不能直接按模型 Relation 符号连接。',
-    suggestion:'请将对端查询声明为顶层 data right = ...;，再用 connect(deny_none(right) as r) / connect(allow_none(right) as r) 做身份匹配，或用 filter(exists(left.id, right.id))；也可在投影或合并前用 connect(anchor->role as peer) 连接。'
+    suggestion:'请将所有模型关系导航 connect(deny_none(anchor->role) as peer) 放在 connect(other_table) / filter(exists(other_table)) / project / union_all! 之前；若需关联已投影结果，请将对端声明为顶层 data right = ...; 后改用单参 connect(deny_none(right) as r) / filter(exists(right)) 做身份匹配。'
    });
   if(!connecting&&!edge&&peer.path[0].includes('::'))
    fail(peer,'exists requires a navigation role or bound result',{code:'exists-endpoints',
@@ -591,7 +591,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     fail(operation,'Cannot connect model relation '+relLabel+' directly on a projected or union_all! result',{
      code:'projected-connect-relation',end:operation.end,
      reason:'投影或 union_all! 后的结果已不再是单一原始模型节点，不能直接按模型 Relation 符号连接。',
-     suggestion:'请将对端查询声明为顶层 data right = ...;，再用 connect(deny_none(right) as r) / connect(allow_none(right) as r) 做身份匹配，或用 filter(exists(left.id, right.id))；也可在投影或合并前用 connect(anchor->role as peer) 连接。'
+     suggestion:'请将所有模型关系导航 connect(deny_none(anchor->role) as peer) 放在 connect(other_table) / filter(exists(other_table)) / project / union_all! 之前；若需关联已投影结果，请将对端声明为顶层 data right = ...; 后改用单参 connect(deny_none(right) as r) / filter(exists(right)) 做身份匹配。'
     });
    }
   }

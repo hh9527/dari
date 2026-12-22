@@ -9,7 +9,7 @@ data counts = query! {
     |> project({id: owner.id, n: count()})
 };
 data result = query! {
-    from(demo::Entity::SOURCE as e)
+    from(demo::ENTITY as e)
     |> project({id: e.id})
     |> connect(allow_none(counts) as c)
     |> project({id: $.id, n: c.n |> unwrap_or(0)})

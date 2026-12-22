@@ -11,13 +11,13 @@ import {collectProgrammedKnowledge} from '../packages/dari-model/src/programmed-
 import {derivePublishedKnowledge} from '../packages/dari-model/src/published-knowledge.ts';
 import {check, ModelCheckFailure, type EncodedIntent} from '@local/dari-core';
 const draft = `data second = query! {
-    from(ic::NetworkDevice::SOURCE as b) |> filter(b.device_name != "Beta") |> project({peer:b.id})
+    from(ic::NETWORK_DEVICE as b) |> filter(b.device_name != "Beta") |> project({peer:b.id})
 };
 data third = query! {
-    from(ic::NetworkDevice::SOURCE as c) |> filter(c.device_name != "Gamma") |> project({other:c.id})
+    from(ic::NETWORK_DEVICE as c) |> filter(c.device_name != "Gamma") |> project({other:c.id})
 };
 data rows = query! {
-    from(ic::NetworkDevice::SOURCE as a)
+    from(ic::NETWORK_DEVICE as a)
     |> filter(a.device_name == "Alpha") |> project({id:a.id, label:a.device_name})
     |> filter(exists(second))
     |> filter(!exists(third))
@@ -60,10 +60,10 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
 
         const query = (body: string, decls = '') => `${decls}\ndata rows=query! {${body}}; answer tree! {Answer [Table(data=rows)]};`;
         const idsDecl = `data ids = query! {
-            from(ic::NetworkDeviceKpi::SOURCE as k) |> project({id:k.res_id}) |> distinct()
+            from(ic::NETWORK_DEVICE_KPI as k) |> project({id:k.res_id}) |> distinct()
         };`;
         const observations = query(`
-            from(ic::NetworkDeviceKpi::SOURCE as k)
+            from(ic::NETWORK_DEVICE_KPI as k)
             |> filter(exists(ids))
             |> group_by({device:k,hour:time_bucket(k.ts,BucketUnit::Hour)})
             |> project({id:k.res_id,hour:$.hour,cpu:avg(k.cpu_usage)})
@@ -74,11 +74,11 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         }
         assert.throws(() => check(observations.replace('cpu:avg(k.cpu_usage)','cpu:avg(k.cpu_usage),bad:k.cpu_usage'),bridge.model), /does not determine|grouped|group/i);
         const devicesDecl = `data devices = query! {
-            from_union!(ic::AbstractDevice,ic::AbstractDevice::ALL as dev)
+            from_union!(ic::AbstractDevice,ic::ALL_DEVICES as dev)
             |> filter(deny_none(dev.vendor == ic::Manufacturer::Huawei))
         };`;
         const composite = query(`
-            from(ic::CurrentAlarm::SOURCE as a)
+            from(ic::CURRENT_ALARM as a)
             |> filter(exists(a->main_device, devices))
             |> group_by({device:deny_none({kind:a.reported_resource_kind,id:a.main_device_id})})
             |> project({id:$.id,kind:$.kind,n:count()})
@@ -94,7 +94,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         assert.throws(() => check(composite.replace('kind:a.reported_resource_kind,id:a.main_device_id','kind:a.reported_resource_kind,csn:a.alarm_csn'),bridge.model), /published dimension/);
         for (const policy of ['allow_none','deny_none']) {
             const publicJoin = query(`
-                from(ic::CurrentAlarm::SOURCE as a)
+                from(ic::CURRENT_ALARM as a)
                 |> connect(${policy}(a->main_device), devices as dev)
                 |> project({device:dev.device_id,csn:a.alarm_csn})
                 |> order_by(asc($.csn)) |> top(3)
@@ -102,11 +102,11 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             check(publicJoin,bridge.model);
         }
         const xyzDecls = `
-            data x = query! { from_union!(ic::AbstractDevice,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]) };
-            data y = query! { from_union!(ic::AbstractDevice,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]) };
-            data z = query! { from_union!(ic::AbstractDevice,[ic::NetworkDevice::SOURCE,ic::ServerDevice::SOURCE]) };`;
+            data x = query! { from_union!(ic::AbstractDevice,[ic::NETWORK_DEVICE,ic::SERVER_DEVICE]) };
+            data y = query! { from_union!(ic::AbstractDevice,[ic::NETWORK_DEVICE,ic::SERVER_DEVICE]) };
+            data z = query! { from_union!(ic::AbstractDevice,[ic::NETWORK_DEVICE,ic::SERVER_DEVICE]) };`;
         const bridgeJoin=query(`
-            from(ic::CurrentAlarm::SOURCE as a)
+            from(ic::CURRENT_ALARM as a)
             |> connect(deny_none(a->main_device), x as rx)
             |> connect(deny_none(a->main_device), y as ry)
             |> connect(deny_none(a->main_device), z as rz)
@@ -123,12 +123,12 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             return result;
         }});
         const avgRxDecl = `data avg_rx = query! {
-            from(ic::PonOnuKpi::SOURCE as k)
+            from(ic::PON_ONU_KPI as k)
             |> group_by(k)
             |> project({key:k.res_id,power:avg(k.onu_hw_optics_rx_power)})
         };`;
         const related = query(`
-            from(ic::PonDevice::ONU as onu)
+            from(ic::PON_ONU as onu)
             |> filter(exists(onu->kpis, avg_rx))
             |> connect(deny_none(onu->kpis), avg_rx as rx)
             |> project({name:onu.name,power:rx.power})
@@ -140,7 +140,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         // A second edge can branch from the root after the cursor has
         // moved to another role. Both the alias and the next edge use it.
         const slotBranch = `
-            from(ic::NetworkDevice::SOURCE as d)
+            from(ic::NETWORK_DEVICE as d)
             |> connect(deny_none(d->site) as site)
             |> filter(is_some(site.site_name))
             |> connect(deny_none(d->slots) as slot)`;
@@ -151,7 +151,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         `);
         check(branch,bridge.model);
         check(query(`
-            from(ic::Site::SOURCE as s)
+            from(ic::SITE as s)
             |> connect(deny_none(s->network_devices) as d)
             |> filter(is_some(s.site_name))
             |> connect(deny_none(d->slots) as slot)
@@ -204,14 +204,14 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         equivalent(bySlot,renameRoot(bySlot));
         equivalent(branch,renameRoot(branch));
         const witness=query(`
-            from(ic::NetworkDevice::SOURCE as d)
+            from(ic::NETWORK_DEVICE as d)
             |> filter(exists(d->slots))
             |> connect(deny_none(d->slots) as sl)
             |> project({id:sl.slot_id})
             |> order_by(asc($.id)) |> top(3)
         `);
         const witnessAlias=query(`
-            from(ic::NetworkDevice::SOURCE as d)
+            from(ic::NETWORK_DEVICE as d)
             |> filter(exists(d->slots as peer, True))
             |> connect(deny_none(d->slots) as sl)
             |> project({id:sl.slot_id})
@@ -221,22 +221,22 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         const nestedWitness=witness.replace('exists(d->slots)','exists(d->slots as sl2, exists(sl2->board_kpis))');
         equivalent(nestedWitness,nestedWitness.replace('as sl2, exists(sl2->board_kpis)','as inner, exists(inner->board_kpis)'));
         assert.throws(()=>check(branch.replace('slot.slot_id','other.id'),bridge.model),/Unknown binding other/);
-        assert.throws(()=>check(query(`from(ic::NetworkDevice::SOURCE as d) |> pair(from(ic::NetworkDevice::SOURCE as d)) |> project({n:count()})`),bridge.model),
+        assert.throws(()=>check(query(`from(ic::NETWORK_DEVICE as d) |> pair(from(ic::NETWORK_DEVICE as d)) |> project({n:count()})`),bridge.model),
             /Duplicate alias d|independent bound model nodes/);
         const paired=query(`
-            from(ic::NetworkDeviceKpi::SOURCE as a)
-            |> pair(from(ic::NetworkDeviceKpi::SOURCE as b))
+            from(ic::NETWORK_DEVICE_KPI as a)
+            |> pair(from(ic::NETWORK_DEVICE_KPI as b))
             |> group_by({before:a,after:b})
             |> project({before:avg(a.cpu_usage),after:avg(b.cpu_usage)})
             |> order_by(desc($.before)) |> top(1)
         `);
         equivalent(paired,paired.replaceAll('as b','as other').replace('after:b','after:other').replace('b.cpu_usage','other.cpu_usage'));
         check(paired.replace('top(1)', 'top(1) |> count_distinct($.before)').replace('Table(data=rows)', 'UseValue(ref=rows)'),bridge.model);
-        check(query(`from(ic::NetworkDeviceKpi::SOURCE as a)
+        check(query(`from(ic::NETWORK_DEVICE_KPI as a)
             |> group_by({}) |> project({n:count()}) |> nth(1)`),bridge.model);
 
         const ranked = query(`
-            from(ic::ServerKpi::SOURCE as k)
+            from(ic::SERVER_KPI as k)
             |> top_per(k,desc(k.ts),1)
             |> filter(is_some($.mem_usage))
             |> project({device:$.res_id})
@@ -249,7 +249,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         assert.throws(() => check(ranked.replace('top_per','truncate_per'),bridge.model), /top_per/);
 
         const relative = (condition:string) => query(`
-            from(ic::NetworkDeviceKpi::SOURCE as k)
+            from(ic::NETWORK_DEVICE_KPI as k)
             |> group_by(k)
             |> project({id:k.res_id,cpu:avg(k.cpu_usage)})
             |> filter(${condition}) |> order_by(desc($.cpu),asc($.id)) |> top(4)
@@ -292,7 +292,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
 
         if (dialect === 'Sqlite') {
             const union = `data rows=query! {
-                from_union!(ic::AbstractDevice,ic::AbstractDevice::ALL as d)
+                from_union!(ic::AbstractDevice,ic::ALL_DEVICES as d)
                 |> filter(d.resource_kind == ic::ResourceKind::Server || d.resource_kind == ic::ResourceKind::Storage)
                 |> project({id:d.device_id})
                 |> order_by(asc($.id)) |> truncate(5)
@@ -333,7 +333,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                 return bridge.bind(checkedPlan, []).sql;
             };
             const renamedNavSql = checkAndBind(query(`
-                from(ic::NetworkDevice::SOURCE as d)
+                from(ic::NETWORK_DEVICE as d)
                 |> project({dev: d.id})
                 |> connect(deny_none($->site) as st)
                 |> project({dev: $.dev, sid: st.site_id})
@@ -341,7 +341,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             `));
             assert.ok(renamedNavSql.length > 0);
             check(query(`
-                from(ic::NetworkDevice::SOURCE as d)
+                from(ic::NETWORK_DEVICE as d)
                 |> group_by({dev: d.id})
                 |> project({dev: $.dev, n: count()})
                 |> connect(deny_none($->site) as st)
@@ -349,7 +349,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                 |> order_by(asc($.dev)) |> top(5)
             `), bridge.model);
             assert.throws(() => check(query(`
-                from(ic::NetworkDevice::SOURCE as d)
+                from(ic::NETWORK_DEVICE as d)
                 |> group_by({cls: d.device_class})
                 |> project({cls: $.cls, n: count()})
                 |> connect(deny_none($->site) as st)
@@ -357,7 +357,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                 |> order_by(asc($.cls)) |> top(5)
             `), bridge.model));
             const refNavSql = checkAndBind(query(`
-                from(ic::NetworkPort::SOURCE as p)
+                from(ic::NETWORK_PORT as p)
                 |> project({dev: deny_none(p.ref_parent_ne)})
                 |> connect(deny_none($->site) as st)
                 |> project({dev: $.dev, sid: st.site_id})
@@ -365,14 +365,14 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             `));
             assert.ok(refNavSql.length > 0);
             assert.throws(() => check(query(`
-                from(ic::NetworkPort::SOURCE as p)
+                from(ic::NETWORK_PORT as p)
                 |> project({dev: p.ref_parent_ne})
                 |> connect(deny_none($->site) as st)
                 |> project({dev: $.dev, sid: st.site_id})
                 |> order_by(asc($.dev)) |> top(5)
             `), bridge.model), /可空/);
             check(query(`
-                from(ic::NetworkDevice::SOURCE as d)
+                from(ic::NETWORK_DEVICE as d)
                 |> project({dev: d.id})
                 |> connect(deny_none($->site) as st)
                 |> connect(deny_none(st->tenant) as tn)
@@ -380,7 +380,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                 |> order_by(asc($.dev)) |> top(5)
             `), bridge.model);
             assert.throws(() => check(query(`
-                from(ic::NetworkDevice::SOURCE as d)
+                from(ic::NETWORK_DEVICE as d)
                 |> project({dev: d.id})
                 |> connect(allow_none($->site) as st)
                 |> connect(deny_none(st->tenant) as tn)
@@ -401,7 +401,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             };
             for (const projected of [false, true]) {
                 const body = (zoneArg: string) => query(`
-                    from(ic::NetworkDeviceKpi::SOURCE as k)
+                    from(ic::NETWORK_DEVICE_KPI as k)
                     ${projected ? '|> project({ts: k.ts})' : ''}
                     |> project({bucket: time_bucket(${projected ? '$.ts' : 'k.ts'}, BucketUnit::Hour${zoneArg})})
                     |> order_by(asc($.bucket)) |> top(5)
@@ -424,12 +424,12 @@ try {
     writeFileSync(join(directory, 'cases.txt'), 'queries.dari\n');
     writeFileSync(join(directory, 'queries.dari'), `
         data prev_data = query! {
-            from(ic::Tenant::SOURCE as t)
+            from(ic::TENANT as t)
             |> group_by({}) |> project({n:count()}) |> into_opt()
         };
         data total = map_opt(prev_data, $.n);
         data result = query! {
-            from(ic::Tenant::SOURCE as t)
+            from(ic::TENANT as t)
             |> group_by({key:t.tenant_id})
             |> project({key:$.key, share:ratio(count(),total)})
             |> filter(deny_none($.share > Ratio(0.25))) |> order_by(desc($.share)) |> truncate(3)
@@ -461,11 +461,11 @@ try {
     const index = derivePublishedKnowledge(collected.graph, undefined, collected.vocabulary);
     const portCard = infoContracts(payload.contractModel, [{id: 'datasets/port', kind: 'Dataset', dataset: 'port'}]);
     const portInfo = portCard['datasets/port'] as {evidenceTargets?: {member: string; targets: string[]}[]; navigations?: unknown[]};
-    assert.ok(portInfo.evidenceTargets?.some(t => t.member === 'ref_parent_ne' && t.targets.includes('ic::NetworkDevice::SOURCE')));
+    assert.ok(portInfo.evidenceTargets?.some(t => t.member === 'ref_parent_ne' && t.targets.includes('ic::NETWORK_DEVICE')));
     assert.ok((portInfo.navigations?.length ?? 0) > 0);
     const route = await routesByDatasetSymbol(
         index.knowledge,
-        {from: 'ic::NetworkPort::SOURCE', to: 'ic::Site::SOURCE'},
+        {from: 'ic::NETWORK_PORT', to: 'ic::SITE'},
         async points => infoContracts(payload.contractModel, points),
         payload.contractModel,
     );

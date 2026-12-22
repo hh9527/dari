@@ -139,10 +139,10 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
   types:{},tools:{},items:[],
  };
  graph.abstractDatasetUnions=new Map([
-  ['ic::DeviceMemorySample::ALL',{id:'ic::DeviceMemorySample::ALL',names:[],datasets:['mem_a','mem_b'],relations:[]}],
-  ['ic::Fan::ALL',{id:'ic::Fan::ALL',names:[],datasets:['fan_a'],relations:[]}],
+  ['ic::DEVICE_MEMORY_SAMPLES',{id:'ic::DEVICE_MEMORY_SAMPLES',names:[],datasets:['mem_a','mem_b'],relations:[]}],
+  ['ic::FANS',{id:'ic::FANS',names:[],datasets:['fan_a'],relations:[]}],
  ]);
- const res=routePoints(graph,{from:'ic::DeviceMemorySample::ALL',to:'ic::Fan::ALL'});
+ const res=routePoints(graph,{from:'ic::DEVICE_MEMORY_SAMPLES',to:'ic::FANS'});
  assert.equal(res.status,'connected');
  assert.ok(res.paths.length>=1);
  assert.deepEqual(res.paths[0].nodes,['datasets/mem_a','datasets/dev','datasets/fan_a']);
@@ -239,7 +239,7 @@ if(existsSync(wasmUrl)){
  const db=new DatabaseSync(':memory:');
  try{
   const schemaCheck=`data r = query! {
-   from(ic::NetworkDevice::SOURCE) |> project({mfg: $.manufacturer, name: $.device_name})
+   from(ic::NETWORK_DEVICE) |> project({mfg: $.manufacturer, name: $.device_name})
     |> group_by({mfg: $.mfg}) |> project({
      mfg: $.mfg,
      ce_count: count_if(starts_with_exact($.name, "CE")),
@@ -250,7 +250,7 @@ if(existsSync(wasmUrl)){
   assert.ok(compiled);
   // Check allow_none + avg grain failure message from ic-model.wasm
   const grainErr=analyze(`data r = query! {
-   from(ic::NetworkDevice::SOURCE as d)
+   from(ic::NETWORK_DEVICE as d)
     |> connect(allow_none(d->kpis) as k)
     |> connect(allow_none(d->ports) as p)
     |> group_by(d)
@@ -264,7 +264,7 @@ if(existsSync(wasmUrl)){
    data ctx = context! { now: Context::Now, tz: Context::ClientTz };
    data window = rolling_range(ctx.now, days(7));
    data top5 = query! {
-    from(ic::PonDevice::OLT as olt)
+    from(ic::PON_OLT as olt)
      |> connect(deny_none(olt->kpis) as smp)
      |> filter(in_range(smp.ts, window))
      |> group_by({olt: olt.id, day: time_bucket(smp.ts, BucketUnit::Day, ctx.tz)})
@@ -277,10 +277,10 @@ if(existsSync(wasmUrl)){
   assert.ok(compiledD6);
   // Model-side UnionSet allow_none rejection (moved from mock model check)
   const unionAllowNone=analyze(`data u = query! {
-   from_union!(ic::AbstractDevice, ic::AbstractDevice::ALL)
+   from_union!(ic::AbstractDevice, ic::ALL_DEVICES)
   };
   data r = query! {
-   from(ic::CurrentAlarm::SOURCE as a)
+   from(ic::CURRENT_ALARM as a)
     |> connect(allow_none(a->main_device), u as dev) |> project({id: a.alarm_csn})
   }; answer tree! { Answer [Table(data = r)] };`,bridge.model);
   assert.equal(unionAllowNone.diagnostics[0].code,'abstract-union');

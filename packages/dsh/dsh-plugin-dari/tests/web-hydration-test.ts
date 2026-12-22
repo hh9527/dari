@@ -162,7 +162,7 @@ try {
     writeFileSync(join(dir, 'dari.json'), JSON.stringify({ domain: 'ic', model: wasmPath, dataFile: dbPath }));
     const e2eSrc = `
       data alarms = query! {
-        from(ic::CurrentAlarm::SOURCE as a)
+        from(ic::CURRENT_ALARM as a)
         |> project({ csn: a.alarm_csn, name: a.alarm_name })
         |> order_by(asc($.csn))
         |> fit_to_view()

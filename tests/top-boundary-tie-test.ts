@@ -218,14 +218,14 @@ if (existsSync(wasmPath)) {
     try {
       const e2eSrc = `
         data top2_tied = query! {
-          from(ic::CurrentAlarm::SOURCE as a)
+          from(ic::CURRENT_ALARM as a)
           |> group_by({ name: a.alarm_name })
           |> project({ name: $.name, cnt: count() })
           |> order_by(desc($.cnt))
           |> top(2, asc($.name))
         };
         data top2_hidden = query! {
-          from(ic::CurrentAlarm::SOURCE as a)
+          from(ic::CURRENT_ALARM as a)
           |> group_by({ name: a.alarm_name })
           |> project({ name: $.name, cnt: count() })
           |> order_by(desc($.cnt))
@@ -233,21 +233,21 @@ if (existsSync(wasmPath)) {
           |> project({ name: $.name })
         };
         data top3_clean = query! {
-          from(ic::CurrentAlarm::SOURCE as a)
+          from(ic::CURRENT_ALARM as a)
           |> group_by({ name: a.alarm_name })
           |> project({ name: $.name, cnt: count() })
           |> order_by(desc($.cnt))
           |> top(3, asc($.name))
         };
         data top2_multi_clean = query! {
-          from(ic::CurrentAlarm::SOURCE as a)
+          from(ic::CURRENT_ALARM as a)
           |> group_by({ name: a.alarm_name })
           |> project({ name: $.name, cnt: count() })
           |> order_by(desc($.cnt), asc($.name))
           |> top(2)
         };
         data top1_opt = query! {
-          from(ic::CurrentAlarm::SOURCE as a)
+          from(ic::CURRENT_ALARM as a)
           |> group_by({ name: a.alarm_name })
           |> project({ name: $.name, cnt: count() })
           |> order_by(desc($.cnt))
@@ -256,20 +256,20 @@ if (existsSync(wasmPath)) {
         };
         data top1_alias = top1_opt;
         data top_unique = query! {
-          from(ic::CurrentAlarm::SOURCE as a)
+          from(ic::CURRENT_ALARM as a)
           |> project({ csn: a.alarm_csn, name: a.alarm_name })
           |> order_by(asc($.csn))
           |> top(2)
         };
         data per_grp = query! {
-          from(ic::CurrentAlarm::SOURCE as a)
+          from(ic::CURRENT_ALARM as a)
           |> project({ name: a.alarm_name, csn: a.alarm_csn, sev: a.alarm_severity })
           |> top_per({ name: $.name }, desc($.sev), 2, asc($.csn))
           |> order_by(asc($.name), asc($.csn))
           |> top(20)
         };
         data sub_top2 = query! {
-          from(ic::CurrentAlarm::SOURCE as a)
+          from(ic::CURRENT_ALARM as a)
           |> group_by({ name: a.alarm_name })
           |> project({ name: $.name, cnt: count() })
           |> order_by(desc($.cnt))

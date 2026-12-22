@@ -5,8 +5,8 @@
 ## 读一个数据集或子集，用 `from`
 
 ```dari
-from(demo::A::SOURCE as all_a)
-from(demo::A::ACTIVE as active)
+from(demo::A as all_a)
+from(demo::A_ACTIVE as active)
 ```
 
 `SOURCE` 读取全集。模型发布的 `Subset` 已包含行条件，继承父集的身份和成员。`Extension` 按完整身份一对一补充字段，可从所属节点直接读取。
@@ -14,16 +14,16 @@ from(demo::A::ACTIVE as active)
 ## 多个来源采用同一口径，用 `from_union!` / `from`
 
 ```dari
-from(demo::Base::ALL as rows)
+from(demo::ALL_BASES as rows)
 ```
 
-`Base` 决定公共行类型，`ALL` 给出模型发布的候选范围。也可用 `from_union!(demo::Base, [demo::A::SOURCE, demo::B::SOURCE] as rows)` 指定互斥成员。父集与其子集范围重叠。
+`Base` 决定公共行类型，`ALL` 给出模型发布的候选范围。也可用 `from_union!(demo::Base, [demo::A, demo::B] as rows)` 指定互斥成员。父集与其子集范围重叠。
 
 需要按能力自动选择成员时，在公共类型上加 Trait。假设 `WithParts` 提供 `parts`，`WithSensors` 提供 `sensors`。
 
 ```dari
 from_union!(demo::Base + demo::WithParts + ?demo::WithSensors,
-            [demo::A::SOURCE, demo::B::SOURCE] as rows)
+            [demo::A, demo::B] as rows)
 |> project({id: rows.id, parts: count(rows.parts), sensors: count(rows.sensors)})
 ```
 
@@ -33,8 +33,8 @@ from_union!(demo::Base + demo::WithParts + ?demo::WithSensors,
 
 ```dari
 union_all!(demo::Base, [
-    from(demo::A::SOURCE as a) |> filter(a.active),
-    from(demo::B::SOURCE as b) |> filter(deny_none(b.enabled)),
+    from(demo::A as a) |> filter(a.active),
+    from(demo::B as b) |> filter(deny_none(b.enabled)),
 ])
 |> project({id: $.id, name: $.name})
 ```
@@ -44,7 +44,7 @@ union_all!(demo::Base, [
 ## 要给每行补上关联对象的字段，用 `connect`
 
 ```dari
-from(demo::Base::ALL as rows)
+from(demo::ALL_BASES as rows)
 |> connect(allow_none(rows->site) as site)
 |> project({id: rows.id, site_name: site.name})
 ```
@@ -52,6 +52,6 @@ from(demo::Base::ALL as rows)
 `connect` 沿关系导航 `rows->site` 切换到关联的站点，并通过 `as site` 命名对端节点，从这里起就能用 `site.name` 读取站点名称。同一管道内可随时从先前任意节点继续导航（例如 `rows->alarms as al`）。投影时按字段所属节点取值，`project` 之后一律用 `$.列名`。更多示例见 `syntax::as`。
 
 - 联合后使用公共关系前，先核对各成员的关系覆盖。
-- `allow_none` 保留未匹配行，对端字段可空。只取匹配行用 `deny_none`。方向和输入保证匹配时可直接写 `connect(demo::BELONGS_TO_SITE)`。
+- `allow_none` 保留未匹配行，对端字段可空。只取匹配行用 `deny_none`。方向和输入保证匹配时可直接写 `connect(demo::relations::BELONGS_TO_SITE)`。
 - 一对多关联会展开行，随后 `count()` 统计展开后的行数。只需判断有无匹配时用 `filter(exists(...))` 保持原粒度，见 `ops::exists`。
 - 两侧已有投影结果时，核对完整身份和右侧唯一性，见 `faq::JOIN_AFTER_PROJECT`。

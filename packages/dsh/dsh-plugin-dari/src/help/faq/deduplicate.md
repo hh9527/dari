@@ -3,7 +3,7 @@
 整行去重时，先投影参与去重的列，再去重和限行。
 
 ```dari
-from(demo::Sample::SOURCE as s)
+from(demo::SAMPLE as s)
 |> project({id: s.device_id})
 |> distinct()
 |> order_by(asc($.id))
