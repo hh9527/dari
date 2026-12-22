@@ -1075,10 +1075,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     return {...field,value:value.dimensionNullKey
      ?{...value,args:value.args.map(input)}:input(value)};
    });
-   // Move every free source reference across the projection boundary.
+   // Check source paths before regroup clears their node aliases, including invalid nested paths.
    // The model proves dependency on the group keys for non-aggregate reads.
    const lowerAggregate=(value:Node):Node=>{
-    if(value.k==='ref'&&value.path.length===2&&n.bindings.some((binding:Node)=>binding.name===value.path[0]))
+    if(value.k==='ref'&&value.path.length>1&&n.bindings.some((binding:Node)=>binding.name===value.path[0]))
      return input(value);
     if(value.k==='projection'&&value.path.length===1)return output(value.path[0],value.at);
     if(value.k==='call'){
