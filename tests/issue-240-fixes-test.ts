@@ -286,7 +286,14 @@ if(existsSync(wasmUrl)){
     |> project({id: d.id, avg_cpu: avg(k.cpu_usage)})
     |> order_by(asc($.id)) |> top(5)
   }; answer tree! { Answer [Table(data = r)] };`,bridge.model);
-  assert.match(grainErr.diagnostics.map(d=>d.message).join('\n'),/请先在明细侧按实体分组聚合，再将聚合结果左连回主表/);
+  const [grainDiagnostic]=grainErr.diagnostics;
+  assert.match(grainDiagnostic.message,/关联可能展开记录，无法证明 avg 的输入粒度/);
+  if(grainDiagnostic.code!=='model-capability'){
+   assert.equal(grainDiagnostic.code,'aggregate-input-grain');
+   assert.match(grainDiagnostic.reason??'',/ic::NETWORK_DEVICE_KPI\.cpu_usage/);
+   assert.match(grainDiagnostic.suggestion??'',/filter\(exists\(right\)\)/);
+   assert.match(grainDiagnostic.suggestion??'',/右侧每个关联键最多一行/);
+  }
 
   // 6b. Verify D6-001 peer column aggregation after connect(... as smp) + group_by + avg(smp.col)
   const d6PeerAvg=`
