@@ -1,5 +1,5 @@
 import {datasetKeys,evidenceMembers} from './dataset.ts';
-import {checkBindings,type WarnReporter} from './diagnostics.ts';
+import {checkBindings,requireComposableRelation,type WarnReporter} from './diagnostics.ts';
 const displayBinding=(n:Node)=>String((n.displayPath??n.path)[0]).replace(/^@local\/\d+\/\d+\//,'');
 import {rowLineage,type RowLineage} from './row-lineage.ts';
 import {requireTraits,validateTraits} from './union-traits.ts';
@@ -433,6 +433,26 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    const best=[...seen.values()];
    if(best.length>1)return fail(site,'投影结果保留了多个可用的关系端点，请先投影所需端点的身份。');
    return best[0];
+  }
+  if(model&&row.columns.has(nav.role)){
+   const modelPort=model;
+   const origin=row.columns.get(nav.role);
+   const columnSource=origin&&datasets.get(origin.source);
+   const sourceIds=new Set(endpoints.map(endpoint=>endpoint.dataset.id));
+   for(const origin of row.columns.values()){
+    const source=origin&&datasets.get(origin.source);
+    if(source)sourceIds.add(source.id);
+   }
+   const roles=[...new Set([...sourceIds].flatMap(id=>datasetNavRoles(modelPort,id)))].sort();
+   if(!roles.includes(nav.role)){
+    const columnRoles=columnSource?datasetNavRoles(modelPort,columnSource.id):[];
+    const suggestedRoles=columnRoles.length?columnRoles:roles;
+    throw new Fault('投影列 '+nav.role+' 不能用作关系导航角色',nav.roleAt??site.at,{
+     code:'role-is-projected-column',end:nav.end,
+     reason:'-> 后填写模型发布的导航角色。投影列保留的是端点身份或引用证据。',
+     suggestion:(suggestedRoles.length?'投影来源发布的导航角色：'+suggestedRoles.slice(0,12).join('、')+(suggestedRoles.length>12?'…':'')+'。':'请查阅投影来源发布的导航角色。')+'沿角色导航时保留对应端点的完整身份或引用键。'
+    });
+   }
   }
   if(endpoints.length===1)requireNavRole(nav,endpoints[0].dataset,site);
   return fail(site,'无法从投影列确定关系端点 ->'+nav.role+'。请核对关系及其端点的完整身份键或引用键。');
@@ -923,6 +943,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
      append({...step,args:[rawArg0]},stepBinding);
      continue;
     }
+    requireComposableRelation(inner,displayBinding(inner));
     fail(inner,'Unknown connect target '+displayBinding(inner)+'; use anchor->role for model navigation or a top-level data plan',{code:'relation-scope',end:inner.end});
    }
    if(inner?.k!=='nav')fail(step,'connect requires anchor->role or a top-level data plan');

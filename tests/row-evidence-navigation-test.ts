@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {check,proofTarget,type IntentType,type ModelCheckPort,type UnionSet} from '../packages/dari-core/src/index.ts';
+import {check,proofTarget,DiagnosticFailure,type IntentType,type ModelCheckPort,type UnionSet} from '../packages/dari-core/src/index.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
 
 const {model: baseModel} = createFixtureModel();
@@ -189,6 +189,26 @@ const compile = (body: string, decls = '') => {
 
 // 2. Composite identity key renamed: both kept lowers; dropping one fails candidate lookup
 {
+ assert.throws(() => compile(`
+  from(demo::Hub as h)
+   |> project({hub_key: h.hub_id})
+   |> connect(deny_none($->hub_key) as st)
+   |> top(5)
+ `), error => {
+  assert(error instanceof DiagnosticFailure);
+  assert.equal(error.diagnostics[0].code,'role-is-projected-column');
+  assert.match(error.diagnostics[0].suggestion ?? '',/导航角色：[^。]*site/);
+  return true;
+ });
+
+ compile(`
+  from(demo::Hub as h)
+   |> project({site: h.hub_id})
+   |> connect(deny_none($->site) as st)
+   |> project({hub: $.site, sname: st.name})
+   |> top(5)
+ `);
+
  compile(`
   from(demo::Pair as p)
    |> project({ka: p.a_id, kb: p.b_id})

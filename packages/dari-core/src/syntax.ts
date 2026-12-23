@@ -1,4 +1,4 @@
-export type Node = {k:string;at:number;end?:number;sourceStart?:number;[key:string]:any};
+export type Node = {k:string;at:number;end?:number;sourceStart?:number;relationTerminal?:string;[key:string]:any};
 export type Token = {text:string;at:number;kind:string};
 export type ModelLocation={source:string;start:{offset:number;line?:number;column?:number};end:{offset:number;line?:number;column?:number}};
 export type FaultDetails={end?:number;related?:ModelLocation[];code?:string;asset?:string;expression?:string;reason?:string;suggestion?:string;stage?:'syntax'|'type'|'model'|'runtime'};
