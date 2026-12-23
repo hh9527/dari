@@ -10,18 +10,19 @@ import {Worker} from 'node:worker_threads';
 import {accessSync,readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {resolve as pathResolve} from 'node:path';
-import type {ModelCheckPort,IntentType,MemberSymbol,DatasetSymbol,RelationSymbol,ResultColumn,ValueCodec} from '@local/dari-core';
+import type {ModelCheckPort,IntentType,MemberSymbol,DatasetSymbol,RelationSymbol,ValueCodec} from '@local/dari-core';
 import {MODEL_ABI_VERSION,type EncodedIntent,type ProofReceipt} from '@local/dari-core';
 import type {Type} from '@local/dari-core';
 import {primaryCodecs} from '@local/dari-core/codecs';
 import type {ModelDialect} from './dialect.ts';
+import type {UqlResultColumn} from './uql-executor.ts';
 
 type WireMeasure={metric:string;quant:string|Record<string,unknown>;calculations?:string[]|null};
 type WireMember={id:string;symbol:string;kind:'dimension'|'measure';logical:string;storage:string;nullable:boolean;observation?:boolean;sum_source?:string|null;measure?:WireMeasure|null}&Partial<import("../../dari-core/src/model.ts").MemberCapabilities>;
 type WireDataset={id:string;symbol:string;row_type?:string|null;identity_keys?:string[]|null;grain_keys?:string[]|null;identity_attributes?:string[]|null;identity_targets?:IdentityTarget[];identity_lifts?:IdentityLift[];dimensions?:GroupingDimension[];members:WireMember[]};
 type Fragment={sql:string;bindings?:any[]|null};
 type Statement=Fragment&{prefix?:Fragment[]|null};
-type WireTemplate=Statement&{pivot_column_bound?:number|null;pivot_rank?:Statement|null;pivot_packed?:boolean|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;viewport?:import('../../dari-core/src/model.ts').ViewportContract|null;overview_prefix?:Fragment[]|null;overview_sql?:string|null;overview_numeric_cols?:string[]|null;overview_axis_cols?:string[]|null;boundary_tie?:{limit:number;keys:string[];display_keys:string[]}|null;container:'table'|'option'|'viewport';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(ResultColumn&{logical:string;measure?:WireMeasure|null})[];min_rows?:number|null;max_rows:number|null;key_columns?:string[]|null};
+type WireTemplate=Statement&{pivot_column_bound?:number|null;pivot_rank?:Statement|null;pivot_packed?:boolean|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;viewport?:import('../../dari-core/src/model.ts').ViewportContract|null;overview_prefix?:Fragment[]|null;overview_sql?:string|null;overview_pivot_packed?:boolean|null;overview_numeric_cols?:string[]|null;overview_axis_cols?:string[]|null;boundary_tie?:{limit:number;keys:string[];display_keys:string[]}|null;container:'table'|'option'|'viewport';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(UqlResultColumn&{logical:string;measure?:WireMeasure|null})[];min_rows?:number|null;max_rows:number|null;key_columns?:string[]|null};
 export class ModelAbiTimeout extends Error {
     readonly modelAbiOperation: string;
     constructor(operation: string) {
@@ -451,7 +452,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             const effectivePrefix=isOverview?(checked.overview_prefix??checked.prefix):checked.prefix;
             const sql=statement({...checked,prefix:effectivePrefix,sql:template,bindings:total?checked.total_bindings??checked.bindings:checked.bindings});
             const rankSql=checked.pivot_rank?statement(checked.pivot_rank):undefined;
-            return {sql,rankSql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined,pivotPacked:checked.pivot_packed===true,isViewportPivot:Boolean(checked.viewport&&checked.pivot),isOverview,isPivotOverview:Boolean(isOverview&&checked.pivot),overviewNumericCols:checked.overview_numeric_cols??[],overviewAxisCols:checked.overview_axis_cols??[],boundary_tie:total?undefined:(checked.boundary_tie??undefined)};
+            return {sql,rankSql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined,pivotPacked:checked.pivot_packed===true,isViewportPivot:Boolean(checked.viewport&&checked.pivot),isOverview,isPivotOverview:Boolean(isOverview&&checked.pivot),overviewPivotPacked:isOverview&&checked.overview_pivot_packed===true,overviewBuckets:ovBuckets,overviewNumericCols:checked.overview_numeric_cols??[],overviewAxisCols:checked.overview_axis_cols??[],boundary_tie:total?undefined:(checked.boundary_tie??undefined)};
     }
     return {model,bind,stats,contract,codecs,
         proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,templates:[...(templates??[])]};},

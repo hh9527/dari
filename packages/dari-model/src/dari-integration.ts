@@ -4,7 +4,7 @@ import {openPostgres,type PostgresExecutor} from './postgres-executor.ts';
 import {openSqlite,type SqliteExecutor} from './sqlite-executor.ts';
 import {openModel,replayModel,type ModelProofs} from './telora-model.ts';
 import {resolveDialect,type ModelDialect} from './dialect.ts';
-import type {UqlExecutor} from './uql-executor.ts';
+import type {UqlExecutor,UqlQuery,UqlResultColumn} from './uql-executor.ts';
 import {dariHost} from './dari-host.ts';
 import {infoContracts} from './dari-info-contract.ts';
 /** Trusted integration loaded by the independent DARI service/LSP, never by draft source. */
@@ -35,14 +35,52 @@ export async function createIntegration(options:{model?:string;database?:string;
     dialect==='Postgres'?'postgres':dialect==='Uql'?'uql':'sqlite',query.columns.find(column=>column.name===columns)?.type==='String');
   return {...query,sql};
  }
+ type PreparedQuery=ReturnType<typeof prepare>;
+ function uqlOverviewPage(query:PreparedQuery):UqlQuery{
+  const column=(name:string)=>{
+   const result=query.columns.find(c=>c.name===name);
+   if(!result)throw Error('Overview references an unchecked column: '+name);
+   return result;
+  };
+  const integer=(name:string):UqlResultColumn=>({name,type:'Int',nullable:false});
+  const metrics=(value:UqlResultColumn,min:string,avg:string,max:string,count:string,nullableCount=false):UqlResultColumn[]=>[
+   {...value,name:min,nullable:true}, {name:avg,type:'Float',nullable:true}, {...value,name:max,nullable:true}, {...integer(count),nullable:nullableCount},
+  ];
+  const columns=['bucket','bucket_count','first_pos','last_pos'].map(integer);
+  let maxRows=query.overviewBuckets;
+  if(query.pivot){
+   const {index,columns:series,values,max_columns}=query.pivot;
+   const axis=column(index),key=column(series),value=column(values);
+   columns.push({...axis,name:'first_index'},{...axis,name:'last_index'});
+   if(query.overviewPivotPacked){
+    columns.push(integer('series_count'));
+    for(let slot=0;slot<max_columns;slot++){
+     columns.push({...key,name:'k'+slot,nullable:true},...metrics(value,'min'+slot,'avg'+slot,'max'+slot,'cnt'+slot,true));
+    }
+   }else{
+    maxRows*=max_columns;
+    columns.push({...key,name:'pivot_key'},...metrics(value,'min_v','avg_v','max_v','cnt_v'));
+   }
+  }else{
+   for(const name of query.overviewAxisCols){
+    const axis=column(name);
+    columns.push({...axis,name:'first__'+name},{...axis,name:'last__'+name});
+   }
+   for(const name of query.overviewNumericCols){
+    columns.push(...metrics(column(name),'min__'+name,'avg__'+name,'max__'+name,'cnt__'+name));
+   }
+  }
+  return {sql:query.sql,bindings:query.bindings,columns,max_rows:maxRows};
+ }
  function toNullableNum(v:unknown):number|null{
   if(v===null||v===undefined||v==='')return null;
   const n=Number(v);
   return Number.isFinite(n)?n:null;
  }
- function decodeOverviewRows(rawRows:SqlRow[],query:{isPivotOverview:boolean;overviewNumericCols:string[];overviewAxisCols:string[]}):OverviewBucket[]{
+ function decodeOverviewRows(rawRows:SqlRow[],query:PreparedQuery):OverviewBucket[]{
   if(query.isPivotOverview){
    const byBucket=new Map<number,OverviewBucket>();
+   const maxColumns=query.pivot!.max_columns;
    for(const row of rawRows){
     const bucket=Number(row.bucket);
     let entry=byBucket.get(bucket);
@@ -58,14 +96,19 @@ export async function createIntegration(options:{model?:string;database?:string;
      };
      byBucket.set(bucket,entry);
     }
-    if(row.pivot_key!==null&&row.pivot_key!==undefined){
-     const stat:OverviewStat={
-      min:toNullableNum(row.min_v),
-      avg:toNullableNum(row.avg_v),
-      max:toNullableNum(row.max_v),
-      count:Number(row.cnt_v??0),
-     };
-     entry.series![String(row.pivot_key)]=stat;
+    const addSeries=(key:unknown,min:unknown,avg:unknown,max:unknown,count:unknown)=>{
+     if(key===null||key===undefined)return;
+     const stat:OverviewStat={min:toNullableNum(min),avg:toNullableNum(avg),max:toNullableNum(max),count:Number(count??0)};
+     Object.defineProperty(entry.series!,String(key),{value:stat,enumerable:true,configurable:true,writable:true});
+    };
+    if(query.overviewPivotPacked){
+     const seriesCount=Number(row.series_count);
+     if(!Number.isSafeInteger(seriesCount)||seriesCount<1||seriesCount>maxColumns)throw Error('Pivot overview columns exceed max_columns ('+maxColumns+')');
+     for(let slot=0;slot<seriesCount;slot++){
+      addSeries(row['k'+slot],row['min'+slot],row['avg'+slot],row['max'+slot],row['cnt'+slot]);
+     }
+    }else{
+     addSeries(row.pivot_key,row.min_v,row.avg_v,row.max_v,row.cnt_v);
     }
    }
    return [...byBucket.values()].sort((a,b)=>a.bucket-b.bucket);
@@ -115,7 +158,7 @@ export async function createIntegration(options:{model?:string;database?:string;
   const query=prepare(plan,parameters,false,undefined,viewport);
   if(query.isOverview){
    if(uql){
-    const page=await uql.read(query,includeTotal?prepare(plan,parameters,true):undefined);
+    const page=await uql.read(uqlOverviewPage(query),includeTotal?prepare(plan,parameters,true):undefined);
     return {rows:[],columns:query.columns,max_rows:query.max_rows,overview:decodeOverviewRows(page.rows,query),total:page.total};
    }
    if(postgres){

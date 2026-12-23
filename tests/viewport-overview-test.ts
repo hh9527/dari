@@ -374,6 +374,80 @@ try {
   assert.equal(barDetail.windowSize, 50);
   assert.equal(barDetail.fetched, 50);
 
+  const uqlDb = new DatabaseSync(dbPath);
+  uqlDb.function('UNIX_TIMESTAMP', (value) => Date.parse(String(value)) / 1000);
+  const insert = uqlDb.prepare(`INSERT INTO "NetworkDeviceKPI" VALUES (?, 50, ?, 'UQL overview', 'p-uql', 'proj', 't1', ?)`);
+  for (let i = 0; i < 180; i++) {
+    const ts = new Date(baseMs + i * 300_000).toISOString();
+    for (let series = 0; series < 10; series++) {
+      if (series === 9 && (i === 22 || i === 23)) continue;
+      insert.run(i + series, `s-${series}`, ts);
+    }
+  }
+  let axisColumns: string[] = [];
+  const uql = await createIntegration({
+    model: wasmPath,
+    dialect: 'Uql',
+    uql: {
+      read(page) {
+        assert.equal(Reflect.get(page, 'pivot'), undefined);
+        assert.equal(page.max_rows, 80);
+        const statement = uqlDb.prepare(page.sql);
+        assert.deepEqual(page.columns?.map(column => column.name).sort(), statement.columns().map(column => column.name).sort());
+        for (const name of axisColumns) {
+          assert.equal(page.columns?.find(column => column.name === name)?.type, 'DateTimeUtc');
+        }
+        const rows = statement.all(...page.bindings as Parameters<typeof statement.all>);
+        assert.ok(rows.length <= page.max_rows);
+        return { rows };
+      },
+      async close() { uqlDb.close(); },
+    },
+  });
+  try {
+    const runOverview = (steps: string, offset = 20) => {
+      const program = check(`
+        data trend = query! {
+          from(ic::NETWORK_DEVICE_KPI as k)
+          |> filter(k.device_name == "UQL overview")
+          ${steps}
+          |> fit_to_view()
+        };
+        answer tree! { Answer [] };
+      `, uql.checker, uql.options);
+      return uql.executor.execute(program.bindings.get('trend')!.modelPlan, [], false,
+        { mode: 'overview', offset, limit: 100, windowSize: 160, buckets: 80 });
+    };
+    axisColumns = ['first__ts', 'last__ts'];
+    const ordinary = await runOverview(`
+      |> group_by({ ts: k.ts })
+      |> project({ ts: $.ts, cpu: avg(k.cpu_usage), samples: count() })
+      |> order_by(asc($.ts))
+    `);
+    assert.equal(ordinary.overview?.length, 80);
+    assert.equal(ordinary.overview?.[0].first_pos, 20);
+    assert.equal(ordinary.overview?.[79].last_pos, 179);
+
+    axisColumns = ['first_index', 'last_index'];
+    const pivotSteps = `
+      |> group_by({ ts: k.ts, dev: k.res_id })
+      |> project({ ts: $.ts, dev: $.dev, cpu: avg(k.cpu_usage) })
+      |> pivot({ index: $.ts, columns: $.dev, values: $.cpu, max_columns: 10 })
+    `;
+    const packed = await runOverview(pivotSteps);
+    assert.equal(packed.overview?.length, 80);
+    assert.equal(packed.overview?.[0].first_pos, 20);
+    assert.equal(packed.overview?.[79].last_pos, 179);
+    assert.equal(Object.keys(packed.overview![0].series!).length, 10);
+    assert.deepEqual(packed.overview?.[0].series?.['s-9'], { min: 29, avg: 29.5, max: 30, count: 2 });
+    assert.equal(packed.overview?.[1].series?.['s-9'], undefined);
+    assert.deepEqual((await runOverview(pivotSteps, 180)).overview, []);
+    insert.run(100, 's-overflow', new Date(baseMs + 20 * 300_000).toISOString());
+    await assert.rejects(runOverview(pivotSteps), /Pivot overview columns exceed max_columns \(10\)/);
+  } finally {
+    await uql.close();
+  }
+
   console.log('Viewport overview & pivot|>fit_to_view() e2e tests passed (single-series, pivot, negative dBm, ranked BarChart strip, Pivot Table rejection, long-table rejection, empty overview omitted, category LineChart & BarChart max_limit enforcement)');
 } finally {
   await integration.close();
