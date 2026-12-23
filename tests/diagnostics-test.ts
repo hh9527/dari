@@ -12,6 +12,22 @@ assert.match(syntax.message,/CheckFailed\n-----------/);
 assert.match(syntax.message,/L2:/);assert.match(syntax.message,/L3:/);assert.match(syntax.message,/L4:/);
 assert.match(syntax.message,/修复建议：tree!/);
 assert(!syntax.message.includes('Missing attribute'));
+for(const [pipeline,replacement] of [['|> and(a.b == 2)','&&'],['|> not()','!(a)']]){
+ const source=`data rows = query! { from(demo::Entity as a) |> filter((a.b == 1) ${pipeline}) }; answer tree! { Answer [] };`;
+ const result=failure(source);
+ const [diagnostic]=result.diagnostics;
+ assert.equal(diagnostic.stage,'syntax');
+ assert.equal(diagnostic.code,'boolean-pipeline');
+ assert.equal(diagnostic.at,source.indexOf(pipeline));
+ assert(diagnostic.suggestion?.includes(replacement));
+ assert(result.message.includes(diagnostic.suggestion!));
+}
+const wrongOr=failure('data active = True |> or(False); answer tree! { Answer [] };');
+assert.equal(wrongOr.diagnostics[0].code,'or-requires-option');
+assert.equal(wrongOr.diagnostics[0].stage,'type');
+assert.match(wrongOr.diagnostics[0].suggestion ?? '',/\|\|/);
+assert.equal(failure('data n = 1 |> or(2); answer tree! { Answer [] };').diagnostics[0].suggestion,undefined);
+check('data request: Schema({a: Option(Bool), b: Option(Bool)}) = input(); data active = request.a |> or(request.b); answer tree! { Answer [] };');
 const semantic=failure(`data bad=missing;
 data dependent=bad + 1;
 data fields={a:firstMissing,b:secondMissing};

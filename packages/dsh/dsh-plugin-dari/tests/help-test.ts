@@ -11,6 +11,8 @@ for (const op of ['from', 'from_union!', 'union_all!', 'connect']) assert(datase
 assert.match(manuals.get('ops::time_windows')?.body ?? '', /TimeUnit::Hour/);
 assert(!skill.includes('query_local!'));
 assert.match(skill, /group_by/);
+assert.match(skill, /用 `&&` 表示且、`\|\|` 表示或、`!` 表示取反/);
+assert.match(skill, /`or` 和 `unwrap_or` 用于 `Option\(T\)` 兜底/);
 assert.match(skill, /\$\.category/);
 assert.match(skill, /一个业务问题一份分析稿/);
 assert.match(skill, /## 算子清单/);

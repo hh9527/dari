@@ -52,7 +52,13 @@ export function parse(source:string,findings?:Fault[]):Node[]{
     continue;
    }
    if(min!==0||!is('|>')||ts[pos+2]?.text!=='(')break;
-   const next=ts[pos+1]?.text;
+   const next=ts[pos+1].text;
+   if(next==='and'||next==='not'){
+    const suggestion=next==='and'?'将 `(a) |> and(b)` 改为 `(a) && (b)`。':'将 `(a) |> not()` 改为 `!(a)`。';
+    throw new Fault('Boolean operator '+next+' cannot be used after |>',ts[pos].at,{
+     code:'boolean-pipeline',end:ts[pos+1].at+next.length,suggestion
+    });
+   }
    if(!['unwrap_or','or'].includes(next)&&(plan||n.k!=='ref'||!['into_opt','into_one'].includes(next)))break;
    take();const operator=take();need('(');
    const args=list(')',()=>expr());

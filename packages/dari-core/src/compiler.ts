@@ -513,7 +513,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(n.name==='or'){
     const [left,right]=n.args;
     const first=infer(left,env),fallback=infer(right,env);
-    if(first.kind!=='option')err(left,'or requires Option(T); got '+show(first));
+    if(first.kind!=='option'){
+     const details=first.name==='Bool'&&present(fallback).name==='Bool'?{
+      code:'or-requires-option',suggestion:'布尔逻辑或用 `(a) || (b)`。`or` 只在左值为空时取右值。'
+     }:undefined;
+     err(left,'or requires Option(T); got '+show(first),details);
+    }
     if(fallback.kind!=='option'||!same(first,fallback)||!metricsCompatible(present(first),present(fallback)))err(right,'or fallback requires '+show(first)+'; got '+show(fallback),{
      suggestion:same(present(first),fallback)?'使用 unwrap_or 传入非空默认值。':undefined
     });
