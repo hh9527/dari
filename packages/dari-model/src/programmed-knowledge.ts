@@ -80,20 +80,15 @@ function collectNotes(spec: Record<string, any> | undefined, fieldSet: Set<strin
       ensure(byKey, 'dimensions/' + d.keys[0]).docs.push(d.description);
     }
   }
-  for (const f of spec.fields || []) {
-    const hasPublicField =
-      typeof f.name === 'string' &&
-      f.name.length > 0 &&
-      !f.name.startsWith('_') &&
-      (!fieldSet || fieldSet.has(f.name));
-    const fn = hasPublicField ? ensure(byField, f.name) : null;
-    for (const a of f.aliases || []) {
+  const addNotes = (notes: Record<string, any>, field?: string) => {
+    const fn = field ? ensure(byField, field) : undefined;
+    for (const a of notes.aliases || []) {
       if (typeof a.id !== 'string' || a.id.startsWith('_')) continue;
       const cat = a.kind === 'Measure' ? 'measures' : 'dimensions';
       ensure(byKey, cat + '/' + a.id).names.push(a.label);
       if (fn) fn.names.push(a.label);
     }
-    for (const lt of f.localized_texts || []) {
+    for (const lt of notes.localized_texts || []) {
       if (typeof lt.id !== 'string' || lt.id.startsWith('_')) continue;
       const cat = lt.kind === 'Measure' ? 'measures' : 'dimensions';
       const n = ensure(byKey, cat + '/' + lt.id);
@@ -104,7 +99,7 @@ function collectNotes(spec: Record<string, any> | undefined, fieldSet: Set<strin
         if (fn) fn.docs.push(lt.summary);
       }
     }
-    for (const desc of f.descriptions || []) {
+    for (const desc of notes.descriptions || []) {
       if (typeof desc.id !== 'string' || desc.id.startsWith('_')) continue;
       const cat = desc.kind === 'Measure' ? 'measures' : 'dimensions';
       const n = ensure(byKey, cat + '/' + desc.id);
@@ -115,7 +110,13 @@ function collectNotes(spec: Record<string, any> | undefined, fieldSet: Set<strin
         if (fn) fn.docs.push(desc.summary);
       }
     }
+  };
+  for (const f of spec.fields || []) {
+    const hasPublicField = typeof f.name === 'string' && f.name.length > 0 &&
+      !f.name.startsWith('_') && (!fieldSet || fieldSet.has(f.name));
+    addNotes(f, hasPublicField ? f.name : undefined);
   }
+  if (spec.member_notes) addNotes(spec.member_notes);
   return { byKey, byField };
 }
 
