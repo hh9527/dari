@@ -1,10 +1,15 @@
 import { resolve as pathResolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { ResultColumn } from '@local/dari-core';
+
+export type UqlResultColumn = ResultColumn & {wire_encoding?: 'epoch_millis' | null};
 
 /** 一条已绑定的 UQL 查询：`?` 为纯位置占位符，`bindings` 按出现顺序展开。 */
 export interface UqlQuery {
   sql: string;
   bindings: unknown[];
+  columns?: UqlResultColumn[];
+  max_rows?: number;
 }
 
 /** 一页远端结果；`total` 是与分页查询同一快照内的精确行数。 */
