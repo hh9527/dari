@@ -8,7 +8,10 @@ import { MAX_RESULT_ROWS } from "@local/dari-core";
 
 /** 表的上限：超过就明确失败，让调用方先聚合或投影（表是给人看的，不是导出通道）。 */
 export const TABLE_MAX_ROWS = MAX_RESULT_ROWS;
-export const TABLE_MAX_COLUMNS = 12;
+export const TABLE_MAX_COLUMNS = 15;
+export function tableWidthError(count: number): string | undefined {
+  if (count > TABLE_MAX_COLUMNS) return `表最多 ${TABLE_MAX_COLUMNS} 列（收到 ${count} 列）：用 spec.columns 选要展示的那几列。`;
+}
 /** 单元格文本上限：超了截断并留 `…`（完整值在来源块的 data 里）。 */
 const CELL_MAX_CHARS = 60;
 
@@ -67,9 +70,8 @@ export function tableMarkdown(
     return { error: `这些列不在数据里：${unknown.join(', ')}。可用的列：${available.join(', ') || '(没有列)'}` };
   }
   if (columns.length === 0) return rows.length === 0 ? {embedded: '无数据\n', columns} : { error: '这份数据没有任何列：出不了表。' };
-  if (columns.length > TABLE_MAX_COLUMNS) {
-    return { error: `表最多 ${TABLE_MAX_COLUMNS} 列（收到 ${columns.length} 列）：用 spec.columns 选要展示的那几列。` };
-  }
+  const widthError = tableWidthError(columns.length);
+  if (widthError) return { error: widthError };
   const align = columns.map((name) => (isNumericColumn(rows, name) ? '---:' : '---'));
   const lines = [
     `| ${columns.map((name) => escapeCell(spec.labels && Object.hasOwn(spec.labels,name) ? spec.labels[name] : name)).join(' | ')} |`,

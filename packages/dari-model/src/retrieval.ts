@@ -84,7 +84,7 @@ export async function buildRetrievalIndex(entry: IndexWorkspace, sha: string, lo
   return index;
 }
 
-/** VA 检索候选由公开符号、名称和别名拆词并去重得到，跳过内部物理 Field 与内部源表 ID。 */
+/** VA 检索候选保留集合的全大写公开名，其余公开符号、名称和别名拆词去重，跳过内部物理 Field 与内部源表 ID。 */
 export function renderWholeVocabulary(index: RetrievalIndex): string {
   const kinds = new Set(['Dimension','Measure','Dataset','Entity','Ty','Type','Value','Relation']);
   const words = new Set<string>();
@@ -97,7 +97,14 @@ export function renderWholeVocabulary(index: RetrievalIndex): string {
       if (word.length >= 2 && !shortStopWords.has(word)) words.add(word);
     }
   };
-  for (const union of index.knowledge.abstractDatasetUnions?.values() ?? []) union.names.forEach(add);
+  const isCollectionName = (name: string) => /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/.test(name);
+  for (const union of index.knowledge.abstractDatasetUnions?.values() ?? []) {
+    for (const symbol of [union.id, union.all]) {
+      const name = symbol?.split('::').at(-1);
+      if (name && isCollectionName(name)) words.add(name);
+    }
+    union.names.forEach(add);
+  }
   for (const term of index.terms) {
     if (!kinds.has(term.kind)) continue;
     const id = refPath(term.key).at(-1)!;
@@ -114,12 +121,15 @@ export function renderWholeVocabulary(index: RetrievalIndex): string {
       : undefined;
     if (isSymbolRoot && pubSymbol) {
       const pubShort = pubSymbol.split('::').at(-1)!;
-      if (!pubSymbol.includes('@') && !pubShort.startsWith('source_')) add(pubShort);
+      if (!pubSymbol.includes('@') && !pubShort.startsWith('source_')) {
+        if (term.kind === 'Dataset' && isCollectionName(pubShort)) words.add(pubShort);
+        else add(pubShort);
+      }
       if (term.kind === 'Relation' && rootFact) {
         if (typeof rootFact.nav_from_role === 'string') add(rootFact.nav_from_role);
         if (typeof rootFact.nav_to_role === 'string') add(rootFact.nav_to_role);
       }
-      const humanAliases = term.aliases.filter(alias => alias !== pubSymbol && !alias.includes('::') && !alias.includes('@') && !alias.startsWith('source_'));
+      const humanAliases = term.aliases.filter(alias => alias !== pubSymbol && alias !== pubShort && !alias.includes('::') && !alias.includes('@') && !alias.startsWith('source_'));
       humanAliases.forEach(add);
       continue;
     }

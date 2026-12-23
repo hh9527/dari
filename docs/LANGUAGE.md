@@ -147,7 +147,9 @@ query! 的 top(n) 产生 Table(S)，fit_to_view() 产生 Viewport(S)。into_opt(
 
 可用 `rank_columns: [desc(window_measure($.metric)), asc($.category)]` 按完整窗口内每个序列的同一模型度量选出前 `max_columns` 个序列，并列按序列键升序。数据库按该度量的定义计算窗口排名，再返回入选序列在各时间桶的度量值。SQLite 和 PostgreSQL 支持此写法。
 
-`Table(data = hourly)` 和 `LineChart(data = hourly)` 共用一次 Pivot 查询。表格以索引为首列，为整个结果中出现的每个键生成一列，最多 12 个数据列。缺测和空指标留空，零照常展示。表格回执为宽 CSV，折线图回执为长 CSV。Pivot 表格支持 `spec.title`，时间索引可用 `spec.formats` 格式化。格式键使用索引的投影列名，例如 `formats: {hour: {time_zone: TimeZone("Asia/Shanghai"), date_style: DateStyle::Date}}`。
+普通 `Table` 最多展示 15 列。`spec.columns` 可从更宽的查询结果中选择展示列，省略时展示全部字段。
+
+`Table(data = hourly)` 和 `LineChart(data = hourly)` 共用一次 Pivot 查询。表格以索引为首列，为整个结果中出现的每个键生成一列，最多 10 个数据列。缺测和空指标留空，零照常展示。表格回执为宽 CSV，折线图回执为长 CSV。Pivot 表格支持 `spec.title`，时间索引可用 `spec.formats` 格式化。格式键使用索引的投影列名，例如 `formats: {hour: {time_zone: TimeZone("Asia/Shanghai"), date_style: DateStyle::Date}}`。
 
 enum variant 使用 Type::Variant 静态符号，检查期验证成员存在。String 构造保留给普通 newtype，enum 不接受字符串构造；输入 JSON 的编码由模型 codec 负责，与源码的静态符号分离。
 

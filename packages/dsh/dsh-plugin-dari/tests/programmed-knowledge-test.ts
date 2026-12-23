@@ -139,6 +139,12 @@ const term = (key: string, name: string, kind = 'Dimension', aliases: string[] =
   doc,
 });
 assert.deepEqual(words(render([term('datasets/device', '设备', 'Dataset', ['终端', 'NE'], '设备清单')])).sort(), ['device', 'ne'].sort());
+const collections = renderWholeVocabulary({
+  terms: [term('datasets/fc_switch_device', 'FC_SWITCH', 'Dataset', ['ic::FC_SWITCH', 'FC_SWITCH'])],
+  knowledge: { ...baseGraph, datasets: { fc_switch_device: { symbol: 'ic::FC_SWITCH' } },
+    abstractDatasetUnions: new Map([['ic::ALL_DEVICES', { id: 'ic::ALL_DEVICES', all: 'ic::ALL_DEVICES', names: ['device'] }]]) },
+} as any);
+assert.deepEqual(words(collections), ['ALL_DEVICES', 'device', 'FC_SWITCH']);
 const dictionary = render([
   term('datasets/a#fields/raw_secret', 'raw_secret', 'Field'),
   term('datasets/a#dimensions/x', 'CPU'),
@@ -166,10 +172,10 @@ assert.equal(words(dictionary).filter((x) => x === 'cpu').length, 1);
 for (const banned of ['raw', 'ent', 'ltp', 'source', 'pv', 'me', 'co', 'ro', 'ce', 'vo', 'sv', 'ipv']) {
   assert.equal(dictWords.has(banned), false, `unexpected polluted word: ${banned}`);
 }
-for (const expected of ['terminal', 'device', 'network', 'port', 'belongs', 'tenant', 'ipv4', 'ipv6', 'nvme', 'fcoe', 'roce', 'voip', 'nfsv3', 'nfsv4']) {
+for (const expected of ['TERMINAL_DEVICE', 'device', 'network', 'port', 'belongs', 'tenant', 'ipv4', 'ipv6', 'nvme', 'fcoe', 'roce', 'voip', 'nfsv3', 'nfsv4']) {
   assert.equal(dictWords.has(expected), true, `missing expected word: ${expected}`);
 }
-assert.match(dictionary, /^### 词表(?:\n- [a-z][a-z0-9]*)+$/);
+assert.match(dictionary, /^### 词表(?:\n- (?:[a-z][a-z0-9]*|[A-Z][A-Z0-9_]*))+$/);
 assert.doesNotMatch(dictionary, /source_EntTerminalElement|source_EnterpriseNetworkLTP/);
 assert.doesNotMatch(dictionary, /业务别名|secret|sample|role_63|ns\/dimension|[ab]{64}|#fields/);
 assert(!words(dictionary).includes('0'));

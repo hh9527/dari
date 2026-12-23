@@ -8,7 +8,7 @@ import {buildOption,CHART_WIDTH} from './chart/option.ts';
 import {buildOverviewChartOption,appendBarOverviewStrip} from './chart/overview.ts';
 import {renderEchartsSvg} from './chart/echarts.ts';
 import {embedFigureCsv,csv} from './chart/svg-data.ts';
-import {tableMarkdown} from './view/table.ts';
+import {tableMarkdown,tableWidthError} from './view/table.ts';
 import {renderMarkdown} from './chart/markdown.ts';
 import {cleanChartSvg,REPORT_STYLE} from './chart/report.ts';
 import {TIME_WINDOW_UNITS,timeWindows,timeWindowOptions} from './time-windows.ts';
@@ -218,7 +218,14 @@ function validate(name:string,raw:Record<string,unknown>,fields:Record<string,Ty
   if(name!=='BarChart'&&(typeof raw.series!=='string'||typeof raw.value!=='string'))throw Error(name+' requires category/series/value field projections');
  }
  const spec=componentSpec(settings,kind) as Record<string,unknown>,columns=Object.keys(fields);
- if(kind==='table'){const t=parseTableSpec(spec);const missing=[...(t.columns??[]),...Object.keys(t.labels)].filter(k=>!columns.includes(k));if(missing.length)throw Error('Unknown table columns: '+missing.join(', '));return spec;}
+ if(kind==='table'){
+  const table=parseTableSpec(spec),displayed=table.columns??columns;
+  const missing=[...displayed,...Object.keys(table.labels)].filter(key=>!columns.includes(key));
+  if(missing.length)throw Error('Unknown table columns: '+missing.join(', '));
+  const widthError=tableWidthError(displayed.length);
+  if(widthError)throw Error(widthError);
+  return spec;
+ }
  const p=parseChartSpec(spec);if('error'in p)throw Error(p.error);
  const policy=fields[p.spec.value]?presentation(fields[p.spec.value]):undefined;if(policy&&p.spec.unit&&p.spec.unit!==policy.suffix)throw Error(`Figure unit conflicts with the value type presentation (type unit is "${policy.suffix}"; omit spec.unit to use it automatically)`);
  if(p.spec.second){const secondary=fields[p.spec.second.value]?presentation(fields[p.spec.second.value]):undefined;if(secondary&&p.spec.second.unit&&p.spec.second.unit!==secondary.suffix)throw Error(`Figure second unit conflicts with the value type presentation (type unit is "${secondary.suffix}"; omit spec.second.unit to use it automatically)`);}
