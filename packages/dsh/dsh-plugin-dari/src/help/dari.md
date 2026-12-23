@@ -8,7 +8,13 @@
 
 ## 选择、联合与关联数据集
 
-写查询前先确定一行代表什么。`query!` 内不使用 `let`，统一采用流式管道写法：
+写查询前先确定一行代表什么。`query!` 用 `|>` 串接查询步骤，内部不使用 `let`。
+
+在 `filter(...)` 和 `exists(...)` 的条件中，用 `&&` 表示且、`||` 表示或、`!` 表示取反。`or` 和 `unwrap_or` 用于 `Option(T)` 兜底。
+
+```dari
+|> filter(((e.enabled == True) |> unwrap_or(False)) && (e.name == "A" || e.name == "B"))
+```
 
 - **读单个数据集或子集（`from`）**：`from(demo::A as a)` 读取全集，`from(demo::A_ACTIVE as a)` 读取模型发布的子集（已含行条件并继承父集身份与成员）。`Extension` 按完整身份一对一补充字段，可直接从所属节点读取。
 - **同口径联合多来源（`from` / `from_union!`）**：`from(demo::ALL_BASES as rows)` 按公共行类型读取模型发布的全部联合成员，也可用 `from_union!(demo::Base, [demo::A, demo::B] as rows)` 指定互斥成员（父集与其子集范围重叠）。需要按能力筛选成员时，在公共类型上叠加 Trait：
