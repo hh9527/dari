@@ -1,6 +1,6 @@
 # 手册维护
 
-Guide 由 `workflow.md`、`dari.md`、自动目录和 `rules.md` 组成。总册解释计算模型，保留一份完整示例。目录使用注册表中的名称和 FAQ 标题。
+Guide 由 `workflow.md`、`dari.md`、参考目录和 `rules.md` 组成。图表分册 `figures.md` 同时用于 `help::FIGURES` 和技能正文，以表格列出每个组件的点读 ID、定位和输入约束。语法、算子与 FAQ 目录从注册表生成。
 
 Reference 按 `syntax::`、`ops::`、`figures::` 提供单点用法。每条独立说明签名、输入、结果、关键约束和最小用法。算子按 `help-entries.ts` 中的分组注册，组件见 `figure-entries.ts`。
 

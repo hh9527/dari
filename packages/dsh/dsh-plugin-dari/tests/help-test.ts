@@ -16,7 +16,8 @@ assert.match(skill, /`or` 和 `unwrap_or` 用于 `Option\(T\)` 兜底/);
 assert.match(skill, /\$\.category/);
 assert.match(skill, /一个业务问题一份分析稿/);
 assert.match(skill, /## 算子清单/);
-assert.match(skill, /## 图表清单/);
+const figures = manuals.get('help::FIGURES')!;
+assert(skill.includes(`## ${figures.title}\n\n${figures.body}`));
 assert.match(manuals.get('ops::pivot')?.body ?? '', /\|> pivot\(/);
 for (const name of ['semi_join', 'anti_join', 'inner_join', 'left_join']) {
   assert(!manuals.has('ops::' + name));
@@ -42,6 +43,7 @@ assert.deepEqual([...manuals.keys()].filter(id=>/^figures::[A-Z]/.test(id)).sort
   [...dariHost.components].map(name=>'figures::'+name).sort());
 const listed = [...skill.matchAll(/`(syntax|ops|figures)::\{([^}]+)\}`/g)]
   .flatMap(([, namespace, names]) => names.split(', ').map(name => namespace + '::' + name));
+listed.push(...[...skill.matchAll(/^\| `(figures::\w+)` \| [^|\n]+ \| [^|\n]+ \|$/gm)].map(match => match[1]));
 listed.push(...[...skill.matchAll(/^- .* `(faq::[A-Z_]+)`$/gm)].map(match => match[1]));
 assert.deepEqual(listed.sort(), [...manuals.keys()].filter(id => !id.startsWith('help::')).sort());
 for (const {id, title, body} of manuals.values()) {

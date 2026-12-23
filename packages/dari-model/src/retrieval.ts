@@ -89,27 +89,8 @@ export function renderWholeVocabulary(index: RetrievalIndex): string {
   const kinds = new Set(['Dimension','Measure','Dataset','Entity','Ty','Type','Value','Relation']);
   const words = new Set<string>();
   const shortStopWords = new Set(['an','as','at','be','by','do','if','in','is','it','of','on','or','so','to','up','we']);
-  const explanations = new Set<string>();
-  const inline = (value: string) => value.replace(/\s+/g, ' ').trim();
-  const protectedTerms: [RegExp, string][] = [
-    [/IPv4|Ipv4|ipv4/g, ' ipv4 '],
-    [/IPv6|Ipv6|ipv6/g, ' ipv6 '],
-    [/NVMe|NvMe/g, ' nvme '],
-    [/FCoE/g, ' fcoe '],
-    [/RoCE|RoCe/g, ' roce '],
-    [/VoIP|VoIp/g, ' voip '],
-    [/NFSv3|NfSv3/g, ' nfsv3 '],
-    [/NFSv4|NfSv4/g, ' nfsv4 '],
-    [/DDR4/g, ' ddr4 '],
-    [/DDR5/g, ' ddr5 '],
-    [/iMaster/g, ' imaster '],
-    [/OneData/g, ' onedata '],
-    [/HiSilicon/g, ' hisilicon '],
-  ];
   const add = (value: string) => {
-    let text = value;
-    for (const [pattern, replacement] of protectedTerms) text = text.replace(pattern, replacement);
-    const parts = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    const parts = value.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
       .replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').match(/[A-Za-z][A-Za-z0-9]*/g) ?? [];
     for (const part of parts) {
       const word = part.toLowerCase();
@@ -140,16 +121,10 @@ export function renderWholeVocabulary(index: RetrievalIndex): string {
       }
       const humanAliases = term.aliases.filter(alias => alias !== pubSymbol && !alias.includes('::') && !alias.includes('@') && !alias.startsWith('source_'));
       humanAliases.forEach(add);
-      const doc = inline(term.doc);
-      const names = [...new Set([pubSymbol, ...humanAliases].map(inline).filter(Boolean))];
-      if (doc && names.length && !pubSymbol.includes('@')) explanations.add(`- ${names.join(',')}:${doc}`);
       continue;
     }
     add(id);add(term.name);term.aliases.forEach(add);
-    const doc = inline(term.doc);
-    const names = [...new Set([term.name,...term.aliases].map(inline).filter(Boolean))];
-    if (doc && names.length) explanations.add(`- ${names.join(',')}:${doc}`);
   }
-  const sorted = (items: Set<string>) => [...items].sort((a, b) => a.localeCompare(b, 'en'));
-  return '### 词表\n'+sorted(words).map(word=>'- '+word).join('\n')+'\n\n### 解释词表\n'+sorted(explanations).join('\n');
+  const sorted = [...words].sort((a, b) => a.localeCompare(b, 'en'));
+  return '### 词表\n' + sorted.map(word => '- ' + word).join('\n');
 }

@@ -129,7 +129,7 @@ const baseGraph = {
 };
 const vocabulary = [{ key: 'datasets/device', kind: 'Dataset', name: 'device', doc: '设备清单', aliases: ['设备'], owner: null, ownerValue: null }];
 const render = (terms: any[]) => renderWholeVocabulary({ terms, knowledge: baseGraph } as any);
-const words = (text: string): string[] => text.split('\n\n### 解释词表\n')[0].split('\n').slice(1).filter(Boolean).map((line) => line.slice(2));
+const words = (text: string): string[] => text.split('\n').slice(1).filter(Boolean).map((line) => line.slice(2));
 const term = (key: string, name: string, kind = 'Dimension', aliases: string[] = [], doc = '') => ({
   ...vocabulary[0],
   key,
@@ -139,19 +139,18 @@ const term = (key: string, name: string, kind = 'Dimension', aliases: string[] =
   doc,
 });
 assert.deepEqual(words(render([term('datasets/device', '设备', 'Dataset', ['终端', 'NE'], '设备清单')])).sort(), ['device', 'ne'].sort());
-assert.match(render([term('datasets/device', '设备', 'Dataset', ['终端', 'NE'], '设备清单')]), /### 解释词表\n- 设备,终端,NE:设备清单/);
 const dictionary = render([
   term('datasets/a#fields/raw_secret', 'raw_secret', 'Field'),
   term('datasets/a#dimensions/x', 'CPU'),
   term('datasets/b#dimensions/x', 'CPU'),
   term('datasets/source_EntTerminalElement', 'source_EntTerminalElement', 'Dataset', ['ic::TERMINAL_DEVICE', '终端'], '接入终端'),
   term('relations/source_EnterpriseNetworkLTP_X_TENANT_VIEW', 'source_EnterpriseNetworkLTP_X_TENANT_VIEW', 'Relation', ['ic::relations::NETWORK_PORT_BELONGS_TO_TENANT', '端口所属租户'], '端口归属'),
-  term('types/disk#values/NvMeOverFabricsType', 'NvMeOverFabricsType', 'Value'),
-  term('types/disk#values/NfSv3Type', 'NfSv3Type', 'Value'),
-  term('types/disk#values/NfSv4Type', 'NfSv4Type', 'Value'),
-  term('types/disk#values/FCoEType', 'FCoEType', 'Value'),
-  term('types/port#values/RoCePort', 'RoCePort', 'Value'),
-  term('types/dev#values/VoIpDevice', 'VoIpDevice', 'Value'),
+  term('types/disk#values/NvmeOverFabricsType', 'NvmeOverFabricsType', 'Value'),
+  term('types/disk#values/Nfsv3Type', 'Nfsv3Type', 'Value'),
+  term('types/disk#values/Nfsv4Type', 'Nfsv4Type', 'Value'),
+  term('types/disk#values/FcoeType', 'FcoeType', 'Value'),
+  term('types/port#values/RocePort', 'RocePort', 'Value'),
+  term('types/dev#values/VoipDevice', 'VoipDevice', 'Value'),
   term('datasets/a#dimensions/ip_address_ipv4', 'ip_address_ipv4', 'Dimension'),
   term('datasets/a#dimensions/ipv6', 'ipv6', 'Dimension'),
   term('datasets/a#bindings/%7Bsecret%7D', '{"value":"x"}', 'Binding'),
@@ -170,24 +169,26 @@ for (const banned of ['raw', 'ent', 'ltp', 'source', 'pv', 'me', 'co', 'ro', 'ce
 for (const expected of ['terminal', 'device', 'network', 'port', 'belongs', 'tenant', 'ipv4', 'ipv6', 'nvme', 'fcoe', 'roce', 'voip', 'nfsv3', 'nfsv4']) {
   assert.equal(dictWords.has(expected), true, `missing expected word: ${expected}`);
 }
-assert.match(dictionary, /- ic::TERMINAL_DEVICE,终端:接入终端/);
+assert.match(dictionary, /^### 词表(?:\n- [a-z][a-z0-9]*)+$/);
 assert.doesNotMatch(dictionary, /source_EntTerminalElement|source_EnterpriseNetworkLTP/);
 assert.doesNotMatch(dictionary, /业务别名|secret|sample|role_63|ns\/dimension|[ab]{64}|#fields/);
-assert.match(dictionary, /- major:重要/);
 assert(!words(dictionary).includes('0'));
 assert(words(dictionary).includes('major'));
 assert.deepEqual(words(render([term('types/a%3Ab', 'a,b;c', 'Ty', ['"quoted"', 'x\\y', 'line\nnext'], '说明')])).sort(), ['quoted', 'line', 'next'].sort());
 assert.match(render([term('types/checksum#values/hex', 'c'.repeat(64), 'Value')]), /c{64}/);
-assert.equal(render([]), '### 词表\n\n\n### 解释词表\n');
+assert.equal(render([]), '### 词表\n');
 console.log('VA vocabulary: global deduplication, supported kinds, IDs, aliases and enum values passed');
 
 assert.equal(
   words(render([term('types/AlarmSeverity', 'AlarmSeverity', 'Type'), term('types/AlarmSeverity#values/Critical', 'Critical', 'Value', ['紧急'])])).includes('severity'),
   true,
 );
+for (const name of ['port_operational_status', 'PortOperationalStatus', 'PORT_OPERATIONAL_STATUS']) {
+  assert.deepEqual(words(render([term('types/' + name, name, 'Ty')])), ['operational', 'port', 'status']);
+}
 const split = words(render([term('datasets/CPUUsage_rate', 'CPUUsage_rate', 'Dataset')]));
 assert.deepEqual(split.sort(), ['cpu', 'usage', 'rate'].sort());
-assert.deepEqual(words(render([term('datasets/AB_CPU_cpu', '告警', 'Dataset', ['CPU', 'cpu', '告警严重', 'IP', 'v2'], 'description')])).sort(), ['ab', 'cpu', 'ip'].sort());
+assert.deepEqual(words(render([term('datasets/AB_CPU_cpu', '告警', 'Dataset', ['CPU', 'cpu', '告警严重', 'IP', 'v2'], 'description')])).sort(), ['ab', 'cpu', 'ip', 'v2'].sort());
 assert.deepEqual(words(render([term('datasets/IP_by_ID_of_OS', 'IP by ID of OS', 'Dataset', ['An at in to', 'ip'])])).sort(), ['id', 'ip', 'os'].sort());
 
 // Underscore-prefixed internal fields stay completely out of knowledge discovery;

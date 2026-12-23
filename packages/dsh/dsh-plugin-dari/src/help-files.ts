@@ -9,6 +9,7 @@ import binding from './help/let.md';
 import alias from './help/as.md';
 import query from './help/query.md';
 import components from './help/figures-components.md';
+import figures from './help/figures.md';
 import formats from './help/figures-formats.md';
 import delivery from './help/delivery.md';
 import faqComparePeriods from './help/faq/compare-periods.md';
@@ -96,6 +97,7 @@ export function createManuals(): ReadonlyMap<string, Manual> {
   const files = {
     'help::RULES': rules,
     'help::WORK_METHODS': workflow,
+    'help::FIGURES': figures,
     ...syntax,
     ...questions,
     ...(ENABLE_KNOWLEDGE_SEARCH ? {'help::SEARCH': search} : {}),
@@ -113,19 +115,19 @@ export function createManuals(): ReadonlyMap<string, Manual> {
   });
   add('help::OPERATORS', '算子清单', groups.join('\n'));
   for (const [name, body] of Object.entries(figureEntries)) add('figures::' + name, name, body);
-  add('help::FIGURES', '图表清单', '`figures::{' + Object.keys(figureEntries).join(', ') + '}`');
   return manuals;
 }
 
 export function createSkillContent(manuals: ReadonlyMap<string, Manual>): string {
   const entries = [...manuals.values()];
+  const figuresManual = manuals.get('help::FIGURES')!;
   const syntaxNames = entries.filter(m => m.id.startsWith('syntax::')).map(m => m.id.slice(8));
   const faq = entries.filter(m => m.id.startsWith('faq::')).map(m => '- ' + m.title + ' `' + m.id + '`');
   return [workflow.trim(), guide.trim(), '# 单点参考',
     '用 `dari_kg_info({ids: ["ops::connect", "faq::KEEP_ZERO"]})` 点读，可与模型符号同查。花括号仅用于目录，调用时传完整 ID。',
     '`syntax::{' + syntaxNames.join(', ') + '}`',
     '## 算子清单', manuals.get('help::OPERATORS')!.body,
-    '## 图表清单', manuals.get('help::FIGURES')!.body,
+    '## ' + figuresManual.title, figuresManual.body,
     '# 常见问题', faq.join('\n'), rules.trim(),
   ].join('\n\n');
 }
