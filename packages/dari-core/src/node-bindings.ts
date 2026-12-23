@@ -75,7 +75,7 @@ export function virtualEndpointSuggestion(model:ModelPort,relation:RelationSymbo
 
 // Postfix bindings name nodes, while the expression continues to carry a plan.
 // Lower to the same explicit endpoints consumed by the model proof ABI.
-export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(error:unknown)=>void,warn?:WarnReporter):Node {
+export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(error:unknown)=>void,warn?:WarnReporter,invalidSource?:(source:Node)=>Fault|undefined):Node {
  if(block.k!=='query'||block.loweredBindings)return block;
  // Names are already lexically unique, including inlined query blocks.
  // Resolve pure aliases once, before both role inference and plan binding.
@@ -172,7 +172,14 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   const union=arg?.k==='ref'&&arg.path.length===1?model?.abstractDatasetUnions?.get(arg.path[0]):undefined;
   if(union?.members)return {id:union.id,symbol:union.id,kind:'dataset',identityKeys:datasetKeys(union),members:{}};
   if(call.args.length!==1||arg.k!=='ref'||arg.path.length!==1||!model)return fail(call,'from requires a published Dataset symbol');
-  return findDataset(model,arg.path[0])??fail(call,'from requires a published Dataset symbol');
+  const source=findDataset(model,arg.path[0]);
+  if(source)return source;
+  const diagnostic=invalidSource?.(arg);
+  if(diagnostic)throw diagnostic;
+  return fail(call,'from requires a published Dataset symbol or a reusable query source',{
+   code:'from-query-source',end:call.end,
+   suggestion:'使用 from(已发布的数据集 as 别名)，或以可复用的远端中间表直接开始管道。参见 faq::INTERMEDIATE_QUERY。'
+  });
  }
  const lineage=rowLineage(datasets,currents,model);
  const peerMembers=new Map<string,Set<string>>();

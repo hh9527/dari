@@ -38,7 +38,24 @@ function decodeNumber(t:Token):number{
 export function parse(source:string,findings?:Fault[]):Node[]{
  const ts=tokenize(source);
  let pos=0;const peek=()=>ts[pos].text;const take=()=>ts[pos++];const is=(v:string)=>peek()===v;const eat=(v:string)=>is(v)?(take(),true):false;const need=(v:string)=>{if(!eat(v))throw new Fault('Expected '+v+', got '+peek(),ts[pos].at);};const ident=()=>{const t=take();if(t.kind!=='id')throw new Fault('Expected identifier',t.at);return t.text;};
- const object=()=>{const at=ts[pos].at;need('{');const fields:Node[]=[];while(!is('}')){const t=take();if(!['id','string'].includes(t.kind))throw new Fault('Expected field name',t.at);const name=t.kind==='string'?decodeString(t):t.text;const value=eat(':')?expr():{k:'ref',path:[name],at:t.at,end:t.at+t.text.length};fields.push({k:'field',name,value,keyEnd:t.at+t.text.length,at:t.at});if(!eat(','))break;}need('}');return{k:'object',fields,at};};
+ const object=()=>{
+  const at=ts[pos].at;need('{');
+  const fields:Node[]=[];
+  while(!is('}')){
+   const t=take();
+   if(!['id','string'].includes(t.kind))throw new Fault('Expected field name',t.at);
+   const name=t.kind==='string'?decodeString(t):t.text;
+   if(is('='))throw new Fault('Object fields use ":" after '+t.text,ts[pos].at,{
+    code:'object-field-colon',stage:'syntax',end:ts[pos].at+1,
+    suggestion:'将对象字段 '+t.text+' = ... 改成 '+t.text+': ...。组件属性保留等号，例如 Table(data = rows, spec = {columns: [...]})。'
+   });
+   const keyEnd=t.at+t.text.length;
+   const value=eat(':')?expr():{k:'ref',path:[name],at:t.at,end:keyEnd};
+   fields.push({k:'field',name,value,keyEnd,at:t.at});
+   if(!eat(','))break;
+  }
+  need('}');return{k:'object',fields,at};
+ };
  const list=(end:string,read:()=>Node)=>{const items:Node[]=[];while(!is(end)){items.push(read());if(!eat(','))break;}need(end);return items;};
  function type():Node{let t=typeAtom();while(eat('&'))t={k:'intersect',left:t,right:typeAtom(),at:t.at};return t;}
  function typeAtom():Node{const at=ts[pos].at;let name=ident();while(eat('::'))name+='::'+ident();if(!eat('('))return{k:'type',name,at};if(name==='Schema'){const fields:Node[]=[];need('{');while(!is('}')){const f=take();if(!['id','string'].includes(f.kind))throw new Fault('Expected schema field',f.at);need(':');fields.push({k:'field',name:f.kind==='string'?decodeString(f):f.text,value:type(),at:f.at});if(!eat(','))break;}need('}');need(')');return{k:'schema',fields,at};}const inner=type();need(')');return{k:'type',name,inner,at};}
