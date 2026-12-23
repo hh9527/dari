@@ -24,7 +24,7 @@ const graph: any = {
   items: [],
 };
 const knowledge = {
-  ensureWorkspace: () => ({root, modelHash: 'test', settings: {workspaceRoot: root}}),
+  ensureWorkspace: () => ({root, modelHash: 'test', settings: {workspaceRoot: root,domain:'ic'}}),
   ensureIndex: async () => ({knowledge: graph, canonicalTypeIds: new Map()}),
 } as any;
 const definitions = createTools({
@@ -67,15 +67,15 @@ const exec = {callId: 'c1', agent: {session: {id: 's1'}}} as any;
 const info = async (ids: string[]) => (tools.find(t => t.name === 'dari_kg_info')!.execute({ids} as never, exec)) as Promise<any>;
 
 try {
-  const r1 = await info(['help::UNITS', 'help::ic::UNITS', 'help::ic::TYPES', 'help::ic::RELATIONS', 'help::DATASETS', 'help::TYPES']);
-  assert.equal(r1.data.manuals.length, 6);
+  const r1 = await info(['help::UNITS', 'help::ic::UNITS', 'help::ic::TYPES', 'help::ic::RELATIONS', 'help::ic::DATASETS', 'help::DATASETS', 'help::TYPES', 'help::RELATIONS']);
+  assert.equal(r1.data.manuals.length, 5);
   assert.match(r1.data.manuals[0].body, /MB\(Float\)/);
   assert.doesNotMatch(r1.data.manuals[0].body, /ic::MB/);
   assert.match(r1.data.manuals[2].body, /ic::NetworkSlotFunctionType/);
   assert.match(r1.data.manuals[3].body, /ic::relations::STORAGE_DEVICE_SITE/);
   assert.match(r1.data.manuals[4].body, /\| `ic::STORAGE_DEVICE` \|/);
   assert.match(r1.data.manuals[4].body, /STORAGE_DEVICE -> SITE \[dir=both, taillabel="storage_devices 0\.\.\*", headlabel="site 0\.\.1"\]/);
-  assert.match(r1.data.manuals[5].body, /ic::NetworkSlotFunctionType/);
+  assert.deepEqual(r1.data.errors.map((e:any)=>e.id), ['help::DATASETS','help::TYPES','help::RELATIONS']);
 
   const r2 = await info(['BytesPerSecond', 'ic::MB']);
   assert.deepEqual(r2.data.errors, []);

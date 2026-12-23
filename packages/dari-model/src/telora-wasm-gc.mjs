@@ -1,4 +1,4 @@
-// Pure-Node WasmGC service runtime bridging `model_ic.wasm` (`__telora_gc_*`) and `telora-host.wasm`.
+// Pure-Node WasmGC service runtime bridging `ontology_ic.wasm` (`__telora_gc_*`) and `telora-host.wasm`.
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

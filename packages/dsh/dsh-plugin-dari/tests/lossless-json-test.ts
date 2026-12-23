@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,14 +37,16 @@ assert.throws(() => assertLosslessJson({ d: new Date() }), /non-plain object/);
 }
 
 // 2. End-to-end IC-model lossless-JSON regression (unsanitized guidedTools + infoContracts).
-const wasmPath = fileURLToPath(new URL('../../../../../lab-ontology/dist/ic-model.wasm', import.meta.url));
+const wasmPath = fileURLToPath(new URL('../../../../../lab-ontology/dist/ontology_ic.wasm', import.meta.url));
 if (existsSync(wasmPath)) {
   const bridge = await openModel(wasmPath, 'Sqlite');
   const root = mkdtempSync(join(tmpdir(), 'dari-lossless-'));
+  const model = join(root, 'ontology_ic.wasm');
+  copyFileSync(wasmPath, model);
   const knowledge = createKnowledge({
     ctx: { cwd: root, workingDirectory: root, get: () => undefined } as any,
     log: () => {},
-    config: { model: wasmPath, domain: 'ic' },
+    config: { model, domain: 'ic' },
   });
   try {
     const datasets = Object.values(bridge.model.datasets);
@@ -76,17 +78,32 @@ if (existsSync(wasmPath)) {
       return out as { ok?: boolean; [k: string]: unknown };
     };
 
+    const defaultsId = 'help::ic::DOMAIN_DEFAULTS';
+    const readDefaults = async () => {
+      const result = await call('dari_kg_info', {ids: [defaultsId]});
+      return (result.data as {manuals: {body: string}[]}).manuals[0]?.body;
+    };
+    assert.equal(await readDefaults(), undefined);
+    const override = join(root, 'ontology_ic', 'domain-defaults.md');
+    mkdirSync(join(root, 'ontology_ic'));
+    const packaged = readFileSync(new URL('../../../../../lab-ontology/dist/ontology_ic/domain-defaults.md', import.meta.url), 'utf8').trim();
+    for (const text of [packaged, '修订后的口径']) {
+      writeFileSync(override, text);
+      assert.equal(await readDefaults(), text);
+    }
+    rmSync(override);
+    assert.equal(await readDefaults(), undefined);
+
     for (const ids of [
       ['ic::NETWORK_INTERFACE_KPI', 'ic::NETWORK_PORT', 'ic::NETWORK_DEVICE'],
       ['ic::NETWORK_DEVICE'],
-      ['help::DATASETS'],
       ['help::ic::DATASETS'],
       ['help::ic::RELATIONS'],
       ['help::ic::TYPES'],
     ]) {
       const out = await call('dari_kg_info', { ids });
       assert.equal(out.ok, true);
-      if (ids[0] === 'help::DATASETS' || ids[0] === 'help::ic::DATASETS') {
+      if (ids[0] === 'help::ic::DATASETS') {
         const body = ((out as any).data.manuals[0]?.body ?? '') as string;
         assert.match(body, /### UnionSet 与 Trait/);
         assert.match(body, /### Dataset、Subset 与 Extension/);

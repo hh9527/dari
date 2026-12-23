@@ -159,7 +159,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         .filter(h=>h.score>0).sort((a,b)=>b.score-a.score).slice(0,3).map(h=>h.item.label);
       const hint=candidates.length?' 相近候选：'+candidates.join('、')+'。':'';
       return (id.includes('::')||/^[A-Za-z_][A-Z][A-Za-z0-9_]*$/.test(id))
-        ?[{id,error:'未找到公开符号 '+id+'，请从 discover 或 info 复制完整符号。'+hint+'可用 help::DATASETS / help::TYPES / help::UNITS 查看目录，关系路径请用 dari_kg_routes 发现。'}]
+        ?[{id,error:'未找到公开符号 '+id+'，请从 discover 或 info 复制完整符号。'+hint+`可用 help::${entry.settings.domain}::DATASETS / help::${entry.settings.domain}::TYPES / help::UNITS 查看目录，关系路径请用 dari_kg_routes 发现。`}]
         :[{...error,id}];
     });
     if(!data.errors.length)delete data.errors;
@@ -178,9 +178,15 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         const manual=manuals.get(canonicalManualId(id));
         return manual?[{...manual,id}]:[];
       });
-      const catalogs=manualIds.filter(id=>id==='help::DATASETS'||/^help::[a-zA-Z_]\w*::DATASETS$/.test(id));
-      const typeCatalogs=manualIds.filter(id=>id==='help::TYPES'||/^help::[a-zA-Z_]\w*::TYPES$/.test(id));
-      const relationCatalogs=manualIds.filter(id=>id==='help::RELATIONS'||/^help::[a-zA-Z_]\w*::RELATIONS$/.test(id));
+      if(manualIds.some(id=>id.endsWith('::DOMAIN_DEFAULTS'))){
+        const entry=knowledge.ensureWorkspace(exec);
+        const id=`help::${entry.settings.domain}::DOMAIN_DEFAULTS`;
+        const body=entry.domainDefaults;
+        if(body && manualIds.includes(id)) help.push({id,title:'默认业务口径',body});
+      }
+      const catalogs=manualIds.filter(id=>/^help::[a-zA-Z_]\w*::DATASETS$/.test(id));
+      const typeCatalogs=manualIds.filter(id=>/^help::[a-zA-Z_]\w*::TYPES$/.test(id));
+      const relationCatalogs=manualIds.filter(id=>/^help::[a-zA-Z_]\w*::RELATIONS$/.test(id));
       const unitCatalogs=manualIds.filter(id=>id==='help::UNITS'||/^help::[a-zA-Z_]\w*::UNITS$/.test(id));
       for(const id of unitCatalogs){
         const parts=id.split('::');
@@ -208,35 +214,23 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
             ...relationIds.map(relation=>({id:semanticId('relations/'+encodePart(relation)),kind:'Relation',relation})),
           ];
           const contracts=await catalogContracts(points);
-          const inferNamespace = (): string | undefined => {
-            for (const c of Object.values(contracts as Record<string, any>)) {
-              const sym = c?.dataset ?? c?.typeSymbol ?? c?.type ?? c?.symbol;
-              if (typeof sym === 'string' && sym.includes('::')) return sym.split('::')[0];
-            }
-            return undefined;
-          };
-          const resolveNamespace = (id: string): string | undefined => {
-            const parts = id.split('::');
-            return parts.length === 3 ? parts[1] : inferNamespace();
-          };
           for(const id of catalogs){
-            const namespace=resolveNamespace(id);
-            if(!namespace)continue;
+            const namespace=id.split('::')[1];
             const catalog=datasetCatalog(graph,namespace,contracts);
             if(!catalog)continue;
             const guide=manuals.get('faq::WORK_WITH_DATASET');
             const body=guide?`${guide.title} 参见 \`${guide.id}\`。\n\n${catalog}`:catalog;
-            help.push({id,title:namespace+' 数据集目录',body});
+            const defaults=entry.domainDefaults && namespace===entry.settings.domain
+              ? `默认业务口径见 \`help::${namespace}::DOMAIN_DEFAULTS\`。\n\n` : '';
+            help.push({id,title:namespace+' 数据集目录',body:defaults+body});
           }
           for(const id of typeCatalogs){
-            const namespace=resolveNamespace(id);
-            if(!namespace)continue;
+            const namespace=id.split('::')[1];
             const catalog=typeCatalog(graph,namespace,contracts);
             if(catalog)help.push({id,title:namespace+' 业务类型目录',body:catalog});
           }
           for(const id of relationCatalogs){
-            const namespace=resolveNamespace(id);
-            if(!namespace)continue;
+            const namespace=id.split('::')[1];
             const catalog=relationCatalog(graph,namespace,contracts);
             if(catalog)help.push({id,title:namespace+' 关系目录',body:catalog});
           }
@@ -247,9 +241,9 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       const helpErrors=manualIds.filter(id=>!helpById.has(id)).map(id=>{
         if(id.startsWith('ops::')&&/^[A-Z0-9_]+$/.test(id.slice(5))){
           const target=id.slice(5);
-          return {id,error:'`'+id+'` 不是内置算子 ID（ops:: 为小写算子名，如 ops::connect）；模型关系路径请用 dari_kg_routes 发现（优先用 ->role 导航），枚举请查 help::TYPES。'};
+          return {id,error:'`'+id+'` 不是内置算子 ID（ops:: 为小写算子名，如 ops::connect）；模型关系路径请用 dari_kg_routes 发现（优先用 ->role 导航），枚举请查当前领域的类型目录。'};
         }
-        return {id,error:'请按 dari-work 目录选择完整的参考或 FAQ 条目 ID（模型目录可用 `help::DATASETS`、`help::TYPES`、`help::UNITS`）。'};
+        return {id,error:'请按 dari-work 目录选择完整的参考或 FAQ 条目 ID（领域目录须带命名空间，如 `help::<domain>::DATASETS`）。'};
       });
       if(!modelIds.length)return {ok:true,data:{items:[],manuals:orderedHelp,errors:helpErrors}};
       const {model,data}=await modelInfo(modelIds,exec,'dari_kg_'+name,args);
@@ -289,7 +283,7 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         }
       }
       const contracts=indexContracts&&points.size?await indexContracts([...points.values()]):{};
-      return {ok:true,model:entry.modelHash,data,contracts};
+      return {ok:true,model:entry.modelHash,domain:entry.settings?.domain,data,contracts};
     }
     return {ok:true,model:entry.modelHash,data:searchPoints(index.knowledge,args)};
   };

@@ -8,9 +8,9 @@ import { dariHost } from '../packages/dari-model/src/dari-host.ts';
 // Covers fit_to_view(), distinct(), pivot(), single-branch constant pruning,
 // inline union_all! branch filters, reverse exists / !exists, selectUniquePeer,
 // union count(), and incoming allow_none rejection across Sqlite and Uql dialects.
-const wasmUrl = new URL('../../lab-ontology/dist/ic-model.wasm', import.meta.url);
+const wasmUrl = new URL('../../lab-ontology/dist/ontology_ic.wasm', import.meta.url);
 if (!existsSync(wasmUrl)) {
-  console.log('union-lowering-test skipped (ic-model.wasm not built)');
+  console.log('union-lowering-test skipped (ontology_ic.wasm not built)');
 } else {
   const contextOptions = {
     host: dariHost,

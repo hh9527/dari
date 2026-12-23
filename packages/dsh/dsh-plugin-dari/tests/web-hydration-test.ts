@@ -213,7 +213,7 @@ try {
 
   // 4. Full real IC Wasm + SQLite + built dsh-plugin-dari worker E2E cold recovery
   const bundlePath = fileURLToPath(new URL('../../../../dist/dsh-plugin-dari/lib/index.mjs', import.meta.url));
-  const wasmPath = fileURLToPath(new URL('../../../../../lab-ontology/dist/ic-model.wasm', import.meta.url));
+  const wasmPath = fileURLToPath(new URL('../../../../../lab-ontology/dist/ontology_ic.wasm', import.meta.url));
   if (existsSync(bundlePath) && existsSync(wasmPath)) {
     const dbPath = join(dir, 'ic.sqlite');
     const db = new DatabaseSync(dbPath);
@@ -239,7 +239,7 @@ try {
     const e2eSrc = `
       data alarms = query! {
         from(ic::CURRENT_ALARM as a)
-        |> project({ csn: a.alarm_csn, name: a.alarm_name })
+        |> project({ csn: a.alarm_sequence_number, name: a.alarm_name })
         |> order_by(asc($.csn))
         |> fit_to_view()
       };

@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { check, resolve } from '@local/dari-core';
 import { openModel, dariHost } from '@local/dari-model';
 
-const wasmPath = fileURLToPath(new URL('../../lab-ontology/dist/ic-model.wasm', import.meta.url));
-assert.ok(existsSync(wasmPath), 'Expected built ic-model.wasm');
+const wasmPath = fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm', import.meta.url));
+assert.ok(existsSync(wasmPath), 'Expected built ontology_ic.wasm');
 
 const contextOptions = {
   host: dariHost,

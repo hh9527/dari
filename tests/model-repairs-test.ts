@@ -319,7 +319,7 @@ for(const predicate of ['exists(selected)', 'exists(selected) && True', '!exists
  assert.deepEqual(capturePeerPlan(projectedPeer),capturePeerPlan(explicitProjectedPeer));
 }
 
-const wasmPath=fileURLToPath(new URL('../../lab-ontology/dist/ic-model.wasm',import.meta.url));
+const wasmPath=fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm',import.meta.url));
 if(existsSync(wasmPath)){
  const bridge=await openModel(wasmPath,'Sqlite');
  try{

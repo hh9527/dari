@@ -1,3 +1,4 @@
+import { join, parse } from 'node:path';
 import { isWasmGcArtifact } from './service-metadata.ts';
 import { fetchWasmGcKnowledge } from './telora-model.ts';
 import type { ModelCheckPort } from '@local/dari-core';
@@ -30,6 +31,7 @@ export interface WorkspaceEntry {
   contractModel?: ModelCheckPort;
   presentationItems?: unknown;
   presentationHash?: string;
+  domainDefaults?: string;
   root: string;
   from: string;
   settings: Settings;
@@ -97,7 +99,16 @@ export function createKnowledge({ ctx, log, config, skillContent }: {
     const wasmGc = isWasmGcArtifact(bytes);
     const presentationFile = `${settings.model}.knowledge-items.json`;
     const presentationBytes = existsSync(presentationFile) ? readFileSync(presentationFile) : undefined;
+    const modelPath = parse(settings.model);
+    const defaultsFile = join(modelPath.dir, modelPath.name, 'domain-defaults.md');
     const entry: WorkspaceEntry = {
+      get domainDefaults() {
+        try { return readFileSync(defaultsFile, 'utf8').trim(); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+          throw error;
+        }
+      },
       wasmGc,
       ...(presentationBytes === undefined ? {} : { presentationItems: JSON.parse(presentationBytes.toString('utf8')), presentationHash: createHash('sha256').update(presentationBytes).digest('hex') }),
       root,

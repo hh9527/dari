@@ -59,6 +59,25 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): void {
     }
 
     agentCtx.systemPrompt?.suppressRuntimeContext?.();
+    const disposeDomainHelp = agentCtx.on('system-prompt/assemble', async (_assembly, { agent }, next) => {
+      const assembled = await next();
+      if (!agent) return assembled;
+      try {
+        const entry = knowledge.ensureWorkspace({ agent });
+        const prefix = `help::${entry.settings.domain}::`;
+        const defaults = entry.domainDefaults;
+        const catalog = `会话初期点读：dari_kg_info(${JSON.stringify({ ids: [prefix + 'DATASETS'] })})。领域类型目录：${prefix}TYPES。`;
+        const text = defaults
+          ? `${catalog}\n\n## 当前领域默认口径（${prefix}DOMAIN_DEFAULTS）\n\n用户明确指定的口径优先。每项任务都应遵循下文中适用的约定，包括统计范围、时间边界和结果呈现。\n\n${defaults}`
+          : catalog;
+        return { ...assembled, sections: [...assembled.sections,
+          { name: 'dari-domain-help', order: 100, text, interpolate: false }] };
+      } catch (error) {
+        log(`[dari] cannot resolve domain help: ${error}`);
+        return assembled;
+      }
+    });
+    agentCtx.effect(() => disposeDomainHelp);
     const timeContext = createTimeContext({ ctx: agentCtx, log });
     timeContext.install();
 

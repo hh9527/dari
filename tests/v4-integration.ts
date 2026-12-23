@@ -91,12 +91,12 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         assert.throws(() => check(repeated.replace('id:$.id','id:$.id'),bridge.model), /Ambiguous dimension member/);
         check(composite.replace('device:deny_none','device:allow_none'),bridge.model);
         assert.throws(() => check(composite.replace('id:$.id','id:$.other'),bridge.model));
-        assert.throws(() => check(composite.replace('kind:a.reported_resource_kind,id:a.main_device_id','kind:a.reported_resource_kind,csn:a.alarm_csn'),bridge.model), /published dimension/);
+        assert.throws(() => check(composite.replace('kind:a.reported_resource_kind,id:a.main_device_id','kind:a.reported_resource_kind,csn:a.alarm_sequence_number'),bridge.model), /published dimension/);
         for (const policy of ['allow_none','deny_none']) {
             const publicJoin = query(`
                 from(ic::CURRENT_ALARM as a)
                 |> connect(${policy}(a->main_device), devices as dev)
-                |> project({device:dev.device_id,csn:a.alarm_csn})
+                |> project({device:dev.device_id,csn:a.alarm_sequence_number})
                 |> order_by(asc($.csn)) |> top(3)
             `, devicesDecl);
             check(publicJoin,bridge.model);
@@ -321,7 +321,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             reject(child({nodes: scan.source.nodes, root: scan.source.root, steps: scan.steps}));
             assert.doesNotThrow(() => bridge.checkWire(encoded.json));
 
-            // Real ic-model.wasm row-evidence navigation end-to-end checks
+            // Real ontology_ic.wasm row-evidence navigation end-to-end checks
             // (all proof & nullability validation lives in lab-ontology)
             const checkAndBind = (src: string) => {
                 let checkedPlan: unknown;

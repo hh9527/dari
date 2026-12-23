@@ -7,8 +7,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { check, resolve, resolveWidgetViewport } from '@local/dari-core';
 import { createIntegration } from '@local/dari-model';
 
-const wasmPath = fileURLToPath(new URL('../../lab-ontology/dist/ic-model.wasm', import.meta.url));
-assert.ok(existsSync(wasmPath), 'Expected built ic-model.wasm');
+const wasmPath = fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm', import.meta.url));
+assert.ok(existsSync(wasmPath), 'Expected built ontology_ic.wasm');
 
 const dir = mkdtempSync(join(tmpdir(), 'dari-overview-'));
 const dbPath = join(dir, 'test.sqlite');

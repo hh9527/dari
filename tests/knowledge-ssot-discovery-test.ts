@@ -196,7 +196,7 @@ const {guidedTools} = await import('../packages/dsh/dsh-plugin-dari/src/guided-t
 markdown.deregister();
 
 const knowledge = {
-  ensureWorkspace: () => ({modelHash: 'test-hash'}),
+  ensureWorkspace: () => ({modelHash: 'test-hash',settings:{domain:'demo'}}),
   ensureIndex: async () => ({knowledge: graph, contractModel}),
 } as unknown as Parameters<typeof guidedTools>[1];
 const tools = guidedTools([], knowledge, new Map(), async () => {
@@ -252,7 +252,7 @@ const missText = discoverTool.output.render(missArgs as never, missRes as never)
 assert.match(missText, /未找到匹配项。/);
 assert.match(missText, /未命中项：entity: devce/);
 assert.match(missText, /相近候选：.*demo::Device::SOURCE/);
-assert.match(missText, /help::DATASETS/);
+assert.match(missText, /help::demo::DATASETS/);
 
 const directMiss = discoverConcepts(graph, {queries: [{entity: 'devce'}]});
 assert.ok(directMiss.queries[0].nearCandidates?.some(c => c.id === 'datasets/device'));

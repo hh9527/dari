@@ -34,9 +34,10 @@ assert(!manuals.has('ops::truncate'));
 assert(!manuals.has('ops::truncate_per'));
 assert.match(manuals.get('ops::fit_to_view')!.body, /faq::INTERMEDIATE_QUERY/);
 assert.match(manuals.get('ops::time_bucket')!.body, /HourOfDay/);
-assert.match(skill, /help::DATASETS/);
+assert.match(skill, /系统提示中列出的领域预读条目/);
+assert.doesNotMatch(skill, /dari\.json|help::<domain>/);
 assert.doesNotMatch(skill, /\bic::/);
-const stripCatalogs = (text: string) => text.replaceAll('help::DATASETS', '').replaceAll('help::TYPES', '').replaceAll('help::UNITS', '');
+const stripCatalogs = (text: string) => text.replaceAll('help::<domain>::DATASETS', '').replaceAll('help::<domain>::DOMAIN_DEFAULTS', '').replaceAll('help::<domain>::TYPES', '').replaceAll('help::UNITS', '');
 assert.doesNotMatch(stripCatalogs(skill), /help::|query_local!|每个顶层/);
 assert(!manuals.has('ops::join'));
 assert.deepEqual([...manuals.keys()].filter(id=>/^figures::[A-Z]/.test(id)).sort(),

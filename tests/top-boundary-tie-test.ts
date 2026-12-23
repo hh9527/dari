@@ -183,7 +183,7 @@ const sampleRows = [
 }
 
 // 2. Real IC Wasm + temporary SQLite DB end-to-end verification
-const wasmPath = fileURLToPath(new URL('../../lab-ontology/dist/ic-model.wasm', import.meta.url));
+const wasmPath = fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm', import.meta.url));
 if (existsSync(wasmPath)) {
   const dir = mkdtempSync(join(tmpdir(), 'dari-top-tie-'));
   const dbPath = join(dir, 'ic-tie.sqlite');
@@ -334,5 +334,5 @@ if (existsSync(wasmPath)) {
     rmSync(dir, { recursive: true, force: true });
   }
 } else {
-  console.log('top(N) boundary tie detection fixture tests passed (ic-model.wasm not found)');
+  console.log('top(N) boundary tie detection fixture tests passed (ontology_ic.wasm not found)');
 }

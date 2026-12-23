@@ -287,8 +287,8 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
   |> project({id: peer.id}) |> order_by(asc($.id)) |> top(5)}; answer tree! { Answer [] };`,model);
 }
 
-// 7. Optional end-to-end verification against rebuilt ic-model.wasm + SQLite when available
-const wasmUrl=new URL('../../lab-ontology/dist/ic-model.wasm',import.meta.url);
+// 7. Optional end-to-end verification against rebuilt ontology_ic.wasm + SQLite when available
+const wasmUrl=new URL('../../lab-ontology/dist/ontology_ic.wasm',import.meta.url);
 if(existsSync(wasmUrl)){
  const bridge=await openModel(wasmUrl.pathname,'Sqlite');
  const db=new DatabaseSync(':memory:');
@@ -303,7 +303,7 @@ if(existsSync(wasmUrl)){
   }; answer tree! { Answer [Table(data = r)] };`;
   const compiled=check(schemaCheck,bridge.model);
   assert.ok(compiled);
-  // Check allow_none + avg grain failure message from ic-model.wasm
+  // Check allow_none + avg grain failure message from ontology_ic.wasm
   const grainErr=analyze(`data r = query! {
    from(ic::NETWORK_DEVICE as d)
     |> connect(allow_none(d->kpis) as k)
