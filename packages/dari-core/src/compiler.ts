@@ -637,7 +637,22 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const ref=nullPolicy(field.value)??field.value;
    const binding=ref.k==='ref'&&ref.path.length===1&&query.bindings.find((b:Node)=>b.name===ref.path[0]);
    if(!binding){
-    if(shorthand)err(spec,'group_by requires a bound node or a named key record');
+    if(shorthand){
+     const aliases=query.bindings.flatMap((node:Node)=>{
+      const authored:Node|undefined=query.editorBindings?.findLast((editor:Node)=>editor.path[0]===node.name);
+      const name=node.displayName??authored?.displayPath?.[0];
+      const symbol=node.value.args?.[0]?.path?.[0];
+      const keys=symbol&&(datasetKeys(model?.abstractDatasetUnions?.get(symbol))??findDataset(model!,symbol)?.identityKeys);
+      if(!name||!presence.has(node.name)||!keys?.length)return [];
+      return [presence.get(node.name)?'deny_none('+name+')':name];
+     });
+     err(spec,'group_by requires a bound node or a named key record',{
+      code:'group-by-unbound',end:ref.end,
+      suggestion:aliases.length
+       ?'按目标节点的身份分组，可用写法：'+aliases.map((alias:string)=>'group_by('+alias+')').join('、')+'。'
+       :'先用 from(数据集 as 别名) 绑定节点，再按该别名分组。按维度分组使用 group_by({键名: 字段})。'
+     });
+    }
     dimensions.push(field);continue;
    }
    const symbol=binding.value.args[0].path[0];
@@ -2352,6 +2367,23 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   if(n.invalid)throw new UpstreamTypeUnavailable();
   if(p.host&&n.name==='ColumnChart')err(n,'Unknown component '+n.name+'; available figure components: '+p.host.components.join(', '));
   const attrs:Record<string,Node>=Object.create(null);for(const a of n.attrs){if(Object.hasOwn(attrs,a.name))err(a,'Duplicate attribute '+a.name);attrs[a.name]=a.value;}
+  function invalidFigureData(key:string,ref:Node,binding:Binding):never{
+   const t=binding.type,name=ref.path[0];
+   const expected=key==='data'
+    ?'Table(Schema) or Viewport(Schema)'+(n.name==='LineChart'?' or Pivot':'')
+    :'Table(Schema)';
+   const scalar=['scalar','nominal'].includes(present(t).kind);
+   const suggestion=key==='data'&&scalar
+    ?'如果要展示单值，使用 Kpi(label = "...") [UseValue(ref = '+name+')]。如果要展示表格，请输出有界行集。'
+    :t.kind==='schema'&&binding.ast.steps?.at(-1)?.name==='into_one'
+     ?'如果要展示表格，去掉 '+name+' 末尾的 into_one()，保留单行表。'
+     :t.kind==='schema'
+      ?'如果要把这条记录显示为表格，先准备 data rows = table(['+name+']);，再将 rows 传给组件。'
+      :'传入符合组件要求的有界行集。参见 figures::Table 或对应的图表文档。';
+   return err(ref,n.name+' '+key+' requires '+expected+'; got '+show(t),{
+    code:'figure-data-type',end:ref.end,suggestion
+   });
+  }
   function extractViewportSlice(spec:Record<string,any>,data:Binding,specNode:Node):{limit:number;offset:number}|undefined {
    if(Object.hasOwn(spec,'page_size')||Object.hasOwn(spec,'page'))
     err(specNode,'page_size and page are not configurable in spec; fit_to_view() automatically fits Table (10 rows by default) and charts automatically manage viewport/overview');
@@ -2427,10 +2459,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(ref?.k!=='ref'||ref.path.length!==1)err(ref??n,key+' requires a Table declaration reference');
     const data=p.bindings.get(ref.path[0]);
     if(!data&&failed.has(ref.path[0]))throw new UpstreamTypeUnavailable();
+    if(!data)return err(ref,'Unknown declaration '+ref.path[0]);
     if((data?.type.kind!=='table'&&!(key==='data'&&data?.type.kind==='viewport')&&!(key==='data'&&n.name==='LineChart'&&data?.type.kind==='pivot'))||data.type.inner?.kind!=='schema'){
      if(key==='data'&&data?.pivot)
       err(ref,n.name+' cannot use Pivot input',pivotLineDetails(data.pivot,ref.path[0]));
-     err(ref,key+' requires Table(Schema) or a LineChart pivot');
+     invalidFigureData(key,ref,data);
     }
     attributeType(key,data!.type);return data!;
    };
@@ -2487,14 +2520,25 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(attrs.ref){
     if(attrs.ref.k!=='ref'||attrs.ref.path.some((key:unknown)=>typeof key!=='string'))err(attrs.ref,'UseValue requires a direct scalar reference',{code:'value-reference',reason:'tree! 只引用已准备好的标量，不执行计算或默认值处理',suggestion:'先用 data prepared = ... 准备结果，再写 UseValue(ref = prepared) 或 UseValue(ref = prepared.field)'});
     const t=infer(attrs.ref,env);attributeType('ref',t);let base=t;while(base.kind==='option')base=base.inner!;
-    if(!['scalar','nominal'].includes(base.kind))err(attrs.ref,'UseValue requires a logical scalar reference; got '+show(t));
+    if(!['scalar','nominal'].includes(base.kind)){
+     const ref=attrs.ref,name=ref.path.join('.');
+     const fields=Object.entries(base.fields??{}).filter(([field,type])=>
+      /^[A-Za-z_][A-Za-z_0-9]*$/.test(field)&&['scalar','nominal'].includes(present(type).kind));
+     const suggestion=t.kind==='schema'&&fields.length
+      ?'选择单行中的标量字段，例如 UseValue(ref = '+name+'.'+fields[0][0]+')。'
+      :t.kind==='option'&&base.kind==='schema'
+       ?'先用 if let Some(row) = '+name+' 分支处理单行存在的情况，再引用 row 的标量字段。'
+       :t.kind==='table'||t.kind==='viewport'
+        ?'用 Table(data = '+name+') 展示行集；若要显示计数，对普通远端中间表使用 count() 得到标量，再用 UseValue 引用。'
+        :'先在 data 中准备一个标量，再用 UseValue(ref = 标量名)。';
+     err(ref,'UseValue requires a logical scalar reference; got '+show(t),{code:'use-value-type',end:ref.end,suggestion});
+    }
     if(attrs.format)n.checkedTimeFormat=timeFormat(attrs.format,t,env).checked;
    }
   }
   for(const a of signature[n.name])if(builtinComponents[n.name].attributes[a].required&&!attrs[a])err(n,'Missing attribute '+a+' on '+n.name);
   const lookup=(a:string)=>{const v=attrs[a];if(v?.k!=='ref'||v.path.length!==1)err(v??n,a+' requires a declaration reference');const b=p.bindings.get(v.path[0]);if(!b&&failed.has(v.path[0]))throw new UpstreamTypeUnavailable();if(!b)err(v,'Unknown declaration '+v.path[0]);attributeType(a,b!.type);return b!;};
-  if(['Table','ColumnChart'].includes(n.name)){const bound=presentationBound('data',lookup('data'));if(bound)throw bound;}
-  if(['Table','ColumnChart'].includes(n.name)){const b=lookup('data');if((b.type.kind!=='table'&&b.type.kind!=='viewport')||b.type.inner!.kind!=='schema')err(attrs.data,'Expected Schema rows');if(n.name==='ColumnChart'&&b.viewport)n.checkedViewport={limit:Math.min(b.viewport.max_limit,100),offset:0};for(const a of n.name==='ColumnChart'?['x','value']:[]){if(attrs[a].k!=='projection')err(attrs[a],'Use $.field to select a row field');const t=checkedProjection(attrs[a],b.type.inner!);let numeric=present(t);while(numeric.kind==='nominal')numeric=numeric.inner!;if(a==='value'&&!['Int','Float'].includes(numeric.name??''))err(attrs[a],'Chart value must be numeric or a newtype with numeric representation');}}
+  if(['Table','ColumnChart'].includes(n.name)){const b=lookup('data');if((b.type.kind!=='table'&&b.type.kind!=='viewport')||b.type.inner?.kind!=='schema')invalidFigureData('data',attrs.data,b);const bound=presentationBound('data',b);if(bound)throw bound;if(n.name==='ColumnChart'&&b.viewport)n.checkedViewport={limit:Math.min(b.viewport.max_limit,100),offset:0};for(const a of n.name==='ColumnChart'?['x','value']:[]){if(attrs[a].k!=='projection')err(attrs[a],'Use $.field to select a row field');const t=checkedProjection(attrs[a],b.type.inner!);let numeric=present(t);while(numeric.kind==='nominal')numeric=numeric.inner!;if(a==='value'&&!['Int','Float'].includes(numeric.name??''))err(attrs[a],'Chart value must be numeric or a newtype with numeric representation');}}
   if(n.name==='Table'){
    const data=lookup('data'),rowFields=data.type.inner!.fields!,fields={...rowFields},spec=attrs.spec?figureSpec(attrs.spec,fields,n,env):{};
    const viewport=extractViewportSlice(spec,data,attrs.spec??n);
@@ -2535,12 +2579,22 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
  }
  const declarations=composeRemotePlans(parsedDeclarations,(asset,d)=>d.severity==='error'?diagnostics.report({...d,asset}):p.warnings.push({...d,asset,severity:'warning'}));
  for(const e of syntaxFindings)diagnostics.report(faultDiagnostic(e,'syntax'));
+ const invalidQuerySource=(source:Node):Fault|undefined=>{
+  const name=source.path[0],bound=p.bindings.get(name);
+  if(!bound)return;
+  const suggestion=bound.type.kind==='viewport'
+   ?'保留不含 fit_to_view() 的远端中间表供下游查询。仅在独立展示分支使用 fit_to_view()。'
+   :'查询需要发布的数据集或可复用的远端中间表。请在生成标量或单行之前保留一个普通远端表。';
+  return new Fault('from cannot use '+name+' as a query source; got '+show(bound.type),source.at,{
+   code:'from-query-source',end:source.end,suggestion:suggestion+' 参见 faq::INTERMEDIATE_QUERY。'
+  });
+ };
  let localId=0;
  for(let declarationIndex=0;declarationIndex<declarations.length;declarationIndex++){
   const d=declarations[declarationIndex];
   asset=d.owner?d.owner+(d.label?' / '+d.label:''):d.name;
   if(d.k==='declaration'&&d.value.k==='query'&&!d.value.loweredBindings){
-   try{if(!model)err(d.value,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'远端结果类型尚未由模型证明；独立本地节点仍会继续检查',suggestion:'配置实现 ModelCheckPort 的集成模块后完成远端证明'});d.value=lowerNodeBindings(d.value,model,finding,warn);}catch(error){finding(error);failed.add(d.name);continue;}
+   try{if(!model)err(d.value,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'远端结果类型尚未由模型证明；独立本地节点仍会继续检查',suggestion:'配置实现 ModelCheckPort 的集成模块后完成远端证明'});d.value=lowerNodeBindings(d.value,model,finding,warn,invalidQuerySource);}catch(error){finding(error);failed.add(d.name);continue;}
   }
   if(d.k==='declaration'&&hasPlanBindings(d.value)){
    try{const expanded=lowerPlanBindings(d,()=>`@block/${localId++}`,new Set(p.bindings.keys()),model!,finding,settle,expandSelectedGroup,warn);declarations.splice(declarationIndex,1,...expanded);declarationIndex--;}
