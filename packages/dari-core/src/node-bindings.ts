@@ -781,6 +781,14 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
    const normalize=(node:Node):Node=>{
     if(node.k==='call'&&node.name==='exists'){
      if(isLegacyRelationExists(node))rejectLegacyExists(node);
+     const firstArg=node.args[0];
+     const policyNode=firstArg?.k==='bind'?firstArg.value:firstArg;
+     if(policyNode?.k==='call'&&['allow_none','deny_none'].includes(policyNode.name))
+      throw new Fault('exists does not take '+policyNode.name+'(...); write exists(node->role as peer, ...)',policyNode.at,{
+       code:'exists-policy-unsupported',end:policyNode.end,
+       reason:'exists(...) 是存在性半连接（本身不产生空行），不支持 '+policyNode.name+' 修饰。',
+       suggestion:'去掉 '+policyNode.name+'(...)，直接写 exists(node->role as peer, ...) 或 exists(right)。'
+      });
      let normalized=isNavExists(node)?lowerNavExists(node,active.size===1?current:'',projected,active):node;
      if([4,5].includes(normalized.args.length)&&!isNavExists(node)){
       const peerEndpoint=normalized.args.slice(1,3).find((endpoint:Node)=>

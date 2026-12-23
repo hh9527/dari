@@ -491,6 +491,23 @@ answer tree! { Answer [] };`,bridge.model).diagnostics;
   assert.equal(multipathConnectDiags.length,1,`multipathConnectDiags: ${JSON.stringify(multipathConnectDiags)}`);
   assert.equal(multipathConnectDiags[0].code,'multipath-connect-usage');
   assert.match(multipathConnectDiags[0].suggestion!,/filter\(exists\(/);
+
+  // Issue dari#84: exists(...) never accepts deny_none/allow_none, and diagnostics never bounce to connect(...)
+  for(const src of [
+   `data bad = query! { from(ic::PHYSICAL_LINK as l) |> filter(exists(deny_none(l->endpoint_sites) as s, s.site_name == "江州总部")) |> project({ id: l.physical_link_id }) |> top(5) }; answer tree! { Answer [] };`,
+   `data bad = query! { from(ic::PHYSICAL_LINK as l) |> filter(exists(deny_none(l->endpoint_sites as s), s.site_name == "江州总部")) |> project({ id: l.physical_link_id }) |> top(5) }; answer tree! { Answer [] };`,
+  ]){
+   const diags=analyze(src,bridge.model).diagnostics;
+   assert.equal(diags.length,1,`exists policy diags: ${JSON.stringify(diags)}`);
+   assert.equal(diags[0].code,'exists-policy-unsupported');
+   assert.ok(!diags[0].message.includes('Expected a published Relation symbol'));
+   assert.ok(!(diags[0].suggestion??'').includes('connect('));
+  }
+  const connectPolicyAs=analyze(`data bad = query! { from(ic::PHYSICAL_LINK as l) |> connect(deny_none(l->endpoint_sites as s)) |> top(5) }; answer tree! { Answer [] };`,bridge.model).diagnostics;
+  assert.equal(connectPolicyAs.length,1,`connectPolicyAs: ${JSON.stringify(connectPolicyAs)}`);
+  assert.equal(connectPolicyAs[0].code,'as-inside-policy');
+  assert.match(connectPolicyAs[0].suggestion!,/connect\(deny_none\(/);
+
   console.log('Issue #261 multi-path exists (model-side proof) tests passed');
  }finally{
   await bridge.close();
