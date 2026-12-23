@@ -139,13 +139,13 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
  const datasetReceipt=renderInfo({}, {data:{items:[{
   kind:'Dataset',id:'datasets/alarm',
   dari:{symbol:'ic::Alarm',dimensions:[
-   {name:'occurred_at',keys:['alarm_occur_utc_raw'],temporal:true,nullable_keys:[],description:'告警发生时间'},
+   {name:'occurred_at',keys:['occur_utc'],temporal:true,nullable_keys:[],description:'告警发生时间'},
    {name:'severity',keys:['severity'],temporal:false,nullable_keys:[],description:'严重级别'},
   ]},
   facts:{kind:'Event',grain:['id']},
  }]}} as Parameters<typeof renderInfo>[1]);
  const text=datasetReceipt[0].text;
- assert.match(text,/time_dimension alarm_occur_utc_raw \(dim: occurred_at\)/);
+ assert.match(text,/time_dimension occur_utc \(dim: occurred_at\)/);
  assert.doesNotMatch(text,/time_dimension occurred_at \[/);
  assert.match(text,/`dimension severity`/);
 }
@@ -294,7 +294,7 @@ if(existsSync(wasmUrl)){
  const db=new DatabaseSync(':memory:');
  try{
   const schemaCheck=`data r = query! {
-   from(ic::NETWORK_DEVICE) |> project({mfg: $.manufacturer, name: $.device_name})
+   from(ic::NETWORK_DEVICE) |> project({mfg: $.manufacturer, name: $.name})
     |> group_by({mfg: $.mfg}) |> project({
      mfg: $.mfg,
      ce_count: count_if(starts_with_exact($.name, "CE")),
@@ -330,7 +330,7 @@ if(existsSync(wasmUrl)){
      |> connect(deny_none(olt->kpis) as smp)
      |> filter(in_range(smp.ts, window))
      |> group_by({olt: olt.id, day: time_bucket(smp.ts, BucketUnit::Day, ctx.tz)})
-     |> project({olt: $.olt, day: $.day, daily_rate: avg(smp.ne_unreachable_rate)})
+     |> project({olt: $.olt, day: $.day, daily_rate: avg(smp.unreachable_rate)})
      |> order_by(desc($.daily_rate), asc($.olt), asc($.day)) |> top(5)
    };
    answer tree! { Answer [Table(data = top5)] };
@@ -343,7 +343,7 @@ if(existsSync(wasmUrl)){
   };
   data r = query! {
    from(ic::CURRENT_ALARM as a)
-    |> connect(allow_none(a->main_device), u as dev) |> project({id: a.alarm_csn})
+    |> connect(allow_none(a->main_device), u as dev) |> project({id: a.alarm_sequence_number})
   }; answer tree! { Answer [Table(data = r)] };`,bridge.model);
   assert.equal(unionAllowNone.diagnostics[0].code,'abstract-union');
   assert.match(unionAllowNone.diagnostics[0].suggestion??'',/做差.*!exists/);

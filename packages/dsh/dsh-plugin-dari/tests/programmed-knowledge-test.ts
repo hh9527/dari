@@ -5,6 +5,8 @@ import {
   dataKnowledgeContract,
   programmedKnowledgeContract,
   derivePublishedKnowledge,
+  discoverConcepts,
+  knowledgePoints,
   renderWholeVocabulary,
   buildRetrievalIndex,
 } from '@local/dari-model';
@@ -128,7 +130,7 @@ const baseGraph = {
 const vocabulary = [{ key: 'datasets/device', kind: 'Dataset', name: 'device', doc: '设备清单', aliases: ['设备'], owner: null, ownerValue: null }];
 const render = (terms: any[]) => renderWholeVocabulary({ terms, knowledge: baseGraph } as any);
 const words = (text: string): string[] => text.split('\n\n### 解释词表\n')[0].split('\n').slice(1).filter(Boolean).map((line) => line.slice(2));
-const term = (key: string, name: string, kind = 'Field', aliases: string[] = [], doc = '') => ({
+const term = (key: string, name: string, kind = 'Dimension', aliases: string[] = [], doc = '') => ({
   ...vocabulary[0],
   key,
   name,
@@ -139,9 +141,19 @@ const term = (key: string, name: string, kind = 'Field', aliases: string[] = [],
 assert.deepEqual(words(render([term('datasets/device', '设备', 'Dataset', ['终端', 'NE'], '设备清单')])).sort(), ['device', 'ne'].sort());
 assert.match(render([term('datasets/device', '设备', 'Dataset', ['终端', 'NE'], '设备清单')]), /### 解释词表\n- 设备,终端,NE:设备清单/);
 const dictionary = render([
-  term('datasets/a#fields/x', 'CPU'),
+  term('datasets/a#fields/raw_secret', 'raw_secret', 'Field'),
   term('datasets/a#dimensions/x', 'CPU'),
-  term('datasets/b#fields/x', 'CPU'),
+  term('datasets/b#dimensions/x', 'CPU'),
+  term('datasets/source_EntTerminalElement', 'source_EntTerminalElement', 'Dataset', ['ic::TERMINAL_DEVICE', '终端'], '接入终端'),
+  term('relations/source_EnterpriseNetworkLTP_X_TENANT_VIEW', 'source_EnterpriseNetworkLTP_X_TENANT_VIEW', 'Relation', ['ic::relations::NETWORK_PORT_BELONGS_TO_TENANT', '端口所属租户'], '端口归属'),
+  term('types/disk#values/NvMeOverFabricsType', 'NvMeOverFabricsType', 'Value'),
+  term('types/disk#values/NfSv3Type', 'NfSv3Type', 'Value'),
+  term('types/disk#values/NfSv4Type', 'NfSv4Type', 'Value'),
+  term('types/disk#values/FCoEType', 'FCoEType', 'Value'),
+  term('types/port#values/RoCePort', 'RoCePort', 'Value'),
+  term('types/dev#values/VoIpDevice', 'VoIpDevice', 'Value'),
+  term('datasets/a#dimensions/ip_address_ipv4', 'ip_address_ipv4', 'Dimension'),
+  term('datasets/a#dimensions/ipv6', 'ipv6', 'Dimension'),
   term('datasets/a#bindings/%7Bsecret%7D', '{"value":"x"}', 'Binding'),
   term('datasets/a#bindings/generated', '["sample"]', 'Binding', ['业务别名']),
   term('datasets/a#roles/role_63', 'role_63', 'Role'),
@@ -150,7 +162,16 @@ const dictionary = render([
   term('dimension_groups/' + 'a'.repeat(64), 'a'.repeat(64), 'DimensionGroup', ['ns/dimension/0']),
   term('measure_groups/' + 'b'.repeat(64), 'b'.repeat(64), 'MeasureGroup', ['流量']),
 ]);
+const dictWords = new Set(words(dictionary));
 assert.equal(words(dictionary).filter((x) => x === 'cpu').length, 1);
+for (const banned of ['raw', 'ent', 'ltp', 'source', 'pv', 'me', 'co', 'ro', 'ce', 'vo', 'sv', 'ipv']) {
+  assert.equal(dictWords.has(banned), false, `unexpected polluted word: ${banned}`);
+}
+for (const expected of ['terminal', 'device', 'network', 'port', 'belongs', 'tenant', 'ipv4', 'ipv6', 'nvme', 'fcoe', 'roce', 'voip', 'nfsv3', 'nfsv4']) {
+  assert.equal(dictWords.has(expected), true, `missing expected word: ${expected}`);
+}
+assert.match(dictionary, /- ic::TERMINAL_DEVICE,终端:接入终端/);
+assert.doesNotMatch(dictionary, /source_EntTerminalElement|source_EnterpriseNetworkLTP/);
 assert.doesNotMatch(dictionary, /业务别名|secret|sample|role_63|ns\/dimension|[ab]{64}|#fields/);
 assert.match(dictionary, /- major:重要/);
 assert(!words(dictionary).includes('0'));
@@ -168,3 +189,103 @@ const split = words(render([term('datasets/CPUUsage_rate', 'CPUUsage_rate', 'Dat
 assert.deepEqual(split.sort(), ['cpu', 'usage', 'rate'].sort());
 assert.deepEqual(words(render([term('datasets/AB_CPU_cpu', '告警', 'Dataset', ['CPU', 'cpu', '告警严重', 'IP', 'v2'], 'description')])).sort(), ['ab', 'cpu', 'ip'].sort());
 assert.deepEqual(words(render([term('datasets/IP_by_ID_of_OS', 'IP by ID of OS', 'Dataset', ['An at in to', 'ip'])])).sort(), ['id', 'ip', 'os'].sort());
+
+// Underscore-prefixed internal fields stay completely out of knowledge discovery;
+// public dimensions backed by sanitized underscore fields anchor to their own dimension address.
+const underscoreData = {
+  revision: 'underscore-test',
+  entities: [{ name: 'ThingById', entity: 'Thing', representation: 'String' }],
+  enums: [],
+  quantities: [],
+  datasets: [
+    {
+      id: 'ds',
+      description: { label: '测试集', summary: '测试集说明' },
+      subjects: [{ entity: 'Thing', field: 'id' }],
+      fields: [
+        {
+          name: '',
+          column: '',
+          aliases: [],
+          localized_texts: [],
+          descriptions: [{ kind: 'Dimension', id: 'public_label', label: '公开标签', summary: '由内部字段支撑的公开标签。' }],
+        },
+      ],
+      relation_sources: [],
+    },
+  ],
+  catalog: [
+    {
+      id: 'ds',
+      symbol: 'demo::DS',
+      members: [
+        { id: 'id', kind: 'dimension', logical: 'ThingById' },
+        { id: 'public_label', kind: 'dimension', logical: 'String' },
+      ],
+    },
+  ],
+  prepared_entities: [
+    {
+      id: 'ds',
+      table: 'ds_tbl',
+      grain: ['id'],
+      extension: null,
+      fields: [
+        { name: 'id', column: 'id', nullable: false, declared_type: 'ThingById', time: null },
+        { name: '_internal_key', column: 'internalKey', nullable: true, declared_type: 'String', time: null },
+        { name: '_backed', column: 'backedCol', nullable: true, declared_type: 'String', time: null },
+      ],
+      dimensions: [
+        {
+          id: 'id',
+          field_name: 'id',
+          computed: false,
+          nullable: false,
+          projectable: true,
+          filterable: true,
+          groupable: true,
+          ops: ['Eq'],
+          canonical_order: [],
+          ty: 'ThingById',
+        },
+        {
+          id: 'public_label',
+          field_name: '',
+          computed: false,
+          nullable: true,
+          projectable: true,
+          filterable: true,
+          groupable: false,
+          ops: ['Eq'],
+          canonical_order: [],
+          ty: 'String',
+        },
+      ],
+      measures: [],
+    },
+  ],
+  prepared_relations: [],
+  subsets: [],
+};
+const underscoreBuilt = buildKnowledgeFromData(underscoreData);
+const underscoreIndex = derivePublishedKnowledge(underscoreBuilt.graph, undefined, underscoreBuilt.vocabulary);
+const dsFact = (underscoreBuilt.graph as any).facts.find((f: any) => f.key === 'datasets/ds');
+assert.ok(dsFact, 'expected datasets/ds fact');
+assert.equal(Object.keys(dsFact.value.fields).some((k) => k.startsWith('_')), false, 'no _ fields in dataset fact');
+assert.equal(Object.keys(dsFact.value.dimensions).some((k) => k.startsWith('_')), false, 'no _ dims in dataset fact');
+assert.equal(dsFact.value.members.some((m: any) => m.name.startsWith('_') || m.field.includes('#fields/_')), false, 'no _ entries in members');
+assert.equal(JSON.stringify(dsFact.references).includes('#fields/_'), false, 'no _ in references');
+assert.equal(JSON.stringify(dsFact.reference_sites).includes('_internal_key') || JSON.stringify(dsFact.reference_sites).includes('_backed'), false, 'no _ in reference_sites');
+assert.equal(dsFact.value.dimensions.public_label.doc, '由内部字段支撑的公开标签。', 'sanitized _-backed dimension preserves Chinese doc');
+const backedMember = dsFact.value.members.find((m: any) => m.name === 'public_label');
+assert.equal(backedMember?.field, 'datasets/ds#dimensions/public_label', '_-backed dimension anchors to its own dimension address');
+const points = knowledgePoints(underscoreIndex.knowledge);
+assert.equal([...points.keys()].some((k) => k.includes('/_')), false, 'no _ points in knowledgePoints');
+const discovered = discoverConcepts(underscoreIndex.knowledge, { queries: [{ entity: 'Thing', member: ['公开标签'] }] }) as any;
+assert.equal(JSON.stringify(discovered).includes('_internal_key') || JSON.stringify(discovered).includes('_backed'), false, 'discoverConcepts must not leak _ fields');
+assert.equal(JSON.stringify(discovered).includes('public_label'), true, 'discoverConcepts must find public_label');
+const underscoreWords = words(renderWholeVocabulary(underscoreIndex));
+assert.equal(underscoreWords.includes('internal'), false, 'pure _ internal field must not enter VA vocabulary');
+assert.equal(underscoreWords.includes('backed'), false, '_-backed field raw name must not enter VA vocabulary');
+assert.equal(underscoreWords.includes('public'), true, 'public alias on _-backed field should enter VA vocabulary');
+console.log('Underscore-prefixed member exclusion and alias naming passed');

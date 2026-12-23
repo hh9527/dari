@@ -324,12 +324,12 @@ if(existsSync(wasmPath)){
  const bridge=await openModel(wasmPath,'Sqlite');
  try{
   const e2eCases:[string,string,RegExp?][]=[
-   ['remote-row-bound','data r = query! { from(ic::NETWORK_DEVICE as d) |> project({ id: d.id, name: d.device_name }) }; answer tree! { Answer [] };',/fit_to_view/],
-   ['business-ordering','data r = query! { from(ic::NETWORK_DEVICE as d) |> project({ id: d.id, ip: d.device_ip_address_ipv4 }) |> order_by(asc($.ip)) |> top(5) }; answer tree! { Answer [] };',/order_by_itag|排序/],
-   ['model-filter-operation','data r = query! { from(ic::NETWORK_DEVICE as d) |> filter(in_subnet(d.device_name, "10.0.0.0/8")) |> project({ id: d.id }) |> order_by(asc($.id)) |> top(5) }; answer tree! { Answer [] };',/in_subnet|IPv4/],
-   ['relation-grain','data r = query! { from(ic::NETWORK_DEVICE as d) |> connect(d->ap_kpis as k) |> connect(d->fans as f) |> group_by(d) |> project({ id: d.id, m: avg(k.hw_ap_eth_port_down_rate_mean) }) |> order_by(desc($.m)) |> top(5) }; answer tree! { Answer [] };',/group_by|主键/],
-   ['model-grouping','data r = query! { from(ic::NETWORK_DEVICE as d) |> group_by({ manu: d.manufacturer }) |> project({ manu: d.manufacturer, name: d.device_name, n: count() }) |> top(5) }; answer tree! { Answer [] };',/group_by|唯一决定/],
-   ['pivot-aggregate','data r = query! { from(ic::NETWORK_DEVICE as d) |> project({ manu: d.manufacturer, name: d.device_name, id: d.id }) |> pivot({ index: $.name, columns: $.manu, values: $.id, max_columns: 10 }) }; answer tree! { Answer [] };',/pivot|聚合/],
+   ['remote-row-bound','data r = query! { from(ic::NETWORK_DEVICE as d) |> project({ id: d.id, name: d.name }) }; answer tree! { Answer [] };',/fit_to_view/],
+   ['business-ordering','data r = query! { from(ic::NETWORK_DEVICE as d) |> project({ id: d.id, ip: d.ip_address_ipv4 }) |> order_by(asc($.ip)) |> top(5) }; answer tree! { Answer [] };',/order_by_itag|排序/],
+   ['model-filter-operation','data r = query! { from(ic::NETWORK_DEVICE as d) |> filter(in_subnet(d.name, "10.0.0.0/8")) |> project({ id: d.id }) |> order_by(asc($.id)) |> top(5) }; answer tree! { Answer [] };',/in_subnet|IPv4/],
+   ['relation-grain','data r = query! { from(ic::NETWORK_DEVICE as d) |> connect(d->ap_kpis as k) |> connect(d->fans as f) |> group_by(d) |> project({ id: d.id, m: avg(k.ethernet_port_downlink_rate_mean) }) |> order_by(desc($.m)) |> top(5) }; answer tree! { Answer [] };',/group_by|主键/],
+   ['model-grouping','data r = query! { from(ic::NETWORK_DEVICE as d) |> group_by({ manu: d.manufacturer }) |> project({ manu: d.manufacturer, name: d.name, n: count() }) |> top(5) }; answer tree! { Answer [] };',/group_by|唯一决定/],
+   ['pivot-aggregate','data r = query! { from(ic::NETWORK_DEVICE as d) |> project({ manu: d.manufacturer, name: d.name, id: d.id }) |> pivot({ index: $.name, columns: $.manu, values: $.id, max_columns: 10 }) }; answer tree! { Answer [] };',/pivot|聚合/],
   ];
   for(const [expectedCode,src,pattern] of e2eCases){
    const found=analyze(src,bridge.model).diagnostics;
@@ -354,8 +354,8 @@ if(existsSync(wasmPath)){
 data daily = query! {
  from(ic::PON_DEVICE_KPI as k)
  |> connect(deny_none(k->device) as d)
- |> group_by({ olt: d.pon_name, day: time_bucket(k.ts, BucketUnit::Day, ctx.tz) })
- |> project({ olt: d.pon_name, day: time_bucket(k.ts, BucketUnit::Day, ctx.tz), daily_rate: avg(k.ne_unreachable_rate) })
+ |> group_by({ olt: d.name, day: time_bucket(k.ts, BucketUnit::Day, ctx.tz) })
+ |> project({ olt: d.name, day: time_bucket(k.ts, BucketUnit::Day, ctx.tz), daily_rate: avg(k.unreachable_rate) })
  |> order_by(desc($.daily_rate))
  |> top(5)
 };
@@ -369,7 +369,7 @@ answer tree! { Answer [] };`;
   const ys049Src=`data ctx = context! { tz: Context::ClientTz };
 data base = query! {
  from(ic::PON_DEVICE_KPI as k)
- |> project({ ts: k.ts, rate: k.ne_unreachable_rate })
+ |> project({ ts: k.ts, rate: k.unreachable_rate })
 };
 data hourly = query! {
  from(base as b)
@@ -413,9 +413,9 @@ answer tree! { Answer [] };`,bridge.model).diagnostics;
   assert.equal(singleNodeUnknown.length,1,`singleNodeUnknown: ${JSON.stringify(singleNodeUnknown)}`);
   assert.equal(singleNodeUnknown[0].code,'unknown-model-member');
   assert.match(singleNodeUnknown[0].reason!,/ic::TENANT 不存在成员 industry/);
-  assert.match(singleNodeUnknown[0].reason!,/tenant_id/);
-  assert.match(singleNodeUnknown[0].reason!,/tenant_name/);
+  assert.match(singleNodeUnknown[0].reason!,/id/);
   assert.match(singleNodeUnknown[0].reason!,/main_tenant_id/);
+  assert.match(singleNodeUnknown[0].reason!,/name/);
   assert.ok(!singleNodeUnknown[0].reason!.includes('关系计划不会合并'));
   assert.ok(!singleNodeUnknown[0].reason!.includes('关系计划绑定不代表'));
 
@@ -429,17 +429,17 @@ answer tree! { Answer [] };`,bridge.model).diagnostics;
   assert.equal(multiNodeUnknown.length,1,`multiNodeUnknown: ${JSON.stringify(multiNodeUnknown)}`);
   assert.equal(multiNodeUnknown[0].code,'unknown-model-member');
   assert.match(multiNodeUnknown[0].reason!,/关系计划不会合并/);
-  assert.match(multiNodeUnknown[0].reason!,/tenant_id/);
-  assert.match(multiNodeUnknown[0].reason!,/tenant_name/);
+  assert.match(multiNodeUnknown[0].reason!,/id/);
   assert.match(multiNodeUnknown[0].reason!,/main_tenant_id/);
+  assert.match(multiNodeUnknown[0].reason!,/name/);
   console.log('Issue #260 unknown-model-member diagnostic tests passed');
 
   // Issue #261: multi-path exists is proved & lowered natively inside lab-ontology.
   const ys021Src=`data site_links = query! {
  from(ic::PHYSICAL_LINK as l)
  |> filter(exists(l->endpoint_sites as s, s.site_name == "江州总部"))
- |> filter((l.physical_link_a_ne_name != l.physical_link_z_ne_name) |> unwrap_or(False))
- |> project({ link_id: l.physical_link_id, a_ne: l.physical_link_a_ne_name, z_ne: l.physical_link_z_ne_name })
+ |> filter((l.a_device_name != l.z_device_name) |> unwrap_or(False))
+ |> project({ link_id: l.id, a_ne: l.a_device_name, z_ne: l.z_device_name })
  |> order_by(asc($.link_id))
  |> top(10)
 };
@@ -453,7 +453,7 @@ answer tree! { Answer [] };`;
   const negMultipathSrc=`data other_links = query! {
  from(ic::PHYSICAL_LINK as l)
  |> filter(!exists(l->endpoint_sites as s, s.site_name == "江州总部"))
- |> project({ link_id: l.physical_link_id })
+ |> project({ link_id: l.id })
  |> order_by(asc($.link_id))
  |> top(5)
 };
@@ -463,7 +463,7 @@ answer tree! { Answer [] };`;
   const alarmSitesSrc=`data site_alarms = query! {
  from(ic::CURRENT_ALARM as a)
  |> filter(exists(a->main_device_sites as s, s.site_name == "江州总部"))
- |> project({ csn: a.alarm_csn })
+ |> project({ csn: a.alarm_sequence_number })
  |> order_by(asc($.csn))
  |> top(5)
 };
@@ -473,7 +473,7 @@ answer tree! { Answer [] };`;
   const multipathCountDiags=analyze(`data bad = query! {
  from(ic::PHYSICAL_LINK as l)
  |> filter(exists(l->endpoint_sites as s, s.site_name == "江州总部", 2))
- |> project({ link_id: l.physical_link_id })
+ |> project({ link_id: l.id })
  |> order_by(asc($.link_id))
  |> top(5)
 };
@@ -484,7 +484,7 @@ answer tree! { Answer [] };`,bridge.model).diagnostics;
   const multipathConnectDiags=analyze(`data bad = query! {
  from(ic::PHYSICAL_LINK as l)
  |> connect(deny_none(l->endpoint_sites) as s)
- |> project({ link_id: l.physical_link_id, site_id: s.site_id })
+ |> project({ link_id: l.id, site_id: s.id })
  |> top(5)
 };
 answer tree! { Answer [] };`,bridge.model).diagnostics;

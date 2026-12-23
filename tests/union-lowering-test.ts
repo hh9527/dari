@@ -33,7 +33,7 @@ if (!existsSync(wasmUrl)) {
         data window = rolling_range(ctx.now, days(7));
         data hit = query! {
           from(ic::CURRENT_ALARM as a)
-          |> filter(in_range(a.alarm_occur_utc_raw, window))
+          |> filter(in_range(a.occur_utc, window))
           |> connect(deny_none(a->main_device) as d)
           |> group_by(d)
           |> project({device_id: d.device_id, device: d.name, kind: d.resource_kind, alarms: count()})
@@ -97,13 +97,13 @@ if (!existsSync(wasmUrl)) {
         data window = rolling_range(ctx.now, days(7));
         data n = query! {
           from(ic::CURRENT_ALARM as a)
-          |> filter(in_range(a.alarm_occur_utc_raw, window))
+          |> filter(in_range(a.occur_utc, window))
           |> filter(exists(a->main_device as d, d.resource_kind == ic::ResourceKind::NetworkDevice))
           |> count()
         };
         data m = query! {
           from(ic::CURRENT_ALARM as a)
-          |> filter(in_range(a.alarm_occur_utc_raw, window))
+          |> filter(in_range(a.occur_utc, window))
           |> filter(!exists(a->main_device))
           |> count()
         };
@@ -117,7 +117,7 @@ if (!existsSync(wasmUrl)) {
       assert.ok(check(`
         data rows = query! {
           union_all!(ic::AbstractDevice, [
-            from(ic::NETWORK_DEVICE as n) |> filter(contains(n.device_name, "SW")),
+            from(ic::NETWORK_DEVICE as n) |> filter(contains(n.name, "SW")),
             from(ic::STORAGE_DEVICE as s) |> filter(contains(s.name, "存储"))
           ] as d)
           |> project({id: d.device_id, name: d.name, kind: d.resource_kind})
@@ -132,10 +132,10 @@ if (!existsSync(wasmUrl)) {
         data window = rolling_range(ctx.now, days(7));
         data rows = query! {
           from(ic::CURRENT_ALARM as a)
-          |> filter(in_range(a.alarm_occur_utc_raw, window))
+          |> filter(in_range(a.occur_utc, window))
           |> connect(deny_none(a->main_device) as d)
           |> filter(d.resource_kind == ic::ResourceKind::NetworkDevice)
-          |> project({csn: a.alarm_csn})
+          |> project({csn: a.alarm_sequence_number})
           |> order_by(asc($.csn)) |> fit_to_view()
         };
         answer tree! { Answer [Table(data = rows)] };
@@ -147,7 +147,7 @@ if (!existsSync(wasmUrl)) {
         data r = query! {
           from(ic::CURRENT_ALARM as a)
           |> connect(allow_none(a->main_device), u as dev)
-          |> project({id: a.alarm_csn})
+          |> project({id: a.alarm_sequence_number})
         };
         answer tree! { Answer [Table(data = r)] };
       `, bridge.model, contextOptions);

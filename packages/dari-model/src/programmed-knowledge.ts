@@ -81,31 +81,38 @@ function collectNotes(spec: Record<string, any> | undefined, fieldSet: Set<strin
     }
   }
   for (const f of spec.fields || []) {
-    if (fieldSet && !fieldSet.has(f.name)) continue;
-    const fn = ensure(byField, f.name);
+    const hasPublicField =
+      typeof f.name === 'string' &&
+      f.name.length > 0 &&
+      !f.name.startsWith('_') &&
+      (!fieldSet || fieldSet.has(f.name));
+    const fn = hasPublicField ? ensure(byField, f.name) : null;
     for (const a of f.aliases || []) {
+      if (typeof a.id !== 'string' || a.id.startsWith('_')) continue;
       const cat = a.kind === 'Measure' ? 'measures' : 'dimensions';
       ensure(byKey, cat + '/' + a.id).names.push(a.label);
-      fn.names.push(a.label);
+      if (fn) fn.names.push(a.label);
     }
     for (const lt of f.localized_texts || []) {
+      if (typeof lt.id !== 'string' || lt.id.startsWith('_')) continue;
       const cat = lt.kind === 'Measure' ? 'measures' : 'dimensions';
       const n = ensure(byKey, cat + '/' + lt.id);
       n.names.push(lt.label);
-      fn.names.push(lt.label);
+      if (fn) fn.names.push(lt.label);
       if (lt.summary) {
         n.docs.push(lt.summary);
-        fn.docs.push(lt.summary);
+        if (fn) fn.docs.push(lt.summary);
       }
     }
     for (const desc of f.descriptions || []) {
+      if (typeof desc.id !== 'string' || desc.id.startsWith('_')) continue;
       const cat = desc.kind === 'Measure' ? 'measures' : 'dimensions';
       const n = ensure(byKey, cat + '/' + desc.id);
       n.names.push(desc.label);
-      fn.names.push(desc.label);
+      if (fn) fn.names.push(desc.label);
       if (desc.summary) {
         n.docs.push(desc.summary);
-        fn.docs.push(desc.summary);
+        if (fn) fn.docs.push(desc.summary);
       }
     }
   }
@@ -229,6 +236,7 @@ export function buildKnowledgeFromData(data: Record<string, any>): ModelKnowledg
     const fieldSet = new Set<string>();
 
     for (const f of pe.fields || []) {
+      if (!f.name || typeof f.name !== 'string' || f.name.startsWith('_')) continue;
       fieldSet.add(f.name);
       const extField = pe.extension && Array.isArray(pe.extension.fields) && pe.extension.fields.includes(f.name);
       const tKey = addr('types', f.declared_type);
@@ -328,10 +336,9 @@ export function buildKnowledgeFromData(data: Record<string, any>): ModelKnowledg
         { name: string; field: string; dimensions: string[]; measures: string[]; counters: string[]; types: string[] }
       >();
       for (const [id, d] of Object.entries(dimensions)) {
-        const f = d.field as string | undefined;
-        if (!f) continue;
+        const f = (d.field as string | undefined) || memberAddr(dsId, 'dimensions', id);
         const p = memberMap.get(f) || {
-          name: decodeURIComponent(f.split('/').at(-1)!),
+          name: id,
           field: f,
           dimensions: [],
           measures: [],
@@ -343,12 +350,14 @@ export function buildKnowledgeFromData(data: Record<string, any>): ModelKnowledg
         memberMap.set(f, p);
       }
       for (const [id, m] of Object.entries(measures)) {
-        const f = (m.field || m.anchor_field) as string | undefined;
-        if (!f) continue;
+        const rawField = (m.field || m.anchor_field) as string | undefined;
+        const f = rawField || memberAddr(dsId, 'measures', id);
         const isCounter = m.aggregate === 'Count';
         const key = isCounter ? memberAddr(dsId, 'measures', id) : f;
-        const name = isCounter ? id : decodeURIComponent(f.split('/').at(-1)!);
-        const p = memberMap.get(key) || { name, field: f, dimensions: [], measures: [], counters: [], types: [] };
+        const existing = memberMap.get(key);
+        const rawName = rawField ? decodeURIComponent(rawField.split('/').at(-1)!) : id;
+        const name = isCounter ? id : existing ? existing.name : rawName.startsWith('_') ? id : rawName;
+        const p = existing || { name, field: f, dimensions: [], measures: [], counters: [], types: [] };
         p[isCounter ? 'counters' : 'measures'].push(memberAddr(dsId, 'measures', id));
         if (typeof m.type === 'string' && !p.types.includes(m.type)) p.types.push(m.type);
         memberMap.set(key, p);

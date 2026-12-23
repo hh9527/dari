@@ -30,8 +30,8 @@ data rows = query! {
 ```text
 data topname = query! {
     let a = from(demo::current_alarm);
-    let selected = a |> filter(a.alarm_occur_utc_raw >= wins[0].start.epoch_millis
-        && a.alarm_occur_utc_raw < wins[1].end.epoch_millis);
+    let selected = a |> filter(a.occur_utc >= wins[0].start.epoch_millis
+        && a.occur_utc < wins[1].end.epoch_millis);
     let output = project({name:selected.alarm_name,cnt:selected.alarm_count});
     output |> order_by(desc(output.cnt)) |> top(10)
 };
