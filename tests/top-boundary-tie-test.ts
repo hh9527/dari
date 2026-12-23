@@ -257,13 +257,13 @@ if (existsSync(wasmPath)) {
         data top1_alias = top1_opt;
         data top_unique = query! {
           from(ic::CURRENT_ALARM as a)
-          |> project({ csn: a.alarm_csn, name: a.alarm_name })
+          |> project({ csn: a.alarm_sequence_number, name: a.alarm_name })
           |> order_by(asc($.csn))
           |> top(2)
         };
         data per_grp = query! {
           from(ic::CURRENT_ALARM as a)
-          |> project({ name: a.alarm_name, csn: a.alarm_csn, sev: a.alarm_severity })
+          |> project({ name: a.alarm_name, csn: a.alarm_sequence_number, sev: a.severity })
           |> top_per({ name: $.name }, desc($.sev), 2, asc($.csn))
           |> order_by(asc($.name), asc($.csn))
           |> top(20)

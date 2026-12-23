@@ -24,7 +24,7 @@ try {
   check(`
     data rows = query! {
       from(ic::NETWORK_DEVICE as d)
-      |> project({ id: d.id, name: d.device_name })
+      |> project({ id: d.id, name: d.name })
       |> order_by(asc($.id))
       |> top(100)
     };
@@ -34,7 +34,7 @@ try {
   assert.throws(() => check(`
     data rows = query! {
       from(ic::NETWORK_DEVICE as d)
-      |> project({ id: d.id, name: d.device_name })
+      |> project({ id: d.id, name: d.name })
       |> order_by(asc($.id))
       |> top(101)
     };
@@ -45,7 +45,7 @@ try {
   assert.throws(() => check(`
     data rows = query! {
       from(ic::NETWORK_DEVICE as d)
-      |> project({ id: d.id, name: d.device_name })
+      |> project({ id: d.id, name: d.name })
     };
     answer tree! { Answer [Table(data = rows)] };
   `, bridge.model, { host: dariHost }), (error: unknown) => {
@@ -60,7 +60,7 @@ try {
   const sampleBounded = check(`
     data rows = query! {
       from(ic::NETWORK_DEVICE as d)
-      |> project({ id: d.id, name: d.device_name })
+      |> project({ id: d.id, name: d.name })
       |> order_by(asc($.id))
       |> top(1)
     };
@@ -83,7 +83,7 @@ try {
   assert.throws(() => check(`
     data rows = query! {
       from(ic::NETWORK_DEVICE as d)
-      |> project({ id: d.id, name: d.device_name })
+      |> project({ id: d.id, name: d.name })
     };
     answer tree! { Answer [Table(data = rows)] };
   `, unboundedModel, { host: dariHost }), /Remote execution requires a proven result bound \(unbounded\)[\s\S]*有限视界[\s\S]*n <= 100[\s\S]*线数 <= 10、点数 <= 100/);
@@ -151,7 +151,7 @@ try {
   const selfLabelProg = check(`
     data rows = query! {
       from(ic::NETWORK_DEVICE as d)
-      |> project({ id: d.id, name: d.device_name, ip: d.device_ip_address })
+      |> project({ id: d.id, name: d.name, ip: d.ip_address })
       |> order_by(asc($.id))
       |> fit_to_view()
     };
@@ -199,7 +199,7 @@ try {
   assert.throws(() => check(`
     data rows = query! {
       from(ic::NETWORK_DEVICE as d)
-      |> group_by(allow_none({ a: d.device_name, b: d.manufacturer }))
+      |> group_by(allow_none({ a: d.name, b: d.manufacturer }))
       |> project({ a: $.a, b: $.b, n: count() })
       |> order_by(desc($.n))
       |> top(5)
@@ -218,13 +218,13 @@ try {
       data right = query! {
         from(ic::NETWORK_DEVICE as rd)
         |> connect(deny_none(rd->site) as rs)
-        |> project({ id: rd.id, site_id: rs.site_id })
+        |> project({ id: rd.id, site_id: rs.id })
       };
       data rows = query! {
         from(ic::NETWORK_DEVICE as d)
         |> filter(${expr})
         |> connect(${policy}(d->site) as s)
-        |> project({ id: d.id, name: d.device_name, site: s.site_name })
+        |> project({ id: d.id, name: d.name, site: s.site_name })
         |> order_by(asc($.id))
         |> top(10)
       };

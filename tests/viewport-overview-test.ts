@@ -203,7 +203,7 @@ try {
     data rx = query! {
       from(ic::PON_ONU_KPI as k)
       |> filter(k.res_id == ic::PonElementById("onu-1"))
-      |> project({ ts: k.onu_kpi_ts, power: k.onu_hw_optics_rx_power })
+      |> project({ ts: k.ts, power: k.receive_optical_power })
       |> order_by(asc($.ts))
       |> fit_to_view()
     };
