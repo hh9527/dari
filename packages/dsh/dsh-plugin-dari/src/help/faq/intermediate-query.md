@@ -2,6 +2,8 @@
 
 普通远端表只供后续远端查询组合时，保留全量。若同时要展示清单，单独对展示分支限行。下面的统计覆盖全部命中记录。
 
+`connect(right)` 和 `exists(...)` 的参照查询必须保留为普通关系计划。若要展示同一查询的结果，在单独的分支使用 `fit_to_view()` 或 `pivot()`。
+
 ```dari
 data hits = query! {
     from(demo::EVENT as e)

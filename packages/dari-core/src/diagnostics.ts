@@ -7,6 +7,14 @@ const publicName=(text:string|undefined)=>text?.replace(/@local\/(?:\d+\/)+([A-Z
 export function faultDiagnostic(error:Fault,stage:Diagnostic['stage'],asset?:string):Diagnostic {
  return {at:error.at,message:publicName(error.message)!,stage,...error.details,asset:publicName(error.details.asset??asset),expression:publicName(error.details.expression),reason:publicName(error.details.reason),suggestion:publicName(error.details.suggestion)};
 }
+export function requireComposableRelation(node:Node,name:string):void {
+ if(!node.relationTerminal)return;
+ throw new Fault('Top-level query '+name+' ends with '+node.relationTerminal+'() and cannot be used as a relation input',node.expandedAt??node.at,{
+  code:'materialized-top-level-data',end:node.expandedEnd??node.end,
+  reason:'顶层查询 '+name+' 的末尾算子 '+node.relationTerminal+'() 生成独立结果。关联或存在性筛选需要可复用的关系计划。',
+  suggestion:'将 '+name+' 拆成普通关系查询和独立的结果分支。在 connect 或 exists 中引用普通关系查询，把 '+node.relationTerminal+'() 放到结果分支。'
+ });
+}
 // Same collection contract as DARI: scoped findings, checkpoints, stable deduplication.
 export class DiagnosticCollector {
  private entries:Diagnostic[]=[];

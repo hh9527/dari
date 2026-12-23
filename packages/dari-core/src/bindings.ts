@@ -1,7 +1,7 @@
 import {columnDataset,datasetKeys,evidenceMembers,inferDataset,joinDataset,sourceDataset,type Dataset} from './dataset.ts';
 import {findDataset,type ModelCheckPort} from './model.ts';
 import {Fault,type Node} from './syntax.ts';
-import {checkBindings,type Diagnostic,type WarnReporter} from './diagnostics.ts';
+import {checkBindings,requireComposableRelation,type Diagnostic,type WarnReporter} from './diagnostics.ts';
 
 // Resolve lexical relation bindings to a DAG of ordinary typed query plans.
 // This phase resolves names and input dependencies; the compiler/model still owns typing.
@@ -175,6 +175,7 @@ export function resolvePlanNames(block:Node,_report?:(diagnostic:Diagnostic)=>vo
 // plans so that extracting a subquery cannot capture a caller's bindings.
 export function composeRemotePlans(declarations:Node[],warn:(name:string,d:Diagnostic)=>void):Node[]{
  const plans=new Map<string,Node>();
+ const relationTerminals=new Map<string,string>();
  const dependencies=new Map<Node,Set<Node>>();
  const consumed=new Set<Node>();
  const materialized=new Set<Node>();
@@ -195,7 +196,13 @@ export function composeRemotePlans(declarations:Node[],warn:(name:string,d:Diagn
   const inputs=new Set<Node>();
   visit(declaration.value,node=>{
    const source=plans.get(node.path[0]);
-   if(!source)return;
+   if(!source){
+    if(query){
+     const terminal=relationTerminals.get(node.path[0]);
+     if(terminal)node.relationTerminal=terminal;
+    }
+    return;
+   }
    if(!query||typeof node.path[1]==='number'||['total_count','fetched_count','has_boundary_tie'].includes(node.path[1])){
     materialized.add(source);
     return;
@@ -207,7 +214,9 @@ export function composeRemotePlans(declarations:Node[],warn:(name:string,d:Diagn
   });
   if(inputs.size)dependencies.set(declaration,inputs);
   if(!query||duplicate||declaration.declarationKind!=='data'||declaration.annotation)continue;
-  if(!['into_opt','into_one','fit_to_view','count','count_distinct','pivot'].includes(value.steps.at(-1)?.name))plans.set(name,declaration);
+  const terminal=value.steps.at(-1)?.name;
+  if(['into_opt','into_one','fit_to_view','count','count_distinct','pivot'].includes(terminal))relationTerminals.set(name,terminal);
+  else plans.set(name,declaration);
  }
  const outputs=declarations.filter(d=>!consumed.has(d)||materialized.has(d));
  return outputs.map(d=>{
@@ -297,6 +306,14 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    if(local?.kind==='value')return {...n,path:[local.name,...n.path.slice(1)],displayPath:n.displayPath??n.path};
    if(local?.kind==='relation'){
     onMissing?.(n,local);
+    if(n.path[0].startsWith('@plan/')&&n.path.length===2){
+     const column=(n.displayPath??n.path).join('.');
+     fail({...n,at:n.expandedAt??n.at},'Column '+column+' belongs to another query and cannot be used directly as a scalar here',{
+      code:'cross-query-scalar-unsupported',end:n.expandedEnd??n.end,
+      reason:'另一条关系查询的投影列可以有多行。当前表达式需要本查询列或一个标量值。',
+      suggestion:'若要按值相等筛选，请将参照查询的匹配列投影出来，再用 filter(exists(当前列, '+column+'))。若需要聚合阈值，请先在参照查询中计算聚合。证明恰好一行时可用 into_one()，再将所需字段绑定为标量参数。'
+     });
+    }
     const visible=visibleBindings(scope);
     fail({...n,at:n.expandedAt??n.at},'Relation '+displayBinding(n)+' is not an input of this plan',{
      code:'relation-scope',end:n.expandedEnd??n.end,
@@ -331,7 +348,10 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  }
  function useRelation(name:string,n:Node):Relation{
   const local=locals.get(name);
-  if(!local||local.kind!=='relation')fail(n,'Unknown relation binding '+displayBinding(n),{code:'relation-input',reason:'此算子需要当前查询块中的关系绑定',suggestion:'使用 from(Dataset as x) 绑定源节点，或在顶层 data 声明可复用的子查询。'});
+  if(!local||local.kind!=='relation'){
+   requireComposableRelation(n,displayBinding(n));
+   fail(n,'Unknown relation binding '+displayBinding(n),{code:'relation-input',reason:'此算子需要当前查询块中的关系绑定',suggestion:'使用 from(Dataset as x) 绑定源节点，或在顶层 data 声明可复用的子查询。'});
+  }
   // Bindings are immutable: composing a plan never alters its sibling branches.
   // A deferred projection shares its field array with the input plan. Fork
   // that graph together so a sibling cannot add fields to this consumer.
@@ -416,7 +436,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const byValue=!connecting&&op.args.length===2&&(op.args[0]?.k==='ref'&&op.args[0].path.length===2||op.args[0]?.k==='projection'&&op.args[0].path.length===1&&!op.args[0].path[0].endsWith('?'))&&op.args[1]?.k==='ref'&&op.args[1].path.length===2;
   const edge=!byValue&&op.args.length===2?(connecting?(explicitPolicy?explicitPolicy.args[0]:policy):op.args[0]):undefined;
   if(edge&&(edge.k!=='ref'||edge.path.length!==1))fail(edge,'Expected a published Relation symbol');
-  const peer=byValue?ref(op.args[1].path[0],op.args[1].at):connecting&&!edge?(explicitPolicy?explicitPolicy.args[0]:policy):op.args.at(-1);
+  const peer=byValue?{...op.args[1],path:[op.args[1].path[0]]}:connecting&&!edge?(explicitPolicy?explicitPolicy.args[0]:policy):op.args.at(-1);
   if(peer.k!=='ref'||peer.path.length!==1)fail(peer,'Expected a projected result binding');
   if(connecting&&!edge&&(peer.path[0].includes('::')||model.relations?.[peer.path[0]]))
    fail(peer,'Cannot connect model relation '+displayBinding(peer)+' directly on a projected or union_all! result',{

@@ -261,7 +261,33 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
  assert.equal(spanReport.diagnostics[0].asset,'base');
 }
 
-// 6. Optional end-to-end verification against rebuilt ic-model.wasm + SQLite when available
+// 6. Relation diagnostics distinguish known results and out-of-scope columns.
+{
+ const model=makePort();
+ const peer=(suffix:string)=>`data peer = query! {
+  from(demo::Device as a) |> project({id: a.id}) ${suffix}
+ };`;
+ const query=(operation:string)=>`data r = query! {
+  from(demo::Device as a) |> project({id: a.id}) ${operation}
+  |> order_by(asc($.id)) |> top(5)
+ }; answer tree! { Answer [] };`;
+ for(const operation of ['|> connect(deny_none(peer) as p)','|> filter(exists(peer))','|> filter(exists($.id, peer.id))']){
+  const result=analyze(peer('|> order_by(asc($.id)) |> fit_to_view()')+query(operation),model);
+  assert.equal(result.diagnostics[0].code,'materialized-top-level-data');
+  assert.match(result.diagnostics[0].reason??'',/peer.*fit_to_view/);
+  assert.match(result.diagnostics[0].suggestion??'',/普通关系查询/);
+  check(peer('')+query(operation),model);
+ }
+ const comparison=analyze(peer('')+query('|> filter($.id == max(peer.id))'),model);
+ assert.equal(comparison.diagnostics[0].code,'cross-query-scalar-unsupported');
+ assert.match(comparison.diagnostics[0].suggestion??'',/exists\(当前列, peer\.id\)/);
+ const scalarView=peer('|> order_by(asc($.id)) |> fit_to_view()');
+ check(scalarView+'data total = peer.total_count; answer tree! { Answer [UseValue(ref = total)] };',model);
+ check(scalarView+`data r = query! {from(demo::Device as peer) |> filter(peer.id == "d1")
+  |> project({id: peer.id}) |> order_by(asc($.id)) |> top(5)}; answer tree! { Answer [] };`,model);
+}
+
+// 7. Optional end-to-end verification against rebuilt ic-model.wasm + SQLite when available
 const wasmUrl=new URL('../../lab-ontology/dist/ic-model.wasm',import.meta.url);
 if(existsSync(wasmUrl)){
  const bridge=await openModel(wasmUrl.pathname,'Sqlite');
