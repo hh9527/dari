@@ -370,9 +370,11 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   const union=model?.abstractDatasetUnions?.get(sourceDataset.id);
   const unionRelation=union?.relations?.find(relation=>relation.fromRole===role);
   if(unionRelation){
-   const peer=Object.values(model!.datasets).find(candidate=>candidate.id===unionRelation.peer);
+   const unionSource=model?.abstractDatasetUnions?.has(unionRelation.peer)
+    ?{k:'call',name:'from',unionSource:true,args:[ref(unionRelation.peer,site.at)],at:site.at}:undefined;
+   const peer=unionSource?dataset(unionSource):Object.values(model!.datasets).find(candidate=>candidate.id===unionRelation.peer);
    if(!peer)return fail(site,'Relation peer must resolve to a published Dataset');
-   return {kind:'match',resolvedSymbol:{...ref(unionRelation.symbol,nav.roleAt??site.at),end:nav.end},peerDataset:peer,forward:true};
+   return {kind:'match',resolvedSymbol:{...ref(unionRelation.symbol,nav.roleAt??site.at),end:nav.end},peerDataset:peer,forward:true,unionSource};
   }
   const byId=new Map<string,RelationSymbol>();
   for(const relation of [...Object.values(model?.relations??{}),...(model?.inheritedRelations??[])]){

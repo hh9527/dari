@@ -62,6 +62,24 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         }
 
         const query = (body: string, decls = '') => `${decls}\ndata rows=query! {${body}}; answer tree! {Answer [Table(data=rows)]};`;
+        const fanDevices = `from_union!(ic::AbstractDevice + ic::IsManaged + ic::WithFan, ic::ALL_DEVICES as d)`;
+        const fanAlarm = query(`${fanDevices}
+            |> filter(exists(d->fans as f, True))
+            |> filter(exists(d->main_alarms as a, a.cleared == ic::AlarmCleared::Uncleared
+                && (a.severity == ic::AlarmSeverity::Major || a.severity == ic::AlarmSeverity::Critical)))
+            |> project({ip:d.ip_address}) |> distinct() |> order_by(asc($.ip)) |> fit_to_view()`);
+        check(fanAlarm, {...bridge.model, check_type(intent, input) {
+            const result = bridge.model.check_type(intent, input);
+            const {sql} = bridge.bind(result.plan, []);
+            assert.equal(sql.match(/\bEXISTS\b/g)?.length, 6);
+            assert.equal(sql.match(/T_CURRENT_ALARM/g)?.length, 3);
+            assert.doesNotMatch(sql, /EntPonElement|EntCollaborationElement|COUNT\(/);
+            return result;
+        }});
+        check(query(`${fanDevices} |> connect(deny_none(d->fans) as f)
+            |> filter(contains(f.component_name,"Fan"))
+            |> project({fan:f.component_name}) |> order_by(asc($.fan)) |> top(5)`), bridge.model);
+        assert.throws(() => check(fanAlarm.replace(' + ic::WithFan', ''), bridge.model), /WithFan/);
         const idsDecl = `data ids = query! {
             from(ic::NETWORK_DEVICE_KPI as k) |> project({id:k.res_id}) |> distinct()
         };`;
@@ -83,18 +101,18 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         const composite = query(`
             from(ic::CURRENT_ALARM as a)
             |> filter(exists(a->main_device, devices))
-            |> group_by({device:deny_none({kind:a.reported_resource_domain,id:a.main_device_id})})
+            |> group_by({device:deny_none({kind:a.main_resource_domain,id:a.main_device_id})})
             |> project({id:$.id,kind:$.kind,n:count()})
             |> order_by(desc($.n)) |> top(5)
         `, devicesDecl);
         check(composite,bridge.model);
         const rematched = composite.replace('|> order_by','|> filter(exists(devices)) |> order_by');
         check(rematched,bridge.model);
-        const repeated = composite.replace('device:deny_none', 'other:deny_none({kind:a.reported_resource_domain,id:a.main_device_id}),device:deny_none');
+        const repeated = composite.replace('device:deny_none', 'other:deny_none({kind:a.main_resource_domain,id:a.main_device_id}),device:deny_none');
         assert.throws(() => check(repeated.replace('id:$.id','id:$.id'),bridge.model), /Ambiguous dimension member/);
         check(composite.replace('device:deny_none','device:allow_none'),bridge.model);
         assert.throws(() => check(composite.replace('id:$.id','id:$.other'),bridge.model));
-        assert.throws(() => check(composite.replace('kind:a.reported_resource_domain,id:a.main_device_id','kind:a.reported_resource_domain,csn:a.alarm_sequence_number'),bridge.model), /published composite dimension/);
+        assert.throws(() => check(composite.replace('kind:a.main_resource_domain,id:a.main_device_id','kind:a.main_resource_domain,csn:a.alarm_sequence_number'),bridge.model), /published composite dimension/);
         for (const policy of ['allow_none','deny_none']) {
             const publicJoin = query(`
                 from(ic::CURRENT_ALARM as a)
