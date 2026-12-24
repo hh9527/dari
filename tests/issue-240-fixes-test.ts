@@ -259,6 +259,30 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
   answer tree! { Answer [Table(data = traffic)] };
  `,model);
  assert.equal(spanReport.diagnostics[0].asset,'base');
+
+ const groupedSource=`
+  data per_port = query! {
+   from(demo::Device as p)
+   |> group_by({port: p})
+   |> project({id: p.id, port_name: $.port.name, device_name: $.port.device.name, n: count()})
+  };
+  data low_util = query! { from(per_port) |> project({id: $.id}) |> order_by(asc($.id)) |> top(5) };
+  data total = query! { from(per_port) |> project({id: $.id}) |> order_by(asc($.id)) |> top(5) };
+  answer tree! { Answer [Table(data = low_util), Table(data = total)] };
+ `;
+ const groupedDiagnostics=analyze(groupedSource,model).diagnostics;
+ assert.deepEqual(groupedDiagnostics.map(({asset,code,expression,at,end})=>({
+  asset,code,expression,source:groupedSource.slice(at,end)
+ })),[
+  {asset:'per_port',code:'grouped-projection-member',expression:'$.port.name',source:'$.port.name'},
+  {asset:'per_port',code:'grouped-projection-member',expression:'$.port.device.name',source:'$.port.device.name'}
+ ]);
+ assert.match(groupedDiagnostics[0].suggestion??'',/connect.*独立分组键/);
+
+ const withScalarKey=groupedSource
+  .replace('group_by({port: p})','group_by({id: p.id, name: p.name})')
+  .replace('id: p.id, port_name: $.port.name, device_name: $.port.device.name','id: $.id, port_name: $.name');
+ assert.deepEqual(analyze(withScalarKey,model).diagnostics,[]);
 }
 
 // 6. Relation diagnostics distinguish known results and out-of-scope columns.

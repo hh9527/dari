@@ -8,6 +8,26 @@
 
 静态 `Table(data = pivot_result)` 与 `LineChart(data = pivot_result)` 统一上限为 **100 行和 10 条线**（`pivot` 无需也不能指定 `max_rows`，`max_columns` 可选且默认 10）。多序列长时序超过 100 点或需滑窗缩放时，直接在末尾接 `pivot(...) |> fit_to_view()` 供 `LineChart` 使用（由视口与 80 桶概览统一管理时间轴滑窗与缩放，不要对长表多序列直接接 `fit_to_view()`）。列由透视结果生成，`spec` 支持 `title` 和行索引的时间格式。若索引为 `$.day`，表格和折线图可共用 `formats: {day: date_format}`。
 
+例如，展示 3 台已选设备的 CPU 趋势，`LineChart` 从透视结果读取横轴和序列：
+
+```dari
+data trend = query! {
+  from(ic::NETWORK_DEVICE_KPI as k)
+  |> filter(k.res_id == ic::NetworkDeviceById("dev-1")
+         || k.res_id == ic::NetworkDeviceById("dev-2")
+         || k.res_id == ic::NetworkDeviceById("dev-3"))
+  |> group_by({ts: k.ts, device: k.res_id})
+  |> project({ts: $.ts, device: $.device, cpu: avg(k.cpu_usage)})
+  |> pivot({index: $.ts, columns: $.device, values: $.cpu, max_columns: 3})
+  |> fit_to_view()
+};
+answer tree! {
+  Answer [LineChart(data = trend, spec = {title: "设备 CPU 趋势"})]
+};
+```
+
+有时间范围时，在 `group_by` 前按题意过滤。若题目要求按整个观察窗排名选线，可在 `pivot` 中加 `rank_columns: [desc(window_measure($.cpu)), asc($.device)]`。
+
 ## 什么时候用长表，什么时候用宽表？
 
 | 目标 | 数据形态 | 映射配置 | 堆叠 |

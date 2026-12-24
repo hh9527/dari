@@ -242,6 +242,7 @@ export function hasPlanBindings(n:Node):boolean{
 
 export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:ReadonlySet<string>,model:ModelCheckPort,report:(error:unknown)=>void,settle:<T,R>(items:T[],work:(item:T)=>R)=>R[],expandGroup:(origin:Node,group:Node,project:Node,selections:Map<string,Selection>)=>Node[],warn?:WarnReporter):Node[]{
  const block=declaration.value,locals=new Map<string,Local>(),definitions:Node[]=[];
+ let planOwner:string|undefined;
  const displayOf=new Map<string,string>(block.bindings.filter((b:Node)=>b.displayName).map((b:Node)=>[b.name,b.displayName]));
  let aliasIndex=0;const captures=new Map<string,string>();
  const alias=(at:number)=>ref('r'+aliasIndex++,at);
@@ -276,6 +277,15 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  }
  function rewrite(n:Node,scope:Scope,onMissing?:(reference:Node,local?:Relation)=>void,cursor?:Node,aggCursor?:Node):Node{
   const child=(value:Node)=>rewrite(value,scope,onMissing,cursor,aggCursor);
+  if(n.k==='projection'&&cursor?.groupedProjection&&n.path.length>1){
+   const expression='$.'+n.path.join('.');
+   // Field checks report before the enclosing inlined plan catches errors.
+   fail(n,'Grouped projection cannot access members through '+expression,{
+    code:'grouped-projection-member',asset:planOwner,end:n.end,expression,
+    reason:'分组后的 $.列名 引用分组键列。',
+    suggestion:'身份能够确定该属性时，直接用分组前的节点绑定投影该属性。需要关联属性时，先用 connect 引入关联节点。若业务需要按属性分组，将该属性声明为独立分组键，再用 $.键名 投影。'
+   });
+  }
   if(n.k==='projection'&&cursor&&n.path.length===1&&!n.path[0].endsWith('?')){
    const member=n.path[0];
    if(cursor.selection){
@@ -719,8 +729,9 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    }
   }
   const mapCursor=(node?:Node)=>node&&grouping&&origin&&node.selection?.origin===origin?ref(node.selection.source,node.at):node;
-  const cursor=operation.name==='pivot'?undefined:mapCursor(r.row);
-  const aggCursor=operation.name==='project'&&prior?.name==='group_by'?mapCursor(r.preGroupRow):undefined;
+  const groupedProjection=operation.name==='project'&&prior?.name==='group_by';
+  const cursor=operation.name==='pivot'?undefined:mapCursor(groupedProjection?{...r.row,groupedProjection}:r.row);
+  const aggCursor=groupedProjection?mapCursor(r.preGroupRow):undefined;
   const step=rewrite(operation,predicateScope,(reference)=>{
    const name=reference.path[0];
    if(input.existsPeers?.has(name))fail(reference,'The exists endpoint '+displayBinding(reference)+' is only in scope inside its predicate',{
@@ -1016,6 +1027,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   return relation;
  }
  const result=checkBindings(block,definition=>{
+  planOwner=definition.planOwner;
   try{
    const {value,needsRow}=normalizeRows(definition.value);
    const binding:Node={...definition,value};
@@ -1030,9 +1042,11 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    relation.scope.set(binding.name,relation.row);
    observe(relation,binding);locals.set(binding.name,relation);
   }catch(error){
-   if(error instanceof Fault&&definition.planOwner&&!error.details.asset)
-    throw new Fault(error.message,error.at,{...error.details,asset:definition.planOwner});
+   if(error instanceof Fault&&planOwner&&!error.details.asset)
+    throw new Fault(error.message,error.at,{...error.details,asset:planOwner});
    throw error;
+  }finally{
+   planOwner=undefined;
   }
  },report,()=>expression(normalizeRows({k:'pipeline',start:block.start,steps:block.steps,at:block.at}).value));
  if(result.dataset.schema==='members'||result.row.selection)fail(block,'Return a projected relation with named output fields');
