@@ -10,7 +10,7 @@ import {validateTimeFormat,type TimeFormat} from './time-display.ts';
 import {sharedTypes,semantic,timeType} from './shared-types.ts';
 import {instantWireCodec,scaleDuration} from './time-values.ts';
 import {aggregateNames,displayBinding,type Selection,selectMember,hasPlanBindings,lowerPlanBindings,composeRemotePlans} from './bindings.ts';
-import {requireTraits,selectMembers,collectionCount} from './union-traits.ts';
+import {collectionCount} from './union-traits.ts';
 import {lowerNodeBindings,resolvePublicEndpoints,relationForEndpoints,virtualEndpointSuggestion,datasetNavRoles} from './node-bindings.ts';
 import {faultDiagnostic,DiagnosticCollector,DiagnosticFailure,UpstreamTypeUnavailable,modelErrorText,type WarnReporter} from './diagnostics.ts';
 import {findDataset,encodeIntent,proofTarget,verifyReceipt,storage,ModelCheckFailure,normalizeModelDiagnostic} from './model.ts';
@@ -659,10 +659,13 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }
    const symbol=binding.value.args[0].path[0];
    const union=model!.abstractDatasetUnions?.get(symbol);
-   const groupKeys=datasetKeys(union);
-   const dataset=union&&groupKeys?.length?{
-    symbol,identityKeys:groupKeys,identityAttributes:groupKeys===union.identityKeys?union.members!.flatMap(member=>member.fields.map(([key])=>key)):union.subjectAttributes??[]
-   }:findDataset(model!,symbol);
+   let dataset:IdentitySource|undefined;
+   if(union){
+    try{
+     const proof=model!.unionFields?.(unionSelection(binding.value,union));
+     if(proof?.groupKeys.length)dataset={symbol,identityKeys:proof.groupKeys,identityAttributes:proof.attributes};
+    }catch(error){return err(ref,(error as Error).message);}
+   }else dataset=findDataset(model!,symbol);
    if(!dataset)return err(ref,'This source has no published entity identity. Group by named dimensions.');
    if(!presence.has(binding.name))return err(ref,'Identity must belong to a node in the input plan');
    const optional=presence.get(binding.name);
@@ -706,36 +709,38 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    });
    for(const member of identity.dataset.identityKeys)addKey(identity,member,identity.ref);
   }
-  // A coarser identity must determine both the join key and its guard.
-  // Model group identities can be coarser than the source grain.
   const determined=new Map(values.map(identity=>[identity.ref.path[0],identity]));
-  const edges=before.filter(step=>step.name==='connect');
-  if(!native)for(let pass=0;pass<edges.length;pass++){
-   const size=determined.size;
-   for(const edge of edges){
-    const [rel,a,b]=edge.args;
-    const symbol=(nullPolicy(rel)??rel).path?.[0];
-    const declared=model!.relations?.[symbol];
-    const endpoint=(ref:Node)=>{
-     const symbol=query.bindings.find((b:Node)=>b.name===ref.path[0])?.value.args[0]?.path?.[0];
-     return symbol&&findDataset(model!,symbol);
-    };
+  const connects=before.filter(step=>step.name==='connect');
+  if(!native&&connects.length&&model?.identityClosure){
+   const endpoints=new Map<string,{ref:Node;dataset:DatasetSymbol}>();
+   const endpoint=(ref:Node)=>{
+    const id=ref.path[0];
+    const symbol=query.bindings.find((b:Node)=>b.name===id)?.value.args[0]?.path?.[0];
+    const dataset=symbol&&findDataset(model,symbol);
+    if(dataset)endpoints.set(id,{ref,dataset});
+    return dataset;
+   };
+   const connections=connects.flatMap(step=>{
+    const [rel,a,b]=step.args;
+    const declared=model.relations?.[(nullPolicy(rel)??rel).path?.[0]];
     const left=endpoint(a),right=endpoint(b);
-    const relation=declared&&left&&right&&relationForEndpoints(model!,declared,left.id,right.id);
-    if(!relation)continue;
-    const forward=determined.has(a.path[0]);
-    const [from,to]=forward?[a,b]:[b,a];
-    const source=determined.get(from.path[0]);
-    if(!source||determined.has(to.path[0]))continue;
-    const keys=source.dataset.grainKeys;
-    const stable=forward?relation.fromIdentityDeterminesJoin:relation.toIdentityDeterminesJoin;
-    if(!stable&&(!keys?.length||!keys.every(k=>source.dataset.identityKeys?.includes(k))))continue;
-    const cardinality=forward?relation.toCardinality:relation.fromCardinality;
-    if(cardinality!=='One'&&cardinality!=='Optional')continue;
-    const dataset=forward?right:left;
-    if(dataset?.identityKeys?.length)determined.set(to.path[0],{ref:to,dataset,deny:false});
+    const relation=declared&&left&&right&&relationForEndpoints(model,declared,left.id,right.id);
+    if(!relation||relation.paths)return [];
+    return [{edge:{relation:relation.id,from:a.path[0],to:b.path[0]},policy:rel.name}];
+   });
+   if(connections.length===connects.length){
+    const ids=model.identityClosure({
+     nodes:[...endpoints].map(([id,{dataset}])=>({id,entity:dataset.id})),
+     edges:connections.map(c=>c.edge),identities:[...determined.keys()],
+     context:{root:query.start.path[0],include_empty:before.some(step=>step.name==='include_empty'),
+      required_edges:connections.filter(c=>c.policy==='deny_none').map(c=>c.edge),
+      optional_edges:connections.filter(c=>c.policy==='allow_none').map(c=>c.edge)}
+    });
+    for(const id of ids){
+     const target=endpoints.get(id);
+     if(target&&!determined.has(id))determined.set(id,{...target,deny:false});
+    }
    }
-   if(size===determined.size)break;
   }
   const groupSources=new Map([...identities].map(([name,i])=>[name,i.ref.path[0]]));
   if(shorthandRef)groupSources.set(shorthandName,shorthandRef.path[0]);
@@ -934,27 +939,42 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   return fields;
  }
- function synthesizeUnionDataset(union:UnionSet,selected:NonNullable<UnionSet['members']>,targetModel:ModelPort):DatasetSymbol {
-  const sources=new Map(Object.values(targetModel.datasets).map(ds=>[ds.id,ds]));
-  const mappings=selected.map(m=>new Map(m.fields));
+ function unionSelection(call:Node,union:UnionSet):UnionNodeSpec {
+  const [source,...selection]=call.args as Node[];
+  const traits:Node[]=source.traits??[];
+  const reqTraits=traits.filter(t=>!t.optional).map(t=>t.path[0]);
+  const optTraits=traits.filter(t=>t.optional).map(t=>t.path[0]);
+  const dsSymbols=selection.length?selection.map(node=>findDataset(model!,node.path[0])?.symbol??node.path[0]):undefined;
+  return {
+   id:union.id,
+   ...(source.requireAll?{requireAll:true}:{}),
+   ...(dsSymbols?.length?{datasets:dsSymbols}:{}),
+   ...(reqTraits.length?{traits:reqTraits}:{}),
+   ...(optTraits.length?{optionalTraits:optTraits}:{}),
+  };
+ }
+ function bindUnionDataset(union:UnionSet,targetModel:ModelPort,spec:UnionNodeSpec):DatasetSymbol {
+  const fields=targetModel.unionFields?.(spec).fields;
   const members:DatasetSymbol['members']=Object.create(null);
-  const allCaps={projectable:true,groupable:true,orderable:true,filters:['Eq','Ne','Lt','Le','Gt','Ge','Contains','NotContains','StartsWith','EndsWith','ContainsExact','StartsWithExact','EndsWithExact','InSubnet','NotInSubnet'] as const};
-  const declaredDims=targetModel.castTargets?.get(union.rowType??'')?.dimensions;
-  const dimList=declaredDims??[...new Set(selected.flatMap(m=>m.fields.map(([k])=>k)))].map(name=>({name,type_name:''}));
-  for(const {name,type_name:typeName} of dimList){
-   const sourceTypes=selected.map((member,index)=>sources.get(member.dataset)?.members[mappings[index].get(name)??'']?.type);
-   if(!mappings.some(mapping=>mapping.has(name)))continue;
-   const nameWithoutOption=typeName.replace(/^Option\((.+)\)$/,'$1');
-   const declared=nameWithoutOption?(targetModel.types?.[nameWithoutOption]??Object.values(targetModel.types??{}).find(t=>
-    t.modelLogical==='types/'+encodeURIComponent(nameWithoutOption))):undefined;
-   const observed=sourceTypes.find((type):type is Type=>!!type);
-   const base=declared??(observed?.kind==='option'?observed.inner:observed)??{kind:'scalar',name:nameWithoutOption||'String'};
-   const nullable=mappings.some(mapping=>!mapping.has(name))||sourceTypes.some(type=>type?.kind==='option')||
-    (!observed&&typeName.startsWith('Option('));
-   members[name]={kind:'dimension',id:name,symbol:name,owner:union.id,type:nullable?{kind:'option',inner:base}:base,capabilities:allCaps};
+  const target=targetModel.castTargets?.get(union.rowType??'');
+  const row=targetModel.types?.[union.rowType??''];
+  if(!target&&row?.kind==='schema'){
+   for(const [name,type] of Object.entries(row.fields??{})){
+    members[name]={kind:'dimension',id:name,symbol:name,owner:union.id,type};
+   }
   }
-  const keys=datasetKeys(union);
-  return {kind:'dataset',id:union.id,symbol:union.id,rowType:union.rowType,identityKeys:keys,grainKeys:keys,members};
+  for(const dim of target?.dimensions??[]){
+   if(fields&&!fields.has(dim.name))continue;
+   const baseName=dim.type_name.replace(/^Option\((.*)\)$/,'$1');
+   const base=baseName==='Instant'&&dim.wire_storage
+    ?{...sharedTypes.Instant,wireStorage:dim.wire_storage,codec:instantWireCodec(dim.wire_storage==='EpochMillis'?'EpochMillis':'DateTimeUtc')}
+    :targetModel.types?.[baseName]??sharedTypes[baseName]??Object.values(targetModel.types??{}).find(t=>t.modelLogical==='types/'+encodeURIComponent(baseName));
+   const published=base??scalar(baseName);
+   const nullable=fields?.get(dim.name)??dim.type_name.startsWith('Option(');
+   const type=nullable?optional(published):published;
+   members[dim.name]={kind:'dimension',id:dim.name,symbol:dim.name,owner:union.id,type};
+  }
+  return {kind:'dataset',id:union.id,symbol:union.id,rowType:union.rowType,identityKeys:union.identityKeys,members};
  }
  function modelQuery(n:Node,parameters:Node[],allowMultiPathConnect=false):IntentType {
   if(!model)err(n,'Remote query proof requires a model integration',{code:'model-unavailable',reason:'当前只完成本地检查，远端结果类型尚未由模型证明',suggestion:'配置实现 ModelCheckPort 的集成模块，再进行完整检查'});
@@ -981,7 +1001,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const policies=record.fields.some((field:Node)=>nullPolicy(field.value));
    const aligned={...project,args:[{...record,fields:record.fields.map((field:Node)=>{
     const value=nullPolicy(field.value)??field.value;
-    return {...field,value:collectionCount(value,'out',target.traits??[],members)??value};
+    return {...field,value:collectionCount(value,'out',members)??value};
    })}]};
    if(policies)steps.unshift({...project,args:[{...record,fields:record.fields.map((field:Node)=>{
     const ref={k:'ref',path:['out',field.name],at:field.value.at,end:field.value.end};
@@ -1159,7 +1179,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   const nodes:ScanSource['nodes']=[];
   const aliases=new Map<string,number>();
-  const unionMeta=new Map<number,{union:UnionSet;traits:Node[];branchSelections:Node[]}>();
+  const unionMeta=new Map<number,{union:UnionSet;branchSelections:Node[]}>();
   for(const binding of n.bindings){
    if(binding.name==='out'||aliases.has(binding.name))err(binding,'Duplicate or reserved node alias '+binding.name);
    const call=binding.value;
@@ -1169,15 +1189,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const [source,...selection]=call.args as Node[];
     const union=model!.abstractDatasetUnions!.get(source.path[0]);
     if(!union?.members)return err(source,'Unknown abstract union symbol '+source.path[0]);
-    const traits:Node[]=source.traits??[];
-    const members=union.members;
-    const requested=selection.length?selection.map(node=>{
-     const ds=node.k==='ref'&&node.path.length===1?findDataset(model!,node.path[0]):undefined;
-     return members.find(m=>m.dataset===ds?.id)??err(node,'Select a concrete member of '+union.id,{code:'abstract-union'});
-    }):members.filter(m=>union.datasets.includes(m.dataset));
-    if(new Set(requested).size!==requested.length)err(source,'Select each member of '+union.id+' at most once',{code:'abstract-union'});
-    const selected=selectMembers(requested,traits,source.scope??source);
-    const dataset=synthesizeUnionDataset(union,selected,model!);
+    const unionSpec=unionSelection(call,union);
+    let dataset:DatasetSymbol;
+    try{dataset=bindUnionDataset(union,model!,unionSpec);}
+    catch(error){return err(source,(error as Error).message);}
     const rootType:Type={kind:'schema',fields:Object.fromEntries(Object.entries(dataset.members).map(([key,m])=>[key,m.type]))};
     for(const eb of n.editorBindings??[]){
      if(eb.path[0]===binding.name)p.references.push({at:eb.at,path:eb.displayPath,type:rootType,rootType});
@@ -1187,19 +1202,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      const type=ref.path.length===1?rootType:rootType.fields?.[ref.path[1]];
      if(type)p.references.push({at:ref.at,path:ref.displayPath??ref.path,type,rootType});
     });
-    const reqTraits=traits.filter(t=>!t.optional).map(t=>t.path[0]);
-    const optTraits=traits.filter(t=>t.optional).map(t=>t.path[0]);
-    const dsSymbols=selection.length?selection.map(node=>findDataset(model!,node.path[0])?.symbol??node.path[0]):undefined;
-    const unionSpec:UnionNodeSpec={
-     id:union.id,
-     ...(dsSymbols?.length?{datasets:dsSymbols}:{}),
-     ...(reqTraits.length?{traits:reqTraits}:{}),
-     ...(optTraits.length?{optionalTraits:optTraits}:{}),
-    };
     const index=nodes.length;aliases.set(binding.name,index);
     const node:ScanSource['nodes'][number]={kind:'node',index,id:'node_'+index,dataset,union:unionSpec};
     nodes.push(node);modelLocations.set(node,source);
-    unionMeta.set(index,{union,traits,branchSelections:selection});
+    unionMeta.set(index,{union,branchSelections:selection});
     continue;
    }
    if(call.k!=='call'||call.name!=='from'||call.args.length!==1||call.args[0].k!=='ref'||call.args[0].path.length!==1)err(binding,'from requires an exported static Dataset symbol in query!');
@@ -1298,7 +1304,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const idx=aliases.get(value.args[0].path[0]);
     const meta=idx===undefined?undefined:unionMeta.get(idx);
     if(meta){
-     const cc=collectionCount(value,value.args[0].path[0],meta.traits,meta.union.members??[]);
+     const cc=collectionCount(value,value.args[0].path[0],meta.union.members??[]);
      if(cc)return {kind:'collection_count',member:cc.member};
     }
    }
@@ -1749,11 +1755,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      });
     }
     const traits:Node[]=target.traits??[];
-    if(traits.length){
-     const member=[...model!.abstractDatasetUnions?.values()??[]].filter(u=>u.rowType===symbol)
-      .flatMap(u=>u.members??[]).find(m=>m.dataset===source.id);
-     requireTraits(traits,member,source.symbol,step.branch??target);
-    }
     const keepKeys=Array.isArray(step.keepKeys)?step.keepKeys.map((entry:{name:string;value:Node})=>({name:entry.name,value:expression(entry.value)})):undefined;
     const castNulls=new Map<string,boolean>();
     const castTypes=new Map<string,Type>();
@@ -2700,13 +2701,13 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     }
    }
    const actualFields=Object.entries(shape.element.fields??{});
-   const presence=modelPresence(scan?.root??0,scan?.pair,intent.steps,scan?.nodes.length??0);
    const distinctCount=intent.steps.at(-1)?.kind==='count_distinct';
    const scalarCount=distinctCount||conversion?.name==='into_scalar';
    if(scalarCount&&(shape.container!=='table'||shape.minRows!==1||shape.maxRows!==1||actualFields.length!==1||actualFields[0][0]!=='count'||!same(actualFields[0][1],scalar('Int'))))err(d,'Model result must be a single exact count column');
    if(!cast&&!scalarCount&&scan){
     if(shape.element.kind!=='schema')err(d,'Model result Schema does not match the authored projection: expected schema, got '+show(shape.element));
     const schemaIssues:string[]=[],actualMap=new Map(actualFields),expectedNames=new Set(expectedFields.map(([name])=>name));
+    const presence=modelPresence(scan.root,scan.pair,intent.steps,scan.nodes.length);
     expectedFields.forEach(([name,value],i)=>{
      const actualType=actualMap.get(name);
      if(!actualType){schemaIssues.push('missing column '+name);return;}
@@ -2714,7 +2715,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      if(scan.pair&&value.kind==='call'&&['sum','avg','min','max'].includes(value.name))return;
      const nonnull=value.kind==='call'&&value.name==='deny_none',member=nonnull&&value.kind==='call'?value.args[0]:value;
      if(member.kind!=='member'&&member.kind!=='utc_bucket'&&member.kind!=='calendar_bucket'&&member.kind!=='to_datetime_utc'){
-      schemaIssues.push('unsupported projection expression for '+name);return;
+      return;
      }
      const base=member.kind==='utc_bucket'||member.kind==='calendar_bucket'||member.kind==='to_datetime_utc'?(member.member.type.kind==='option'?optional(scalar('Instant')):scalar('Instant')):member.member.type;
      const expected=nonnull?present(base):member.member.kind==='dimension'&&presence.get(member.node)?optional(base):base;

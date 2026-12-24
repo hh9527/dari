@@ -3,6 +3,7 @@ import type {UnionSet} from './knowledge-graph.ts';
 
 export function readUnionSets(value:unknown,hasDataset:(id:string)=>boolean):Map<string,UnionSet>{
   if(!Array.isArray(value))throw Error('Invalid abstract dataset unions');
+  const unionIds=new Set(value.filter(isRecord).map(item=>item.id));
   const unions=new Map<string,UnionSet>();
   const collections=new Map<string,string>();
   const providers=new Map<string,string>();
@@ -87,7 +88,7 @@ export function readUnionSets(value:unknown,hasDataset:(id:string)=>boolean):Map
       const symbols=new Set<string>();
       relations=declaration.relations.map(relation=>{
         if(!isRecord(relation)||typeof relation.symbol!=='string'||!relation.symbol||symbols.has(relation.symbol)||
-           typeof relation.peer!=='string'||!hasDataset(relation.peer)||!Array.isArray(relation.members))
+           typeof relation.peer!=='string'||(!hasDataset(relation.peer)&&!unionIds.has(relation.peer))||!Array.isArray(relation.members))
           throw Error('Invalid abstract dataset union relation');
         symbols.add(relation.symbol);
         const seen=new Set<string>();
