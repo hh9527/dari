@@ -17,6 +17,6 @@ export const valueEntries = {
   case_when: "`case_when(condition, then_value, else_value)` 按非空 `Bool` 选择同类型的分支。任一分支可空时，结果保留可空性。空条件视为不命中时先用 `unwrap_or(False)`。分支可嵌套，远端可用于行投影、分组键和聚合结果。",
   ratio: "`ratio(numerator, denominator)` 计算商，返回 `Option(Ratio)`，按百分比展示。两项须具有相同度量项与兼容量纲（或普通数值），且允许比率运算。输入为空或分母为零时返回 `None`。",
   growth_rate: "`growth_rate(after, before)` 计算 `(after - before) / before`，返回 `Option(Ratio)`，按百分比展示。两项须具有相同度量项与兼容量纲（或普通数值），且允许增长率运算。输入为空或基线非正时返回 `None`。",
-  "convert!": "`convert!(value, TargetQuant)` 或 `value.convert!(TargetQuant)` 在同一度量项与同物理维度的全局浮点单位 `Quant` 之间显式换算（如 `GiB`、`MiB`、`KiB`、`Bytes`、`Percent`、`Ratio`、`Watts`、`MegabitsPerSecond` 等，可在 `dari_kg_info` 查看可换算单位）。`Option(T)` 换算后仍是可空类型，缺测保持为空。换算结果可用于远端筛选、投影及后续分组和排序。",
+  "convert!": "`convert!(value, TargetQuant)` 或 `value.convert!(TargetQuant)` 在同一度量项与同物理维度的全局浮点单位 `Quant` 之间显式换算（如 `GiB`、`MiB`、`KiB`、`Bytes`、`Percent`、`Ratio`、`Watts`、`MegabitsPerSecond` 等，可在 `dari_kg_info` 查看可换算单位）。`Option(T)` 换算后仍是可空类型，缺测保持为空。换算结果可用于远端筛选、投影及后续分组和排序。`convert!` 保留原度量项，换算后的值仍须满足聚合的能力要求。例如，将默认不可加的 `Percent` 利用率换算成 `Ratio` 后，仍无法使用 `sum`。",
   difference: "`difference(after, before)` 计算 `after - before`。两项须具有相同度量项与一致单位（或普通数值），且允许差值运算。结果保留同一量纲与度量项，普通数值含 `Float` 时返回 `Float`，否则返回 `Int`。空输入返回 `None`。",
 };
