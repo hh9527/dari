@@ -76,10 +76,14 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                 const [group, project] = request.steps;
                 assert.equal(group.kind, 'group_by');
                 assert.equal(group.body.fields.length, 1);
-                assert.equal(project.body.fields[0].value.name, 'group_input_1');
+                const key = group.body.fields[0].value;
+                assert.equal(key.kind, 'identity');
+                assert.equal(key.node, source === matchedSlot ? 'node_1' : 'node_0');
+                assert.equal(request.source.inputs[0].steps.at(-1).body.fields.length, 1);
+                assert.equal(project.body.fields[0].value.name, 'group_input_0');
                 const result = bridge.model.check_type(intent, input);
                 const {sql} = bridge.bind(result.plan, []);
-                assert.match(sql, /GROUP BY [^)]*group_input_0[^)]*group_input_1/);
+                assert.match(sql, /GROUP BY [^)]*identity_input_1[^)]*group_input_0/);
                 if (source === matchedSlot) {
                     assert.match(sql, /IS NOT NULL/i);
                     if (dialect === 'Sqlite') {
@@ -92,15 +96,21 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                             assert.deepEqual(db.prepare(sql).all().map(row => [row.name,row.n]), [['A',1],['A',1]]);
                         } finally { db.close(); }
                     }
-                    const key = request.source.inputs[0].steps.at(-1).body.fields[0];
-                    assert.equal(key.value.name, 'deny_none');
-                    key.value = key.value.args[0];
+                    assert.equal(key.policy, 'deny_none');
+                    key.policy = 'allow_none';
                     assert.throws(() => bridge.checkWire(JSON.stringify(request)), /Grouped projection requires/);
                 }
                 return result;
             }});
         }
-        assert.throws(() => check(nullableSlot,bridge.model), /Grouped projection requires/);
+        assert.throws(() => check(nullableSlot,bridge.model), (error: Error) => {
+            assert.match(error.message, /Grouped projection requires/);
+            assert.match(error.message, /d\.name/);
+            assert.doesNotMatch(error.message, /identity_input_|group_input_/);
+            return true;
+        });
+        check(grouped('from(ic::NETWORK_DEVICE as d)', 'd', 'd.id'), bridge.model);
+        check(query('from(ic::NETWORK_DEVICE as d) |> group_by(d) |> project({n:count()}) |> order_by(desc($.n)) |> top(5)'), bridge.model);
         const names = query(`${explicit} |> project({n:d.name}) |> order_by(asc($.n)) |> fit_to_view()`);
         assert.throws(() => check(names.replace('ic::SERVER_DEVICE','ic::NETWORK_DEVICE'),bridge.model), /at most once/);
         const emptyScope = names.replace('ic::AbstractDevice','ic::AbstractDevice + ic::IsManaged + ic::WithFan')
