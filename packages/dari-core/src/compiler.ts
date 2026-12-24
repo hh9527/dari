@@ -1174,9 +1174,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const requested=selection.length?selection.map(node=>{
      const ds=node.k==='ref'&&node.path.length===1?findDataset(model!,node.path[0]):undefined;
      return members.find(m=>m.dataset===ds?.id)??err(node,'Select a concrete member of '+union.id,{code:'abstract-union'});
-    }):members.filter(m=>union.datasets.includes(m.dataset));
+    }):members;
     if(new Set(requested).size!==requested.length)err(source,'Select each member of '+union.id+' at most once',{code:'abstract-union'});
-    const selected=selectMembers(requested,traits,source.scope??source);
+    const selected=selectMembers(requested,traits,source.scope??source,selection.length?undefined:union.datasets,model!.virtualSubDatasets);
     const dataset=synthesizeUnionDataset(union,selected,model!);
     const rootType:Type={kind:'schema',fields:Object.fromEntries(Object.entries(dataset.members).map(([key,m])=>[key,m.type]))};
     for(const eb of n.editorBindings??[]){

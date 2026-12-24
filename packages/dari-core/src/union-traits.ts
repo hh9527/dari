@@ -1,5 +1,5 @@
 import {Fault,type Node} from './syntax.ts';
-import type {UnionSet} from './model.ts';
+import type {Subset,UnionSet} from './model.ts';
 
 type Member=NonNullable<UnionSet['members']>[number];
 
@@ -18,9 +18,15 @@ function implementsTrait(member:Member|undefined,trait:Node){
  return member?.traits?.some(([name])=>name===trait.path[0]);
 }
 
-export function selectMembers(members:Member[],traits:Node[],scope:Node){
+export function selectMembers(members:Member[],traits:Node[],scope:Node,roots?:string[],subsets?:ReadonlyMap<string,Subset>){
  const required=traits.filter(term=>!term.optional);
- const matches=members.filter(member=>required.every(term=>implementsTrait(member,term)));
+ const eligible=members.filter(member=>required.every(term=>implementsTrait(member,term)));
+ // Mirror the model's default coverage for type inference. Explicit lists keep their own scope.
+ const byId=new Map(eligible.map(member=>[member.dataset,member]));
+ const matches=roots?roots.flatMap(root=>{
+  const parent=byId.get(root);
+  return parent?[parent]:eligible.filter(member=>subsets?.get(member.dataset)?.parent===root);
+ }):eligible;
  if(!matches.length)throw new Fault((scope.k==='array'?'候选列表':scope.path[0])+' 中没有成员同时实现 '+required.map(t=>t.path[0]).join('、'),
   scope.at,{code:'union-trait',end:scope.end});
  return matches;
