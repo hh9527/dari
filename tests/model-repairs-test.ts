@@ -165,6 +165,36 @@ analyze(relatedProjection,relatedModel);
 assert(checkedRelatedProjection);
 
 const tenant=dataset.members.tenant_id;
+// Missing ranking keys should be diagnosed before the model loses the source
+// expression, including when the ranked rows are only used for a count.
+const partitionDraft=(ranking:string,extra='',tail='|> count()')=>`data total=query! {
+ from(demo::DeviceKpi as k)
+ |> project({device:k.device_id, cpu:k.cpu_usage${extra}})
+ |> ${ranking}
+ ${tail}
+}; answer tree! { Answer [] };`;
+for(const [ranking,expression,field] of [
+ ['top_per({device: $.device}, desc($.ts), 1)','desc($.ts)','ts'],
+ ['top_per({device: $.missing}, desc($.cpu), 1)','$.missing','missing'],
+ ['top_per({device: $.device}, desc($.cpu), 1, asc($.ts))','asc($.ts)','ts'],
+ ['wide_per({device: $.device}, desc($.ts), 1)','desc($.ts)','ts'],
+ ['truncate_per({device: $.device}, desc($.ts), 1)','desc($.ts)','ts'],
+]){
+ const source=partitionDraft(ranking,'',ranking.startsWith('truncate_per')?'|> order_by(asc($.device)) |> top(5)':undefined);
+ const [diagnostic]=analyze(source,{...model,check_type(){assert.fail('unexpected model proof');}}).diagnostics;
+ assert.equal(diagnostic.asset,'total');
+ assert.equal(diagnostic.code,'partition-output-column');
+ assert.ok(diagnostic.message.includes('$.'+field));
+ assert.equal(diagnostic.expression,expression);
+ assert.equal(diagnostic.at,source.indexOf(expression));
+ assert.equal(source.slice(diagnostic.at,diagnostic.end),expression);
+ assert.match(diagnostic.reason??'',/project 没有输出列/);
+ assert.ok(diagnostic.suggestion?.includes('在输入的 project 中补上 '+field));
+ if(ranking.startsWith('top_per'))assert.match(diagnostic.suggestion??'',/count\(\)/);
+}
+const withSortKey=partitionDraft('top_per({device: $.device}, desc($.ts), 1)',', ts:k.cpu_usage');
+assert.equal(rejected(withSortKey,'reached model proof').message,'reached model proof');
+
 const partitionModel={...model,check_type(intent,encoded){
  const join=intent.steps[0];
  const limit=intent.steps.at(-1);
