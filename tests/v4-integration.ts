@@ -74,8 +74,17 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             assert.equal(sql.match(/\bEXISTS\b/g)?.length, 6);
             assert.equal(sql.match(/T_CURRENT_ALARM/g)?.length, 3);
             assert.doesNotMatch(sql, /EntPonElement|EntCollaborationElement|COUNT\(/);
+            if (dialect === 'Uql') assert.equal(sql.match(/AND 1 = 1/g)?.length, 3);
             return result;
         }});
+        if (dialect === 'Uql') {
+            check(fanAlarm.replace('as f, True', 'as f, False'), {...bridge.model, check_type(intent, input) {
+                const result = bridge.model.check_type(intent, input);
+                const {sql} = bridge.bind(result.plan, []);
+                assert.equal(sql.match(/AND 1 = 0/g)?.length, 3);
+                return result;
+            }});
+        }
         check(query(`${fanDevices} |> connect(deny_none(d->fans) as f)
             |> filter(contains(f.component_name,"Fan"))
             |> project({fan:f.component_name}) |> order_by(asc($.fan)) |> top(5)`), bridge.model);
