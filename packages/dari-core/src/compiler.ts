@@ -1,6 +1,6 @@
 import {isCalendarPart} from './calendar.ts';
 import {datasetKeys} from './dataset.ts';
-import {lowerNodeRanking} from './node-ranking.ts';
+import {bindNodeRanking} from './node-ranking.ts';
 import type {DatasetSymbol,RelationSymbol,UnionNodeSpec,UnionSet} from './model.ts';
 import {SourceOffsets,type SourceEvidence} from './source.ts';
 import {builtinComponents,commonAttributes,componentContract,type ComponentContract} from './components.ts';
@@ -941,8 +941,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     stepsInOrder.push(step,completion);
    }else stepsInOrder.push(step);
   }
-  n=resolvePublicEndpoints({...n,steps:stepsInOrder},model!);
-  n=lowerNodeRanking(n,model!,warn);
+  n=n.rankedScope?n:resolvePublicEndpoints({...n,steps:stepsInOrder},model!);
+  n=bindNodeRanking(n,model!);
   n=bindIdentityGroups(n);
   if(n.start.name==='union_all!'&&n.input?.kind==='union_all'&&n.steps[0]?.name==='project'){
    const [project,...steps]=n.steps;
@@ -1699,8 +1699,6 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     // Preserve source alignment for existing branches that join only to filter.
     const usePeer=current!==undefined&&current!==root&&(!step.unionAlignment||!sources?.includes(nodes[root].dataset.symbol));
     const source=nodes[usePeer?current:root]?.dataset;
-    if(usePeer&&modelPresence(root,pair,steps,nodes.length).get(current))
-     err(step.branch??step,'Union alignment requires a matched endpoint; the selected node can be absent',{code:'union-alignment',end:step.end});
     if(step.unionAlignment&&sources&&source&&!sources.includes(source.symbol)){
      const subsets=[...model!.virtualSubDatasets?.values()??[]].filter(subset=>subset.parent===source.id);
      const members=Object.values(model!.datasets).filter(dataset=>sources.includes(dataset.symbol)&&subsets.some(s=>s.dataset===dataset.id));
@@ -1876,7 +1874,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      warnNullableNegation(built,currentPresence(),currentOutputNulls,authored.at);
      steps.push({kind:'filter',predicate:built});
     }
-   }else if(['filter','project'].includes(step.name)){
+   }else if(['filter','project','rank_input'].includes(step.name)){
     if(step.args.length!==1)err(step,step.name+' requires one expression');
     let value:QueryExprType;
     try{value=expression(step.args[0]);}
@@ -1920,14 +1918,15 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       currentOutputNulls=nextNulls;
       currentOutputTypes=nextTypes;
      }
-     steps.push({kind:'project',value});
+     if(step.name==='rank_input')steps.push({kind:'rank_input',value,node:step.identity?aliases.get(step.identity.path[0]):undefined});
+     else steps.push({kind:'project',value});
     }
    }else if(step.internal&&step.name==='identity_group'){
     const value=step.args[0];
     if(step.args.length!==1||value.k!=='ref'||value.path.length!==1||!aliases.has(value.path[0]))err(step,'group_by requires a bound model node');
     steps.push({kind:'group_by_identity',node:aliases.get(value.path[0])!});
    }else if(['top_per','wide_per','truncate_per'].includes(step.name)){
-    if(!branches)err(step,'Remote partition ranking requires named result columns',{
+    if(!branches&&!n.rankedScope)err(step,'Remote partition ranking requires named result columns',{
      code:'remote-partition-input',end:step.end,
      suggestion:'先用 project 投影分区键、排序键和所需列，再对投影结果调用 '+step.name+'。见 ops::'+step.name+'。'
     });
@@ -2008,7 +2007,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      }
      currentOutputNulls=wideNulls;
     }
-    steps.push({kind:step.name==='wide_per'?'wide_per':'top_per',keys,terms,...(tieBreak.length?{tieBreak}:{}),...(byIdentity?{byIdentity:true}:{}),count:count.value,countRows:step.name==='truncate_per'});
+    steps.push({kind:step.name==='wide_per'?'wide_per':'top_per',keys,terms,...(tieBreak.length?{tieBreak}:{}),...(byIdentity&&!partition.rankNode?{byIdentity:true}:{}),count:count.value,countRows:step.name==='truncate_per'});
    }else if(step.name==='order_by'){
     if(!step.args.length)err(step,'order_by requires an ordering');
     const terms=settle(step.args,(term:Node)=>{
@@ -2676,7 +2675,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(!cast&&!scalarCount&&scan){
     if(shape.element.kind!=='schema')err(d,'Model result Schema does not match the authored projection: expected schema, got '+show(shape.element));
     const schemaIssues:string[]=[],actualMap=new Map(actualFields),expectedNames=new Set(expectedFields.map(([name])=>name));
-    const presence=modelPresence(scan.root,scan.pair,intent.steps,scan.nodes.length);
+    // The model owns contextual nullability. Verify the wire shape and business type.
     expectedFields.forEach(([name,value],i)=>{
      const actualType=actualMap.get(name);
      if(!actualType){schemaIssues.push('missing column '+name);return;}
@@ -2687,8 +2686,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       return;
      }
      const base=member.kind==='utc_bucket'||member.kind==='calendar_bucket'||member.kind==='to_datetime_utc'?(member.member.type.kind==='option'?optional(scalar('Instant')):scalar('Instant')):member.member.type;
-     const expected=nonnull?present(base):member.member.kind==='dimension'&&presence.get(member.node)?optional(base):base;
-     if(!same(actualType,expected))schemaIssues.push(name+': expected '+show(expected)+', got '+show(actualType));
+     if(!same(present(actualType),present(base))||nonnull&&actualType.kind==='option')
+      schemaIssues.push(name+': expected '+show(nonnull?present(base):base)+', got '+show(actualType));
     });
     for(const [name,type] of actualFields){
      if(expectedNames.has(name)||(partition&&['partition_total_count','partition_fetched_count'].includes(name)))continue;

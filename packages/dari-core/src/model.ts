@@ -84,6 +84,7 @@ export type QueryOperation =
     {kind:'group_by';value:QueryExprType} |
     {kind:'group_by_identity';node:number} |
     {kind:'filter';predicate:QueryExprType} |
+    {kind:'rank_input';value:QueryExprType;node?:number} |
     {kind:'project';value:QueryExprType} |
     {kind:'top_per'|'wide_per';countRows?:boolean;byIdentity?:boolean;keys:string[];terms:{direction:'Asc'|'Desc';column:string}[];tieBreak?:{direction:'Asc'|'Desc';column:string}[];count:number} |
     {kind:'lookup_identity';identity:string;domain:string;label:string} |
@@ -192,6 +193,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'exists':
                 case 'filter': scan(step.predicate); break;
                 case 'group_by':
+                case 'rank_input':
                 case 'project': scan(step.value); break;
                 case 'order_by': step.terms.forEach(term=>scan(term.value)); break;
                 case 'take': step.tieBreak?.forEach(term=>scan(term.value)); break;
@@ -267,6 +269,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'exists':body={...(step.parent===undefined?{}:{parent:nodes[step.parent].id}),...(step.embedded?{embedded:true}:{}),relation:step.relation.wireSymbol??step.relation.symbol,from:nodes[step.from].id,to:nodes[step.to].id,predicate:expression(step.predicate),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;
                 case 'connect':body={relation:step.relation.wireSymbol??step.relation.symbol,from:nodes[step.from].id,to:nodes[step.to].id,...(step.required?{required:true}:step.allowMissing?{allow_missing:true}:{})};break;
                 case 'filter':body=expression(step.predicate);break;
+                case 'rank_input':body={projection:expression(step.value),...(step.node===undefined?{}:{node:nodes[step.node].id})};break;
                 case 'group_by':
                 case 'project':body=expression(step.value);break;
                 case 'wide_per':case 'top_per':body={keys:step.keys,...(step.byIdentity?{by_identity:true}:{}),terms:step.terms,...(step.tieBreak?.length?{tie_break:step.tieBreak}:{}),count:step.count,...(step.countRows?{count_rows:true}:{})};break;

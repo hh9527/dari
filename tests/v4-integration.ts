@@ -404,6 +404,78 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         check(query(`from(ic::NETWORK_DEVICE_KPI as a)
             |> group_by({}) |> project({n:count()}) |> nth(1)`),bridge.model);
 
+        const alignSlot = (rank:string,policy:string) => query(`
+            union_all!(ic::AbstractDevice,[
+                from(ic::NETWORK_SLOT as s) ${rank} |> connect(${policy}(s->device) as d),
+                from(ic::SERVER_DEVICE)
+            ]) |> project({name:$.name}) |> order_by(asc($.name)) |> top(5)`);
+        const slotRank = '|> top_per({slot:s.id},asc(s.id),1)';
+        for (const rank of ['',slotRank]) {
+            let submitted = false;
+            const optional = alignSlot(rank,'allow_none');
+            assert.throws(() => check(optional,{...bridge.model,check_type(intent,input) {
+                submitted = true;
+                const wire = JSON.parse(input.json);
+                const branch = wire.source.inputs[0];
+                const scan = rank ? branch.source.inputs[0] : branch;
+                assert.deepEqual(scan.steps.map((s:{kind:string}) => s.kind),
+                    [...(rank ? ['rank_input','top_per'] : []),'connect','cast_as','project']);
+                const edge = scan.steps.at(-3).body;
+                assert.equal(edge.allow_missing,true);
+                assert.equal(edge.required,undefined);
+                assert.throws(() => bridge.checkWire(input.json), /Union alignment requires a matched endpoint/);
+                delete edge.allow_missing;
+                edge.required = true;
+                bridge.checkWire(JSON.stringify(wire));
+                if (rank) {
+                    // Replay the former client rewrite with only the join mode changed.
+                    const [binding,top,connect,cast,project] = scan.steps;
+                    scan.source.nodes.push(scan.source.nodes[1]);
+                    assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /duplicate ranking node/);
+                    scan.source.nodes.pop();
+                    scan.steps.push({...binding,id:'duplicate'});
+                    assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /duplicate rank_input/);
+                    scan.steps.pop();
+                    const leaf = {source:{...scan.source,nodes:scan.source.nodes.slice(0,1)},
+                        steps:[{...binding,kind:'project',body:binding.body.projection}]};
+                    const left = {source:{kind:'regroup',inputs:[leaf]},steps:[top]};
+                    project.body.fields.push({name:'slot_key',value:{kind:'member',node:'node_0',member:'id'}});
+                    const right = {source:scan.source,steps:[connect,cast,project]};
+                    const body = {keys:[{left:'rank_input_0',right:'slot_key'}],mode:'expand'};
+                    branch.source = {kind:'identity_join',inputs:[left,right]};
+                    branch.steps.unshift({id:'join',kind:'identity_join',body});
+                    bridge.checkWire(JSON.stringify(wire));
+                    body.mode = 'expand_optional';
+                    assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /Union alignment requires a matched endpoint/);
+                }
+                return bridge.model.check_type(intent,input);
+            }}), /Union alignment requires a matched endpoint/);
+            assert.equal(submitted,true);
+            const aligned = statementFor(alignSlot(rank,'deny_none'));
+            assert.match(aligned.sql,/INNER JOIN/i);
+            if (rank) assert.match(aligned.sql,/ROW_NUMBER/i);
+        }
+        const rankedSlots = query(`from(ic::NETWORK_DEVICE as d)
+            |> top_per({key:d.name},asc(d.id),1)
+            |> connect(allow_none(d->slots) as s)
+            |> project({device:d.id,slot:s.id}) |> order_by(asc($.device)) |> top(5)`);
+        const slotRows = statementFor(rankedSlots);
+        assert.match(slotRows.sql,/LEFT JOIN/i);
+        assert.throws(() => check(rankedSlots.replace('top_per','truncate_per'),bridge.model), /top_per/);
+        const chained = statementFor(rankedSlots.replace('allow_none','deny_none')
+            .replace('project({device:d.id','connect(deny_none(s->device) as p) |> project({device:p.id'));
+        if (dialect === 'Sqlite') {
+            const db = new DatabaseSync(':memory:');
+            try {
+                db.exec(`CREATE TABLE EntNetworkElementView(id INTEGER PRIMARY KEY, name TEXT);
+                    CREATE TABLE EnterpriseSlot(id INTEGER PRIMARY KEY, refParentNE INTEGER);
+                    INSERT INTO EntNetworkElementView VALUES (1,'A'),(2,'A'),(3,'B');
+                    INSERT INTO EnterpriseSlot VALUES (11,1),(12,1),(21,2);`);
+                const rows = (stmt:typeof slotRows) => db.prepare(stmt.sql).all(...stmt.bindings).map(r => [r.device,r.slot]);
+                assert.deepEqual(rows(slotRows),[[1,11],[1,12],[3,null]]);
+                assert.deepEqual(rows(chained),[[1,11],[1,12]]);
+            } finally { db.close(); }
+        }
         const ranked = query(`
             from(ic::SERVER_KPI as k)
             |> top_per(k,desc(k.ts),1)
@@ -478,11 +550,11 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             try { check(union,replay.model); } finally { await replay.close(); }
 
             bridge.startProofs();
-            for(const source of [siteName,matchedSlot,deviceName,namedDevice])check(source,bridge.model);
+            for(const source of [siteName,matchedSlot,deviceName,namedDevice,rankedSlots,alignSlot(slotRank,'deny_none')])check(source,bridge.model);
             const groupedReplay=await replayModel(JSON.parse(JSON.stringify(bridge.proofs())));
             bridge.resetProofs();
             try {
-                for(const source of [siteName,matchedSlot,deviceName,namedDevice])check(source,groupedReplay.model);
+                for(const source of [siteName,matchedSlot,deviceName,namedDevice,rankedSlots,alignSlot(slotRank,'deny_none')])check(source,groupedReplay.model);
             } finally { await groupedReplay.close(); }
 
             const reject = (bad: unknown) => assert.throws(() => bridge.checkWire(JSON.stringify(bad)), ModelCheckFailure);
