@@ -916,7 +916,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     const row=alias(start.at);
     const selection=branches.map((branch:Node)=>({...branch.bindings[0].value.args[0],
      branchAlias:branch.start.path[0],branchFilters:branch.steps.slice(0,-1)}));
-    const source={...start,name:'from',unionSource:true,args:[{...target,path:[start.unionId]},...selection]};
+    const source={...start,name:'from',unionSource:true,args:[{...target,path:[start.unionId],requireAll:true},...selection]};
     relation={kind:'relation',bindings:[{k:'let',name:row.path[0],value:source,at:start.at}],start:row,steps:[],stage:{},
      scope:new Map(),row,dataset:{...sourceDataset,alignedType:target.path[0]},key:{}};
    }else relation={kind:'relation',bindings:[],start,input:{kind:'union_all',inputs:branches},steps:[],stage:{},

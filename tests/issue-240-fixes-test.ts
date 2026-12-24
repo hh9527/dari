@@ -337,7 +337,7 @@ if(existsSync(wasmUrl)){
   `;
   const compiledD6=check(d6PeerAvg,bridge.model,{host:dariHost,contextType:{kind:'schema',fields:{epochMillis:{kind:'scalar',name:'Instant'},timeZone:{kind:'option',inner:{kind:'scalar',name:'String'}}}},contextContractId:'ctx'});
   assert.ok(compiledD6);
-  // Model-side UnionSet allow_none rejection (moved from mock model check)
+  // An optional join still requires a bounded result.
   const unionAllowNone=analyze(`data u = query! {
    from_union!(ic::AbstractDevice, ic::ALL_DEVICES)
   };
@@ -345,8 +345,8 @@ if(existsSync(wasmUrl)){
    from(ic::CURRENT_ALARM as a)
     |> connect(allow_none(a->main_device), u as dev) |> project({id: a.alarm_sequence_number})
   }; answer tree! { Answer [Table(data = r)] };`,bridge.model);
-  assert.equal(unionAllowNone.diagnostics[0].code,'abstract-union');
-  assert.match(unionAllowNone.diagnostics[0].suggestion??'',/做差.*!exists/);
+  assert.equal(unionAllowNone.diagnostics[0].code,'remote-row-bound');
+  assert.match(unionAllowNone.diagnostics[0].suggestion??'',/fit_to_view/);
  }finally{
   db.close();
   await bridge.close();

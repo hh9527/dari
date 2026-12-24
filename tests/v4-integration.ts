@@ -62,6 +62,25 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         }
 
         const query = (body: string, decls = '') => `${decls}\ndata rows=query! {${body}}; answer tree! {Answer [Table(data=rows)]};`;
+        const explicit = 'from_union!(ic::AbstractDevice,[ic::NETWORK_DEVICE,ic::SERVER_DEVICE] as d)';
+        const grouped = (source:string, key:string, member:string) => query(`${source}
+            |> group_by(${key}) |> project({name:${member},n:count()}) |> order_by(desc($.n)) |> top(5)`);
+        const siteName = grouped('from(ic::NETWORK_DEVICE as d) |> connect(deny_none(d->site) as site)', 'd', 'site.site_name');
+        const deviceName = grouped(explicit, 'd', 'd.name');
+        check(siteName,bridge.model);
+        check(deviceName,bridge.model);
+        const nullableSlot = grouped('from(ic::NETWORK_DEVICE as d) |> connect(allow_none(d->slots) as slot)', 'allow_none(slot)', 'd.name');
+        assert.throws(() => check(nullableSlot,bridge.model), /Grouped projection requires/);
+        const names = query(`${explicit} |> project({n:d.name}) |> order_by(asc($.n)) |> fit_to_view()`);
+        assert.throws(() => check(names.replace('ic::SERVER_DEVICE','ic::NETWORK_DEVICE'),bridge.model), /at most once/);
+        const emptyScope = names.replace('ic::AbstractDevice','ic::AbstractDevice + ic::IsManaged + ic::WithFan')
+            .replace('ic::NETWORK_DEVICE,ic::SERVER_DEVICE','ic::COLLABORATION_DEVICE');
+        assert.throws(() => check(emptyScope,bridge.model), /No member.*implements required traits/);
+        for (const use of ['filter(exists(d->fans as f, True)) |> project({n:d.name})', 'project({n:count(d.fans)})']) {
+            const source = query(`${explicit} |> ${use} |> order_by(asc($.n)) |> fit_to_view()`);
+            assert.throws(() => check(source, bridge.model), /trait|relation/i);
+            check(source.replace('ic::AbstractDevice', 'ic::AbstractDevice + ic::WithFan'), bridge.model);
+        }
         const fanDevices = `from_union!(ic::AbstractDevice + ic::IsManaged + ic::WithFan, ic::ALL_DEVICES as d)`;
         const fanAlarm = query(`${fanDevices}
             |> filter(exists(d->fans as f, True))
@@ -417,6 +436,14 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             assert.equal((fullSql.match(/UNION ALL/g) ?? []).length,1);
             const replay=await replayModel(proofs);
             try { check(union,replay.model); } finally { await replay.close(); }
+
+            bridge.startProofs();
+            for(const source of [siteName,deviceName])check(source,bridge.model);
+            const groupedReplay=await replayModel(JSON.parse(JSON.stringify(bridge.proofs())));
+            bridge.resetProofs();
+            try {
+                for(const source of [siteName,deviceName])check(source,groupedReplay.model);
+            } finally { await groupedReplay.close(); }
 
             const reject = (bad: unknown) => assert.throws(() => bridge.checkWire(JSON.stringify(bad)), ModelCheckFailure);
             const inputs = wire.source.inputs;

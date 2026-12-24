@@ -2,7 +2,7 @@ import {datasetKeys,evidenceMembers} from './dataset.ts';
 import {checkBindings,requireComposableRelation,type WarnReporter} from './diagnostics.ts';
 const displayBinding=(n:Node)=>String((n.displayPath??n.path)[0]).replace(/^@local\/\d+\/\d+\//,'');
 import {rowLineage,type RowLineage} from './row-lineage.ts';
-import {requireTraits,validateTraits} from './union-traits.ts';
+import {validateTraits} from './union-traits.ts';
 import {Fault,type FaultDetails,type Node} from './syntax.ts';
 import {findDataset,type ModelCheckPort as ModelPort,type DatasetSymbol,type RelationSymbol} from './model.ts';
 
@@ -567,10 +567,6 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     const union=[...model?.abstractDatasetUnions?.values()??[]].find(u=>u.rowType===target.path[0]&&
      u.members&&ids.every((id:string)=>u.members?.some(member=>member.dataset===id)));
     if(union&&new Set(ids).size===ids.length&&(!sources||inputs.every((input:DatasetSymbol)=>sources.includes(input.symbol)))){
-     inputs.forEach((input:DatasetSymbol,index:number)=>{
-      const member=union.members?.find(m=>m.dataset===input.id);
-      requireTraits(target.traits??[],member,input.symbol,cleanFirst.args[1].items[index]);
-     });
      cleanFirst.unionId=union.id;
      current=bound?.name??'__union_'+next++;
      datasets.set(current,dataset({k:'call',args:[ref(union.id,first.at)],at:first.at}));
