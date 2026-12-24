@@ -49,6 +49,8 @@ data topname = query! {
 
 ## 计算与展现
 
+按节点身份分组时，模型检查每个非聚合属性能否由分组键唯一确定。例如 `group_by({device:d}) |> project({name:$.device.name,n:count()})` 按设备身份统计行数，同名设备仍各自成组。对于可选关联，`group_by(allow_none(slot))` 将未匹配行归入同一个空组，无法从空槽位推断设备名。`group_by(deny_none(slot))` 在分组前排除未匹配行。若每个槽位至多关联一台设备，模型可据此允许投影设备名。
+
 抽象集合发布完整行身份时，`group_by(node)` 按其全部身份列归并，附加 Trait 保留该身份。跨多值关联统计根记录数可对完整单列根键使用 `count_distinct`。已证明至多一行的表可在表达式中使用 `map_opt(rows |> into_opt(), $.field)`。
 
 `from_union!(Type + TraitA + ?TraitB, [A, B])` 从候选数据集中选择实现全部必选能力的成员。命名清单与展开后的列表等价。若没有成员满足要求，检查失败。`union_all!(Type + TraitA, [a, b])` 逐分支检查，任何分支缺少必选能力都会报错。

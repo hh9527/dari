@@ -619,7 +619,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const shorthand=spec.k!=='object';
   const entries:Node[]=shorthand?[{name:'',value:spec,at:spec.at}]:spec.fields;
   const dimensions:Node[]=[];
-  type IdentitySource=Pick<DatasetSymbol,'symbol'|'identityKeys'|'identityAttributes'|'grainKeys'> & Partial<Pick<DatasetSymbol,'members'>>;
+  type IdentitySource=Pick<DatasetSymbol,'symbol'|'identityKeys'> & Partial<Pick<DatasetSymbol,'members'>>;
   const identities=new Map<string,{ref:Node;dataset:IdentitySource;deny:boolean}>();
   const pair=query.start.name==='pair';
   const before:Node[]=query.steps.slice(0,index);
@@ -663,7 +663,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(union){
     try{
      const proof=model!.unionFields?.(unionSelection(binding.value,union));
-     if(proof?.groupKeys.length)dataset={symbol,identityKeys:proof.groupKeys,identityAttributes:proof.attributes};
+     if(proof?.groupKeys.length)dataset={symbol,identityKeys:proof.groupKeys};
     }catch(error){return err(ref,(error as Error).message);}
    }else dataset=findDataset(model!,symbol);
    if(!dataset)return err(ref,'This source has no published entity identity. Group by named dimensions.');
@@ -709,39 +709,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    });
    for(const member of identity.dataset.identityKeys)addKey(identity,member,identity.ref);
   }
-  const determined=new Map(values.map(identity=>[identity.ref.path[0],identity]));
-  const connects=before.filter(step=>step.name==='connect');
-  if(!native&&connects.length&&model?.identityClosure){
-   const endpoints=new Map<string,{ref:Node;dataset:DatasetSymbol}>();
-   const endpoint=(ref:Node)=>{
-    const id=ref.path[0];
-    const symbol=query.bindings.find((b:Node)=>b.name===id)?.value.args[0]?.path?.[0];
-    const dataset=symbol&&findDataset(model,symbol);
-    if(dataset)endpoints.set(id,{ref,dataset});
-    return dataset;
-   };
-   const connections=connects.flatMap(step=>{
-    const [rel,a,b]=step.args;
-    const declared=model.relations?.[(nullPolicy(rel)??rel).path?.[0]];
-    const left=endpoint(a),right=endpoint(b);
-    const relation=declared&&left&&right&&relationForEndpoints(model,declared,left.id,right.id);
-    if(!relation||relation.paths)return [];
-    return [{edge:{relation:relation.id,from:a.path[0],to:b.path[0]},policy:rel.name}];
-   });
-   if(connections.length===connects.length){
-    const ids=model.identityClosure({
-     nodes:[...endpoints].map(([id,{dataset}])=>({id,entity:dataset.id})),
-     edges:connections.map(c=>c.edge),identities:[...determined.keys()],
-     context:{root:query.start.path[0],include_empty:before.some(step=>step.name==='include_empty'),
-      required_edges:connections.filter(c=>c.policy==='deny_none').map(c=>c.edge),
-      optional_edges:connections.filter(c=>c.policy==='allow_none').map(c=>c.edge)}
-    });
-    for(const id of ids){
-     const target=endpoints.get(id);
-     if(target&&!determined.has(id))determined.set(id,{...target,deny:false});
-    }
-   }
-  }
+  const groupedNodes=new Map(values.map(identity=>[identity.ref.path[0],identity]));
   const groupSources=new Map([...identities].map(([name,i])=>[name,i.ref.path[0]]));
   if(shorthandRef)groupSources.set(shorthandName,shorthandRef.path[0]);
   // Resolve group aliases only inside aggregate operands. A plain output
@@ -765,10 +733,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    return v;
   };
   const fields=settle(record.fields,(field:Node)=>{
-   const value=nullPolicy(field.value)??field.value;
+   const original=nullPolicy(field.value)??field.value;
+   const value=original.k==='projection'&&!shorthand&&identities.has(original.path[0])
+    ?{...original,k:'ref',path:['out',...original.path]}:original;
    if(value.k!=='ref')return {...field,value:aggregateInput(field.value)};
    const grouped=value.path[0]==='out';
-   const identity=grouped?identities.get(shorthand?'':value.path[1]):determined.get(value.path[0]);
+   const identity=grouped?identities.get(shorthand?'':value.path[1]):groupedNodes.get(value.path[0]);
    if(!identity)return field;
    const {dataset}=identity;
    const namedIdentity=grouped&&!shorthand&&value.path.length===2;
@@ -779,16 +749,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const qualified=grouped&&shorthand&&value.path.length===3&&value.path[1]===shorthandName;
    if(!namedIdentity&&!qualified&&value.path.length!==(grouped&&!shorthand?3:2)){
     const [,alias,member]=value.path;
-    const related=grouped&&shorthand&&value.path.length===3&&!native
-     ?[...determined.values()].find(({ref})=>ref.path[0]!==identity.ref.path[0]&&
-      displayBinding(ref)===alias)
-     :undefined;
-    const knownMember=related?.dataset.members&&Object.hasOwn(related.dataset.members,member)&&
-     (related.dataset.identityKeys?.includes(member)||related.dataset.identityAttributes?.includes(member));
+    const related=grouped&&shorthand&&value.path.length===3&&!native&&before.some(step=>
+     step.name==='connect'&&step.args.slice(1).some((ref:Node)=>displayBinding(ref)===alias));
     return err(value,'Select a member of the grouped identity',{
      code:'identity-projection',end:value.end,expression:expressionHint(value),
-     ...(knownMember?{
-      reason:alias+' 是当前查询中独立关联的节点。'+member+' 由分组身份确定。',
+     ...(related?{
+      reason:alias+' 是当前查询中独立关联的节点。',
       suggestion:'直接使用 '+alias+'.'+member+' 投影该关联节点的成员。'
      }:{})
     });
@@ -797,13 +763,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(dataset.members&&!Object.hasOwn(dataset.members,member))return err(value,'Unknown model member '+expressionHint(value)+' on '+dataset.symbol,{
     code:'unknown-model-member',end:value.end,suggestion:'用 info 查看 '+dataset.symbol+' 的成员名。'
    });
-   if(!native&&!dataset.identityKeys!.includes(member)&&!dataset.identityAttributes?.includes(member))
-    return err(value,'Identity of '+dataset.symbol+' does not determine '+member,{
-     code:'identity-attribute',end:value.end,
-     reason:'同一身份下该成员可能有多个值。将它加入分组键可能拆分原有分组。'
-    });
-   const ref={...value,path:native?[identity.ref.path[0],member]:['out',addKey(identity,member,value)]};
-   return {...field,value:value===field.value?ref:{...field.value,args:[ref]}};
+   const path=native||!dataset.identityKeys!.includes(member)
+    ?[identity.ref.path[0],member]:['out',addKey(identity,member,value)];
+   const ref={...value,path};
+   return {...field,value:original===field.value?ref:{...field.value,args:[ref]}};
   });
   const groups=native?values.map(({ref})=>({...group,name:'identity_group',args:[ref],internal:true}))
    :[{...group,args:[{...record,fields:[...keys.values(),...dimensions]}]}];

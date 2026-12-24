@@ -67,9 +67,39 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             |> group_by(${key}) |> project({name:${member},n:count()}) |> order_by(desc($.n)) |> top(5)`);
         const siteName = grouped('from(ic::NETWORK_DEVICE as d) |> connect(deny_none(d->site) as site)', 'd', 'site.site_name');
         const deviceName = grouped(explicit, 'd', 'd.name');
-        check(siteName,bridge.model);
-        check(deviceName,bridge.model);
         const nullableSlot = grouped('from(ic::NETWORK_DEVICE as d) |> connect(allow_none(d->slots) as slot)', 'allow_none(slot)', 'd.name');
+        const matchedSlot = nullableSlot.replace('group_by(allow_none(slot))','group_by(deny_none(slot))');
+        const namedDevice = grouped('from(ic::NETWORK_DEVICE as d)', '{device:d}', '$.device.name');
+        for (const source of [siteName, matchedSlot, deviceName, namedDevice]) {
+            check(source, {...bridge.model, check_type(intent, input) {
+                const request = JSON.parse(input.json);
+                const [group, project] = request.steps;
+                assert.equal(group.kind, 'group_by');
+                assert.equal(group.body.fields.length, 1);
+                assert.equal(project.body.fields[0].value.name, 'group_input_1');
+                const result = bridge.model.check_type(intent, input);
+                const {sql} = bridge.bind(result.plan, []);
+                assert.match(sql, /GROUP BY [^)]*group_input_0[^)]*group_input_1/);
+                if (source === matchedSlot) {
+                    assert.match(sql, /IS NOT NULL/i);
+                    if (dialect === 'Sqlite') {
+                        const db = new DatabaseSync(':memory:');
+                        try {
+                            db.exec(`CREATE TABLE EntNetworkElementView(id INTEGER PRIMARY KEY, name TEXT);
+                                CREATE TABLE EnterpriseSlot(id INTEGER PRIMARY KEY, refParentNE INTEGER);
+                                INSERT INTO EntNetworkElementView VALUES (1,'A'),(2,'B'),(3,'C');
+                                INSERT INTO EnterpriseSlot VALUES (11,1),(12,1);`);
+                            assert.deepEqual(db.prepare(sql).all().map(row => [row.name,row.n]), [['A',1],['A',1]]);
+                        } finally { db.close(); }
+                    }
+                    const key = request.source.inputs[0].steps.at(-1).body.fields[0];
+                    assert.equal(key.value.name, 'deny_none');
+                    key.value = key.value.args[0];
+                    assert.throws(() => bridge.checkWire(JSON.stringify(request)), /Grouped projection requires/);
+                }
+                return result;
+            }});
+        }
         assert.throws(() => check(nullableSlot,bridge.model), /Grouped projection requires/);
         const names = query(`${explicit} |> project({n:d.name}) |> order_by(asc($.n)) |> fit_to_view()`);
         assert.throws(() => check(names.replace('ic::SERVER_DEVICE','ic::NETWORK_DEVICE'),bridge.model), /at most once/);
@@ -438,11 +468,11 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             try { check(union,replay.model); } finally { await replay.close(); }
 
             bridge.startProofs();
-            for(const source of [siteName,deviceName])check(source,bridge.model);
+            for(const source of [siteName,matchedSlot,deviceName,namedDevice])check(source,bridge.model);
             const groupedReplay=await replayModel(JSON.parse(JSON.stringify(bridge.proofs())));
             bridge.resetProofs();
             try {
-                for(const source of [siteName,deviceName])check(source,groupedReplay.model);
+                for(const source of [siteName,matchedSlot,deviceName,namedDevice])check(source,groupedReplay.model);
             } finally { await groupedReplay.close(); }
 
             const reject = (bad: unknown) => assert.throws(() => bridge.checkWire(JSON.stringify(bad)), ModelCheckFailure);

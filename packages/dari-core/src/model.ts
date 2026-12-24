@@ -129,15 +129,8 @@ export type PublishedQuantityUnit = {
     multiplier?:number|null;
     operations:readonly string[];
 };
-type GraphEdge={relation:string;from:string;to:string};
 export type ModelCheckPort = {
     unionFields?(spec:UnionNodeSpec):{fields:ReadonlyMap<string,boolean|null>;groupKeys:readonly string[];attributes:readonly string[]};
-    identityClosure?(graph:{
-        nodes:{id:string;entity:string}[];
-        edges:GraphEdge[];
-        context:{root:string;required_edges:GraphEdge[];optional_edges:GraphEdge[];include_empty:boolean};
-        identities:string[];
-    }):string[];
     contractId:string;
     implementationId:string;
     types?:Record<string,Type>;
