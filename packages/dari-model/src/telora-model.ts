@@ -348,7 +348,6 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         if(templates)resolutions.set(JSON.stringify([method,input]),result);
         return result;
     }
-    model.identityClosure=graph=>resolve('identity_closure',graph);
     model.unionFields=spec=>{
         const [columns,groupKeys,attributes]=resolve('union_fields',{
             id:spec.id,require_all:spec.requireAll,datasets:spec.datasets,traits:spec.traits,optional_traits:spec.optionalTraits

@@ -604,7 +604,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   if(value.args.length!==1)err(value,value.name+' requires one argument');
   return value.args[0];
  }
- function expandIdentityGroups(query:Node):Node {
+ function bindIdentityGroups(query:Node):Node {
   if(query.input)return query;
   const index=query.steps.findIndex((step:Node)=>step.name==='group_by');
   if(index<0||query.steps.slice(0,index).some((s:Node)=>s.name==='project'))return query;
@@ -619,7 +619,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const shorthand=spec.k!=='object';
   const entries:Node[]=shorthand?[{name:'',value:spec,at:spec.at}]:spec.fields;
   const dimensions:Node[]=[];
-  type IdentitySource=Pick<DatasetSymbol,'symbol'|'identityKeys'|'identityAttributes'|'grainKeys'> & Partial<Pick<DatasetSymbol,'members'>>;
+  type IdentitySource=Pick<DatasetSymbol,'symbol'|'identityKeys'> & Partial<Pick<DatasetSymbol,'members'>>;
   const identities=new Map<string,{ref:Node;dataset:IdentitySource;deny:boolean}>();
   const pair=query.start.name==='pair';
   const before:Node[]=query.steps.slice(0,index);
@@ -663,7 +663,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(union){
     try{
      const proof=model!.unionFields?.(unionSelection(binding.value,union));
-     if(proof?.groupKeys.length)dataset={symbol,identityKeys:proof.groupKeys,identityAttributes:proof.attributes};
+     dataset={symbol,identityKeys:proof?.groupKeys};
     }catch(error){return err(ref,(error as Error).message);}
    }else dataset=findDataset(model!,symbol);
    if(!dataset)return err(ref,'This source has no published entity identity. Group by named dimensions.');
@@ -690,58 +690,13 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    })));
   if(pair&&(dimensions.length||values.some(i=>presence.get(i.ref.path[0]))))
    return err(group,'pair requires only the two population identities');
-  const keys=new Map<string,Node>();
-  const addKey=(identity:typeof values[number],member:string,location:Node):string=>{
-   const path=[identity.ref.path[0],member],id=path.join('.');
-   const existing=keys.get(id);
-   if(existing)return existing.name;
-   let name='identity_key_'+keys.size;
-   while(names.has(name))name+='_';
-   const ref={...location,k:'ref',path};
-   const required=identity.deny&&identity.dataset.identityKeys!.includes(member);
-   const value=required?{k:'call',name:'deny_none',args:[ref],at:location.at,end:location.end}:ref;
-   keys.set(id,{k:'field',name,value,at:location.at,end:location.end});
-   return name;
-  };
-  if(!native)for(const identity of values){
-   if(!identity.dataset.identityKeys?.length)return err(identity.ref,'Model identity keys are unavailable for explicit aggregation',{
-    code:'identity-aggregate-key',end:identity.ref.end,reason:'模型未发布可完整投影的身份键。'
-   });
-   for(const member of identity.dataset.identityKeys)addKey(identity,member,identity.ref);
+  const keys:Node[]=[];
+  if(!native)for(const [alias,identity] of identities){
+   const {ref,deny}=identity;
+   const name=alias||'identity';
+   keys.push({k:'field',name,at:ref.at,value:{k:'identity',source:ref.path[0],deny,at:ref.at,end:ref.end}});
   }
-  const determined=new Map(values.map(identity=>[identity.ref.path[0],identity]));
-  const connects=before.filter(step=>step.name==='connect');
-  if(!native&&connects.length&&model?.identityClosure){
-   const endpoints=new Map<string,{ref:Node;dataset:DatasetSymbol}>();
-   const endpoint=(ref:Node)=>{
-    const id=ref.path[0];
-    const symbol=query.bindings.find((b:Node)=>b.name===id)?.value.args[0]?.path?.[0];
-    const dataset=symbol&&findDataset(model,symbol);
-    if(dataset)endpoints.set(id,{ref,dataset});
-    return dataset;
-   };
-   const connections=connects.flatMap(step=>{
-    const [rel,a,b]=step.args;
-    const declared=model.relations?.[(nullPolicy(rel)??rel).path?.[0]];
-    const left=endpoint(a),right=endpoint(b);
-    const relation=declared&&left&&right&&relationForEndpoints(model,declared,left.id,right.id);
-    if(!relation||relation.paths)return [];
-    return [{edge:{relation:relation.id,from:a.path[0],to:b.path[0]},policy:rel.name}];
-   });
-   if(connections.length===connects.length){
-    const ids=model.identityClosure({
-     nodes:[...endpoints].map(([id,{dataset}])=>({id,entity:dataset.id})),
-     edges:connections.map(c=>c.edge),identities:[...determined.keys()],
-     context:{root:query.start.path[0],include_empty:before.some(step=>step.name==='include_empty'),
-      required_edges:connections.filter(c=>c.policy==='deny_none').map(c=>c.edge),
-      optional_edges:connections.filter(c=>c.policy==='allow_none').map(c=>c.edge)}
-    });
-    for(const id of ids){
-     const target=endpoints.get(id);
-     if(target&&!determined.has(id))determined.set(id,{...target,deny:false});
-    }
-   }
-  }
+  const groupedNodes=new Map(values.map(identity=>[identity.ref.path[0],identity]));
   const groupSources=new Map([...identities].map(([name,i])=>[name,i.ref.path[0]]));
   if(shorthandRef)groupSources.set(shorthandName,shorthandRef.path[0]);
   // Resolve group aliases only inside aggregate operands. A plain output
@@ -765,10 +720,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    return v;
   };
   const fields=settle(record.fields,(field:Node)=>{
-   const value=nullPolicy(field.value)??field.value;
+   const original=nullPolicy(field.value)??field.value;
+   const value=original.k==='projection'&&!shorthand&&identities.has(original.path[0])
+    ?{...original,k:'ref',path:['out',...original.path]}:original;
    if(value.k!=='ref')return {...field,value:aggregateInput(field.value)};
    const grouped=value.path[0]==='out';
-   const identity=grouped?identities.get(shorthand?'':value.path[1]):determined.get(value.path[0]);
+   const identity=grouped?identities.get(shorthand?'':value.path[1]):groupedNodes.get(value.path[0]);
    if(!identity)return field;
    const {dataset}=identity;
    const namedIdentity=grouped&&!shorthand&&value.path.length===2;
@@ -779,16 +736,12 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const qualified=grouped&&shorthand&&value.path.length===3&&value.path[1]===shorthandName;
    if(!namedIdentity&&!qualified&&value.path.length!==(grouped&&!shorthand?3:2)){
     const [,alias,member]=value.path;
-    const related=grouped&&shorthand&&value.path.length===3&&!native
-     ?[...determined.values()].find(({ref})=>ref.path[0]!==identity.ref.path[0]&&
-      displayBinding(ref)===alias)
-     :undefined;
-    const knownMember=related?.dataset.members&&Object.hasOwn(related.dataset.members,member)&&
-     (related.dataset.identityKeys?.includes(member)||related.dataset.identityAttributes?.includes(member));
+    const related=grouped&&shorthand&&value.path.length===3&&!native&&before.some(step=>
+     step.name==='connect'&&step.args.slice(1).some((ref:Node)=>displayBinding(ref)===alias));
     return err(value,'Select a member of the grouped identity',{
      code:'identity-projection',end:value.end,expression:expressionHint(value),
-     ...(knownMember?{
-      reason:alias+' 是当前查询中独立关联的节点。'+member+' 由分组身份确定。',
+     ...(related?{
+      reason:alias+' 是当前查询中独立关联的节点。',
       suggestion:'直接使用 '+alias+'.'+member+' 投影该关联节点的成员。'
      }:{})
     });
@@ -797,25 +750,26 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(dataset.members&&!Object.hasOwn(dataset.members,member))return err(value,'Unknown model member '+expressionHint(value)+' on '+dataset.symbol,{
     code:'unknown-model-member',end:value.end,suggestion:'用 info 查看 '+dataset.symbol+' 的成员名。'
    });
-   if(!native&&!dataset.identityKeys!.includes(member)&&!dataset.identityAttributes?.includes(member))
-    return err(value,'Identity of '+dataset.symbol+' does not determine '+member,{
-     code:'identity-attribute',end:value.end,
-     reason:'同一身份下该成员可能有多个值。将它加入分组键可能拆分原有分组。'
-    });
-   const ref={...value,path:native?[identity.ref.path[0],member]:['out',addKey(identity,member,value)]};
-   return {...field,value:value===field.value?ref:{...field.value,args:[ref]}};
+   const path=[identity.ref.path[0],member];
+   const ref={...value,path};
+   return {...field,value:original===field.value?ref:{...field.value,args:[ref]}};
   });
   const groups=native?values.map(({ref})=>({...group,name:'identity_group',args:[ref],internal:true}))
-   :[{...group,args:[{...record,fields:[...keys.values(),...dimensions]}]}];
+   :[{...group,args:[{...record,fields:[...keys,...dimensions]}]}];
   return {...query,steps:[...before,...groups,{...project,args:[{...record,fields}]},...query.steps.slice(index+2)]};
  }
  function expandSelectedGroup(origin:Node,group:Node,project:Node,selections:Map<string,Selection>):Node[]{
   const {groupOrigin,...key}=group;
-  const query=expandIdentityGroups({...origin,steps:[...origin.steps,key,project],implicitGroup:true});
+  const query=bindIdentityGroups({...origin,steps:[...origin.steps,key,project],implicitGroup:true});
   const [expanded,output]=query.steps.slice(origin.steps.length);
   const record=expanded.args[0];
   if(record.k!=='object')return err(record,'Expected an identity or a key record');
   const fields=dimensionGroupKeys(query,record.fields,output);
+  for(const {value} of fields)if(value.k==='identity'){
+   const selection=selections.get(value.source);
+   if(!selection)return err(value,'Unknown projected identity source');
+   value.columns=[...selection.names.values()];
+  }
   const steps=[{...expanded,args:[{...record,fields}]},output];
   visitEditorRefs(steps,value=>{
    const selection=selections.get(value.path[0]);
@@ -989,7 +943,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   n=resolvePublicEndpoints({...n,steps:stepsInOrder},model!);
   n=lowerNodeRanking(n,model!,warn);
-  n=expandIdentityGroups(n);
+  n=bindIdentityGroups(n);
   if(n.start.name==='union_all!'&&n.input?.kind==='union_all'&&n.steps[0]?.name==='project'){
    const [project,...steps]=n.steps;
    if(project.args.length!==1||project.args[0].k!=='object')
@@ -1108,6 +1062,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    };
    const groupedKeys=keys.map(field=>{
     const value=field.value;
+    if(value.k==='identity')return {...field,value:{...value,node:n.bindings.findIndex((binding:Node)=>binding.name===value.source)}};
     const key=nullPolicy(value)??value;
     if(isBucket(key)&&key.args.length){
      const bucket={...key,args:[input(key.args[0]),...key.args.slice(1)]};
@@ -1133,7 +1088,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     return value;
    };
    const fields=resultFields.map(field=>({...field,value:lowerAggregate(field.value)}));
-   if(!inputFields.length&&fields.some(field=>hasAggregate(field.value))){
+   if(!inputFields.length&&!keys.some(field=>field.value.k==='identity')&&fields.some(field=>hasAggregate(field.value))){
     const unionBinding=n.start.k==='ref'&&n.start.path.length===1?n.bindings.find((b:Node)=>b.name===n.start.path[0]&&b.value.unionSource):undefined;
     const unionDef=unionBinding&&model!.abstractDatasetUnions?.get(unionBinding.value.args?.[0]?.path?.[0]);
     const firstKey=unionDef?datasetKeys(unionDef)?.[0]??unionDef.members?.[0]?.fields?.[0]?.[0]:undefined;
@@ -1857,6 +1812,20 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      if(step.name==='group_by'){
       const astKey=exprAstKey(operand??value);
       if(!nextGroupKeyExprs.has(astKey))nextGroupKeyExprs.set(astKey,name);
+     }
+     if(step.name==='group_by'&&value.k==='identity'){
+      if(value.columns){
+       const identity:QueryExprType={kind:'projected_identity',columns:value.columns,policy:value.deny?'deny_none':'allow_none'};
+       modelLocations.set(identity,value);
+       fields[name]=identity;
+       return;
+      }
+      const scan=branches[0].source;
+      if(scan.kind!=='scan'||!scan.nodes[value.node])return err(value,'Unknown identity source');
+      const identity:QueryExprType={kind:'identity',node:scan.nodes[value.node].id,policy:value.deny?'deny_none':'allow_none'};
+      modelLocations.set(identity,value);
+      fields[name]=identity;
+      return;
      }
      const inner=step.name==='project'?aggregate(operand??value):groupKey(operand??value);
      if(operand&&value.name==='deny_none'){

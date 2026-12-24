@@ -35,6 +35,8 @@ export type UnionBranchFilterSpec = {dataset:string;predicates:QueryExprType[]};
 export type UnionNodeSpec = {id:string;requireAll?:boolean;datasets?:string[];traits?:string[];optionalTraits?:string[];branchFilters?:UnionBranchFilterSpec[]};
 export type NodeType = {kind:'node';index:number;id:string;dataset:DatasetSymbol;union?:UnionNodeSpec};
 export type QueryExprType =
+    {kind:'projected_identity';columns:string[];policy:'allow_none'|'deny_none'} |
+    {kind:'identity';node:string;policy:'allow_none'|'deny_none'} |
     {kind:'exists_ref';index:number} |
     {kind:'literal';value:null|boolean|number|string;type:Type} |
     {kind:'parameter';index:number;type:Type;literalFalse?:true;literalTrue?:true} |
@@ -129,15 +131,8 @@ export type PublishedQuantityUnit = {
     multiplier?:number|null;
     operations:readonly string[];
 };
-type GraphEdge={relation:string;from:string;to:string};
 export type ModelCheckPort = {
     unionFields?(spec:UnionNodeSpec):{fields:ReadonlyMap<string,boolean|null>;groupKeys:readonly string[];attributes:readonly string[]};
-    identityClosure?(graph:{
-        nodes:{id:string;entity:string}[];
-        edges:GraphEdge[];
-        context:{root:string;required_edges:GraphEdge[];optional_edges:GraphEdge[];include_empty:boolean};
-        identities:string[];
-    }):string[];
     contractId:string;
     implementationId:string;
     types?:Record<string,Type>;
@@ -210,6 +205,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
         function expression(e:QueryExprType):unknown{return mark(expressionValue(e) as object,e);}
         function expressionValue(e:QueryExprType):unknown{
             switch(e.kind){
+                case 'identity':case 'projected_identity':return {...e};
                 case 'exists_ref':return {kind:e.kind,index:e.index};
                 case 'member':return {kind:e.kind,node:nodes[e.node].id,member:e.member.symbol};
                 case 'collection_count':return {kind:e.kind,member:e.member};
