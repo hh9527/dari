@@ -83,18 +83,18 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         const composite = query(`
             from(ic::CURRENT_ALARM as a)
             |> filter(exists(a->main_device, devices))
-            |> group_by({device:deny_none({kind:a.reported_resource_domain,id:a.main_device_id})})
+            |> group_by({device:deny_none({kind:a.main_resource_domain,id:a.main_device_id})})
             |> project({id:$.id,kind:$.kind,n:count()})
             |> order_by(desc($.n)) |> top(5)
         `, devicesDecl);
         check(composite,bridge.model);
         const rematched = composite.replace('|> order_by','|> filter(exists(devices)) |> order_by');
         check(rematched,bridge.model);
-        const repeated = composite.replace('device:deny_none', 'other:deny_none({kind:a.reported_resource_domain,id:a.main_device_id}),device:deny_none');
+        const repeated = composite.replace('device:deny_none', 'other:deny_none({kind:a.main_resource_domain,id:a.main_device_id}),device:deny_none');
         assert.throws(() => check(repeated.replace('id:$.id','id:$.id'),bridge.model), /Ambiguous dimension member/);
         check(composite.replace('device:deny_none','device:allow_none'),bridge.model);
         assert.throws(() => check(composite.replace('id:$.id','id:$.other'),bridge.model));
-        assert.throws(() => check(composite.replace('kind:a.reported_resource_domain,id:a.main_device_id','kind:a.reported_resource_domain,csn:a.alarm_sequence_number'),bridge.model), /published composite dimension/);
+        assert.throws(() => check(composite.replace('kind:a.main_resource_domain,id:a.main_device_id','kind:a.reported_resource_domain,csn:a.alarm_sequence_number'),bridge.model), /published composite dimension/);
         for (const policy of ['allow_none','deny_none']) {
             const publicJoin = query(`
                 from(ic::CURRENT_ALARM as a)
