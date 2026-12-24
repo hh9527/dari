@@ -48,19 +48,29 @@ export function resolvePublicEndpoints(query:Node,model:ModelPort):Node {
  return {...query,steps};
 }
 
-export function datasetNavRoles(model:ModelPort,datasetId:string):string[]{
- const roles=new Set<string>();
+function datasetNavTargets(model:ModelPort,datasetId:string):Map<string,Set<string>>{
+ const roles=new Map<string,Set<string>>();
+ const add=(role:string|undefined,target:string)=>{
+  if(!role)return;
+  const targets=roles.get(role)??new Set<string>();
+  targets.add(target);
+  roles.set(role,targets);
+ };
  const union=model.abstractDatasetUnions?.get(datasetId);
- for(const edge of union?.relations??[])if(edge.fromRole)roles.add(edge.fromRole);
+ for(const edge of union?.relations??[])add(edge.fromRole,edge.peer);
  for(const r of [...Object.values(model.relations??{}),...(model.inheritedRelations??[])]){
-  if(r.from===datasetId&&r.fromRole)roles.add(r.fromRole);
-  if(r.to===datasetId&&r.toRole)roles.add(r.toRole);
+  if(r.from===datasetId)add(r.fromRole,r.to);
+  if(r.to===datasetId)add(r.toRole,r.from);
  }
  for(const u of model.abstractDatasetUnions?.values()??[]){
   if(!u.all||!u.members)continue;
-  for(const edge of u.relations??[])if(edge.peer===datasetId&&edge.toRole)roles.add(edge.toRole);
+  for(const edge of u.relations??[])if(edge.peer===datasetId)add(edge.toRole,u.id);
  }
- return [...roles].sort();
+ return roles;
+}
+
+export function datasetNavRoles(model:ModelPort,datasetId:string):string[]{
+ return [...datasetNavTargets(model,datasetId).keys()].sort();
 }
 
 export function virtualEndpointSuggestion(model:ModelPort,relation:RelationSymbol,dataset:DatasetSymbol,endpoint?:string):string|undefined {
@@ -414,12 +424,18 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
  function requireNavRole(nav:Node,sourceDataset:DatasetSymbol,site:Node):Extract<ResolvedRelation,{kind:'match'}>{
   const match=resolveNavRole(nav,sourceDataset,site);
   if(match)return match;
-  const available=model?datasetNavRoles(model,sourceDataset.id):[];
+  const targets=model?datasetNavTargets(model,sourceDataset.id):new Map<string,Set<string>>();
+  const available=[...targets.keys()].sort();
+  const symbols=new Map(Object.values(model?.datasets??{}).map(dataset=>[dataset.id,dataset.symbol]));
+  const descriptions=available.slice(0,12).map(role=>{
+   const peers=[...new Set([...targets.get(role)!].map(id=>symbols.get(id)??id))].sort();
+   return `->${role} → ${peers.join(' / ')}`;
+  });
   throw new Fault(`Unknown navigation role ->${nav.role} on ${sourceDataset.symbol}`,nav.roleAt??site.at,{
    code:'unknown-nav-role',end:nav.end,
    reason:`${sourceDataset.symbol} 上没有名为 ->${nav.role} 的关系导航。`,
    suggestion:available.length
-    ?`可用关系导航：${available.slice(0,12).join('、')}${available.length>12?'…':''}`
+    ?`可用关系导航：${descriptions.join('、')}${available.length>12?'…':''}`
     :`${sourceDataset.symbol} 没有已发布的关系导航。`
   });
  }

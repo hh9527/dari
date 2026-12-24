@@ -207,7 +207,6 @@ const compile = (body: string, decls = '') => {
 
 // 7. Negative diagnostic cases
 for (const [label, source, code] of [
- ['unknown-nav-role', 'from(demo::Hub as h) |> connect(h->missing as x) |> count()', 'unknown-nav-role'],
  ['nav-in-expression', 'from(demo::Hub as h) |> filter(h->ports == "x") |> count()', 'nav-in-expression'],
  ['member-is-nav-role', 'from(demo::Hub as h) |> filter(h.ports == "x") |> count()', 'member-is-nav-role'],
  ['as-inside-policy', 'from(demo::Hub as h) |> connect(deny_none(h->ports as p)) |> count()', 'as-inside-policy'],
@@ -223,6 +222,21 @@ for (const [label, source, code] of [
 ] as const) {
  const diag = analyze(`data r = query! {${source}}; answer tree! { Answer [] };`, model);
  assert.ok(diag.diagnostics.some(d => d.code === code), `${label}: expected ${code}, got ${JSON.stringify(diag.diagnostics)}`);
+}
+
+for (const [source, expected] of [
+ ['demo::Hub', ['->alarms → demo::Alarm', '->ports → demo::Port']],
+ ['demo::Port', ['->hub → demo::AbstractHub / demo::Hub', '->vlans → demo::Vlan']],
+ ['demo::AbstractHub::ALL', ['->ports → demo::Port']],
+] as const) {
+ const {diagnostics} = analyze(`data r = query! {
+  from(${source} as x) |> connect(x->missing as p) |> count()
+ }; answer tree! { Answer [] };`, model);
+ const diagnosis = diagnostics.find(d => d.code === 'unknown-nav-role');
+ assert.ok(diagnosis, JSON.stringify(diagnostics));
+ for (const entry of expected) {
+  assert.ok(diagnosis.suggestion?.includes(entry), diagnosis.suggestion);
+ }
 }
 
 // A dotted relationship traversal should identify the role before rejecting the path.
