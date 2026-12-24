@@ -36,7 +36,7 @@ if (!existsSync(wasmUrl)) {
           |> filter(in_range(a.occur_utc, window))
           |> connect(deny_none(a->main_device) as d)
           |> group_by(d)
-          |> project({device_id: d.device_id, device: d.name, kind: d.resource_kind, alarms: count()})
+          |> project({device_id: d.device_id, device: d.name, kind: d.resource_domain, alarms: count()})
         };
         data per_device = query! {
           hit |> order_by(desc($.alarms), asc($.device), asc($.device_id)) |> fit_to_view()
@@ -49,7 +49,7 @@ if (!existsSync(wasmUrl)) {
       assert.ok(check(`
         data rows = query! {
           from(ic::ALL_DEVICES as d)
-          |> project({id: d.device_id, name: d.name, kind: d.resource_kind})
+          |> project({id: d.device_id, name: d.name, kind: d.resource_domain})
           |> order_by(asc($.id)) |> fit_to_view()
         };
         answer tree! { Answer [Table(data = rows)] };
@@ -59,7 +59,7 @@ if (!existsSync(wasmUrl)) {
       assert.ok(check(`
         data rows = query! {
           from(ic::ALL_DEVICES as d)
-          |> filter(d.resource_kind == ic::ResourceKind::NetworkDevice)
+          |> filter(d.resource_domain == ic::ResourceDomain::NetworkDevice)
           |> project({id: d.device_id, name: d.name})
           |> order_by(asc($.id)) |> fit_to_view()
         };
@@ -70,7 +70,7 @@ if (!existsSync(wasmUrl)) {
       assert.ok(check(`
         data rows = query! {
           from(ic::ALL_DEVICES as d)
-          |> project({kind: d.resource_kind})
+          |> project({kind: d.resource_domain})
           |> distinct()
           |> order_by(asc($.kind)) |> fit_to_view()
         };
@@ -99,7 +99,7 @@ if (!existsSync(wasmUrl)) {
         data n = query! {
           from(ic::CURRENT_ALARM as a)
           |> filter(in_range(a.occur_utc, window))
-          |> filter(exists(a->main_device as d, d.resource_kind == ic::ResourceKind::NetworkDevice))
+          |> filter(exists(a->main_device as d, d.resource_domain == ic::ResourceDomain::NetworkDevice))
           |> count()
         };
         data m = query! {
@@ -121,7 +121,7 @@ if (!existsSync(wasmUrl)) {
             from(ic::NETWORK_DEVICE as n) |> filter(contains(n.name, "SW")),
             from(ic::STORAGE_DEVICE as s) |> filter(contains(s.name, "存储"))
           ] as d)
-          |> project({id: d.device_id, name: d.name, kind: d.resource_kind})
+          |> project({id: d.device_id, name: d.name, kind: d.resource_domain})
           |> order_by(asc($.kind), asc($.id)) |> fit_to_view()
         };
         answer tree! { Answer [Table(data = rows)] };
@@ -135,7 +135,7 @@ if (!existsSync(wasmUrl)) {
           from(ic::CURRENT_ALARM as a)
           |> filter(in_range(a.occur_utc, window))
           |> connect(deny_none(a->main_device) as d)
-          |> filter(d.resource_kind == ic::ResourceKind::NetworkDevice)
+          |> filter(d.resource_domain == ic::ResourceDomain::NetworkDevice)
           |> project({csn: a.alarm_sequence_number})
           |> order_by(asc($.csn)) |> fit_to_view()
         };

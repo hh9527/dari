@@ -112,7 +112,7 @@ Dari 将 `from_union!` 和 `union_all!` 的模型类型对齐编入远端意图�
 data matches = query! {
   let d = from_union!(ic::AbstractDevice, ic::AbstractDevice::ALL);
   let matched = d |> filter((d.sn == "SN-001") |> unwrap_or(False));
-  let output = matched |> project({name: d.name, ip: d.ip, kind: d.resource_kind});
+  let output = matched |> project({name: d.name, ip: d.ip, kind: d.resource_domain});
   output |> order_by(asc(output.name)) |> fit_to_view()
 };
 ```

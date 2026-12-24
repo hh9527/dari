@@ -5,6 +5,9 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {generateSql} from '../packages/dari/src/generate-sql.ts';
 import {openModel,replayModel,fetchWasmGcKnowledge} from '../packages/dari-model/src/telora-model.ts';
+import {discoverConcepts} from '../packages/dari-model/src/concept-knowledge.ts';
+import {readUnionSets} from '../packages/dari-model/src/abstract-dataset-unions.ts';
+import {readPoints} from '../packages/dari-model/src/point-knowledge.ts';
 import {infoContracts} from '../packages/dari-model/src/dari-info-contract.ts';
 import {routesByDatasetSymbol} from '../packages/dari-model/src/dataset-routes.ts';
 import {collectProgrammedKnowledge} from '../packages/dari-model/src/programmed-knowledge.ts';
@@ -80,18 +83,18 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         const composite = query(`
             from(ic::CURRENT_ALARM as a)
             |> filter(exists(a->main_device, devices))
-            |> group_by({device:deny_none({kind:a.reported_resource_kind,id:a.main_device_id})})
+            |> group_by({device:deny_none({kind:a.reported_resource_domain,id:a.main_device_id})})
             |> project({id:$.id,kind:$.kind,n:count()})
             |> order_by(desc($.n)) |> top(5)
         `, devicesDecl);
         check(composite,bridge.model);
         const rematched = composite.replace('|> order_by','|> filter(exists(devices)) |> order_by');
         check(rematched,bridge.model);
-        const repeated = composite.replace('device:deny_none', 'other:deny_none({kind:a.reported_resource_kind,id:a.main_device_id}),device:deny_none');
+        const repeated = composite.replace('device:deny_none', 'other:deny_none({kind:a.reported_resource_domain,id:a.main_device_id}),device:deny_none');
         assert.throws(() => check(repeated.replace('id:$.id','id:$.id'),bridge.model), /Ambiguous dimension member/);
         check(composite.replace('device:deny_none','device:allow_none'),bridge.model);
         assert.throws(() => check(composite.replace('id:$.id','id:$.other'),bridge.model));
-        assert.throws(() => check(composite.replace('kind:a.reported_resource_kind,id:a.main_device_id','kind:a.reported_resource_kind,csn:a.alarm_sequence_number'),bridge.model), /published composite dimension/);
+        assert.throws(() => check(composite.replace('kind:a.reported_resource_domain,id:a.main_device_id','kind:a.reported_resource_domain,csn:a.alarm_sequence_number'),bridge.model), /published composite dimension/);
         for (const policy of ['allow_none','deny_none']) {
             const publicJoin = query(`
                 from(ic::CURRENT_ALARM as a)
@@ -168,6 +171,86 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                 return result;
             }});
             return bridge.bind(checked,[]);
+        }
+        const alarmModels = query(`
+            from(ic::CURRENT_ALARM as a)
+            |> filter(deny_none(a.classified_resource_type == ic::AlarmResourceClass::ServerBlade))
+            |> project({model:a.reported_product_name})
+            |> order_by(asc($.model)) |> top(5)`);
+        const modelSql = statementFor(alarmModels).sql;
+        assert.match(modelSql, /METYPE/);
+        assert.match(modelSql, /PRODUCTNAME/);
+        assert.throws(() => check(alarmModels.replace('AlarmResourceClass','ResourceClass'),bridge.model),
+            /AlarmResourceClass/);
+        const originalTypes = statementFor(query(`
+            from(ic::CURRENT_ALARM as a)
+            |> filter(deny_none(a.original_source_system_type == "eSight_Server"))
+            |> group_by({resource:a.original_resource_type,source:a.original_source_system_type})
+            |> project({resource:$.resource,source:$.source,n:count()})
+            |> order_by(desc($.n)) |> top(5)`));
+        const classifiedTypes = statementFor(query(`
+            from(ic::CURRENT_ALARM as a)
+            |> filter(deny_none(a.classified_source_system_type == ic::AlarmOriginSystemKind::Unknown))
+            |> filter(deny_none(a.classified_resource_type == ic::AlarmResourceClass::Unknown))
+            |> group_by({}) |> project({n:count()})`));
+        const alarmNumbers = statementFor(query(`
+            from(ic::CURRENT_ALARM as a)
+            |> project({alarm:a.alarm_sequence_number,source:a.source_alarm_sequence_number})
+            |> order_by(asc($.alarm)) |> top(2)`));
+        if (dialect === 'Sqlite') {
+            const db = new DatabaseSync(':memory:');
+            try {
+                db.exec(`CREATE TABLE T_CURRENT_ALARM(CSN INTEGER, SUBCSN INTEGER);
+                    INSERT INTO T_CURRENT_ALARM VALUES (1,42), (2,NULL);`);
+                const rows = db.prepare(alarmNumbers.sql).all(...alarmNumbers.bindings);
+                assert.deepEqual(rows.map(row => [row.alarm,row.source]), [[1,42],[2,null]]);
+                db.exec(`ALTER TABLE T_CURRENT_ALARM ADD METYPE TEXT;
+                    ALTER TABLE T_CURRENT_ALARM ADD ORIGINSYSTEMTYPE TEXT;
+                    INSERT INTO T_CURRENT_ALARM (METYPE,ORIGINSYSTEMTYPE) VALUES
+                        ('NE10TE','eSight_Server'), ('NE10TE','eSight_Server'),
+                        ('EntPhysicalServer','eSight_Server'), ('EntNetworkElement','eSight_Storage'),
+                        ('Switch','NMS');`);
+                const groups = db.prepare(originalTypes.sql).all(...originalTypes.bindings);
+                assert.deepEqual(groups.map(row => [row.resource,row.source,row.n]), [
+                    ['NE10TE','eSight_Server',2], ['EntPhysicalServer','eSight_Server',1],
+                ]);
+                assert.equal(db.prepare(classifiedTypes.sql).get(...classifiedTypes.bindings)?.n,4);
+            } finally {
+                db.close();
+            }
+        }
+        const chassis = `from_union!(ic::Chassis, ic::CHASSIS as c)
+            |> filter(deny_none(c.unified_running_status == ic::ChassisRunningStatus::Normal))`;
+        const frames = statementFor(query(`${chassis}
+            |> project({name:c.name,device:c.device_name,site:c.site_name,tenant:c.tenant_id,status:c.unified_running_status})
+            |> order_by(asc($.name)) |> top(10)`));
+        assert.match(frames.sql, /EnterpriseFrame/);
+        assert.match(frames.sql, /SYS_Chassis/);
+        assert.match(frames.sql, /UNION ALL/);
+        if (dialect === 'Sqlite') {
+            const db = new DatabaseSync(':memory:');
+            try {
+                db.exec(`
+                    CREATE VIEW V_SITE AS SELECT 1 SITE_ID, 'HQ' NAME;
+                    CREATE VIEW EntNetworkElementView AS SELECT 2 id, 'Router' name, NULL ipAddress, 1 projectId, NULL refParentSubnet;
+                    CREATE VIEW HuaweiStorageDevice AS SELECT 3 id, 'Array' name, NULL ipAddress, NULL projectId, 1 parentResId;
+                    CREATE TABLE EnterpriseFrame(name, tenantId, unifiedRunningStatus, refParentNE);
+                    CREATE TABLE SYS_Chassis(name, tenantId, unifiedRunningStatus, parentResId);
+                    INSERT INTO EnterpriseFrame VALUES ('A','T',1,2), ('B','T',1,NULL), ('C','T',5,2);
+                    INSERT INTO SYS_Chassis VALUES ('D','T',1,3), ('E','T',1,99), ('F','T',NULL,3);
+                `);
+                const rows = db.prepare(frames.sql).all(...frames.bindings);
+                assert.deepEqual(rows.map(r => [r.name,r.device,r.site,r.tenant,r.status]), [
+                    ['A','Router','HQ','T','Normal'], ['B',null,null,'T','Normal'],
+                    ['D','Array','HQ','T','Normal'], ['E',null,null,'T','Normal'],
+                ]);
+                for (const [filter, expected] of [['',4], ['|> filter(deny_none(c.site_name == "HQ"))',2]] as const) {
+                    const tally = statementFor(query(`${chassis} ${filter} |> group_by({}) |> project({n:count()})`));
+                    assert.equal(db.prepare(tally.sql).get(...tally.bindings)?.n, expected);
+                }
+            } finally {
+                db.close();
+            }
         }
         function equivalent(source:string,variant:string) {
             const expected=statementFor(source);
@@ -293,7 +376,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         if (dialect === 'Sqlite') {
             const union = `data rows=query! {
                 from_union!(ic::AbstractDevice,ic::ALL_DEVICES as d)
-                |> filter(d.resource_kind == ic::ResourceKind::Server || d.resource_kind == ic::ResourceKind::Storage)
+                |> filter(d.resource_domain == ic::ResourceDomain::Server || d.resource_domain == ic::ResourceDomain::Storage)
                 |> project({id:d.device_id})
                 |> order_by(asc($.id)) |> top(5)
             };answer tree! {Answer [Table(data=rows)]};`;
@@ -464,6 +547,31 @@ try {
     assert.ok(payload.contractModel);
     const collected = await collectProgrammedKnowledge(payload.knowledge);
     const index = derivePublishedKnowledge(collected.graph, undefined, collected.vocabulary);
+    index.knowledge.abstractDatasetUnions = readUnionSets(payload.abstract_dataset_unions,
+        dataset => Object.hasOwn(index.knowledge.datasets, dataset));
+    const discovery = discoverConcepts(index.knowledge, {queries:[{entity:'机框'}]});
+    assert.equal(discovery.queries[0].abstractDatasetUnions[0].id, 'ic::CHASSIS');
+    const chassis = readPoints(index.knowledge, {ids:['ic::CHASSIS']}).items[0];
+    assert.deepEqual(chassis.facts.datasets, ['datasets/frame','datasets/source_SYS_Chassis']);
+    assert.match(chassis.facts.description, /ic::ChassisRunningStatus::Normal/);
+    const [alarm, sourceAlarm] = readPoints(index.knowledge, {ids:[
+        'datasets/current_alarm/dimensions/alarm_sequence_number',
+        'datasets/current_alarm/dimensions/source_alarm_sequence_number',
+    ]}).items;
+    assert.ok(alarm.names.includes('告警流水号'));
+    assert.ok(sourceAlarm.names.includes('告警设备流水号'));
+    assert.match(sourceAlarm.doc, /对接系统或对接设备分配/);
+    const labels = readPoints(index.knowledge, {ids:[
+        'datasets/current_alarm/dimensions/classified_resource_type',
+        'datasets/current_alarm/dimensions/reported_product_name',
+        'datasets/current_alarm/dimensions/reported_resource_domain',
+        'datasets/current_alarm/dimensions/domain',
+        'datasets/frame/dimensions/manufacturer',
+        'datasets/network_device/dimensions/manufacturer',
+    ]}).items;
+    assert.deepEqual(new Set(labels[0].names), new Set(['设备类型','网元类型']));
+    assert.deepEqual(labels.slice(1).map(item => item.names[0]),
+        ['产品型号','告警登记资源域','领域','机框厂商','设备厂商']);
     const portCard = infoContracts(payload.contractModel, [{id: 'datasets/port', kind: 'Dataset', dataset: 'port'}]);
     const portInfo = portCard['datasets/port'] as {evidenceTargets?: {member: string; targets: string[]}[]; navigations?: unknown[]};
     assert.ok(portInfo.evidenceTargets?.some(t => t.member === 'parent_device_id' && t.targets.includes('ic::NETWORK_DEVICE')));

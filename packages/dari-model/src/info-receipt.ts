@@ -1,7 +1,7 @@
 import {unionMatchLines} from './abstract-dataset-unions.ts';
 import {matchCount,referenceLines} from './reference-contracts.ts';
 import type {GroupingDimension} from "../../dari-core/src/model.ts";
-import {memberDirectory,memberRole,type DirectoryMember} from './member-directory.ts';
+import {enumHint,memberDirectory,memberRole,type DirectoryMember} from './member-directory.ts';
 import {isDeepStrictEqual} from 'node:util';
 import type {RenderBlock} from './host.ts';
 import type {readPoints} from './point-knowledge.ts';
@@ -23,6 +23,8 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
   if(item.kind==='Dimension'||item.kind==='Measure'){
     const role=memberRole({kind:item.kind==='Measure'?'measure':'dimension',observation:c.observation});
     lines.push('# '+role+' '+name+': '+c.type);
+    const values=enumHint(c);
+    if(values)lines.push('# '+singleLine(values));
     if(c.measure?.metric&&c.measure?.quant)lines.push('# metric = '+singleLine(c.measure.metric)+', quant = '+singleLine(c.measure.quant));
     if(Array.isArray(c.convertTargets)&&c.convertTargets.length)lines.push('# 可换算单位 convert!(..., Target): '+c.convertTargets.map(singleLine).join(', '));
     for(const dimension of c.dimensions??[])lines.push('# '+dimensionLabel(dimension));

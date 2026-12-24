@@ -14,15 +14,19 @@ export function memberRole(member: Pick<DirectoryMember, 'kind' | 'observation'>
   return member.kind === 'measure' || member.observation ? 'measure' : 'attribute';
 }
 
+export function enumHint(member: Pick<DirectoryMember, 'variants' | 'variantLabels'>): string | undefined {
+  if (!member.variants?.length || member.variants.length > 8) return;
+  return '取值 ' + member.variants.map(v => {
+    const name = v.split('::').at(-1)!;
+    const label = member.variantLabels?.[name];
+    return label && label !== name ? `${name}(${label})` : name;
+  }).join(' / ');
+}
+
 function inlineMemberHints(member: DirectoryMember): string[] {
   const hints: string[] = [];
-  if (member.variants?.length && member.variants.length <= 8) {
-    hints.push('取值 ' + member.variants.map(v => {
-      const name = v.split('::').at(-1)!;
-      const lbl = member.variantLabels?.[name];
-      return lbl && lbl !== name ? `${name}(${lbl})` : name;
-    }).join(' / '));
-  }
+  const values = enumHint(member);
+  if (values) hints.push(values);
   if (member.convertTargets?.length) {
     hints.push('可换算 ' + member.convertTargets.join(' / '));
   }
