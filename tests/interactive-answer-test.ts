@@ -305,7 +305,7 @@ const src = `
           element: { kind: 'schema', fields: pivotFields },
           container: 'table',
           maxRows: last.options.max_rows,
-          pivot: last.options,
+          pivotIndexBound: 24, pivot: last.options,
           receipt: proofTarget(intent, 'pivot-answer-v1', encoded),
           plan: { kind: 'pivot', options: last.options },
         };
@@ -375,12 +375,12 @@ const src = `
   const out = await resolve(prog, {}, { model: pivotModel, interactiveAnswer: true });
   assert.ok(!out.answerHtml.includes('dari-pivot-table'), 'should use unified dari-table-widget');
   assert.ok(out.answerHtml.includes('data-widget-id="table-1"'));
-  assert.ok(out.answerHtml.includes('共 24 行 · 2 列'));
+  assert.ok(out.answerHtml.includes('共 24 行 · 3 列'));
   assert.ok(out.answerHtml.includes('title="hour"'));
   assert.ok(out.answerHtml.includes('<td data-align="right" title="0.5">0.5</td>'));
   assert.equal(out.answerWidgets?.[0].widgetId, 'table-1');
   assert.equal(out.answerWidgets?.[0].interactive, 'bounded');
-  assert.equal(out.answerWidgets?.[0].summary, '共 24 行 · 2 列');
+  assert.equal(out.answerWidgets?.[0].summary, '共 24 行 · 3 列');
   assert.equal(out.answerWidgets?.[1].widgetId, 'table-2');
   assert.equal(out.answerWidgets?.[1].interactive, 'viewport');
   // table-1 (pivot) rejects viewport slicing; table-2 still resolves correctly

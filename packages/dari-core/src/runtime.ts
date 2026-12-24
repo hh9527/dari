@@ -155,8 +155,22 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
  const tableTotals=new Map<string,number>();
  const tableBoundaryTies=new Map<string,import('./model.ts').BoundaryTieResult>();
  const remoteRows=new Map<string,SqlRow[]>();
+ const candidateCounts=new Map<string,number>();
+ function recordCandidateCount(name:string,result:import('./model.ts').RemoteResult){
+  if(!p.bindings.get(name)?.viewPriority)return;
+  const count=result.candidateCount;
+  if(count===undefined&&result.total===0)return;
+  if(count===undefined||!Number.isSafeInteger(count)||count<0||(!count&&result.total)){
+   throw Error('Model transform contradicts published pivot candidate count: '+name);
+  }
+  candidateCounts.set(name,count);
+ }
  const viewportRows=new Map<string,{rows:SqlRow[];overview?:import('./model.ts').OverviewBucket[];total:number;fetchedCount:number;viewport:import('./model.ts').ViewportSlice}>();
  async function remoteViewport(name:string,viewport:import('./model.ts').ViewportSlice){
+  try{return await loadViewport(name,viewport);}
+  catch(error){throwBindingDiagnostic(name,error);}
+ }
+ async function loadViewport(name:string,viewport:import('./model.ts').ViewportSlice){
   const b=p.bindings.get(name)!,vp=b.viewport!;
   const isOverview=viewport.mode==='overview';
   const ovBuckets=Math.max(1,Math.min(100,viewport.buckets??80));
@@ -172,7 +186,8 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    const parameters=await mapSeq(b.parameters!,value),startedAt=new Date().toISOString(),start=performance.now();queries++;
    const reqSlice:import('./model.ts').ViewportSlice={limit:vp.max_limit,offset:viewport.offset,mode:'overview',windowSize:ovWindow,buckets:ovBuckets};
    const result=await model!.execute(b.modelPlan,parameters,true,reqSlice);
-   const total=result.total;
+   recordCandidateCount(name,result);
+  const total=result.total;
    if(!result||!Array.isArray(result.overview)||result.overview.length>ovBuckets||total===undefined||!Number.isSafeInteger(total)||total<0)throw Error('Model transform contradicts published viewport overview contract: '+name);
    tableTotals.set(name,total);
    acquisitions.push({binding:name,kind:'remote',parameters,startedAt,elapsedMillis:performance.now()-start,rowCount:result.overview.length});
@@ -185,6 +200,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   const wire=b.result!.element;
   const expected=Object.entries(wire.fields!).map(([name,t])=>({name,...storage(t)}));
   if(!result||!Array.isArray(result.rows)||!Array.isArray(result.columns)||result.max_rows===undefined||!Number.isInteger(result.max_rows)||result.max_rows<0||result.max_rows>vp.max_limit||result.columns.length!==expected.length||result.columns.some((c,i)=>c.name!==expected[i].name||c.type!==expected[i].type||c.nullable!==expected[i].nullable))throw Error('Model transform contradicts published viewport type/bound: '+name);
+  recordCandidateCount(name,result);
   const total=result.total;
   if(total===undefined||!Number.isSafeInteger(total)||total<0)throw Error('Model transform contradicts published viewport total row count: '+name);
   tableTotals.set(name,total);
@@ -249,7 +265,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
     for(const cell of row.cells){
      if(!Array.isArray(cell)||cell.length!==2||cell[0]==null||seen.has(cell[0]))throw Error('Invalid or duplicate pivot column: '+name);
      seen.add(cell[0]);keys.add(cell[0]);
-     if(keys.size>max_columns)throw Error('Pivot columns exceed max_columns ('+max_columns+'), got '+keys.size+': add rank_columns, filter series keys, or increase max_columns in pivot(...)');
+     if(keys.size>max_columns)throw Error('Pivot columns exceed max_columns ('+max_columns+'), got '+keys.size);
      rows.push(decodeRemoteRow(name,b.result!.element,{[index]:row.index,[columns]:cell[0],[values]:cell[1]},rows.length+1));
     }
    }
@@ -424,14 +440,17 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   switch(n.op){case "+":return a+b;case "-":return a-b;case "*":return a*b;case "/":return b===0?null:a/b;case "%":return b===0?null:a%b;case "==":return a===b;case "!=":return a!==b;case "<":return a<b;case ">":return a>b;case "<=":return a<=b;case ">=":return a>=b;}}if(n.k==='literal')return n.value;if(n.k==='ref'){const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));let v=scope?scope[n.path[0]]:await binding(n.path[0]);for(const k of n.path.slice(1))v=v[k];return v;}if(n.k==='object')return Object.fromEntries(await mapSeq(n.fields,async(f:Node)=>[f.name,await value(f.value)]));if(n.k==='call'&&n.name==='is_empty')return (await value(n.args[0])).length===0;if(n.k==='call'&&p.types.get(n.name)?.kind==='nominal')return convert(p.types.get(n.name)!,await value(n.args[0]),'parse');throw Error('Unsupported runtime expression '+n.k);}
  async function binding(name:string):Promise<any> {
   const saved=scopes;scopes=[];
-  try{return await globalBinding(name);}catch(error){
+  try{return await globalBinding(name);}
+  catch(error){throwBindingDiagnostic(name,error);}
+  finally{scopes=saved;}
+ }
+ function throwBindingDiagnostic(name:string,error:unknown):never {
    if(error instanceof DeferredParameter)throw error;
    const message=(error as Error).message,b=p.bindings.get(name);
    if(!b||/^(SubmitFailed|CheckFailed)\n/.test(message))throw error;
    const contract=/Model (transform contradicts|result exceeds|result Schema does not match)|projection does not match|contract changed|no such function:|Unsupported SQL (function|expression)/i.test(message);
-   throw Error(renderDiagnostics(p.source,[{at:b.pivot?(b.ast.steps.at(-1)?.at??b.ast.at):b.ast.at,message,stage:'runtime',asset:b.ast.owner??name,code:contract?'runtime-contract':b.ast.name==='input'?'runtime-input':'runtime-value',...(contract?{reason:'运行实现或结果违背检查期已证明的契约',suggestion:'核对模型及宿主版本并修复实现；不要通过放宽类型或上界掩盖此错误'}:b.ast.name==='input'?{reason:'运行期输入不符合声明的类型或编码',suggestion:'核对输入字段、业务类型编码及可空性；不要修改 Schema 来掩盖错误值'}:{})}],'SubmitFailed'));
-  }finally{scopes=saved;}
-
+   const at=b.pivot?b.ast.steps.find((step:Node)=>step.name==='pivot')?.at??b.ast.at:b.ast.at;
+   throw Error(renderDiagnostics(p.source,[{at,message,stage:'runtime',asset:b.ast.owner??name,code:contract?'runtime-contract':b.ast.name==='input'?'runtime-input':'runtime-value',...(contract?{reason:'运行实现或结果违背检查期已证明的契约',suggestion:'核对模型及宿主版本并修复实现；不要通过放宽类型或上界掩盖此错误'}:b.ast.name==='input'?{reason:'运行期输入不符合声明的类型或编码',suggestion:'核对输入字段、业务类型编码及可空性；不要修改 Schema 来掩盖错误值'}:{})}],'SubmitFailed'));
  }
  async function tableCounts(name:string):Promise<{fetched_count:number;total_count:number}>{
   const rows=await binding(name),fetched_count=rows.length;
@@ -540,7 +559,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    }).join('');
    return '<tr><td'+indexAlign+' title="'+html(axisStr)+'">'+html(axisStr)+'</td>'+valueCells+'</tr>';
   }).join('');
-  const rowCount=byIndex.size,colCount=dataKeys.length;
+  const rowCount=byIndex.size,colCount=headers.length;
   const summary=rowCount>0?`共 ${rowCount} 行 · ${colCount} 列`:'共 0 行';
   const tableHtml='<table><thead>'+head+'</thead><tbody>'+body+'</tbody></table>'+(rowCount?'':'<p class="dari-empty">无数据</p>');
   return {tableHtml,rowCount,colCount,summary,title:spec.title};
@@ -961,7 +980,16 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
      if(!tieNote)return figure;
      return {...figure,title:figure.title?figure.title+'（'+tieNote+'）':tieNote,dataText:tieNote+'\n\n'+(figure.dataText??'')};
     }
-    const summary=effectiveSummary();
+    let summary=effectiveSummary();
+    if(input.viewPriority&&input.pivot){
+     const count=candidateCounts.get(ref('data'));
+     const candidates=Math.min(count??0,input.businessSeriesLimit??Infinity);
+     const visible=input.pivot.max_columns;
+     if(candidates>visible){
+      const order=input.pivot.rank_columns==='WindowMeasureDescKeyAsc'?'全窗度量':input.pivot.rank_columns==='FirstLastDeclineDescKeyAsc'?'首末下降量':'全窗合计';
+      summary+=`，共 ${candidates} 条序列，按${order}降序显示前 ${visible} 条`;
+     }
+    }
     let chartPayload=figure.chartPayload;
     const total=viewportData.total;
     if(chartPayload&&hasOverview&&total>0&&(ovSpec.isTimeSeries||ovSpec.isBar)){

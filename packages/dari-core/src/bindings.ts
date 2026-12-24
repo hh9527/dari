@@ -647,7 +647,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     fail(operation,'Remote pivot cannot follow '+limit.name+' in the same query',{
      code:'pivot-after-row-limit',end:operation.end,
      reason:'前面的 '+limit.name+' 限制的是整个结果的行数。按时间桶和序列分组时，每行只代表一个时间桶中的一个序列。',
-     suggestion:'若要按完整窗口选线，移除 pivot 前的全局排序和限行，用 max_columns（1..10，默认 10）声明选线数量，并在点数可能超过 100 时后接 |> fit_to_view()。'+
+     suggestion:'若要按完整窗口选线，移除 pivot 前的全局排序和限行，用 max_columns（1..100，默认 10）声明选线数量，并在点数可能超过 100 时后接 |> fit_to_view()。'+
       (hasRanking?'保留 pivot 已声明的 rank_columns。':'按窗口度量排名可用 '+ranking+'。')
     });
    }
@@ -719,7 +719,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    }
   }
   const mapCursor=(node?:Node)=>node&&grouping&&origin&&node.selection?.origin===origin?ref(node.selection.source,node.at):node;
-  const cursor=operation.name==='pivot'?undefined:mapCursor(r.row);
+  const cursor=operation.name==='pivot'||operation.name==='fit_to_view'?undefined:mapCursor(r.row);
   const aggCursor=operation.name==='project'&&prior?.name==='group_by'?mapCursor(r.preGroupRow):undefined;
   const step=rewrite(operation,predicateScope,(reference)=>{
    const name=reference.path[0];

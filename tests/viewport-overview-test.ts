@@ -167,6 +167,53 @@ try {
       ]
     };
   `;
+  const unranked = pivotSrc.replace(/max_columns: 3,\s+rank_columns: \[.*\]/, 'max_columns: 2');
+  assert.throws(() => check(unranked, integration.checker, integration.options),
+    /CheckFailed[\s\S]*LineChart \(series\): Pivot requires a proven column bound[\s\S]*rank_columns/);
+  const bounded = unranked.replace(/filter\(.*\)/, 'filter(k.res_id == ic::NetworkDeviceById("dev-1") || k.res_id == ic::NetworkDeviceById("dev-2"))');
+  check(bounded, integration.checker, integration.options);
+  const overflow = check(unranked, {
+    ...integration.checker,
+    check_type(intent, encoded) {
+      return { ...integration.checker.check_type(intent, encoded), pivotColumnBound: 2 };
+    },
+  }, integration.options);
+  await assert.rejects(
+    resolve(overflow, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true }),
+    { message: /^SubmitFailed\n[\s\S]*L7:\d+ \[series\]: Pivot (?:overview )?columns exceed max_columns \(2\)[\s\S]*修复建议：.*rank_columns/ }
+  );
+  const priority = '[desc(window_measure($.cpu)), asc($.dev)]';
+  const shared = `
+    data series = query! {
+      from(ic::NETWORK_DEVICE_KPI as k)
+      |> filter(starts_with(k.device_name, "Bar-"))
+      |> group_by({ ts: deny_none(fixed_bucket(k.ts, Instant("2026-12-01T00:00:00Z"), days(1), 10)), dev: k.res_id })
+      |> project({ ts: $.ts, dev: $.dev, cpu: avg(k.cpu_usage) })
+      |> pivot({index: $.ts, columns: $.dev, values: $.cpu, max_columns: 12, rank_columns: ${priority}})
+      |> fit_to_view({columns: ${priority}})
+    };
+    answer tree! { Answer [LineChart(data = series), Table(data = series)] };
+  `;
+  const render = (source: string) => resolve(check(source, integration.checker, integration.options), {}, {
+    model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true,
+  });
+  const plain = shared.replace(`|> fit_to_view({columns: ${priority}})`, '');
+  assert.throws(() => check(plain, integration.checker, integration.options), /LineChart .*column bound 12/);
+  assert.throws(() => check(shared.replace('fit_to_view({columns: [desc(window_measure($.cpu))', 'fit_to_view({columns: [desc(first_last_decline($.cpu))'), integration.checker, integration.options), /same order/);
+  const full = await render(plain.replace('LineChart(data = series), ', ''));
+  assert.match(full.answerWidgets![0].summary!, /13 列/);
+  for (const source of [shared, shared.replace('LineChart(data = series), Table(data = series)', 'Table(data = series), LineChart(data = series)')]) {
+    const result = await render(source);
+    const summaries = result.answerWidgets!.map(w => w.summary).join(' ');
+    assert.match(summaries, /共 12 条序列，按全窗度量降序显示前 10 条/);
+    assert.match(summaries, /13 列/);
+  }
+  const five = await render(shared.replace('max_columns: 12', 'max_columns: 5'));
+  assert.match(five.answerWidgets![1].summary!, /6 列/);
+  assert.doesNotMatch(five.answerWidgets![0].summary!, /显示前/);
+  const adaptive = await render(shared.replace(`, max_columns: 12, rank_columns: ${priority}`, '').replace(', Table(data = series)', ''));
+  assert.match(adaptive.answerWidgets![0].summary!, /共 80 条序列，按全窗度量降序显示前 10 条/);
+  assert.match(adaptive.dataDocument, /共 80 条序列/);
   const p2 = check(pivotSrc, integration.checker, integration.options);
   const r2 = await resolve(p2, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
   const w2 = r2.answerWidgets![0];
@@ -264,11 +311,11 @@ try {
       |> filter(k.res_id != ic::NetworkDeviceById("dev-0") && !starts_with(k.device_name, "Bar-") && !starts_with(k.device_name, "Cat-"))
       |> group_by({ ts: k.ts, dev: k.res_id })
       |> project({ ts: $.ts, dev: $.dev, cpu: avg(k.cpu_usage) })
-      |> pivot({ index: $.ts, columns: $.dev, values: $.cpu, max_columns: 3 })
+      |> pivot({ index: $.ts, columns: $.dev, values: $.cpu, max_columns: 3, rank_columns: [desc(window_measure($.cpu)), asc($.dev)] })
       |> fit_to_view()
     };
     answer tree! { Answer [Table(data = series)] };
-  `, integration.checker, integration.options), /Pivot Table does not support fit_to_view/);
+  `, integration.checker, integration.options), /Table .*requires a proven pivot index bound/);
 
   // 6. Long-table multi-series LineChart rejects fit_to_view()
   assert.throws(() => check(`
@@ -414,7 +461,13 @@ try {
           |> fit_to_view()
         };
         answer tree! { Answer [] };
-      `, uql.checker, uql.options);
+      `, {
+        ...uql.checker,
+        check_type(intent, encoded) {
+          // Simulate a remote result violating the model's proven series bound.
+          return { ...uql.checker.check_type(intent, encoded), pivotColumnBound: 10 };
+        },
+      }, uql.options);
       return uql.executor.execute(program.bindings.get('trend')!.modelPlan, [], false,
         { mode: 'overview', offset, limit: 100, windowSize: 160, buckets: 80 });
     };

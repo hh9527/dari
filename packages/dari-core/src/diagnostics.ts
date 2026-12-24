@@ -25,6 +25,7 @@ export class DiagnosticCollector {
 }
 export class UpstreamTypeUnavailable extends Error {}
 export function repairSuggestion(message:string):string|undefined {
+ if(/^Pivot (?:overview )?columns exceed max_columns/.test(message))return '按业务范围过滤序列键，或在 pivot 中用 rank_columns 指定选线顺序';
  if(/Node attributes use|Expected =, got :/.test(message))return 'tree! 节点属性使用 =，例如 UseValue(ref = prepared)，对象字段才使用冒号';
  if(/Unknown (?:field|model member)/.test(message))return '使用该输入 Schema 中列出的字段；模型成员的精确符号可从 模型集成发布的符号与类型契约 获取';
  if(/Unknown binding out/.test(message))return 'project 之后直接使用 $.列名 引用结果列；或将需要后续关联的子查询提取为顶层 data 声明';

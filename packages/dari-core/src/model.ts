@@ -98,7 +98,7 @@ export type InputSource =
     {kind:'union_all';inputs:IntentType[]};
 export type IntentType = {source:ScanSource|InputSource;steps:(QueryOperation&{id:string})[]};
 export type ProofReceipt={contractId:string;inputDigest:string;consumedStepIds:string[]};
-export type ModelShape = {element:Type;container:'table'|'option'|'viewport';minRows?:number;maxRows?:number;keyColumns?:readonly string[];pivot?:PivotOptions;pivotColumnBound?:number;viewport?:ViewportContract;boundaryTie?:BoundaryTieContract};
+export type ModelShape = {element:Type;container:'table'|'option'|'viewport';minRows?:number;maxRows?:number;keyColumns?:readonly string[];pivot?:PivotOptions;pivotColumnBound?:number;pivotIndexBound?:number;viewport?:ViewportContract;boundaryTie?:BoundaryTieContract};
 export type CheckedIntent = ModelShape & {plan:unknown;receipt:ProofReceipt;hasTotal?:boolean};
 export type ResultColumn = {name:string;type:string;nullable:boolean};
 export type Subset = {
@@ -150,7 +150,7 @@ export type ModelCheckPort = {
     check_type(intent:IntentType,encoded:EncodedIntent):CheckedIntent;
 };
 /** Backend rows use the published column encoding; execution never re-plans the query. */
-export type RemoteResult={rows:SqlRow[];columns:ResultColumn[];max_rows?:number;pivot?:{index:unknown;cells:[unknown,unknown][]}[];overview?:OverviewBucket[];total?:number;boundaryTie?:BoundaryTieResult};
+export type RemoteResult={candidateCount?:number;rows:SqlRow[];columns:ResultColumn[];max_rows?:number;pivot?:{index:unknown;cells:[unknown,unknown][]}[];overview?:OverviewBucket[];total?:number;boundaryTie?:BoundaryTieResult};
 /** The adapter owns lowering, backend connections and execution. */
 export type ModelExecutionPort={
     contractId:string;

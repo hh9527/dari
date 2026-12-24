@@ -17,8 +17,8 @@
 | `figures::Sankey` | 展示从起点流向终点的关系 | 每行一条边，权重可选，平行边分别保留 |
 | `figures::NetworkGraph` | 展示节点与连边 | 边表给出起点与终点，节点表提供 `id` 和 `depth`，节点 ID 唯一 |
 | `figures::Gauge` | 展示单项指标的刻度值 | `x` 选名称，`value` 的展示范围为 0 到 100 |
-| `figures::Table` | 展示明细或静态透视结果 | 普通长表可用 `fit_to_view()` 按行浏览；静态透视表最多 100 个索引行、10 个序列 |
+| `figures::Table` | 展示明细或静态透视结果 | 普通长表可用 `fit_to_view()` 按行浏览；静态透视表最多 100 个索引行、14 个序列加一列索引 |
 
 多序列趋势需要滑窗时，从每个横轴值与序列键唯一的长表出发，用 `pivot(...) |> fit_to_view()` 供 `LineChart` 按横轴取窗。长表 `series: $.字段` 的写法限于有界输入；`LineChart` 和 `AreaChart` 均会拒绝这种映射搭配 `fit_to_view()`。
 
-同一结果还要展示明细时，从透视前的长表另接 `order_by(...) |> fit_to_view()` 供 `Table` 按行取窗。透视视口用于折线图，静态透视结果可直接交给 `Table`。组合示例见 `faq::MULTI_SERIES`。
+同一结果还要展示明细时，从透视前的长表另接 `order_by(...) |> fit_to_view()` 供 `Table` 按行取窗。折线图用 `fit_to_view({columns: [...]})` 指定超过 10 条线时的选线依据。两轴均可完整展示时，同一绑定也可交给 `Table`。组合示例见 `faq::MULTI_SERIES`。

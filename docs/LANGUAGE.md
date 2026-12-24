@@ -143,9 +143,11 @@ query! 的 top(n) 产生 Table(S)，fit_to_view() 产生 Viewport(S)。into_opt(
 `rows |> top_per(rows, desc(rows.ts), 1)` 对模型节点按主体键或身份键排名，对投影结果按唯一完整非空身份排名。远端明细或聚合投影后可以接 `top_per`。取每台设备最新采样时，先过滤无效采样，投影设备标识、采样时间、业务排序键和所需值，再按设备分区、采样时间降序取一条，最后全局排序和限行。例如投影包含设备 ID、日期和度量的日聚合后，使用 `daily |> top_per({device: daily.device_id}, desc(daily.rate), 1, asc(daily.day)) |> order_by(desc(daily.rate)) |> top(5, asc(daily.device_id))`。分区键和排序键引用当前投影的列。分区内的条数限制作用于每个分区，末尾的全局排序配合 `top(N)` 或 `fit_to_view()` 控制远端边界。`top_per` 的结果可继续筛选、投影、分组或再次按当前列分区。最终返回的表仍须满足远端行数上界。
 
 
-远端聚合可用末端 `pivot({index: $.hour, columns: $.category, values: $.metric, max_rows: 48, max_columns: 12})`。当前模型检查接受两个非空分组维度和一个度量的投影。结果类型为 `Pivot(Index, Key, Value)`，可直接作为 `Table` 或 `LineChart` 的 `data`，横轴、序列和指标来自 pivot 配置。检查时从有限枚举或显式键筛选证明序列数不超过 `max_columns`。SQLite 在远端分别核验整个结果的行数和序列数，超出任一预算时提交整次失败。图表的行数限制按索引轴计算。
+`pivot({index: $.hour, columns: $.category, values: $.metric})` 将两个非空分组维度和一个聚合度量投影为 `Pivot(Index, Key, Value)`，坐标必须唯一。检查器在组件引用处分别核对两轴。静态展示最多 100 个索引值，`Table` 最多 14 个数据列加一列索引，`LineChart` 最多 10 条线。模型值域、有限枚举、固定分桶和显式筛选可以证明上界。空结果合法。
 
-可用 `rank_columns: [desc(window_measure($.metric)), asc($.category)]` 按完整窗口内每个序列的同一模型度量选出前 `max_columns` 个序列，并列按序列键升序。数据库按该度量的定义计算窗口排名，再返回入选序列在各时间桶的度量值。SQLite 和 PostgreSQL 支持此写法。
+业务明确要求前 N 条时，在 `pivot` 中写 `max_columns: 5, rank_columns: [desc(window_measure($.metric)), asc($.category)]`。按完整观察窗口重算每个序列的度量，并列按序列键升序，所有组件共享入选集合。N 为 1..100 的整数，省略时默认 10。单独写 `max_columns` 只声明待证明的上限。`top_per` 按分区选行，各时间点选出的序列可能不同。
+
+`pivot(...) |> fit_to_view()` 授权折线图按索引开窗。列轴可能超出容量时，用 `fit_to_view({columns: [desc(window_measure($.metric)), asc($.category)]})` 指定显示优先级。超限时图表标明业务集合总数和可见数量。业务排名与显示优先级同时存在时使用相同顺序。透视表始终要求两轴完整有界。
 
 普通 `Table` 最多展示 15 列。`spec.columns` 可从更宽的查询结果中选择展示列，省略时展示全部字段。
 

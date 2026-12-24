@@ -17,7 +17,7 @@ const model:ModelPort = {
  check_type(intent,encoded){
   const step=intent.steps.at(-1);
   assert.equal(step?.kind,'pivot');
-  return {container:'table',element:{kind:'schema',fields},maxRows:step.options.max_rows,pivot:step.options,receipt:proofTarget(intent,id,encoded),plan:step.options};
+  return {container:'table',element:{kind:'schema',fields},maxRows:step.options.max_rows,pivotIndexBound:100,pivot:step.options,receipt:proofTarget(intent,id,encoded),plan:step.options};
  },
  execute(plan){
   calls++;
@@ -26,7 +26,7 @@ const model:ModelPort = {
 };
 const source=`data hourly=query! {
  from(Sample as a)
-  |> filter(${Array.from({length:12},(_,i)=>'a.device == "d'+i+'"').join(' || ')})
+  |> filter(${Array.from({length:10},(_,i)=>'a.device == "d'+i+'"').join(' || ')})
   |> project({hour:a.hour,device:a.device,rate:a.rate})
   |> pivot({index:$.hour,columns:$.device,values:$.rate,max_columns:10})
 };
@@ -70,9 +70,9 @@ const nullableAxis:ModelPort={
  }
 };
 assert.throws(()=>check(source,nullableAxis,{host:dariHost}),/pivot columns column device requires a nonnullable type; got Option\(String\)/);
-assert.doesNotThrow(()=>check(unbounded,model,{host:dariHost}));
-const thirteen=source.replace('a.device == "d11"', 'a.device == "d11" || a.device == "d12"');
-assert.doesNotThrow(()=>check(thirteen,model,{host:dariHost}));
+assert.throws(()=>check(unbounded,model,{host:dariHost}),/CheckFailed[\s\S]*proven column bound/);
+const eleven=source.replace('a.device == "d9"', 'a.device == "d9" || a.device == "d10"');
+assert.throws(()=>check(eleven,model,{host:dariHost}),/column bound 11 exceeds/);
 const ranked=unbounded.replace('max_columns:10','max_columns:10,rank_columns:[desc(sum($.rate)),asc($.device)]');
 assert.doesNotThrow(()=>check(ranked,model,{host:dariHost}));
 assert.throws(()=>check(ranked.replace(',asc($.device)',''),model,{host:dariHost}),/Use rank_columns/);
@@ -97,8 +97,12 @@ function closedDeviceModel(size:number):ModelPort {
   }
  };
 }
-assert.doesNotThrow(()=>check(unbounded,closedDeviceModel(12),{host:dariHost}));
-assert.doesNotThrow(()=>check(unbounded,closedDeviceModel(13),{host:dariHost}));
+assert.doesNotThrow(()=>check(unbounded,closedDeviceModel(10),{host:dariHost}));
+assert.throws(()=>check(unbounded,closedDeviceModel(11),{host:dariHost}),/column bound 11 exceeds/);
+const tableOnly=unbounded.replace(',max_columns:10','').replace(',LineChart(data=hourly)','');
+assert.doesNotThrow(()=>check(tableOnly,closedDeviceModel(14),{host:dariHost}));
+assert.throws(()=>check(tableOnly,closedDeviceModel(15),{host:dariHost}),/Table .*column bound 15/);
+assert.throws(()=>check(unbounded.replace(',max_columns:10',''),closedDeviceModel(12),{host:dariHost}),/LineChart .*column bound 12/);
 assert.equal(calls,0);
 const program=check(source,model,{host:dariHost});
 const db=new DatabaseSync(':memory:');
@@ -125,7 +129,7 @@ try{
  assert.match(sparse.dataDocument,/hour,d0,d1\n0,0,\n1,,2/);
  assert.match(sparse.artifacts['overview.html'],/<td>0<\/td><td><\/td>/);
  assert.equal(calls,2);
- assert.throws(()=>check(source.replace('max_columns:10','max_columns:11'),model,{host:dariHost}),/max_columns exceeds expression limit \(1\.\.10\)/);
+ assert.throws(()=>check(source.replace('max_columns:10','max_columns:101'),model,{host:dariHost}),/column bound|expression limit/);
  assert.throws(()=>check(source.replace('max_columns:10','max_columns:10,max_rows:48'),model,{host:dariHost}),/does not accept max_rows/);
 
  const day={...sharedTypes.Instant,wireStorage:'DateTimeUtc',codec:instantWireCodec('DateTimeUtc')};
@@ -165,4 +169,4 @@ try{
 }
 
 payload=Array.from({length:11},(_,index)=>({index,cells:[['d'+index,index]]}));
-await assert.rejects(()=>resolve(check(unbounded,model,{host:dariHost}),{},{model}),/Pivot columns exceed max_columns/);
+await assert.rejects(()=>resolve(program,{},{model}),/Pivot columns exceed max_columns/);

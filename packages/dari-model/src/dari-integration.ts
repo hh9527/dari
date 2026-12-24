@@ -54,6 +54,7 @@ export async function createIntegration(options:{model?:string;database?:string;
    columns.push({...axis,name:'first_index'},{...axis,name:'last_index'});
    if(query.overviewPivotPacked){
     columns.push(integer('series_count'));
+    if(query.pivot.rank_columns)columns.push(integer('candidate_count'));
     for(let slot=0;slot<max_columns;slot++){
      columns.push({...key,name:'k'+slot,nullable:true},...metrics(value,'min'+slot,'avg'+slot,'max'+slot,'cnt'+slot,true));
     }
@@ -154,19 +155,26 @@ export async function createIntegration(options:{model?:string;database?:string;
   });
   return {rows,boundaryTie:{tied,rank:spec.limit,keys:spec.display_keys}};
  }
+ function candidateCount(rows:SqlRow[]){
+  const count=rows[0]?.candidate_count;
+  if(count===undefined)return {};
+  const candidateCount=Number(count);
+  if(!Number.isSafeInteger(candidateCount)||candidateCount<0)throw Error('Invalid pivot candidate count');
+  return {candidateCount};
+ }
  const executor:ModelExecutionPort={contractId:checker.contractId,implementationId:checker.implementationId,async execute(plan,parameters,includeTotal,viewport){
   const query=prepare(plan,parameters,false,undefined,viewport);
   if(query.isOverview){
    if(uql){
     const page=await uql.read(uqlOverviewPage(query),includeTotal?prepare(plan,parameters,true):undefined);
-    return {rows:[],columns:query.columns,max_rows:query.max_rows,overview:decodeOverviewRows(page.rows,query),total:page.total};
+    return {rows:[],columns:query.columns,max_rows:query.max_rows,...candidateCount(page.rows),overview:decodeOverviewRows(page.rows,query),total:page.total};
    }
    if(postgres){
     const result=await postgres.read(query,includeTotal?prepare(plan,parameters,true):undefined);
-    return {rows:[],columns:query.columns,max_rows:query.max_rows,overview:decodeOverviewRows(result.rows,query),total:result.total};
+    return {rows:[],columns:query.columns,max_rows:query.max_rows,...candidateCount(result.rows),overview:decodeOverviewRows(result.rows,query),total:result.total};
    }
    const result=await getSqlite().read(query,includeTotal?prepare(plan,parameters,true):undefined);
-   return {rows:[],columns:query.columns,max_rows:query.max_rows,overview:decodeOverviewRows(result.rows,query),...(includeTotal?{total:result.total}:{})};
+   return {rows:[],columns:query.columns,max_rows:query.max_rows,...candidateCount(result.rows),overview:decodeOverviewRows(result.rows,query),...(includeTotal?{total:result.total}:{})};
   }
   if(uql&&!query.pivot){
    const page=await uql.read(query,includeTotal?prepare(plan,parameters,true):undefined);
@@ -191,7 +199,7 @@ export async function createIntegration(options:{model?:string;database?:string;
     }
     return {index:row.pivot_index,cells};
    });
-   return {rows:[],columns:query.columns,max_rows:query.max_rows??max_rows,pivot,...(query.isViewportPivot?{total:rowCount}:{})};
+   return {rows:[],columns:query.columns,max_rows:query.max_rows??max_rows,pivot,...candidateCount(packed),...(query.isViewportPivot?{total:rowCount}:{})};
   }
   if(postgres){
    const result=await postgres.read(query,includeTotal?prepare(plan,parameters,true):undefined);

@@ -95,7 +95,7 @@ try {
       from(ic::NETWORK_DEVICE_KPI as k)
       |> filter(in_range(k.ts, window))
       |> connect(deny_none(k->device) as d)
-      |> group_by({ hour: time_bucket(k.ts, BucketUnit::Hour, ctx.tz), dev: d })
+      |> group_by({ hour: deny_none(fixed_bucket(k.ts, window.start, hours(1), 24)), dev: d })
       |> project({ hour: $.hour, dev: d.id, cpu: avg(k.cpu_usage) })
       |> pivot({ index: $.hour, columns: $.dev, values: $.cpu, max_columns: 10, rank_columns: [desc(window_measure($.cpu)), asc($.dev)] })
     };
@@ -110,9 +110,9 @@ try {
       from(ic::NETWORK_DEVICE_KPI as k)
       |> filter(in_range(k.ts, window))
       |> connect(deny_none(k->device) as d)
-      |> group_by({ hour: time_bucket(k.ts, BucketUnit::Hour, ctx.tz), dev: d })
+      |> group_by({ hour: deny_none(fixed_bucket(k.ts, window.start, hours(1), 24)), dev: d })
       |> project({ hour: $.hour, dev: d.id, cpu: avg(k.cpu_usage) })
-      |> pivot({ index: $.hour, columns: $.dev, values: $.cpu })
+      |> pivot({ index: $.hour, columns: $.dev, values: $.cpu, rank_columns: [desc(window_measure($.cpu)), asc($.dev)] })
     };
     answer tree! { Answer [LineChart(data = series), Table(data = series)] };
   `, bridge.model, contextOptions);

@@ -6,7 +6,7 @@
 
 接口趋势可用接口 ID 标识序列，再用 `value_labels: {port: $.port.lookup!(picked, ["device", "iface"])}` 显示「设备 / 接口」。`picked` 是有界标签表，将接口 ID 投影为唯一、非空的 `value`，设备和接口名为非空文本列。省略列名数组时读取 `label` 列。
 
-静态 `Table(data = pivot_result)` 与 `LineChart(data = pivot_result)` 统一上限为 **100 行和 10 条线**（`pivot` 无需也不能指定 `max_rows`，`max_columns` 可选且默认 10）。多序列长时序超过 100 点或需滑窗缩放时，直接在末尾接 `pivot(...) |> fit_to_view()` 供 `LineChart` 使用（由视口与 80 桶概览统一管理时间轴滑窗与缩放，不要对长表多序列直接接 `fit_to_view()`）。列由透视结果生成，`spec` 支持 `title` 和行索引的时间格式。若索引为 `$.day`，表格和折线图可共用 `formats: {day: date_format}`。
+静态透视表和折线图均须证明索引至多 100 个。表格最多 14 个序列加一列索引，折线图最多 10 条线。业务指定前五名时，在 `pivot` 中写 `max_columns: 5, rank_columns: [desc(window_measure($.rate)), asc($.port)]`。折线图可用 `fit_to_view()` 允许时间开窗，或用 `fit_to_view({columns: [desc(window_measure($.rate)), asc($.port)]})` 同时授权列轴溢出选线。列由透视结果生成，`spec` 支持 `title` 和行索引的时间格式。若索引为 `$.day`，表格和折线图可共用 `formats: {day: date_format}`。
 
 ## 什么时候用长表，什么时候用宽表？
 

@@ -31,7 +31,7 @@ export const editorFunctions=[
  ...Object.keys(calendarFunctions)
 ];
 export type Type={kind:string;name?:string;modelLogical?:string;wireStorage?:string;displayName?:string;semantic?:string;conversionUnit?:{quantity:string;scale:number};measure?:{metric:string;quant:string};presentation?:{multiplier:number;suffix:string;precision?:number};meanResult?:Type;inner?:Type;fields?:Record<string,Type>;input?:Type;output?:Type;codec?:import('./model.ts').ValueCodec};
-export type Binding={internal?:boolean;type:Type;ast:Node;kind:string;modelPlan?:unknown;pivot?:import('./model.ts').PivotOptions;viewport?:import('./model.ts').ViewportContract;includeTotal?:boolean;hasBoundaryTie?:boolean;parameters?:Node[];result?:ResultContract};
+export type Binding={businessSeriesLimit?:number;viewPriority?:boolean;internal?:boolean;type:Type;ast:Node;kind:string;modelPlan?:unknown;pivot?:import('./model.ts').PivotOptions;viewport?:import('./model.ts').ViewportContract;includeTotal?:boolean;hasBoundaryTie?:boolean;parameters?:Node[];result?:ResultContract};
 export type CheckedReference={at:number;path:string[];type:Type;rootType:Type;symbol?:string};
 export type CheckedTreeNode={at:number;name:string;contract?:ComponentContract;attributes:{at:number;name:string;type?:Type}[]};
 export type Program={treeNodes:CheckedTreeNode[];references:CheckedReference[];types:Map<string,Type>;bindings:Map<string,Binding>;answer:string;source:string;warnings:import('./diagnostics.ts').Diagnostic[];model?:ModelPort;modelContractId?:string;modelImplementationId?:string;contextType?:Type;contextContractId?:string;host?:HostPort};
@@ -142,6 +142,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
  };
  const intentNullability=new WeakMap<IntentType,Map<string,boolean>>();
  const intentColumnTypes=new WeakMap<IntentType,Map<string,Type>>();
+ const queryIntents=new Map<string,IntentType>();
+ const pivotConsumers=new Map<string,(ref:Node,component:string)=>void>();
  const modelLocations=new WeakMap<object,Node>();
  const sourceOffsets=new SourceOffsets(source);
  function sourceEvidence(value:object):SourceEvidence|undefined {
@@ -2030,7 +2032,15 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const [options]=step.args;
     if(step.args.length!==1||options.k!=='object')err(step,'pivot requires a record of axis projections and budgets');
     const fields=new Map<string,Node>(options.fields.map((field:Node)=>[field.name,field.value]));
-    const rank=fields.get('rank_columns');
+    const fit=followedByViewport?n.steps.at(-1):undefined;
+    const policy=fit?.args[0];
+    if(policy&&(fit.args.length!==1||policy.k!=='object'||policy.fields.length!==1||policy.fields[0].name!=='columns')){
+     err(policy,'Use fit_to_view({columns: [desc(window_measure($.value)), asc($.key)]}) after pivot');
+    }
+    const priority=policy?.fields[0].value;
+    const businessRank=fields.get('rank_columns');
+    const rank=businessRank??priority;
+    if(priority&&fields.has('max_columns')&&!businessRank)err(priority,'Use max_columns with rank_columns for a business ranking, or omit max_columns for view selection');
     const maxRowsField=fields.get('max_rows');
     if(maxRowsField)err(maxRowsField,'pivot does not accept max_rows',{
      code:'pivot-max-rows-removed',end:maxRowsField.end,
@@ -2042,7 +2052,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const allowed=new Set(['index','columns','values','max_columns','rank_columns']);
     const missing=required.filter(key=>!fields.has(key));
     const unexpected=[...fields.keys()].filter(key=>!allowed.has(key));
-    const expectedSize=required.length+(hasMaxColumns?1:0)+(rank?1:0);
+    const expectedSize=required.length+(hasMaxColumns?1:0)+(businessRank?1:0);
     if(missing.length||unexpected.length||fields.size!==expectedSize||options.fields.length!==expectedSize){
      const duplicates=options.fields.map((field:Node)=>field.name).filter((key:string,i:number,names:string[])=>names.indexOf(key)!==i);
      const details=[
@@ -2051,7 +2061,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       duplicates.length?'duplicate '+[...new Set(duplicates)].join(', '):''
      ].filter(Boolean);
      err(options,'Invalid pivot options ('+details.join('; ')+')',{
-      suggestion:'index、columns 和 values 均使用 $.字段 选择当前输入的投影列；max_columns（1..'+MAX_PIVOT_COLUMNS+'，默认 '+MAX_PIVOT_COLUMNS+'）与 rank_columns 为可选项；无需也不能指定 max_rows'
+      suggestion:'index、columns 和 values 均使用 $.字段 选择当前输入的投影列；max_columns（1..'+MAX_TOP_ROWS+'，默认 '+MAX_PIVOT_COLUMNS+'）与 rank_columns 为可选项；无需也不能指定 max_rows'
      });
     }
     const axis=(key:string)=>{
@@ -2065,16 +2075,18 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     };
     const budget=(key:'max_columns')=>{
      const field=fields.get(key);
-     if(field?.k!=='literal'||!Number.isInteger(field.value)||field.value<1||field.value>MAX_PIVOT_COLUMNS)
-      return err(field??options,'pivot max_columns exceeds expression limit (1..'+MAX_PIVOT_COLUMNS+')',{
+     if(field?.k!=='literal'||!Number.isInteger(field.value)||field.value<1||field.value>MAX_TOP_ROWS)
+      return err(field??options,'pivot max_columns exceeds expression limit (1..'+MAX_TOP_ROWS+')',{
        code:'pivot-columns-bound',end:(field??options).end,
-       reason:'多线图表与透视宽表最多同时清晰表达 '+MAX_PIVOT_COLUMNS+' 条序列。',
+       reason:'业务选线数量必须是有界正整数。',
        suggestion:'按业务范围筛选对象、改用长表配合 order_by(...) |> fit_to_view()，或在任务明确要求排名时使用 rank_columns 选出前 N 条序列；若业务范围本身超出能力边界，如实说明。'
       });
      return field.value;
     };
     const index=axis('index'),columns=axis('columns'),values=axis('values');
-    if(rank){
+    for(const term of [businessRank,priority]){
+     if(!term)continue;
+     const rank=term;
      const [score,tie]=rank.items??[];
      const selects=(node:Node|undefined,field:string)=>node?.k==='projection'&&node.path.length===1&&node.path[0]===field;
      const metric=score?.args?.[0];
@@ -2090,10 +2102,18 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      if(rank.k!=='array'||rank.items.length!==2||score.k!=='call'||score.name!=='desc'||score.args.length!==1||
       metric?.k!=='call'||!['sum','window_measure','first_last_decline'].includes(metric.name)||metric.args.length!==1||!selects(metric.args[0],values)||
       tie.k!=='call'||tie.name!=='asc'||tie.args.length!==1||!selects(tie.args[0],columns)){
+      if(rank===priority)err(rank,'Use fit_to_view({columns: [desc(window_measure($.'+values+')), asc($.'+columns+')]})');
       err(rank,'Use rank_columns: [desc(sum($.'+values+')), asc($.'+columns+')] or rank_columns: [desc(window_measure($.'+values+')), asc($.'+columns+')] or rank_columns: [desc(first_last_decline($.'+values+')), asc($.'+columns+')] to select the top max_columns keys across the full window');
      }
     }
-    const pivotOptions={index,columns,values,...(!followedByViewport?{max_rows:MAX_RESULT_ROWS}:{}),max_columns:hasMaxColumns?budget('max_columns'):MAX_PIVOT_COLUMNS,
+    if(priority&&businessRank&&priority.items[0].args[0].name!==businessRank.items[0].args[0].name){
+     err(priority,'View priority must use the same order as the business ranking');
+    }
+    const requested=hasMaxColumns?budget('max_columns'):MAX_PIVOT_COLUMNS;
+    step.businessSeriesLimit=businessRank?requested:undefined;
+    step.viewPriority=!!priority;
+    step.explicitBudget=hasMaxColumns?requested:undefined;
+    const pivotOptions={index,columns,values,...(!followedByViewport?{max_rows:MAX_RESULT_ROWS}:{}),max_columns:priority||!businessRank?Math.min(requested,MAX_PIVOT_COLUMNS):requested,
      ...(rank?{rank_columns:rank.items[0].args[0].name==='window_measure'?'WindowMeasureDescKeyAsc' as const:rank.items[0].args[0].name==='first_last_decline'?'FirstLastDeclineDescKeyAsc' as const:'SumDescKeyAsc' as const}:{})};
     options.modelPivotOptions=pivotOptions;
     modelLocations.set(pivotOptions,options);
@@ -2138,7 +2158,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     steps.push({kind:'take',count:step.args[0].value,checkTie:true,...(tieBreak.length?{tieBreak}:{})});
    }else if(step.name==='fit_to_view'){
     if(step!==n.steps.at(-1))err(step,'fit_to_view() must be the final query operation');
-    if(step.args.length!==0)err(step,'fit_to_view() takes no arguments; viewport size is governed automatically by the consuming component');
+    if(step.args.length!==0&&n.steps.at(-2)?.name!=='pivot')err(step,'fit_to_view() takes no arguments; viewport size is governed automatically by the consuming component');
     steps.push({kind:'viewport'});
    }else if(step.name==='group_by'){
     err(step,'group_by requires named keys or a bound identity with a grouped projection',{
@@ -2409,25 +2429,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const pivotTable=n.name==='Table'&&attrs.data?.k==='ref'&&attrs.data.path.length===1
    ?p.bindings.get(attrs.data.path[0]):undefined;
   if(pivotTable?.pivot){
-   if(pivotTable.viewport)err(attrs.data,'Pivot Table does not support fit_to_view(); use LineChart for windowed multi-series trends, or remove fit_to_view() for a static Pivot Table (up to '+presentationLimit('Table',true)+' rows)');
+   pivotConsumers.get(attrs.data.path[0])?.(attrs.data,n.name);
    if(n.children.length)err(n,'Table cannot have children');
    for(const key of Object.keys(attrs))if(!['data','spec',...Object.keys(commonAttributes)].includes(key))err(attrs[key],'Unknown Pivot Table attribute '+key);
    attributeType('data',pivotTable.type);
-   const limit=presentationLimit('Table',true);
-   const {max_rows,max_columns,rank_columns}=pivotTable.pivot;
-   if((max_rows!==undefined&&max_rows>limit)||max_columns>MAX_PIVOT_TABLE_COLUMNS){
-    const issues=[];
-    if(max_rows!==undefined&&max_rows>limit)issues.push('Table input data ('+attrs.data.path[0]+') requires a proven bound <= '+limit+' (max_rows='+max_rows+')');
-    if(max_columns>MAX_PIVOT_TABLE_COLUMNS)issues.push('Pivot Table allows at most '+MAX_PIVOT_TABLE_COLUMNS+' data columns (max_columns='+max_columns+')');
-    const rowOverflow=max_rows!==undefined&&max_rows>limit;
-    const colOverflow=max_columns>MAX_PIVOT_TABLE_COLUMNS;
-    const suggestion=colOverflow
-     ?(rank_columns?'按选线口径核对 max_columns（<= '+MAX_PIVOT_TABLE_COLUMNS+'）。':'全量透视超出列预算会失败。若任务要求排名选线，参见 ops::pivot 的 rank_columns。')
-     :'收窄观察窗口或提高时间分桶粒度；多线趋势超过 '+limit+' 点时用 LineChart 配合 pivot(...) |> fit_to_view()，明细清单用长表配合 order_by(...) |> fit_to_view()。';
-    err(attrs.data,issues.join(' / '),{code:'presentation-bound',
-     reason:'表格的行列预算由 pivot 的 max_rows 和 max_columns 决定。',
-     suggestion});
-   }
    const fields={...pivotTable.type.inner!.fields!};
    const index=pivotTable.pivot.index,columnsField=pivotTable.pivot.columns;
    const options=attrs.spec?configObject(attrs.spec).fields??[]:[];
@@ -2469,6 +2474,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    };
    const checkpoint=diagnostics.checkpoint();
    const data=binding('data'),nodes=attrs.nodes?binding('nodes'):undefined,fields={...data.type.inner!.fields!};
+   if(data.pivot)pivotConsumers.get(attrs.data.path[0])?.(attrs.data,n.name);
    const pivotAxes=data.pivot?{
     axes:{x:data.pivot.index,series:data.pivot.columns,value:data.pivot.values},
     details:pivotLineDetails(data.pivot,attrs.data.path[0])
@@ -2491,9 +2497,19 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      {
       code:'viewport-long-table-series',
       reason:'长表多序列按平坦行号切分视口或分桶时，会混叠不同系列并截断后续系列',
-      suggestion:'多序列长时序请改用 group_by({ts, series}) |> project(...) |> pivot({ index: ..., columns: ..., values: ..., max_columns: 10 }) |> fit_to_view()，再传入 LineChart（省略 spec.x/series/value）',
+      suggestion:'多序列长时序请改用 group_by({ts, series}) |> project(...) |> pivot({ index: ..., columns: ..., values: ... }) |> fit_to_view()，若序列无界，需在 fit_to_view 中提供 columns 选线依据，再传入 LineChart（省略 spec.x/series/value）',
      },
     ));
+   }
+   if(n.name==='LineChart'&&!data.viewport&&!data.pivot&&typeof spec.series==='string'){
+    const intent=queryIntents.get(attrs.data.path[0]);
+    const domain=fields[spec.series]?.codec?.variants?.length;
+    const bound=Math.min(data.result?.maxRows??Infinity,domain??Infinity,
+     intent?projectedKeyBound(intent,spec.series):Infinity,literalKeyBound(data,spec.series));
+    if(bound>MAX_PIVOT_COLUMNS)err(attrs.data,'LineChart requires a proven series bound <= '+MAX_PIVOT_COLUMNS,{
+     code:'line-series-bound',reason:'长表序列键 $.'+spec.series+' 缺少满足图表容量的上界证明。',
+     suggestion:'显式限制序列键，或按时间和序列聚合后使用 pivot 和 fit_to_view({columns: ...})。'
+    });
    }
    if(pivotAxes)Object.assign(spec,pivotAxes.axes);
    try{p.host.checkFigure(n.name,spec,fields,nodes?.type.inner!.fields);}catch(e){finding(new Fault((e as Error).message,attrs.spec?.at??n.at));}
@@ -2642,6 +2658,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const steps=conversion?d.value.steps.slice(0,-1):d.value.steps;
    const query={...d.value,steps};
    const intent=modelQuery(query,parameters);
+   queryIntents.set(d.name,intent);
    const encoded=encodeIntent(intent,sourceEvidence,model?.supportsLiteralFalse);
    const expectedProof=proofTarget(intent,model!.contractId,encoded);
    let shape!:CheckedIntent;try{shape=model!.check_type(intent,encoded);}catch(error){throw modelFailure(error,intent,d.value);}
@@ -2712,7 +2729,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      ||(!viewportStep&&actual.max_rows!==wanted.max_rows)
      ||shape.maxRows!==expectedMaxRows;
     if(fieldsMismatch)err(d,'Model result does not match the authored pivot contract');
-    const axisOptions=d.value.steps.at(-1)?.args?.[0]?.fields as Node[]|undefined;
+    const pivotNode=d.value.steps.find((step:Node)=>step.name==='pivot')??d;
+    const axisOptions=pivotNode.args?.[0]?.fields as Node[]|undefined;
     settle(['index','columns'] as const,axis=>{
      const name=wanted[axis],actual=shape.element.fields?.[name];
      const location=axisOptions?.find(field=>field.name===axis)?.value??d;
@@ -2720,16 +2738,63 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      if(actual.kind==='option')err(location,'pivot '+axis+' column '+name+' requires a nonnullable type; got '+show(actual));
     });
     if(wanted.rank_columns==='FirstLastDeclineDescKeyAsc'&&!numeric(shape.element.fields![wanted.values])){
-     err(d.value.steps.at(-1)!,'Pivot first_last_decline requires a numeric metric');
+     err(pivotNode,'Pivot first_last_decline requires a numeric metric');
     }
     if(wanted.rank_columns==='SumDescKeyAsc'){
      const metric=shape.element.fields![wanted.values];
      if(!numeric(metric)||present(metric).codec?.operations&&!present(metric).codec!.operations!.includes('Sum')){
-      err(d.value.steps.at(-1)!,'Pivot rank_columns requires an additive numeric metric');
+      err(pivotNode,'Pivot rank_columns requires an additive numeric metric');
      }
     }
-    // Both axes are capped by the pivot executor before packing. A possible
-    // key domain larger than the budget does not imply overflow in this window.
+    const axisBound=(name:string,proof?:number)=>Math.min(
+     proof??Infinity,shape.element.fields?.[name]?.codec?.variants?.length??Infinity,projectedKeyBound(intent,name)
+    );
+    const indexBound=axisBound(wanted.index,shape.pivotIndexBound);
+    const columnBound=Math.min(axisBound(wanted.columns,shape.pivotColumnBound),pivotNode.businessSeriesLimit??Infinity);
+    pivotConsumers.set(d.name,(ref,component)=>{
+     const table=component==='Table';
+     const capacity=table?MAX_PIVOT_TABLE_COLUMNS:MAX_PIVOT_COLUMNS;
+     const budget=pivotNode.explicitBudget&&!pivotNode.businessSeriesLimit?Math.min(capacity,pivotNode.explicitBudget):capacity;
+     if(columnBound>budget&&(table||!pivotNode.viewPriority)){
+      err(ref,component+' ('+d.name+'): '+(Number.isFinite(columnBound)
+       ?'Pivot column bound '+columnBound+' exceeds max_columns ('+budget+')'
+       :'Pivot requires a proven column bound within max_columns ('+budget+')'),{
+        code:'pivot-column-bound',
+        reason:'列键 $.'+wanted.columns+' 的取值数须证明不超过 '+budget+'。',
+        suggestion:table?'显式筛选列键，或按业务要求用 rank_columns 和 max_columns 选取前 N 条。':'显式筛选列键，或用 fit_to_view({columns: [desc(window_measure($.'+wanted.values+')), asc($.'+wanted.columns+')]}) 指定溢出时的选线依据。业务排名用 rank_columns 和 max_columns。'
+      });
+     }
+     if((table||!viewportStep)&&indexBound>presentationLimit(component,true)){
+      err(ref,component+' ('+d.name+') requires a proven pivot index bound <= '+presentationLimit(component,true),{
+       code:'pivot-index-bound',reason:'索引 $.'+wanted.index+' 的完整取值数超出容量或缺少上界证明。',
+       suggestion:table?'显式限制索引范围，或改用支持行窗口的普通表格。':'在 pivot 后使用 fit_to_view() 允许时间轴开窗。'
+      });
+     }
+     if(!table||(!viewportStep&&columnBound<=wanted.max_columns))return;
+     // A complete table needs a separately checked, unwindowed plan for the same logical query.
+     const name=d.name+'#table';
+     if(!p.bindings.has(name)){
+      const options={...wanted,max_rows:MAX_RESULT_ROWS,max_columns:Math.min(pivotNode.explicitBudget??capacity,capacity)};
+      if(!pivotNode.businessSeriesLimit)delete options.rank_columns;
+      const complete:IntentType={source:intent.source,steps:intent.steps.filter(step=>step.kind!=='viewport').map(step=>step.kind==='pivot'?{...step,options}:step)};
+      const wire=encodeIntent(complete,sourceEvidence,model!.supportsLiteralFalse);
+      let checked:CheckedIntent;
+      try{
+       checked=model!.check_type(complete,wire);
+       verifyReceipt(checked.receipt,proofTarget(complete,model!.contractId,wire));
+      }catch(error){throw modelFailure(error,complete,d.value);}
+      const actual=checked.pivot;
+      if(checked.container!=='table'||checked.viewport||!actual||!same(checked.element,shape.element)
+       ||actual.index!==options.index||actual.columns!==options.columns||actual.values!==options.values
+       ||actual.max_columns!==options.max_columns||actual.max_rows!==options.max_rows
+       ||(actual.rank_columns??undefined)!==options.rank_columns||checked.maxRows!==options.max_rows){
+       err(ref,'Model returned an invalid complete Pivot Table plan');
+      }
+      const base=p.bindings.get(d.name)!;
+      p.bindings.set(name,{...base,internal:true,modelPlan:checked.plan,pivot:actual,viewport:undefined,viewPriority:false,includeTotal:false,result:{...base.result!,container:'table',maxRows:checked.maxRows}});
+     }
+     ref.path=[name];
+    });
    }else if(shape.pivot)err(d,'Model returned an unexpected pivot contract');
    const take=intent.steps.find(s=>s.kind==='take');
    if(viewportStep){
@@ -2779,10 +2844,58 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const wanted=type(d.annotation);
    if(!compatible(wanted,t!))err(d,'Declaration annotation expects '+show(wanted)+'; got '+show(t!),mismatchDetails(wanted,t!));
    if(wanted.kind==='option'&&t!.name==='None')t=wanted;
-  }if(d.editorBinding){const b=d.editorBinding;p.references.push({at:b.nameAt??b.at,path:[b.displayName??b.name],type:t!,rootType:t!});}const hasBoundaryTie=(kind==='model'&&(!!modelShape?.boundaryTie||d.value.steps.some((step:Node)=>step.name==='top')))||(d.value.k==='ref'&&d.value.path.length===1&&!!p.bindings.get(d.value.path[0])?.hasBoundaryTie);p.bindings.set(d.name,{internal:!!d.internal,type:t!,ast:d.value,kind,modelPlan:modelShape?.plan,pivot:modelShape?.pivot,viewport:modelShape?.viewport,includeTotal:kind==='model'&&!!modelShape?.viewport,hasBoundaryTie,parameters,result:(modelShape?{element:modelShape.element,container:t!.kind==='option'?'option':t!.kind==='viewport'?'viewport':'table',minRows:modelShape.minRows,maxRows:modelShape.maxRows,keyColumns:modelShape.keyColumns,ordering:modelOrdering}:kind==='literal_table'?{element:t!.inner!,container:'table',minRows:d.value.args[0].items.length,maxRows:d.value.args[0].items.length,ordering:[]}:undefined)});
+  }
+  if(d.editorBinding){const b=d.editorBinding;p.references.push({at:b.nameAt??b.at,path:[b.displayName??b.name],type:t!,rootType:t!});}
+  const hasBoundaryTie=(kind==='model'&&(!!modelShape?.boundaryTie||d.value.steps.some((step:Node)=>step.name==='top')))||(d.value.k==='ref'&&d.value.path.length===1&&!!p.bindings.get(d.value.path[0])?.hasBoundaryTie);
+  const pivotStep=modelShape?.pivot?d.value.steps.find((step:Node)=>step.name==='pivot'):undefined;
+  p.bindings.set(d.name,{businessSeriesLimit:pivotStep?.businessSeriesLimit,viewPriority:pivotStep?.viewPriority,internal:!!d.internal,type:t!,ast:d.value,kind,modelPlan:modelShape?.plan,pivot:modelShape?.pivot,viewport:modelShape?.viewport,includeTotal:kind==='model'&&!!modelShape?.viewport,hasBoundaryTie,parameters,result:(modelShape?{element:modelShape.element,container:t!.kind==='option'?'option':t!.kind==='viewport'?'viewport':'table',minRows:modelShape.minRows,maxRows:modelShape.maxRows,keyColumns:modelShape.keyColumns,ordering:modelOrdering}:kind==='literal_table'?{element:t!.inner!,container:'table',minRows:d.value.args[0].items.length,maxRows:d.value.args[0].items.length,ordering:[]}:undefined)});
   }catch(error){finding(error);if(!p.bindings.has(d.name)&&!p.types.has(d.name))failed.add(d.name);}
  }
  if(diagnostics.hasErrors()&&!partial)throw new DiagnosticFailure(source,diagnostics.list(),p.warnings);
  if(p.bindings.get(p.answer)?.type.kind!=='answer'&&!diagnostics.hasErrors())diagnostics.report(faultDiagnostic(new Fault('One answer tree! { Answer [...] }; is required',source.length),'type'));
  if(diagnostics.hasErrors()&&!partial)throw new DiagnosticFailure(source,diagnostics.list(),p.warnings);return p;
+}
+
+function projectedKeyBound(intent:IntentType,column:string):number {
+ const project=intent.steps.find(step=>step.kind==='project');
+ if(project?.value.kind!=='record')return Infinity;
+ const projected=project.value.fields[column];
+ const group=intent.steps.find(step=>step.kind==='group_by');
+ const key=projected?.kind==='output'&&group?.value.kind==='record'?group.value.fields[projected.name]:projected;
+ // Grouping preserves the key domain of the projected input, including aliases.
+ if(key?.kind==='output'&&intent.source.kind==='regroup')return projectedKeyBound(intent.source.inputs[0],key.name);
+ if(key?.kind==='fixed_bucket')return key.count;
+ if(key?.kind==='call'&&key.name==='deny_none'&&key.args[0]?.kind==='fixed_bucket')return key.args[0].count;
+ if(key?.kind!=='member')return Infinity;
+ let bound=Infinity;
+ for(const step of intent.steps){
+  if(step.kind==='filter')bound=Math.min(bound,filteredKeyBound(step.predicate,key));
+ }
+ return bound;
+}
+
+function filteredKeyBound(expr:QueryExprType,key:Extract<QueryExprType,{kind:'member'}>):number {
+ const sameKey=(candidate:QueryExprType)=>candidate.kind==='member'&&candidate.node===key.node&&candidate.member.id===key.member.id;
+ const fixed=(candidate:QueryExprType)=>candidate.kind==='literal'||candidate.kind==='parameter';
+ if(expr.kind==='call'&&expr.name==='unwrap_or'){
+  const [condition,fallback]=expr.args;
+  if(fallback?.kind==='literal'&&fallback.value===false)return filteredKeyBound(condition,key);
+ }
+ if(expr.kind==='mapped_comparison'&&expr.op==='Eq'&&expr.node===key.node&&expr.member.id===key.member.id)return 1;
+ if(expr.kind!=='binary')return Infinity;
+ if(expr.op==='=='&&(sameKey(expr.left)&&fixed(expr.right)||sameKey(expr.right)&&fixed(expr.left)))return 1;
+ if(expr.op==='&&')return Math.min(filteredKeyBound(expr.left,key),filteredKeyBound(expr.right,key));
+ if(expr.op==='||')return filteredKeyBound(expr.left,key)+filteredKeyBound(expr.right,key);
+ return Infinity;
+}
+
+function literalKeyBound(binding:Binding,column:string):number {
+ if(binding.kind!=='literal_table')return Infinity;
+ const keys=new Set<unknown>();
+ for(const row of binding.ast.args[0].items){
+  const value=row.fields?.find((field:Node)=>field.name===column)?.value;
+  if(value?.k!=='literal')return Infinity;
+  keys.add(value.value);
+ }
+ return keys.size;
 }

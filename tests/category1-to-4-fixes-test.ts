@@ -66,7 +66,8 @@ const model: ModelPort = {
         container: 'table',
         element: {kind: 'schema', fields: {hour: strT, port: strT, rate: intT}},
         maxRows: last.options.max_rows,
-        pivot: last.options,
+        pivotIndexBound: 1, pivot: last.options,
+        pivotColumnBound: 8,
         receipt: proofTarget(intent, 'm', encoded),
         plan: 'ok',
       };
