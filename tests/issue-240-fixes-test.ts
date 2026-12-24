@@ -397,4 +397,79 @@ if(existsSync(wasmUrl)){
  assert.match(badCastErr.diagnostics[0].suggestion??'',/filter\(cond1 \|\| cond2\)/);
 }
 
+// A source measure keeps its meaning across identity grouping. A projected
+// result column can still be aggregated by a later query at a new grain.
+{
+ const model=makePort();
+ const reading=model.datasets['demo::Alert'];
+ const owner=model.datasets['demo::Device'];
+ owner.identityAttributes=['name'];
+ for(const [symbol,kind] of [['reading','dimension'],['reading_mean','measure'],['reading_latest','measure']] as const){
+  reading.members[symbol]={symbol,id:symbol,owner:reading.id,kind,type:floatT,observation:kind==='dimension'};
+ }
+ const draft=(group:string,metric:string,related=true)=>`data stats=query! {
+  from(demo::Alert as k)
+  ${related?'|> connect(deny_none(k->device) as d)':''}
+  |> group_by(${group})
+  |> project({name: ${related?'d.name':'k.alert_id'}, metric: ${metric}})
+  |> order_by(desc($.metric)) |> top(5)
+ }; answer tree! {Answer [Table(data = stats)]};`;
+ let modelCalls=0;
+ const groupingError='dimension is not authorized for grouping: node_1.name';
+ const rejectingModel={...model,check_type(){
+  modelCalls++;
+  throw new ModelCheckFailure([{message:groupingError,code:'model-grouping'}]);
+ }};
+ for(const aggregate of ['max(k.reading_latest)','avg(k.reading_mean)']){
+  const source=draft('d',aggregate);
+  const [diagnostic]=analyze(source,rejectingModel).diagnostics;
+  assert.equal(diagnostic.code,'measure-double-aggregate');
+  assert.equal(source.slice(diagnostic.at,diagnostic.end),aggregate);
+  assert.equal(diagnostic.asset,'stats');
+ }
+ assert.equal(modelCalls,0);
+
+ const crossGrain=draft('d','k.reading_mean');
+ const [grainDiagnostic]=analyze(crossGrain,rejectingModel).diagnostics;
+ assert.equal(grainDiagnostic.code,'measure-grain-mismatch');
+ assert.equal(crossGrain.slice(grainDiagnostic.at,grainDiagnostic.end),'k.reading_mean');
+ assert.match(grainDiagnostic.suggestion??'',/avg\(k\.reading\)/);
+ assert.equal(grainDiagnostic.asset,'stats');
+ assert.equal(modelCalls,1);
+
+ const rootLatest=draft('k','k.reading_latest',false);
+ const latestRejectingModel={...model,check_type(){
+  throw new ModelCheckFailure([{message:'plan projection contains an invalid expression'}]);
+ }};
+ const [latestDiagnostic]=analyze(rootLatest,latestRejectingModel).diagnostics;
+ assert.equal(latestDiagnostic.code,'latest-measure-projection-unsupported');
+ assert.equal(rootLatest.slice(latestDiagnostic.at,latestDiagnostic.end),'k.reading_latest');
+ assert.match(latestDiagnostic.suggestion??'',/LATEST_PER_ENTITY/);
+ assert.equal(latestDiagnostic.asset,'stats');
+ assert.equal(analyze(draft('k','k.reading_mean',false),latestRejectingModel).diagnostics[0].code,'model-capability');
+ assert.equal(analyze(draft('d','avg(k.reading)'),rejectingModel).diagnostics[0].code,'model-grouping');
+
+ const checkFixture=model.check_type;
+ model.check_type=(intent,encoded)=>{
+  const checked=checkFixture(intent,encoded);
+  const project=intent.steps.findLast(step=>step.kind==='project');
+  assert.equal(project?.value.kind,'record');
+  const fields=Object.fromEntries(Object.keys(project.value.fields).map(name=>[name,
+   name==='id'?strT:name==='name'?(intent.source.kind==='regroup'?optStrT:strT):floatT
+  ]));
+  return {...checked,element:{kind:'schema',fields}};
+ };
+ for(const source of [draft('d','avg(k.reading)'),draft('{device: d}','avg(k.reading)'),crossGrain,rootLatest]){
+  assert.deepEqual(analyze(source,model).diagnostics,[]);
+ }
+ const restated=`data samples = query! {
+  from(demo::Alert as k) |> group_by(k) |> project({id: k.alert_id, metric: k.reading_mean})
+ };
+ data totals = query! {
+  from(samples) |> group_by({}) |> project({peak: max($.metric)})
+ };
+ answer tree! {Answer [Table(data = totals)]};`;
+ assert.deepEqual(analyze(restated,model).diagnostics,[]);
+}
+
 console.log('Issue #240 Batch 1 + Batch 2 fixes (projected text ops, info receipt, route expansion, local total_count, diagnostics & spans) passed');

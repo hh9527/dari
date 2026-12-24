@@ -143,7 +143,13 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
  const intentNullability=new WeakMap<IntentType,Map<string,boolean>>();
  const intentColumnTypes=new WeakMap<IntentType,Map<string,Type>>();
  const modelLocations=new WeakMap<object,Node>();
+ const regroupMeasure=new WeakMap<IntentType,{ref:Node;group:string;observation:string}>();
  const sourceOffsets=new SourceOffsets(source);
+ const latestSampleSuggestion='先投影完整设备身份、采样时间和原始观测值，再按设备取最新一行。参见 faq::LATEST_PER_ENTITY。';
+ function baseObservation(dataset:DatasetSymbol|undefined,symbol:string){
+  const base=symbol.replace(/_(?:mean|min|max|latest)$/u,'');
+  return base!==symbol&&dataset?.members[base]?.observation?base:undefined;
+ }
  function sourceEvidence(value:object):SourceEvidence|undefined {
   const node=modelLocations.get(value);if(!node)return;
   const span=sourceOffsets.toBytes(node.sourceStart??node.at,node.end??node.at);
@@ -156,7 +162,40 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   return {span,fields};
  }
+ function measureModelDiagnostic(d:ModelDiagnostic,intent:IntentType):Fault|undefined{
+  const grouped=regroupMeasure.get(intent);
+  if(grouped&&d.code==='model-grouping'&&d.message.startsWith('dimension is not authorized for grouping:')){
+   const {ref,group,observation}=grouped;
+   const expression=expressionHint(ref);
+   return new Fault('无法按 '+group+' 的身份计算度量 '+expression,ref.at,{
+    stage:'model',code:'measure-grain-mismatch',end:ref.end,expression,asset,
+    reason:'该度量属于另一输入节点，当前分组无法确定它的计算粒度。',
+    suggestion:'若题目要求采样均值，使用 avg('+observation+')；峰值用 max('+observation+')。需要最新值时，'+latestSampleSuggestion
+   });
+  }
+  if((d.code&&d.code!=='model-capability')||d.message!=='plan projection contains an invalid expression'||intent.source.kind!=='scan')return;
+  const projection=intent.steps.find(step=>step.kind==='project');
+  if(!projection||projection.value.kind!=='record')return;
+  const identities=intent.steps.filter(step=>step.kind==='group_by_identity');
+  for(const value of Object.values(projection.value.fields)){
+   if(value.kind!=='member'||value.member.kind!=='measure'||!value.member.symbol.endsWith('_latest')||
+    !identities.some(step=>step.node===value.node))continue;
+   const dataset=intent.source.nodes[value.node]?.dataset;
+   // The published contract lacks an aggregate kind. Require a matching observation
+   // and the model's projection failure before naming a Latest field.
+   if(!baseObservation(dataset,value.member.symbol))continue;
+   const ref=modelLocations.get(value);
+   if(!ref)continue;
+   const expression=expressionHint(ref);
+   return new Fault('当前查询无法投影 Latest 度量 '+expression,ref.at,{
+    stage:'model',code:'latest-measure-projection-unsupported',end:ref.end,expression,asset,
+    suggestion:latestSampleSuggestion
+   });
+  }
+ }
  function formatModelDiagnostic(d:ModelDiagnostic,intent:IntentType,query:Node,focus?:{start:number;end:number}):Fault{
+  const measureDiagnostic=measureModelDiagnostic(d,intent);
+  if(measureDiagnostic)return measureDiagnostic;
   if(intent.source.kind!=='scan'&&focus){
    const leaves=(plan:IntentType):IntentType[]=>plan.source.kind==='scan'?[plan]:plan.source.inputs.flatMap(leaves);
    const matching=leaves(intent).filter(plan=>plan.source.kind==='scan'&&[...plan.source.nodes,...plan.steps].some(item=>{
@@ -799,7 +838,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    return {...field,value:value===field.value?ref:{...field.value,args:[ref]}};
   });
   const groups=native?values.map(({ref})=>({...group,name:'identity_group',args:[ref],internal:true}))
-   :[{...group,args:[{...record,fields:[...keys.values(),...dimensions]}]}];
+   :[{...group,identityNodes:values.map(({ref})=>ref),args:[{...record,fields:[...keys.values(),...dimensions]}]}];
   return {...query,steps:[...before,...groups,{...project,args:[{...record,fields}]},...query.steps.slice(index+2)]};
  }
  function expandSelectedGroup(origin:Node,group:Node,project:Node,selections:Map<string,Selection>):Node[]{
@@ -1053,12 +1092,27 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   const groupIndex: number=n.input?-1:n.steps.findIndex((step:Node)=>step.name==='group_by');
   const sharedInputReferences=new Map<number,Set<number>>();
+  let measureFromOtherNode:{ref:Node;group:string;observation:string}|undefined;
   if(groupIndex>=0){
    const group:Node=n.steps[groupIndex],project:Node|undefined=n.steps[groupIndex+1];
    if(group.args.length!==1||group.args[0].k!=='object')err(group,'group_by requires one key record');
    if(project?.name!=='project'||project.args.length!==1||project.args[0].k!=='object')err(group,'Remote group_by requires a following project with named columns');
    const keys=dimensionGroupKeys(n,group.args[0].fields,project!);
    const resultFields:Node[]=project!.args[0].fields;
+   const identityNodes:Node[]=group.identityNodes??[];
+   const bindings=new Map<string,Node>(n.bindings.map((binding:Node)=>[binding.name,binding.value]));
+   const boundObservationMeasure=(ref:Node)=>{
+    if(ref.k!=='ref'||ref.path.length!==2)return;
+    const source=bindings.get(ref.path[0]);
+    if(source?.name!=='from'||source.args[0]?.k!=='ref')return;
+    const dataset=findDataset(model!,source.args[0].path[0]);
+    const member=dataset?.members[ref.path[1]];
+    if(member?.kind!=='measure')return;
+    const base=baseObservation(dataset,member.symbol);
+    if(!base)return;
+    const observation=(ref.displayPath??ref.path)[0]+'.'+base;
+    return {observation,latest:member.symbol.endsWith('_latest')};
+   };
    const inputFields:Node[]=[];
    const output=(name:string,at:number):Node=>({k:'ref',path:['out',name],at});
    const inputCache=new Map<string,{name:string;value:Node}>();
@@ -1102,6 +1156,16 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      return input(value);
     if(value.k==='projection'&&value.path.length===1)return output(value.path[0],value.at);
     if(value.k==='call'){
+     if(aggregateNames.has(value.name))visitEditorRefs(value.args,ref=>{
+      const measure=boundObservationMeasure(ref);
+      if(!measure)return;
+      const expression=expressionHint(ref);
+      const suggestion=measure.latest?latestSampleSuggestion:
+       '需要按窗口计算统计值时，请对单次观测字段 '+measure.observation+' 使用符合题意的聚合。';
+      err(value,'已聚合度量 '+expression+' 不能作为 '+value.name+'() 的输入',{
+       code:'measure-double-aggregate',end:value.end,suggestion
+      });
+     });
      const bind=['count','count_distinct','sum','avg','max','min'].includes(value.name)?input:lowerAggregate;
      return {...value,args:value.args.map(bind)};
     }
@@ -1111,6 +1175,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     return value;
    };
    const fields=resultFields.map(field=>({...field,value:lowerAggregate(field.value)}));
+   if(identityNodes.length)for(const field of resultFields){
+    const ref=nullPolicy(field.value)??field.value;
+    const measure=boundObservationMeasure(ref);
+    if(measure&&!identityNodes.some(node=>node.path[0]===ref.path[0])){
+     measureFromOtherNode={ref,group:identityNodes.map(expressionHint).join('、'),observation:measure.observation};
+     break;
+    }
+   }
    if(!inputFields.length&&fields.some(field=>hasAggregate(field.value))){
     const unionBinding=n.start.k==='ref'&&n.start.path.length===1?n.bindings.find((b:Node)=>b.name===n.start.path[0]&&b.value.unionSource):undefined;
     const unionDef=unionBinding&&model!.abstractDatasetUnions?.get(unionBinding.value.args?.[0]?.path?.[0]);
@@ -2164,6 +2236,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    return result;
   })};
   modelLocations.set(intent,n);
+  if(measureFromOtherNode)regroupMeasure.set(intent,measureFromOtherNode);
   intentNullability.set(intent,currentOutputNulls);
   intentColumnTypes.set(intent,currentOutputTypes);
   return intent;
