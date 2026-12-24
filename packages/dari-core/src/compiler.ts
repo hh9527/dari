@@ -1959,9 +1959,33 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      code:'remote-partition-input',end:step.end,
      suggestion:'先用 project 投影分区键、排序键和所需列，再对投影结果调用 '+step.name+'。见 ops::'+step.name+'。'
     });
-    const column=(value:Node)=>{
+    // Only validate names against a known projection. Model-derived shapes can
+    // introduce columns that are not in the authored projection.
+    const projectedNames=(operations:readonly QueryOperation[],inputs:IntentType[]|undefined):Set<string>|undefined=>{
+     const producer=operations.findLast(op=>!(
+      op.kind==='filter'||op.kind==='order_by'||op.kind==='take'||op.kind==='nth'||op.kind==='distinct'||
+      (op.kind==='top_per'&&!op.countRows)
+     ));
+     if(producer)return producer.kind==='project'&&producer.value.kind==='record'
+      ?new Set(Object.keys(producer.value.fields)):undefined;
+     const input=inputs?.length===1?inputs[0]:undefined;
+     return input?projectedNames(input.steps,input.source.kind==='regroup'?input.source.inputs:undefined):undefined;
+    };
+    const names=projectedNames(steps,n.input?.kind==='regroup'?branches:undefined);
+    const column=(value:Node,location:Node,role:string)=>{
      const expr=expression(value);
      if(expr.kind!=='output')return err(value,step.name+' requires projected columns');
+     if(names&&!names.has(expr.name)){
+      const at=location.sourceStart??location.at;
+      const field=expressionHint(value)??'$.'+expr.name;
+      return err({...location,at},step.name+' requires a projected '+role+': '+field,{
+       code:'partition-output-column',end:location.end,
+       expression:location.end===undefined?expressionHint(location):source.slice(at,location.end),
+       reason:'当前输入的 project 没有输出列 '+expr.name+'。分区键、排序键和稳定次键都要来自输入列。',
+       suggestion:'在输入的 project 中补上 '+expr.name+'，或改用已投影的列。'+
+        (step.name==='top_per'?'即使后续只做 count()，也要保留参与分区排序的列。':'')
+      });
+     }
      return expr.name;
     };
     const literalOffset=step.args.slice(1).findIndex((arg:Node)=>arg.k==='literal');
@@ -1985,21 +2009,21 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
        :'用命名分区对象（例如 {key: $.device}），或直接传入当前可推导完整身份的绑定。见 ops::'+step.name+'。'
      });
     }
-    const keys=byIdentity?(partition.identityScope??[]):settle(fieldsOf(partition),field=>column(field.value));
+    const keys=byIdentity?(partition.identityScope??[]):settle(fieldsOf(partition),field=>column(field.value,field.value,'partition key'));
     if(!byIdentity&&!keys.length)err(partition,step.name+' requires at least one partition key',{
      code:'partition-keys',end:partition.end,
      suggestion:'传入模型节点绑定或命名键对象，例如 '+step.name+'({key: rows.col}, desc(rows.metric), 5, asc(rows.id))。'
     });
-    const parsePartitionTerm=(term:Node)=>{
+    const parsePartitionTerm=(term:Node,role:string)=>{
      if(term.k!=='call'||!['asc','desc'].includes(term.name)||term.args.length!==1)err(term,step.name+' ordering requires asc/desc terms',{
       code:'partition-order',end:term.end,
       reason:'第一个参数指定分区，中间是排序项，随后是每组行数，末尾可选稳定次键排序项。',
       suggestion:'分区使用一个身份绑定（rows）或命名列对象（{key: rows.col}），例如 rows |> '+step.name+'({key: rows.col}, desc(rows.metric), 5, asc(rows.id))。见 ops::'+step.name+'。'
      });
-     return {direction:term.name==='desc'?'Desc' as const:'Asc' as const,column:column(term.args[0])};
+     return {direction:term.name==='desc'?'Desc' as const:'Asc' as const,column:column(term.args[0],term,role)};
     };
-    const terms=settle(step.args.slice(1,countIdx),parsePartitionTerm);
-    const tieBreak=settle(step.args.slice(countIdx+1),parsePartitionTerm);
+    const terms=settle(step.args.slice(1,countIdx),(term:Node)=>parsePartitionTerm(term,'sort key'));
+    const tieBreak=settle(step.args.slice(countIdx+1),(term:Node)=>parsePartitionTerm(term,'tie-breaker'));
     if(step.name==='truncate_per'){
      currentOutputNulls.set('partition_total_count',false);
      currentOutputNulls.set('partition_fetched_count',false);
