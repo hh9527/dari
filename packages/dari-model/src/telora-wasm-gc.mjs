@@ -59,7 +59,7 @@ export class TeloraWasmGc {
 
   const buildRaw = readSection(this.modelModule, 'telora.gc.build', false);
   this.publication = buildRaw ? JSON.parse(decoder.decode(buildRaw)) : null;
-  if (this.publication && this.publication.version !== 5) {
+  if (this.publication && ![5, 6].includes(this.publication.version)) {
    throw Error(`Unsupported WasmGC publication version ${this.publication.version}`);
   }
 
@@ -259,6 +259,14 @@ export class TeloraWasmGc {
    return out;
   };
 
+  const dataFormats = new Map([['json', 1], ['yaml', 2], ['toml', 3]]);
+  const parseData = (format, arr, start, end, callLoc, subjLoc) => {
+   const bytes = readGcBytes(arr, start, end);
+   const fallback = subjLoc !== 0n ? subjLoc : callLoc;
+   const ok = withHostBytes(bytes, (p, l) => host.data_parse_plan(format, p, l, 0, 0, fallback, callLoc, 1));
+   return ok === 1 ? buildValueFromPlan(hostOut()) : null;
+  };
+
   const telora_host = {
    fail(loc, arr, s, e) {
     const b = readGcBytes(arr, s, e);
@@ -433,13 +441,9 @@ export class TeloraWasmGc {
     }
     return outArr;
    },
-   json_parse(arr, start, end, callLoc, subjLoc) {
-    const b = readGcBytes(arr, start, end);
-    const fallback = subjLoc !== 0n ? subjLoc : callLoc;
-    const ok = withHostBytes(b, (p, l) => host.json_parse_plan(p, l, 0, 0, fallback, callLoc, 1));
-    if (ok !== 1) return null;
-    return buildValueFromPlan(hostOut());
-   },
+   data_parse: parseData,
+   // WasmGC v5 imports json_parse without the v6 format argument.
+   json_parse: parseData.bind(null, dataFormats.get('json')),
    json_stringify(val, indent, callLoc) {
     let stream;
     try {
@@ -600,8 +604,10 @@ export class TeloraWasmGc {
   }
 
   for (const data of this.bundledData) {
-   const bytes = Uint8Array.from(data.json_bytes);
-   const ok = withHostBytes(bytes, (p, l) => host.json_parse_plan(p, l, 0, 0, 0n, 0n, 0));
+   const format = dataFormats.get(data.format ?? 'json');
+   if (!format) throw Error(`Unsupported WasmGC data format ${data.format} for ${data.name}`);
+   const bytes = Uint8Array.from(data.bytes ?? data.json_bytes);
+   const ok = withHostBytes(bytes, (p, l) => host.data_parse_plan(format, p, l, 0, 0, 0n, 0n, 0));
    if (ok !== 1) {
     throw Error(`WasmGC bundled data ${JSON.stringify(data.name)} parse failed: ${decoder.decode(hostOut())}`);
    }
