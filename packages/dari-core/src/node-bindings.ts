@@ -2,7 +2,7 @@ import {datasetKeys,evidenceMembers} from './dataset.ts';
 import {checkBindings,requireComposableRelation,type WarnReporter} from './diagnostics.ts';
 const displayBinding=(n:Node)=>String((n.displayPath??n.path)[0]).replace(/^@local\/\d+\/\d+\//,'');
 import {rowLineage,type RowLineage} from './row-lineage.ts';
-import {validateTraits} from './union-traits.ts';
+import {requireTraits,validateTraits} from './union-traits.ts';
 import {Fault,type FaultDetails,type Node} from './syntax.ts';
 import {findDataset,type ModelCheckPort as ModelPort,type DatasetSymbol,type RelationSymbol} from './model.ts';
 
@@ -380,11 +380,9 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   const union=model?.abstractDatasetUnions?.get(sourceDataset.id);
   const unionRelation=union?.relations?.find(relation=>relation.fromRole===role);
   if(unionRelation){
-   const unionSource=model?.abstractDatasetUnions?.has(unionRelation.peer)
-    ?{k:'call',name:'from',unionSource:true,args:[ref(unionRelation.peer,site.at)],at:site.at}:undefined;
-   const peer=unionSource?dataset(unionSource):Object.values(model!.datasets).find(candidate=>candidate.id===unionRelation.peer);
+   const peer=Object.values(model!.datasets).find(candidate=>candidate.id===unionRelation.peer);
    if(!peer)return fail(site,'Relation peer must resolve to a published Dataset');
-   return {kind:'match',resolvedSymbol:{...ref(unionRelation.symbol,nav.roleAt??site.at),end:nav.end},peerDataset:peer,forward:true,unionSource};
+   return {kind:'match',resolvedSymbol:{...ref(unionRelation.symbol,nav.roleAt??site.at),end:nav.end},peerDataset:peer,forward:true};
   }
   const byId=new Map<string,RelationSymbol>();
   for(const relation of [...Object.values(model?.relations??{}),...(model?.inheritedRelations??[])]){
@@ -583,6 +581,10 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
     const union=[...model?.abstractDatasetUnions?.values()??[]].find(u=>u.rowType===target.path[0]&&
      u.members&&ids.every((id:string)=>u.members?.some(member=>member.dataset===id)));
     if(union&&new Set(ids).size===ids.length&&(!sources||inputs.every((input:DatasetSymbol)=>sources.includes(input.symbol)))){
+     inputs.forEach((input:DatasetSymbol,index:number)=>{
+      const member=union.members?.find(m=>m.dataset===input.id);
+      requireTraits(target.traits??[],member,input.symbol,cleanFirst.args[1].items[index]);
+     });
      cleanFirst.unionId=union.id;
      current=bound?.name??'__union_'+next++;
      datasets.set(current,dataset({k:'call',args:[ref(union.id,first.at)],at:first.at}));

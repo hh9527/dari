@@ -318,7 +318,6 @@ export type ModelProofs = ReturnType<Awaited<ReturnType<typeof buildModelBridge>
 async function buildModelBridge(request:RequestModel,implementationId:string,dialect:ModelDialect,
     stats:ModelStats={requests:0,checkMs:[],contractMs:0},close=async()=>{},virtualSubDatasets?:unknown,abstractDatasetUnions?:unknown,relationPaths?:unknown){
     let templates:Map<string,WireTemplate>|undefined;
-    const resolutions=new Map<string,unknown>();
     const started=performance.now();
     let contract:ModelContractPayload;
     let parsed:Awaited<ReturnType<typeof parseContractModel>>;
@@ -343,18 +342,6 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
     }catch(e){await close();throw e;}
     stats.contractMs=performance.now()-started;
     const {model,codecs,resolvedVirtualSubDatasets,resolvedAbstractDatasetUnions,resolvedRelationPaths}=parsed;
-    function resolve(method:string,input:unknown){
-        const result=request('ontology/model',{method,input});
-        if(templates)resolutions.set(JSON.stringify([method,input]),result);
-        return result;
-    }
-    model.identityClosure=graph=>resolve('identity_closure',graph);
-    model.unionFields=spec=>{
-        const [columns,groupKeys,attributes]=resolve('union_fields',{
-            id:spec.id,require_all:spec.requireAll,datasets:spec.datasets,traits:spec.traits,optional_traits:spec.optionalTraits
-        });
-        return {fields:new Map<string,boolean|null>(columns),groupKeys,attributes};
-    };
     function bind(plan:unknown,parameters:unknown[],total=false,bindingTypes?:string[],viewport?:import('../../dari-core/src/model.ts').ViewportSlice){
             const {checked,constants,parameterTypes}=plan as {checked:WireTemplate;constants:Map<number,unknown>;parameterTypes:Map<number,Type>};
             const bindings:any[]=[];
@@ -468,9 +455,9 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             return {sql,rankSql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined,pivotPacked:checked.pivot_packed===true,isViewportPivot:Boolean(checked.viewport&&checked.pivot),isOverview,isPivotOverview:Boolean(isOverview&&checked.pivot),overviewPivotPacked:isOverview&&checked.overview_pivot_packed===true,overviewBuckets:ovBuckets,overviewNumericCols:checked.overview_numeric_cols??[],overviewAxisCols:checked.overview_axis_cols??[],boundary_tie:total?undefined:(checked.boundary_tie??undefined)};
     }
     return {model,bind,stats,contract,codecs,
-        proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,resolutions:[...resolutions],templates:[...(templates??[])]};},
-        startProofs(){resolutions.clear();templates=new Map();},
-        resetProofs(){resolutions.clear();templates=undefined;},
+        proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,templates:[...(templates??[])]};},
+        startProofs(){templates=new Map();},
+        resetProofs(){templates=undefined;},
         checkWire(intentJson:string):WireTemplate{return request('ontology/model',{method:'transform',input:{intent:JSON.parse(intentJson),dialect,...(contract.default_max_rows!==undefined?{max_rows:contract.default_max_rows}:{})}});},
         close};
 }
@@ -478,14 +465,8 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
 
 export function replayModel(proofs:ModelProofs){
     const templates=new Map(proofs.templates);
-    const resolutions=new Map(proofs.resolutions);
     return buildModelBridge((_method,input:any,_origins,digest)=>{
         if(input.method==='contract')return proofs.contract;
-        if(input.method!=='transform'){
-            const key=JSON.stringify([input.method,input.input]);
-            if(!resolutions.has(key))throw Error('Missing model resolution for '+input.method);
-            return resolutions.get(key);
-        }
         const template=digest===undefined?undefined:templates.get(digest);
         if(!template)throw Error('Missing checked model template for this intent');
         return template;

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { check } from '../packages/dari-core/src/index.ts';
+import { check, analyze } from '../packages/dari-core/src/index.ts';
 import { openModel } from '../packages/dari-model/src/telora-model.ts';
 import { dariHost } from '../packages/dari-model/src/dari-host.ts';
 
 // End-to-end verification of model-side AbstractUnion lowering (no JS abstract-union.ts).
 // Covers fit_to_view(), distinct(), pivot(), single-branch constant pruning,
 // inline union_all! branch filters, reverse exists / !exists, selectUniquePeer,
-// union count(), and incoming optional joins across Sqlite and Uql dialects.
+// union count(), and incoming allow_none rejection across Sqlite and Uql dialects.
 const wasmUrl = new URL('../../lab-ontology/dist/ontology_ic.wasm', import.meta.url);
 if (!existsSync(wasmUrl)) {
   console.log('union-lowering-test skipped (ontology_ic.wasm not built)');
@@ -142,24 +142,18 @@ if (!existsSync(wasmUrl)) {
         answer tree! { Answer [Table(data = rows)] };
       `, bridge.model, contextOptions));
 
-      // Null extension must happen once, outside the union of matching rows.
-      let sql = '';
-      check(`
+      // 9. Incoming allow_none rejected by model with structured abstract-union diagnostic
+      const denied = analyze(`
         data u = query! { from_union!(ic::AbstractDevice, ic::ALL_DEVICES) };
         data r = query! {
           from(ic::CURRENT_ALARM as a)
           |> connect(allow_none(a->main_device), u as dev)
-          |> project({id: a.alarm_sequence_number, device:dev.name})
-          |> order_by(asc($.id)) |> top(5)
+          |> project({id: a.alarm_sequence_number})
         };
         answer tree! { Answer [Table(data = r)] };
-      `, {...bridge.model, check_type(intent,input) {
-        const checked=bridge.model.check_type(intent,input);
-        sql=bridge.bind(checked.plan,[]).sql;
-        return checked;
-      }}, contextOptions);
-      assert.equal(sql.match(/LEFT JOIN/g)?.length,1);
-      assert.match(sql,/UNION ALL[\s\S]+LEFT JOIN/);
+      `, bridge.model, contextOptions);
+      assert.equal(denied.diagnostics[0].code, 'abstract-union');
+      assert.match(denied.diagnostics[0].suggestion ?? '', /做差.*!exists/);
     } finally {
       await bridge.close();
     }

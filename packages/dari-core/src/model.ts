@@ -32,7 +32,7 @@ export type MemberSymbol = {
 };
 export type RelationSymbol={fromIdentityDeterminesJoin?:boolean;toIdentityDeterminesJoin?:boolean;paths?:readonly (readonly [string,string])[];fromRole?:string;toRole?:string;kind:'relation';id:string;symbol:string;wireSymbol?:string;inherited_from?:string|null;from:string;to:string;fromCardinality:'One'|'Optional'|'Many0'|'Many1';toCardinality:'One'|'Optional'|'Many0'|'Many1'};
 export type UnionBranchFilterSpec = {dataset:string;predicates:QueryExprType[]};
-export type UnionNodeSpec = {id:string;requireAll?:boolean;datasets?:string[];traits?:string[];optionalTraits?:string[];branchFilters?:UnionBranchFilterSpec[]};
+export type UnionNodeSpec = {id:string;datasets?:string[];traits?:string[];optionalTraits?:string[];branchFilters?:UnionBranchFilterSpec[]};
 export type NodeType = {kind:'node';index:number;id:string;dataset:DatasetSymbol;union?:UnionNodeSpec};
 export type QueryExprType =
     {kind:'exists_ref';index:number} |
@@ -129,15 +129,7 @@ export type PublishedQuantityUnit = {
     multiplier?:number|null;
     operations:readonly string[];
 };
-type GraphEdge={relation:string;from:string;to:string};
 export type ModelCheckPort = {
-    unionFields?(spec:UnionNodeSpec):{fields:ReadonlyMap<string,boolean|null>;groupKeys:readonly string[];attributes:readonly string[]};
-    identityClosure?(graph:{
-        nodes:{id:string;entity:string}[];
-        edges:GraphEdge[];
-        context:{root:string;required_edges:GraphEdge[];optional_edges:GraphEdge[];include_empty:boolean};
-        identities:string[];
-    }):string[];
     contractId:string;
     implementationId:string;
     types?:Record<string,Type>;
@@ -256,7 +248,6 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 dataset:n.dataset.symbol,
                 ...(n.union?{union:{
                  id:n.union.id,
-                 ...(n.union.requireAll?{require_all:true}:{}),
                  ...(n.union.datasets?.length?{datasets:n.union.datasets}:{}),
                  ...(n.union.traits?.length?{traits:n.union.traits}:{}),
                  ...(n.union.optionalTraits?.length?{optional_traits:n.union.optionalTraits}:{}),
@@ -329,6 +320,9 @@ export function renderModelDiagnosticSuggestion(code:string|undefined,params:Rec
  }
  if(code==='viewport-ordering'){
   return '在 fit_to_view() 前补充 order_by(...)，例如 order_by(asc($.name))';
+ }
+ if(code==='abstract-union'){
+  return '请改用 connect(deny_none(...)) 只保留可匹配行；若要统计未归属/未匹配数量，可分别计算主表总数与可归属（deny_none）数量再做差，或用 filter(!exists(...)) 筛选未匹配行。';
  }
  return undefined;
 }

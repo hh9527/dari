@@ -89,11 +89,6 @@ const concrete=model.datasets['demo::DeviceKpi'];
 const second={...concrete,id:'second',symbol:'demo::SECOND'};
 const unionModel={
  ...model,
- unionFields({datasets}:{datasets?:string[]}){
-  const fields=new Map([['name',false]]);
-  if(datasets?.[0]!==second.symbol)fields.set('vendor',!datasets);
-  return {fields,groupKeys:[],attributes:[]};
- },
  datasets:{...model.datasets,[second.symbol]:second},
  castTargets:new Map([[castType,{sources:[concrete.symbol,second.symbol],
   dimensions:[{name:'name',type_name:'String'},{name:'vendor',type_name:'Option(String)'}],measures:[]}]]),

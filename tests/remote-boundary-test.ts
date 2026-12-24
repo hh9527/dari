@@ -118,9 +118,12 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
 
   assert.throws(()=>check(source(all,'demo::Missing'),f.model),/No Dataset member contract/);
   assert.throws(()=>check(source('[]'),f.model),/nonempty static Dataset list/);
+  assert.throws(()=>check(source('[demo::Device,demo::Device]'),f.model),/at most once/);
   const members=f.model.abstractDatasetUnions.get('demo::ALL')!.members!;
   members[0].traits=[['demo::WithParts','parts']];
   members[1].traits=[['demo::WithSensors','sensors']];
+  assert.throws(()=>check(source(all,target+' + demo::WithParts + demo::WithSensors'),f.model),
+   /没有成员同时实现 demo::WithParts、demo::WithSensors/);
   assert.throws(()=>check(source(all,target+' + ?demo::Typo'),f.model),/未发布能力 demo::Typo/);
   assert.throws(()=>check(source(all,target+' + demo::WithParts + ?demo::WithParts'),f.model),/Duplicate union constraint/);
   const checkUnion=f.model.check_type;
