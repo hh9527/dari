@@ -17,8 +17,8 @@ try{
  const device=(id:string,column='k.res_id')=>`${column} == ic::NetworkDeviceById("${id}")`;
  const two=`${device('a')} || ${device('b')}`;
  const query=(value:string,rank:string,filter='',viewport=false,post='')=>{
-  const grouping=value==='k.cpu_usage_latest'?'':'|> group_by({ts:k.ts,dev:k.res_id})';
-  const axes=grouping?'ts:$.ts,dev:$.dev':'ts:k.ts,dev:k.res_id';
+  const grouping='|> group_by({ts:k.ts,dev:k.res_id})';
+  const axes='ts:$.ts,dev:$.dev';
   const order=rank?`,rank_columns:[desc(${rank}($.metric)),asc($.dev)]`:'';
   return `data rows=query! {from(ic::NETWORK_DEVICE_KPI as k)
    ${filter?`|> filter(${filter})`:''} ${grouping}
@@ -39,7 +39,7 @@ try{
   assert.equal(diagnostics[0].code,code);
   assert.match(diagnostics[0].expression??'',/rank_columns/);
  }
- for(const value of ['k.cpu_usage_latest','avg(k.cpu_usage)']){
+ for(const value of ['latest(k.cpu_usage)','avg(k.cpu_usage)']){
   rejected(query(value,'sum'),'pivot-rank-sum');
   const result=accepted(query(value,'first_last_decline',two));
   assert.equal(result.pivotColumnBound,2);

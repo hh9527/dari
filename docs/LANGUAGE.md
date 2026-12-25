@@ -49,6 +49,8 @@ data topname = query! {
 
 ## 计算与展现
 
+`latest(k.value)` 适用于模型标注支持 latest 的原始观测列。`group_by(d) |> project({id:d.id, value:latest(k.value)})` 为每个设备选择采样时间最新的一行，时间并列时按其余记录键升序决胜。多个 latest 共享选行并保留空值。先筛选再分组会限定候选行。需要同时取回采样时间时使用 `top_per`。逐行投影的 `avg($.value, $.device_id)` 保留明细行并附加各设备的分区均值。
+
 按节点身份分组时，模型检查每个非聚合属性能否由分组键唯一确定。例如 `group_by({device:d}) |> project({name:$.device.name,n:count()})` 按设备身份统计行数，同名设备仍各自成组。对于可选关联，`group_by(allow_none(slot))` 将未匹配行归入同一个空组，无法从空槽位推断设备名。`group_by(deny_none(slot))` 在分组前排除未匹配行。若每个槽位至多关联一台设备，模型可据此允许投影设备名。
 
 抽象集合发布完整行身份时，`group_by(node)` 按其全部身份列归并，附加 Trait 保留该身份。跨多值关联统计根记录数可对完整单列根键使用 `count_distinct`。已证明至多一行的表可在表达式中使用 `map_opt(rows |> into_opt(), $.field)`。

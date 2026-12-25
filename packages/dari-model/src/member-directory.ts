@@ -5,6 +5,7 @@ export type DirectoryMember = {
   type: string;
   label?: string;
   observation?: boolean;
+  latest?: boolean;
   badges?: readonly string[];
   variants?: readonly string[];
   variantLabels?: Readonly<Record<string, string>>;
@@ -53,6 +54,7 @@ export function memberDirectory(dataset: string, members: readonly DirectoryMemb
       const hints = inlineMemberHints(member);
       return '- `' + member.symbol + ': ' + member.type + '`'
         + (member.observation ? ' · 单次观测' : '')
+        + (member.latest ? ' · `ops::latest`' : '')
         + (member.badges?.length ? ' · ' + member.badges.join('、') : '')
         + (hints.length ? ' · ' + hints.join(' · ') : '')
         + (member.label && member.label !== member.symbol ? ' · ' + member.label.replace(/[\r\n`]/g, ' ') : '');

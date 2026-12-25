@@ -23,6 +23,7 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
   if(item.kind==='Dimension'||item.kind==='Measure'){
     const role=memberRole({kind:item.kind==='Measure'?'measure':'dimension',observation:c.observation});
     lines.push('# '+role+' '+name+': '+c.type);
+    if(c.latest)lines.push('# 分组后用 latest(k.'+name+') 取最新采样值，保留空值。见 ops::latest。');
     const values=enumHint(c);
     if(values)lines.push('# '+singleLine(values));
     if(c.measure?.metric&&c.measure?.quant)lines.push('# metric = '+singleLine(c.measure.metric)+', quant = '+singleLine(c.measure.quant));
