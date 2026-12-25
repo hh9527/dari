@@ -495,4 +495,23 @@ function unwrapScan(intent: IntentType): IntentType {
  assert.equal(prog.warnings[0].code, 'nullable-negation-predicate');
 }
 
+for (const [expression, code] of [
+ ['exists(selected, d.device_id, selected.id)', 'exists-arity'],
+ ['exists(selected, selected.id == d.device_id)', 'exists-endpoints'],
+ ['exists(selected as peer, peer.id == d.device_id)', 'exists-endpoints'],
+]) {
+ const diagnostic = analyze(`
+ data selected = query! {
+  from(demo::DeviceA as a) |> project({id: a.device_id}) |> top(5)
+ };
+ data hit = query! {
+  from(demo::DeviceA as d) |> filter(${expression}) |> count()
+ };
+ answer tree! { Answer [] };
+ `, testModel).diagnostics;
+ assert.equal(diagnostic.length, 1);
+ assert.equal(diagnostic[0].code, code);
+ assert.match(diagnostic[0].suggestion ?? '', /参照结果\.列/);
+}
+
 console.log('Short-form relation exists tests passed');
