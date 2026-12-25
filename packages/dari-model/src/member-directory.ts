@@ -1,3 +1,4 @@
+import {sharedTypes} from '@local/dari-core';
 export type DirectoryMember = {
   kind: 'dimension' | 'measure';
   symbol: string;
@@ -39,6 +40,12 @@ export function memberDirectory(dataset: string, members: readonly DirectoryMemb
   const lines = [heading + ' `' + dataset + '::*`' + (matched ? ' · 命中成员' : ''), '',
     '将 `*` 替换为成员名即可传给 info，例如 `' + dataset + '::' + members[0].symbol + '`。'];
   if (notes.length) lines.push('', ...notes);
+  const quantities = [...new Set(members.map(m => m.type.replace(/^Option\((.+)\)$/, '$1')))]
+    .filter(name => Object.hasOwn(sharedTypes, name) && sharedTypes[name].conversionUnit);
+  if (quantities.length) {
+    const examples = quantities.slice(0, 3).map(name => '`' + name + '(1)`');
+    lines.push('', '比较阈值时按字段的量类型构造数值，例如 ' + examples.join('、') + '。可空比较的处理见 `faq::NULL_PREDICATE`。');
+  }
   for (const kind of ['attribute', 'measure'] as const) {
     const entries = members.filter(member => memberRole(member) === kind).sort((a, b) => a.symbol.localeCompare(b.symbol));
     if (!entries.length) continue;

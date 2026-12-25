@@ -253,7 +253,7 @@ export function datasetCatalog(graph:SemanticGraph,namespace:string,contracts:Re
 type Points=ReturnType<typeof knowledgePoints>;
 type Point=Points extends Map<string,infer P>?P:never;
 type DiscoveryMember={name:string;field:string;dimensions:string[];measures:string[];counters:string[];types:string[]};
-type Candidate={entity:string;dataset:string;subject:string;member:DiscoveryMember;words:string[]};
+type Candidate={entity:string;dataset:string;subject:string;member:DiscoveryMember;names:string[];words:string[]};
 type DiscoveryIndex={points:Points;entities:Map<string,string[]>;datasets:Map<string,string[]>;datasetsByEntity:Map<string,Set<string>>;members:Candidate[];values:Point[]};
 const cache=new WeakMap<SemanticGraph,DiscoveryIndex>();
 function discoveryIndex(graph:SemanticGraph):DiscoveryIndex {
@@ -280,7 +280,8 @@ function discoveryIndex(graph:SemanticGraph):DiscoveryIndex {
         const member:DiscoveryMember={name:raw.name,field:semanticId(raw.field),dimensions:raw.dimensions.map(semanticId),measures:raw.measures.map(semanticId),counters:raw.counters.map(semanticId),types:raw.types};
         const refs=[member.field,...member.dimensions,...member.measures,...member.counters];
         if(refs.some(ref=>!points.has(ref)))throw new Error('Unresolved conceptual member in '+datasetId);
-        members.push({entity,dataset:datasetId,subject:subjectField,member,words:unique([member.name,...refs.flatMap(ref=>points.get(ref)?.words??[])])});
+        const names=unique([member.name,...refs.flatMap(ref=>[decodeURIComponent(ref.split('/').at(-1)!),...points.get(ref)!.names])]);
+        members.push({entity,dataset:datasetId,subject:subjectField,member,names,words:unique([member.name,...refs.flatMap(ref=>points.get(ref)?.words??[])])});
       }
     }
   }
@@ -292,6 +293,13 @@ function terms(raw:unknown,key:string,optional=false):string[]{
   return unique(raw.map(s=>s.trim()));
 }
 
+// Preserve token boundaries and order across camelCase, snake_case and spaced names.
+const memberKey=(name:string)=>lexicalWords(name.replace(/([A-Z])([A-Z][a-z])/g,'$1 $2')).join(' ').replace(/(?<=\p{Script=Han}) (?=\p{Script=Han})/gu,'');
+
+function matchesToken(tokens:string[],term:string){
+  return /\p{Script=Han}/u.test(term)?tokens.some(token=>token.includes(term)):tokens.includes(term);
+}
+
 // Cross-dataset suggestions require the complete member term in one published name.
 // The entity term ranks suggestions without expanding the requested entity's scope.
 function memberCandidates(members:Candidate[], scoped:ReadonlySet<Candidate>, entity:string, member:string[]):Candidate[]{
@@ -300,14 +308,13 @@ function memberCandidates(members:Candidate[], scoped:ReadonlySet<Candidate>, en
   const hits=members.flatMap(p=>{
     if(scoped.has(p))return [];
     let score=0;
-    for(const name of p.words){
-      const tokens:string[]=lexicalWords(name);
-      const matches=(term:string)=>/\p{Script=Han}/u.test(term)
-        ? tokens.some(token=>token.includes(term)) : tokens.includes(term);
+    for(const name of p.names){
+      const tokens=memberKey(name).split(' ');
+      const matches=(term:string)=>matchesToken(tokens,term);
       if(!member.every(matches))continue;
       const overlap=context.filter(matches).length;
       const exact=tokens.join(' ')===member.join(' ');
-      if((context.length&&overlap===context.length)||exact)score=Math.max(score,overlap*2+Number(exact)+1);
+      if((overlap>0&&context.length>1)||overlap===context.length||exact)score=Math.max(score,overlap*2+Number(exact)+1);
     }
     return score?[{p,score}]:[];
   }).sort((a,b)=>b.score-a.score||compare(a.p.dataset+'/'+a.p.member.name,b.p.dataset+'/'+b.p.member.name));
@@ -317,7 +324,7 @@ function memberCandidates(members:Candidate[], scoped:ReadonlySet<Candidate>, en
     if(score!==hits[0].score||seen.has(key))return false;
     seen.add(key);
     return true;
-  }).slice(0,5).map(({p})=>p);
+  }).map(({p})=>p);
 }
 /** Conceptual discovery returns existing query addresses; it never invents joins or grants operations. */
 function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
@@ -334,6 +341,11 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
     union.names.some(name=>normalizeLexical(name)===phrase)
   )).map(union=>({...union,datasets:union.datasets.map(id=>'datasets/'+encodePart(id))}));
   const summaryOnly=!memberTerms.length&&!values.length;
+  // An explicit dataset address constrains member discovery even if unrelated
+  // subjects share a word with its name. Preserve fuzzy free-text searches.
+  const addressed=new Set(!summaryOnly&&!exact.length?Object.entries(graph.datasets)
+    .filter(([,d])=>typeof d.symbol==='string'&&matchesSymbol(d.symbol))
+    .map(([name])=>semanticId('datasets/'+encodePart(name))):[]);
   const index=discoveryIndex(graph),matchedEntities=new Map<string,{q:string;score:number}[]>();
   const unmatched:{entity:string[];member:string[];value:string[]}={entity:[],member:[],value:[]};
   let classificationMatches: {candidate:Candidate; dimension:string; value:Point}[]=[];
@@ -348,9 +360,9 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
     const datasetScore=new Map([...index.datasets].map(([id,words])=>[id,matchLexical(query,fields(words)).score]));
     for(const [id,words] of index.entities){
       const entityScore=matchLexical(query,fields(words)).score;
-      let score=entityScore;
+      let score=addressed.size?0:entityScore;
       for(const dataset of index.datasetsByEntity.get(id)??[]){
-        const hit=Math.max(entityScore,datasetScore.get(dataset)??0);
+        const hit=addressed.size?Number(addressed.has(dataset)):Math.max(entityScore,datasetScore.get(dataset)??0);
         if(hit){
           scores.set(dataset,Math.max(hit,scores.get(dataset)??0));
           scopes.add(scopeKey(id,dataset));
@@ -391,8 +403,15 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
     ];
     return targets.some(t=>normalizeLexical(t)===phrase);
   });
+  // A published compound member name can otherwise match unrelated datasets
+  // on a single word. Keep exact entity, union, enum and unit lookups intact.
+  const requestedKey=memberKey(args.entity);
+  const directMembers=summaryOnly&&unitQuery&&(requestedKey.includes(' ')||/\p{Script=Han}/u.test(phrase))&&
+    !abstractDatasetUnions.length&&!classificationMatches.length&&!unitQueryMatched.length&&
+    ![...index.datasets.values(),...index.entities.values()].some(names=>names.some(matchesSymbol))
+    ?index.members.filter(p=>p.names.some(name=>memberKey(name)===requestedKey)):[];
   const metricMatchedCandidates:Candidate[]=[];
-  if(unitQuery&&!matchedEntities.size&&!classificationMatches.length&&!abstractDatasetUnions.length){
+  if(unitQuery&&!directMembers.length&&!matchedEntities.size&&!classificationMatches.length&&!abstractDatasetUnions.length){
     for(const p of index.members){
       const memberRefs=[...p.member.dimensions,...p.member.measures];
       const matchesSemantic=memberRefs.some(ref=>{
@@ -425,6 +444,16 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
     const idx=unmatched.entity.indexOf(args.entity);
     if(idx!==-1)unmatched.entity.splice(idx,1);
   }
+  if(directMembers.length){
+    scores.clear();
+    matchedEntities.clear();
+    scopes.clear();
+    unmatched.entity=[];
+    for(const p of directMembers){
+      scopes.add(scopeKey(p.entity,p.dataset));
+      matchedEntities.set(p.entity,[{q:args.entity,score:1}]);
+    }
+  }
   const unionDatasets=new Set(abstractDatasetUnions.flatMap(union=>union.datasets));
   const candidates=index.members.filter(p=>unionDatasets.has(p.dataset)||
     scopes.has(scopeKey(p.entity,p.dataset)));
@@ -432,19 +461,23 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   const selected=new Map<Candidate,{members:string[];values:{q:string;id:string;type:string;facts:Record<string,any>}[]}>();
   const select=(p:Candidate)=>{let match=selected.get(p);if(!match)selected.set(p,match={members:[],values:[]});return match;};
   if(!summaryOnly)for(const {candidate} of classificationMatches)select(candidate);
-  if(summaryOnly)for(const candidate of metricMatchedCandidates)select(candidate);
+  if(summaryOnly)for(const candidate of directMembers.length?directMembers:metricMatchedCandidates)select(candidate);
   for(const q of memberTerms){
     if(!/[\p{L}\p{N}]/u.test(q)){unmatched.member.push(q);continue;}
-    const query=lexicalQuery(q);
-    const hits=candidates.map(p=>({p,matched:matchLexical(query,fields(p.words)).hits.length})).filter(hit=>hit.matched);
-    const complete=hits.some(hit=>hit.matched===query.terms.length);
-    if(!complete){
-      const related=memberCandidates(index.members,scoped,args.entity,query.terms);
-      for(const candidate of related)select(candidate).members.push(q);
-      if(related.length||!hits.length)unmatched.member.push(q);
+    const key=memberKey(q);
+    const query=lexicalQuery(key);
+    const exactHits=query.terms.length>1?candidates.filter(p=>p.names.some(name=>memberKey(name)===key)):[];
+    const hits=exactHits.length?exactHits:candidates.filter(p=>query.terms.length===1&&!addressed.size
+      ? matchLexical(query,fields(p.words)).score>0
+      : p.names.some(name=>{
+          const tokens=memberKey(name).split(' ');
+          return query.terms.every(term=>matchesToken(tokens,term));
+        }));
+    if(!hits.length){
+      unmatched.member.push(q);
+      for(const candidate of memberCandidates(index.members,scoped,args.entity,query.terms))select(candidate).members.push(q);
     }
-    // Preserve fuzzy scoped hits when a compound term has no complete match.
-    for(const hit of hits)if(!complete||hit.matched===query.terms.length)select(hit.p).members.push(q);
+    for(const hit of hits)select(hit).members.push(q);
   }
   for(const q of values){
     if(!/[\p{L}\p{N}]/u.test(q)){unmatched.value.push(q);continue;}

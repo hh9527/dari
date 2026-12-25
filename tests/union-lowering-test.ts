@@ -158,7 +158,8 @@ if (!existsSync(wasmUrl)) {
         sql=bridge.bind(checked.plan,[]).sql;
         return checked;
       }}, contextOptions);
-      assert.equal(sql.match(/LEFT JOIN/g)?.length,1);
+      // Count the outer union lookup independently of member-local joins.
+      assert.equal(sql.match(/LEFT JOIN __rel_\d+ AS r/g)?.length,1);
       assert.match(sql,/UNION ALL[\s\S]+LEFT JOIN/);
     } finally {
       await bridge.close();

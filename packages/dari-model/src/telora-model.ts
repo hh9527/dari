@@ -95,6 +95,7 @@ export interface WasmGcKnowledgePayload {
 }
 
 type ModelContractPayload = {
+    resolves_navigation?:boolean;
     supports_literal_false?:boolean;
     default_max_rows?:number;
     quantity_units?:PublishedQuantityUnit[];
@@ -369,6 +370,13 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         if(templates)resolutions.set(JSON.stringify([method,input]),result);
         return result;
     }
+    if(contract.resolves_navigation)model.resolveNavigation=(anchors,role)=>{
+        const hits=resolve('resolve_navigation',{anchors,role});
+        if(!Array.isArray(hits)||hits.some(hit=>!hit||!anchors.includes(hit.anchor)||hit.role!==role||
+            typeof hit.symbol!=='string'||typeof hit.peer!=='string'||typeof hit.forward!=='boolean'))
+            throw Error('Invalid navigation binding for ->'+role);
+        return hits;
+    };
     model.unionFields=spec=>{
         const [columns,groupKeys,attributes]=resolve('union_fields',{
             id:spec.id,require_all:spec.requireAll,datasets:spec.datasets,traits:spec.traits,optional_traits:spec.optionalTraits

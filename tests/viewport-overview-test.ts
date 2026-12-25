@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { check, resolve, resolveWidgetViewport } from '@local/dari-core';
 import { createIntegration } from '@local/dari-model';
 
-const wasmPath = fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm', import.meta.url));
+const wasmPath = process.argv[2] ?? fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm', import.meta.url));
 assert.ok(existsSync(wasmPath), 'Expected built ontology_ic.wasm');
 
 const dir = mkdtempSync(join(tmpdir(), 'dari-overview-'));
@@ -171,7 +171,22 @@ try {
   assert.throws(() => check(unranked, integration.checker, integration.options),
     /CheckFailed[\s\S]*LineChart \(series\): Pivot requires a proven column bound[\s\S]*rank_columns/);
   const bounded = unranked.replace(/filter\(.*\)/, 'filter(k.res_id == ic::NetworkDeviceById("dev-1") || k.res_id == ic::NetworkDeviceById("dev-2"))');
-  check(bounded, integration.checker, integration.options);
+  const boundedPlan = check(bounded, {
+    ...integration.checker,
+    check_type(intent, encoded) {
+      const checked = integration.checker.check_type(intent, encoded);
+      assert.equal(checked.pivotColumnBound, 2, `Expected proof for both filtered devices from ${wasmPath}`);
+      assert.equal(checked.pivotIndexBound, undefined);
+      return checked;
+    },
+  }, integration.options);
+  const boundedResult = await resolve(boundedPlan, {}, {
+    model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true,
+  });
+  const boundedSeries = boundedResult.answerWidgets![0].chartPayload?.option?.series as {name: string}[];
+  assert.deepEqual(boundedSeries.map(item => item.name).sort(), ['dev-1', 'dev-2']);
+  const tooMany = bounded.replace('"dev-2"))', '"dev-2") || k.res_id == ic::NetworkDeviceById("dev-3"))');
+  assert.throws(() => check(tooMany, integration.checker, integration.options), /column bound 3 exceeds max_columns \(2\)/);
   const overflow = check(unranked, {
     ...integration.checker,
     check_type(intent, encoded) {

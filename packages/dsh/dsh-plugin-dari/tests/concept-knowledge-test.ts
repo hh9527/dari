@@ -60,6 +60,31 @@ const decorated=renderConcepts({}, {
 })[0].text;
 assert.match(decorated,/`test::Device::cpu_mean`/);
 assert.doesNotMatch(decorated,/可筛选|可分组|可排序/);
+const optics=structuredClone(graph);
+for(const [source,ds] of Object.entries(optics.datasets)){
+ for(const [name,label] of [['optical_module_temperature','光模块温度'],['transmit_optical_power','光模块发送功率'],['device_temperature','设备温度']]){
+  const field=`datasets/${source}#fields/${name}`;
+  (ds.fields as any)[name]={};
+  ds.dimensions??={};
+  (ds.dimensions as any)[name]={names:[label]};
+  (ds.members as any[]).push({...member(name,[]),field,dimensions:[`datasets/${source}#dimensions/${name}`]});
+ }
+}
+for(const term of ['optical_module_temperature','opticalModuleTemperature','optical module temperature','光模块温度','光模块 温度']){
+ const hit=discoverOne(optics,{entity:term});
+ assert.deepEqual(hit.results.map(p=>p.dataset),['datasets/device','datasets/ssid'],term);
+ assert.ok(hit.results.every(p=>p.name==='optical_module_temperature'));
+ assert.deepEqual(hit.unmatched.entity,[]);
+}
+assert.deepEqual(discoverOne(optics,{entity:'Device',member:['optical module temperature']}).results.map(p=>p.name),['optical_module_temperature']);
+for(const term of ['optical_module_voltage','cpu_usage_mean','optical_temperature_power','optical_mod_temp']){
+ const miss=discoverOne(optics,{entity:'Device',member:[term]});
+ assert.deepEqual(miss.results,[],term);
+ assert.deepEqual(miss.unmatched.member,[term]);
+}
+assert.deepEqual(discoverOne(graph,{entity:'CPUAssets'}).results,[]);
+assert.deepEqual(discoverOne(graph,{entity:'CPUMean'}).results.map(p=>p.dataset),['datasets/device','datasets/ssid']);
+
 const many=structuredClone(graph);
 for(let i=0;i<15;i++){
  (many.datasets.device.fields as any)['cpu'+i]={};

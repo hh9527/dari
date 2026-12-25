@@ -1,4 +1,4 @@
-import {searchPoints} from '@local/dari-model';
+import {discoverConcepts,searchPoints} from '@local/dari-model';
 import {readPoints} from '@local/dari-model';
 import assert from 'node:assert/strict';
 import { fetchWasmGcKnowledge } from '@local/dari-model';
@@ -40,19 +40,44 @@ const index = derivePublishedKnowledge(input);
 assert.equal(resolveFact(index.knowledge, `${ds}#dimensions/one`).projectable, false);
 assert.deepEqual((resolveFact(index.knowledge, group).referenced_by as any).bindings, [first, second]);
 assert.ok(index.keys.has(first) && index.keys.has(second));
+assert.ok(index.knowledge.dimension_groups?.shared);
 assert.equal(searchPoints(index.knowledge,{q:['customer'],scope:['entities']}).results[0].items[0].id,'entities/customer');
 if (process.argv[2]) {
-  const payload = await fetchWasmGcKnowledge(process.argv[2]);
+  const payload = process.argv[2]==='-' ? JSON.parse((await import('node:fs')).readFileSync(0,'utf8')) : await fetchWasmGcKnowledge(process.argv[2]);
   assert.ok(payload.knowledge);
   const collected = await collectProgrammedKnowledge(payload.knowledge) as {graph:unknown;vocabulary:unknown};
   const actual = derivePublishedKnowledge(collected.graph, undefined, collected.vocabulary);
+  if(actual.knowledge.datasets.pon_port_kpi || actual.knowledge.datasets.onu_kpi){
+    for(const entity of ['NETWORK_OPTICAL_MODULE','ic::NETWORK_OPTICAL_MODULE']){
+      const [scope]=discoverConcepts(actual.knowledge,{queries:[{entity,member:['temperature','power','port']}]}).queries;
+      assert.ok(scope.unmatched.member.includes('temperature'));
+      assert.ok(scope.results.every(hit=>hit.outsideScope||hit.dataset==='datasets/source_EnterpriseOpticalModule'));
+      for(const dataset of ['datasets/pon_port_kpi','datasets/onu_kpi']){
+        assert.ok(scope.results.some(hit=>hit.outsideScope&&hit.dataset===dataset&&hit.name==='optical_module_temperature'));
+      }
+    }
+    const queries=['optical_module_temperature','transmit_optical_power','opticalModuleTemperature','光模块温度','光模块发送功率'].map(entity=>({entity}));
+    const {queries:results}=discoverConcepts(actual.knowledge,{queries});
+    for(const [index,result] of results.entries()){
+      const expected=index===1||index===4?'transmit_optical_power':'optical_module_temperature';
+      assert.ok(result.results.every(hit=>hit.name===expected),queries[index].entity);
+      for(const dataset of ['datasets/pon_port_kpi','datasets/onu_kpi']){
+        assert.ok(result.results.some(hit=>hit.dataset===dataset),`${queries[index].entity} missing ${dataset}`);
+      }
+    }
+    assert.ok(results[1].results.some(hit=>hit.dataset==='datasets/source_PonDeviceEthernetPortKPI'));
+    const power=new Set(results[1].results.map(hit=>hit.dataset));
+    assert.deepEqual(results[0].results.filter(hit=>power.has(hit.dataset)).map(hit=>hit.dataset).sort(),
+      ['datasets/onu_kpi','datasets/pon_port_kpi']);
+  }
   for (const ty of Object.values(actual.knowledge.types)) {
     assert.ok(!['Int', 'Float', 'String', 'Array', 'Dict'].includes(ty.kind as string));
     const variants = Array.isArray(ty.variants) ? ty.variants.map((v: any) => v.name) : [];
     if (ty.name == null) assert.ok(![['False', 'True'], ['None', 'Some']].some(names => JSON.stringify(names) === JSON.stringify(variants)));
   }
   assert.ok(Object.keys(actual.knowledge.datasets).length >= 5);
-  for (const root of ['entities', 'dimension_groups'] as const) assert.ok(Object.keys(actual.knowledge[root] ?? {}).length > 0, root);
+  assert.ok(Object.keys(actual.knowledge.entities??{}).length > 0);
+  assert.ok(Object.values(actual.knowledge.datasets).some(ds=>Object.keys(ds.dimensions??{}).length>0));
   const dataset=Object.keys(actual.knowledge.datasets)[0];
   assert.equal(readPoints(actual.knowledge,{ids:['datasets/'+encodePart(dataset)]}).items.length,1);
   console.log(JSON.stringify({ artifact: process.argv[2], revision: actual.revision, counts: actual.meta.counts, facts: actual.keys.size, links: actual.links.length }));

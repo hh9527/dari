@@ -305,7 +305,7 @@ const src = `
           element: { kind: 'schema', fields: pivotFields },
           container: 'table',
           maxRows: last.options.max_rows,
-          pivotIndexBound: 24, pivot: last.options,
+          pivotIndexBound: 24, pivotColumnBound: 2, pivot: last.options,
           receipt: proofTarget(intent, 'pivot-answer-v1', encoded),
           plan: { kind: 'pivot', options: last.options },
         };

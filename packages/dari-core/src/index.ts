@@ -32,3 +32,4 @@ export {registerSqliteRegexp} from './database.ts';
 
 export {csvCells} from './csv.ts';
 export {resolveIdentityTargetDatasets} from './dataset.ts';
+export * from '../../../../lab-ontology/query/src/windows.ts';

@@ -17,7 +17,7 @@ const model:ModelPort = {
  check_type(intent,encoded){
   const step=intent.steps.at(-1);
   assert.equal(step?.kind,'pivot');
-  return {container:'table',element:{kind:'schema',fields},maxRows:step.options.max_rows,pivotIndexBound:100,pivot:step.options,receipt:proofTarget(intent,id,encoded),plan:step.options};
+  return {container:'table',element:{kind:'schema',fields},maxRows:step.options.max_rows,pivotIndexBound:100,pivotColumnBound:intent.steps.some(s=>s.kind==='filter')?10:undefined,pivot:step.options,receipt:proofTarget(intent,id,encoded),plan:step.options};
  },
  execute(plan){
   calls++;
@@ -72,7 +72,7 @@ const nullableAxis:ModelPort={
 assert.throws(()=>check(source,nullableAxis,{host:dariHost}),/pivot columns column device requires a nonnullable type; got Option\(String\)/);
 assert.throws(()=>check(unbounded,model,{host:dariHost}),/CheckFailed[\s\S]*proven column bound/);
 const eleven=source.replace('a.device == "d9"', 'a.device == "d9" || a.device == "d10"');
-assert.throws(()=>check(eleven,model,{host:dariHost}),/column bound 11 exceeds/);
+assert.throws(()=>check(eleven,closedDeviceModel(11),{host:dariHost}),/column bound 11 exceeds/);
 const ranked=unbounded.replace('max_columns:10','max_columns:10,rank_columns:[desc(sum($.rate)),asc($.device)]');
 assert.doesNotThrow(()=>check(ranked,model,{host:dariHost}));
 assert.throws(()=>check(ranked.replace(',asc($.device)',''),model,{host:dariHost}),/Use rank_columns/);
@@ -93,7 +93,7 @@ function closedDeviceModel(size:number):ModelPort {
   datasets:{Sample:{...dataset,members:{...dataset.members,device:{...dataset.members.device,type:device}}}},
   check_type(intent,encoded){
    const shape=model.check_type(intent,encoded);
-   return {...shape,element:{kind:'schema',fields:{...fields,device}}};
+   return {...shape,pivotColumnBound:size,element:{kind:'schema',fields:{...fields,device}}};
   }
  };
 }

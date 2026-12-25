@@ -1,5 +1,5 @@
 import {CHART_ROW_ID,toLabel} from './chart/shared.ts';
-import {createTimeRange,sharedTypes,type ComponentContract,type ChartClientPayload,type ChartNumericFormat,type ChartTimeFormat,type FigureRenderOptions} from '@local/dari-core';
+import {createTimeRange,enumOption,timeUnits,windowModes,windowOptions,windowFunctions,type ComponentContract,type ChartClientPayload,type ChartNumericFormat,type ChartTimeFormat,type FigureRenderOptions} from '@local/dari-core';
 import {temporal,timeSemantic,formatTime,formatAxisTime,timeParts,embeddedTimeZone,validateTimeFormat,type TimeFormat} from './time-display.ts';
 import {formatValue,precision,type Type} from './display-values.ts';
 import {COMPONENT_KINDS,componentSpec} from './chart/components.ts';
@@ -11,10 +11,9 @@ import {embedFigureCsv,csv} from './chart/svg-data.ts';
 import {tableMarkdown,tableWidthError} from './view/table.ts';
 import {renderMarkdown} from './chart/markdown.ts';
 import {cleanChartSvg,REPORT_STYLE} from './chart/report.ts';
-import {TIME_WINDOW_UNITS,timeWindows,timeWindowOptions} from './time-windows.ts';
+import {timeWindows} from './time-windows.ts';
 // Structural ABI: the language package owns its types; the presentation host only reads them.
 const scalar=(name:string):Type=>({kind:'scalar',name});
-const schema=(fields:Record<string,Type>):Type=>({kind:'schema',fields});
 const storage=(type:Type):string=>type.kind==='option'||type.kind==='nominal'?storage(type.inner!):type.name!;
 const presentation=(type:Type):{multiplier:number;suffix:string;precision?:number}|undefined=>type.presentation??(type.inner?presentation(type.inner):undefined);
 function closedEnum(name:string,variants:string[]){const parse=(value:unknown)=>{if(typeof value!=='string'||!variants.includes(value))throw Error('Invalid '+name+' variant');return value;};return {kind:'nominal',name,inner:scalar('String'),codec:{variants,parse,encode:parse,decode:parse}};}
@@ -23,18 +22,6 @@ const stackType=closedEnum('Stack',stackVariants);
 const barNames=new Set(['BarChart','GroupedBarChart','MultiBarChart','StackedBarChart']);
 const orientations=['Horizontal','Vertical'];
 const stackModes=['Absolute','Percent'];
-const timeUnits=[...TIME_WINDOW_UNITS];
-const windowModes=['Complete','Current','Rolling'];
-function enumOption(value:any,name:string,variants:string[],checking:boolean):string{
- const member=checking?value?.variant:value;
- if(checking&&(value?.[Symbol.for('dari.enum')]!==true||value.enum!==name)||!variants.includes(member))throw Error('Use '+name+'::'+variants.join(' / '+name+'::'));
- return member.toLowerCase();
-}
-function windowOptions(value:any,checking:boolean){
- if(!value||typeof value!=='object')throw Error('time_windows requires {unit,count,mode}');
- return timeWindowOptions({...value,unit:enumOption(value.unit,'TimeUnit',timeUnits,checking),mode:enumOption(value.mode,'WindowMode',windowModes,checking)});
-}
-
 // Public DARI names are independent of the chart renderer's JS vocabulary.
 const chartNames:Record<string,string>={value_min:'valueMin',connect_nulls:'connectNulls',entity_color:'entityColor',x_label:'xLabel',value_label:'valueLabel'};
 const layoutNames:Record<string,string>={label_font:'labelFont',title_font:'titleFont',slant_ticks:'slantTicks',tick_count:'tickCount'};
@@ -393,20 +380,11 @@ const host={
  },
  functions:{
   time_windows:{
-   check(args:Type[],constants:unknown[]):Type{
-    const timeRange:Type={kind:'range',name:'TimeRange',fields:{start:sharedTypes.Instant,end:sharedTypes.Instant}};
-    if(args.length!==3||args[0].kind==='option'||timeSemantic(args[0])!=='Instant'||args[1].kind==='option'||args[1].name!=='TimeZone')throw Error('time_windows requires (Instant, TimeZone, {unit, count, mode})');
-    windowOptions(constants[2],true);
-    return {kind:'array',inner:schema({label:scalar('String'),zone:scalar('String'),start:sharedTypes.Instant,end:sharedTypes.Instant,range:timeRange})};
-   },
+   check:windowFunctions.time_windows.check,
    run(args:unknown[]){const ms=args[0] as number,zone=args[1] as string|null;if(!zone)throw Error('time_windows requires a nonnullable TimeZone');return timeWindows({utc:{epochMillis:ms},tz:{client:{id:zone}}},windowOptions(args[2],false)).map(w=>({label:w.label,zone:w.zone,start:w.start.epochMillis,end:w.end.epochMillis,range:createTimeRange(w.start.epochMillis,w.end.epochMillis)}));}
   },
   time_window:{
-   check(args:Type[],constants:unknown[]):Type{
-    if(args.length!==3||args[0].kind==='option'||timeSemantic(args[0])!=='Instant'||args[1].kind==='option'||args[1].name!=='TimeZone')throw Error('time_window requires (Instant, TimeZone, {unit, count, mode})');
-    windowOptions(constants[2],true);
-    return {kind:'range',name:'TimeRange',fields:{start:sharedTypes.Instant,end:sharedTypes.Instant}};
-   },
+   check:windowFunctions.time_window.check,
    run(args:unknown[]){const ms=args[0] as number,zone=args[1] as string|null;if(!zone)throw Error('time_window requires a nonnullable TimeZone');const windows=timeWindows({utc:{epochMillis:ms},tz:{client:{id:zone}}},windowOptions(args[2],false));return createTimeRange(windows[0].start.epochMillis,windows[windows.length-1].end.epochMillis);}
   }
  }

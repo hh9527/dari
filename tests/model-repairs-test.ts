@@ -352,11 +352,33 @@ const wasmPath=fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm',
 if(existsSync(wasmPath)){
  const bridge=await openModel(wasmPath,'Sqlite');
  try{
+  const ctxOpts={contextType:{kind:'schema' as const,fields:{epochMillis:sharedTypes.Instant,timeZone:{kind:'option' as const,inner:{kind:'scalar' as const,name:'String'}}}}};
+  // Both thresholds must be applied to the same observation before grouping.
+  for(const [source,role,port] of [['PON_PORT_KPI','olt',true],['PON_ONU_KPI','onu',false]] as const){
+   const src=`data ctx = context! { now: Context::Now };
+   data window = rolling_range(ctx.now, hours(24));
+   data matches = query! {
+    from(ic::${source} as k)
+    |> filter(in_range(k.ts, window))
+    |> filter(deny_none(k.optical_module_temperature > DegreesCelsius(40.0)) && deny_none(k.transmit_optical_power < Dbm(-1.77)))
+    |> connect(deny_none(k->${role}) as d)
+    |> group_by({ device: d${port?', port: k.port_name':''} })
+    |> project({ id: d.id, name: d.name${port?', port: k.port_name':''} })
+    |> order_by(asc($.id)) |> fit_to_view()
+   }; answer tree! { Answer [] };`;
+   assert.deepEqual(analyze(src,bridge.model,ctxOpts).diagnostics,[],source);
+  }
+  const missing=analyze(`data bad = query! {
+   from(ic::PON_ETHERNET_PORT_KPI as k)
+   |> project({ temperature: k.optical_module_temperature }) |> top(1)
+  }; answer tree! { Answer [] };`,bridge.model).diagnostics;
+  assert.deepEqual(missing.map(d=>d.code),['unknown-model-member']);
+  assert.match(missing[0].reason!,/optical_module_temperature/);
   const e2eCases:[string,string,RegExp?][]=[
    ['remote-row-bound','data r = query! { from(ic::NETWORK_DEVICE as d) |> project({ id: d.id, name: d.name }) }; answer tree! { Answer [] };',/fit_to_view/],
    ['business-ordering','data r = query! { from(ic::NETWORK_DEVICE as d) |> project({ id: d.id, ip: d.ip_address_ipv4 }) |> order_by(asc($.ip)) |> top(5) }; answer tree! { Answer [] };',/order_by_itag|排序/],
    ['model-filter-operation','data r = query! { from(ic::NETWORK_DEVICE as d) |> filter(in_subnet(d.name, "10.0.0.0/8")) |> project({ id: d.id }) |> order_by(asc($.id)) |> top(5) }; answer tree! { Answer [] };',/in_subnet|IPv4/],
-   ['relation-grain','data r = query! { from(ic::NETWORK_DEVICE as d) |> connect(d->ap_kpis as k) |> connect(d->fans as f) |> group_by(d) |> project({ id: d.id, m: avg(k.ethernet_port_downlink_rate_mean) }) |> order_by(desc($.m)) |> top(5) }; answer tree! { Answer [] };',/group_by|主键/],
+   ['aggregate-input-grain','data r = query! { from(ic::NETWORK_DEVICE as d) |> connect(d->ap_kpis as k) |> connect(d->fans as f) |> group_by(d) |> project({ id: d.id, m: avg(k.ethernet_port_downlink_rate) }) |> order_by(desc($.m)) |> top(5) }; answer tree! { Answer [] };',/filter\(exists|所需粒度聚合/],
    ['model-grouping','data r = query! { from(ic::NETWORK_DEVICE as d) |> group_by({ manu: d.manufacturer }) |> project({ manu: d.manufacturer, name: d.name, n: count() }) |> top(5) }; answer tree! { Answer [] };',/group_by|唯一决定/],
    ['pivot-aggregate','data r = query! { from(ic::NETWORK_DEVICE as d) |> project({ manu: d.manufacturer, name: d.name, id: d.id }) |> pivot({ index: $.name, columns: $.manu, values: $.id, max_columns: 10 }) }; answer tree! { Answer [] };',/pivot|聚合/],
   ];
@@ -378,7 +400,6 @@ if(existsSync(wasmPath)){
 
   // Issue #258: computed group_by key rewritten in project (with ctx.tz) passes cleanly,
   // and genuine undetermined column diagnostics never leak group_input_* or __dari_key_*.
-  const ctxOpts={contextType:{kind:'schema' as const,fields:{epochMillis:sharedTypes.Instant,timeZone:{kind:'option' as const,inner:{kind:'scalar' as const,name:'String'}}}}};
   const r598Src=`data ctx = context! { tz: Context::ClientTz };
 data daily = query! {
  from(ic::PON_DEVICE_KPI as k)

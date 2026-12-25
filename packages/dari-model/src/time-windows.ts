@@ -1,18 +1,8 @@
 import {Temporal} from '@js-temporal/polyfill';
 import {isRecord} from './util.ts';
 export const TIME_WINDOWS_VERSION=2;
-export class TimeWindowValidationError extends Error {}
-export const TIME_WINDOW_UNITS=['Minute','Hour','Day','Week','Month','Quarter','Year'] as const;
-const units=TIME_WINDOW_UNITS.map(unit=>unit.toLowerCase());
-type Unit=Lowercase<(typeof TIME_WINDOW_UNITS)[number]>;
-export type TimeWindowOptions={unit:Unit;count:number;mode:'complete'|'current'|'rolling'};
-export function timeWindowOptions(raw:unknown):TimeWindowOptions {
- if(!isRecord(raw)||Object.keys(raw).some(k=>!['unit','count','mode'].includes(k)))throw new TimeWindowValidationError('time_windows options are {unit,count,mode}');
- if(typeof raw.unit!=='string'||!units.includes(raw.unit))throw new TimeWindowValidationError('time windows unit must be '+units.join('/'));
- if(!Number.isSafeInteger(raw.count)||Number(raw.count)<1||Number(raw.count)>50)throw new TimeWindowValidationError('time windows count must be 1..50');
- if(typeof raw.mode!=='string'||!['complete','current','rolling'].includes(String(raw.mode)))throw new TimeWindowValidationError('time windows mode must be complete/current/rolling');
- return raw as TimeWindowOptions;
-}
+import {timeWindowOptions,TimeWindowValidationError} from '@local/dari-core';
+export {timeWindowOptions,TimeWindowValidationError,TIME_WINDOW_UNITS,type TimeWindowOptions} from '@local/dari-core';
 /** Calendar arithmetic is host JS. The captured clock and explicit IANA zone are the only inputs. */
 export function timeWindows(context:unknown,raw:unknown){
  const a=timeWindowOptions(raw);

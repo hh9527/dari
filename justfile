@@ -29,3 +29,16 @@ install-into-helix:
     [ -f "$RUNTIME/grammars/dari.so" ] || printf '提示：缺少 %s/grammars/dari.so，可运行 hx --grammar build\n' "$RUNTIME"
     grep -q 'name = "dari"' "$HELIX_DIR/languages.toml" 2>/dev/null || printf '提示：%s/languages.toml 缺少 dari 的语言配置\n' "$HELIX_DIR"
     printf '完成：查询已同步到 %s，重启 hx 后生效\n' "$TO"
+
+# 用同一 IC 模型验证查询前端、证明回执和实际 SQL。
+[positional-arguments]
+test-query model:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    node tests/query-syntax-boundary-test.ts
+    node tests/query-compiler-boundary-test.ts
+    node tests/semantic-results-test.ts
+    node tests/semantic-optional-groups.ts "$1"
+    node tests/semantic-scan-roles.ts "$1"
+    node tests/semantic-unions.ts "$1"
+    node tests/semantic-pivot.ts "$1"

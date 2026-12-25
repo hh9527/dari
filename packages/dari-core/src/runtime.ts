@@ -449,7 +449,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    const message=(error as Error).message,b=p.bindings.get(name);
    if(!b||/^(SubmitFailed|CheckFailed)\n/.test(message))throw error;
    const contract=/Model (transform contradicts|result exceeds|result Schema does not match)|projection does not match|contract changed|no such function:|Unsupported SQL (function|expression)/i.test(message);
-   const at=b.pivot?b.ast.steps.find((step:Node)=>step.name==='pivot')?.at??b.ast.at:b.ast.at;
+   const at=b.pivotAt??b.ast.at;
    throw Error(renderDiagnostics(p.source,[{at,message,stage:'runtime',asset:b.ast.owner??name,code:contract?'runtime-contract':b.ast.name==='input'?'runtime-input':'runtime-value',...(contract?{reason:'运行实现或结果违背检查期已证明的契约',suggestion:'核对模型及宿主版本并修复实现；不要通过放宽类型或上界掩盖此错误'}:b.ast.name==='input'?{reason:'运行期输入不符合声明的类型或编码',suggestion:'核对输入字段、业务类型编码及可空性；不要修改 Schema 来掩盖错误值'}:{})}],'SubmitFailed'));
  }
  async function tableCounts(name:string):Promise<{fetched_count:number;total_count:number}>{
