@@ -744,6 +744,9 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      ...(related?{
       reason:alias+' 是当前查询中独立关联的节点。',
       suggestion:'直接使用 '+alias+'.'+member+' 投影该关联节点的成员。'
+     }:value.path.length===1?{
+      reason:'按节点分组后需要逐列投影，节点本身不能作为标量列。',
+      suggestion:dataset.identityKeys?.length?'请分别投影身份键 '+dataset.identityKeys.map(key=>expressionHint(value)+'.'+key).join('、')+'，再用 $.列名 引用投影结果。':'请通过 info 查看该节点的身份键并逐列投影。'
      }:{})
     });
    }

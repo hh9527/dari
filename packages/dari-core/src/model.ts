@@ -323,7 +323,7 @@ const MODEL_DIAG_MARKER='\n@model-diag ';
 export function renderModelDiagnosticSuggestion(code:string|undefined,params:Record<string,unknown>|undefined,fallback?:string):string|undefined {
  if(fallback)return fallback;
  if(code==='remote-row-bound'){
-  return `在远端阶段结束前把结果收口到有限视界：展示有序清单或图表滑窗用 order_by(...) |> fit_to_view()；业务排名用 order_by(...) |> top(n)（n <= ${MAX_TOP_ROWS}）；统计汇总用 group_by(...) / count()；多线趋势用 pivot（线数 <= ${MAX_PIVOT_COLUMNS}、点数 <= ${MAX_RESULT_ROWS}）`;
+  return `在同一个 query! 内把结果收口到有限视界。top_per 只限制组内行数，展示有序清单或图表滑窗用 order_by(...) |> fit_to_view()；业务排名用 order_by(...) |> top(n)（n <= ${MAX_TOP_ROWS}）；统计汇总用 group_by(...) / count()；多线趋势用 pivot（线数 <= ${MAX_PIVOT_COLUMNS}、点数 <= ${MAX_RESULT_ROWS}）`;
  }
  if(code==='multipath-connect-usage'){
   return '若仅需按目标条件筛选来源行，请改用 filter(exists(...))；若需按目标分组计数，请用 connect(deny_none(...)) 后按目标 group_by 并对来源完整键 count_distinct。';

@@ -6,7 +6,7 @@
 devices
 |> project({device_id: devices.id})
 |> connect(deny_none($->site) as site)
-|> project({id: $.device_id, site: site.name})
+|> project({id: $.device_id, site_id: site.id})
 ```
 
 如果两边是保留同一身份的远端结果（声明在顶层 `data`），可用 `connect(deny_none(right) as r)` 取右列。右键须唯一。只筛选匹配行时用 `filter(exists(right))`。详见 `ops::connect` 和 `ops::exists`。

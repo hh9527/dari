@@ -437,6 +437,13 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const edge=!byValue&&op.args.length===2?(connecting?(explicitPolicy?explicitPolicy.args[0]:policy):op.args[0]):undefined;
   if(edge&&(edge.k!=='ref'||edge.path.length!==1))fail(edge,'Expected a published Relation symbol');
   const peer=byValue?{...op.args[1],path:[op.args[1].path[0]]}:connecting&&!edge?(explicitPolicy?explicitPolicy.args[0]:policy):op.args.at(-1);
+  if(connecting&&peer.k==='ref'&&peer.path.length===2){
+   const [node,role]=peer.path;
+   fail(peer,'Expected a projected result binding or relation navigation',{
+    code:'connect-member',end:peer.end,reason:node+'.'+role+' 是成员引用，不能直接作为连接目标。',
+    suggestion:`若 ${role} 是已发布的关系，请用 ${node}->${role} 导航。若连接派生表，直接传入表的绑定名。`
+   });
+  }
   if(peer.k!=='ref'||peer.path.length!==1)fail(peer,'Expected a projected result binding');
   if(connecting&&!edge&&(peer.path[0].includes('::')||model.relations?.[peer.path[0]]))
    fail(peer,'Cannot connect model relation '+displayBinding(peer)+' directly on a projected or union_all! result',{

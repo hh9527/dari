@@ -293,5 +293,14 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>,requireRelation=
   const direct=search(false);
   const hasUnionEndpoint=[args.from,args.to,...via].some(id=>graph.abstractDatasetUnions?.has(id));
   if(direct.status==='not_connected'&&hasUnionEndpoint)return search(true);
+  // A published union route may be a detour. Keep its coverage alongside shorter member routes.
+  if(hasUnionEndpoint&&!via.length&&direct.paths[0]?.edges.length>1){
+    const members=search(true);
+    const shorter=members.paths.filter(p=>p.edges.length>0&&p.edges.length<direct.paths[0].edges.length);
+    if(shorter.length){
+      const paths=[...shorter.slice(0,maxPaths-1),...direct.paths].slice(0,maxPaths);
+      return {...direct,paths,truncated:direct.truncated||members.truncated||shorter.length+direct.paths.length>maxPaths};
+    }
+  }
   return direct;
 }

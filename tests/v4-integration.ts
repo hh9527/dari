@@ -63,6 +63,22 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
 
         const query = (body: string, decls = '') => `${decls}\ndata rows=query! {${body}}; answer tree! {Answer [Table(data=rows)]};`;
         const devices='data devices=query! {from_union!(ic::AbstractDevice + ic::IsManaged, ic::ALL_DEVICES as d) |> project({id:d.device_id})};';
+        const dotNavigation=query(`from(ic::PON_OLT as o) |> connect(deny_none(o.tenant) as t)
+            |> project({id:o.id}) |> order_by(asc($.id)) |> top(5)`);
+        assert.match(analyze(dotNavigation,bridge.model).diagnostics[0].suggestion??'',/o->tenant/);
+        const groupedNode=query(`from(ic::PON_OLT as o) |> group_by({device:o})
+            |> project({key:o,n:count()}) |> order_by(desc($.n)) |> top(5)`);
+        assert.match(analyze(groupedNode,bridge.model).diagnostics[0].suggestion??'',/o\.id/);
+        const nullableAttribute=query(`from_union!(ic::AbstractDevice + ic::IsManaged, ic::ALL_DEVICES as d)
+            |> group_by(allow_none(d.manufacturer)) |> project({brand:$.manufacturer,n:count()})
+            |> order_by(desc($.n),asc($.brand)) |> top(5)`);
+        check(nullableAttribute,bridge.model);
+        const resolvedLabel=query(`from(ic::TERMINAL_DEVICE as t)
+            |> group_by(deny_none({domain:t.access_resource_domain,device:t.access_target_id}))
+            |> project({device:$.device,domain:$.domain,n:count()})
+            |> order_by(desc($.n),asc($.device)) |> top(5)
+            |> lookup_identity($.device,$.domain,"label")`);
+        check(resolvedLabel,bridge.model);
         const crossDomain=query(`from(ic::NETWORK_DEVICE as n) |> filter(exists(n.id, devices.id)) |> project({id:n.id}) |> order_by(asc($.id)) |> top(5)`,devices);
         check(crossDomain,bridge.model);
         const latest=`from(ic::DEVICE_MEMORY_SAMPLES as s)
@@ -514,6 +530,10 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                     assert.match(stmt.sql,/ LIMIT [56]$/);
                     return snapshot.prepare(stmt.sql.replace(/ LIMIT [56]$/,'')).all(...stmt.bindings);
                 };
+                for(const source of [nullableAttribute,resolvedLabel]){
+                    const result=statementFor(source);
+                    assert.ok(snapshot.prepare(result.sql).all(...result.bindings).length>0);
+                }
                 const networkOnly=crossDomain.replace(devices,'').replace(' |> filter(exists(n.id, devices.id))','');
                 const networkRows=allRows(statementFor(networkOnly));
                 assert.ok(networkRows.length>0);
@@ -913,6 +933,11 @@ try {
     const portInfo = portCard['datasets/port'] as {evidenceTargets?: {member: string; targets: string[]}[]; navigations?: unknown[]};
     assert.ok(portInfo.evidenceTargets?.some(t => t.member === 'parent_device_id' && t.targets.includes('ic::NETWORK_DEVICE')));
     assert.ok((portInfo.navigations?.length ?? 0) > 0);
+    const unionRoutes=await routesByDatasetSymbol(index.knowledge,
+        {from:'ic::ALL_DEVICES',to:'ic::NETWORK_INTERFACE_KPI'},
+        async points=>infoContracts(payload.contractModel,points),payload.contractModel);
+    assert.ok(unionRoutes.data.paths.some(p=>p.nodes.join('/')==='datasets/network_device/datasets/port/datasets/interface_kpi'),JSON.stringify(unionRoutes.data.paths.map(p=>p.nodes)));
+    assert.ok(unionRoutes.data.paths.some(p=>p.nodes[0]===unionRoutes.data.from));
     const route = await routesByDatasetSymbol(
         index.knowledge,
         {from: 'ic::NETWORK_PORT', to: 'ic::SITE'},
