@@ -11,7 +11,7 @@ import type {TimeFormat} from './time-display.ts';
 import {epochMillis,instantFromIso,instantFromEpochMillis,scaleDuration} from './time-values.ts';
 import {timeType,sharedTypes} from './shared-types.ts';
 import {inSubnet} from './ipv4.ts';
-import {same,show,projectionType,type Program,type Type} from './compiler.ts';
+import {present,same,show,projectionType,type Program,type Type} from './compiler.ts';
 import type {Node} from './syntax.ts';
 import {renderDiagnostics,type Diagnostic} from './diagnostics.ts';
 import type {SqlRow} from './database.ts';
@@ -293,6 +293,15 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
     if(raw===null&&type.kind!=='option')throw new TypeError('Unexpected NULL');
     return [column,convert(type,raw,'decode')];
    }catch(error){
+    if(present(type).codec?.variants&&typeof raw==='string'&&raw.startsWith('!unmapped:')){
+     const diagnostic:Diagnostic={
+      at:binding.ast.at,asset:binding.ast.owner??name,stage:'runtime',code:'remote-result-unmapped-enum',
+      message:`远端结果含未映射的枚举值（远端结果第 ${rowNumber} 行，列 "${column}"）`,
+      reason:`该列的源值缺少映射，模型预期 ${show(type)}`,
+      suggestion:'请核对该列的源数据值与模型发布的枚举映射，修正数据或模型后再提交'
+     };
+     throw Object.assign(new Error(renderDiagnostics(p.source,[diagnostic],'SubmitFailed'),{cause:error}),{diagnostics:[diagnostic]});
+    }
     const actual=raw===null?'NULL':Array.isArray(raw)?'array':typeof raw;
     const location=binding.ast.at;
     throw new Error(renderDiagnostics(p.source,[{

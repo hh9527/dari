@@ -9,7 +9,7 @@ import {sharedTypes,instantWireCodec} from '../packages/dari-core/src/index.ts';
 const scalar=(name:string):Type=>({kind:'scalar',name});
 const phase:Type={kind:'nominal',name:'demo::Phase',inner:scalar('Int'),codec:{variants:['Up','Down'],parse(v){if(v!=='Up'&&v!=='Down')throw Error('Invalid Phase');return v;},encode(v){return v==='Up'?10:v==='Down'?20:assert.fail('Invalid Phase');},decode(v){return v===10?'Up':v===20?'Down':assert.fail('Invalid phase wire');}}};
 const fields={id:scalar('String'),rate:sharedTypes.Ratio,phase,active:scalar('Bool'),clock:{...sharedTypes.Instant,wireStorage:'DateTimeUtc',codec:instantWireCodec('DateTimeUtc')},epoch:{...sharedTypes.Instant,wireStorage:'EpochMillis',codec:instantWireCodec('EpochMillis')},n:{kind:'option',inner:scalar('Int')} as Type};
-const dataset:DatasetSymbol={kind:'dataset',id:'device',symbol:'demo::Device',members:Object.fromEntries(Object.entries(fields).map(([name,type])=>[name,{kind:'dimension',id:name,symbol:name,owner:'device',type}]))};
+const dataset:DatasetSymbol={kind:'dataset',id:'device',symbol:'demo::Device',members:Object.fromEntries(Object.entries({...fields,optional_phase:{kind:'option',inner:phase}}).map(([name,type])=>[name,{kind:'dimension',id:name,symbol:name,owner:'device',type}]))};
 const sample=(id:string,n:number|null=1):SqlRow=>({id,rate:0.12,phase:10,active:1,clock:'2026-11-16T00:00:00.000Z',epoch:1794787200000,n});
 function fixture(rows:SqlRow[]){
  const trace={calls:0};
@@ -52,6 +52,25 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
 
   await assert.rejects(()=>f.run(remote(2,'vendor:a.id')+answer('Table(data=raw)')),
    /L1:.*\[raw\].*预期数据类型失配.*第 2 行，列 "vendor"[\s\S]*模型预期 String，远端返回 NULL/);
+}
+{
+ const marker='!unmapped:optional_phase';
+ const row={...sample(marker),status:marker};
+ const f=fixture([{...sample('A'),status:10},row]);
+ const source=remote(2,'status:a.optional_phase')+answer('Table(data=raw)');
+ await assert.rejects(()=>f.run(source),(error:Error)=>{
+  assert.match(error.message,/\[raw\].*未映射的枚举值.*第 2 行，列 "status"/u);
+  assert.match(error.message,/Option\(demo::Phase\).*修正数据或模型后再提交/su);
+  assert.doesNotMatch(error.message,/!unmapped:/u);
+  assert.equal(Reflect.get(error,'diagnostics')[0].code,'remote-result-unmapped-enum');
+  return true;
+ });
+ const plain=await f.run(remote(2,'id:a.id')+answer('Table(data=raw)'));
+ assert.deepEqual(plain.values.raw,[{id:'A'},{id:marker}]);
+ const invalid=fixture([{...row,status:99}]);
+ await assert.rejects(()=>invalid.run(source),/预期数据类型失配/u);
+ const missing=fixture([{...row,status:null}]);
+ assert.deepEqual((await missing.run(source)).values.raw,[{status:null}]);
 }
 {
  const f=fixture([sample('Z',null),sample('A'),sample('M')]);
