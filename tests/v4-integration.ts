@@ -632,7 +632,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                 const scan = rank ? branch.source.inputs[0] : branch;
                 assert.deepEqual(scan.steps.map((s:{kind:string}) => s.kind),
                     [...(rank ? ['rank_input','top_per'] : []),'connect','cast_as','project']);
-                const edge = scan.steps.at(-3).body;
+                const edge = scan.steps.at(-3).body.edge;
                 assert.equal(edge.allow_missing,true);
                 assert.equal(edge.required,undefined);
                 assert.throws(() => bridge.checkWire(input.json), /Union alignment requires a matched endpoint/);
@@ -683,8 +683,8 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             const wire=JSON.parse(input.json);
             const edge=wire.source.inputs[0].source.inputs[0].steps.find((s:{kind:string})=>s.kind==='connect_default');
             assert.ok(edge);
-            assert.equal(edge.body.required,undefined);
-            edge.body.allow_missing=true;
+            assert.equal(edge.body.edge.required,undefined);
+            edge.body.edge.allow_missing=true;
             assert.throws(()=>bridge.checkWire(JSON.stringify(wire)),/conflicting implicit/);
             return bridge.model.check_type(intent,input);
         }});
