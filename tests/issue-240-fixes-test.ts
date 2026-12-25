@@ -194,7 +194,7 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
   };
   data alias_total = top_alias.total_count;
   data viewed_total = viewed_alias.total_count;
-  answer tree! { Answer [UseValue(ref = local_total), " / ", UseValue(ref = local_fetched), " / ", UseValue(ref = alias_total), " / ", UseValue(ref = viewed_total)] };
+  answer tree! { Answer [UseValue(ref = local_total), " / ", UseValue(ref = local_fetched), " / ", UseValue(ref = alias_total), " / ", UseValue(ref = viewed_total), Table(data = viewed_alias)] };
  `;
  const checked=check(src,model);
  const out=await resolve(checked,{},{model});

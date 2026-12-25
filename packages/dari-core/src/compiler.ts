@@ -141,7 +141,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      continue;
     }
     if(table?.type.kind==='table'||(table?.type.kind==='viewport'&&isSelfData)){
-     const maxRows=table.result?.maxRows;
+     const maxRows=table.type.evidence?.maxRows??table.result?.maxRows;
      if(!isSelfData&&(maxRows===undefined||maxRows>MAX_RESULT_ROWS))
       err(input,'Display label table '+input.path[0]+' requires a proven bound <= '+MAX_RESULT_ROWS+
        (maxRows===undefined?', but has no proven bound':', but has a bound of '+maxRows),{code:'presentation-bound'});
@@ -248,7 +248,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   function presentationBound(key:string,binding:Binding):Fault|undefined {
    if(key==='data'&&binding.viewport)return;
    const limit=presentationLimit(n.name,!!binding.pivot);
-   const maxRows=binding.result?.maxRows;
+   const maxRows=binding.type.evidence?.maxRows??binding.result?.maxRows;
    if(maxRows!==undefined&&maxRows<=limit)return;
    const ref=attrs[key],name=ref.path[0];
    const current=maxRows===undefined?'尚未证明行数上界':'已证明至多 '+maxRows+' 行';
@@ -337,8 +337,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }
    if(n.name==='LineChart'&&!data.viewport&&!data.pivot&&typeof spec.series==='string'){
     const domain=fields[spec.series]?.codec?.variants?.length;
-    const bound=Math.min(data.result?.maxRows??Infinity,domain??Infinity,
-     queries.keyBound(attrs.data.path[0],spec.series),literalKeyBound(data,spec.series));
+    const bound=Math.min(data.type.evidence?.maxRows??data.result?.maxRows??Infinity,domain??Infinity,
+     queries.keyBound(data.type,spec.series),literalKeyBound(data,spec.series));
     if(bound>MAX_PIVOT_COLUMNS)err(attrs.data,'LineChart requires a proven series bound <= '+MAX_PIVOT_COLUMNS,{
      code:'line-series-bound',reason:'长表序列键 $.'+spec.series+' 缺少满足图表容量的上界证明。',
      suggestion:'显式限制序列键，或按时间和序列聚合后使用 pivot 和 fit_to_view({columns: ...})。'
@@ -482,9 +482,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   const alias=d.value.k==='ref'&&d.value.path.length===1?d.value.path[0]:undefined;
   const literalRows=kind==='literal_table'?d.value.args[0].items.length:undefined;
+  const inherited=alias?p.bindings.get(alias):undefined;
   const binding:Binding=remote??{type:t!,kind,internal:!!d.internal,ast:d.value,parameters:[],
    hasBoundaryTie:!!alias&&!!p.bindings.get(alias)?.hasBoundaryTie,
-   result:literalRows===undefined?undefined:{element:t!.inner!,container:'table',minRows:literalRows,maxRows:literalRows,ordering:[]}};
+   pivot:t!.evidence?.pivot,viewport:t!.evidence?.viewport,
+   result:literalRows===undefined?inherited?.result:{element:t!.inner!,container:'table',minRows:literalRows,maxRows:literalRows,ordering:[]}};
   const data:ExternalData={type:t!,internal:binding.internal,result:binding.result,pivot:binding.pivot,hasBoundaryTie:binding.hasBoundaryTie,alias,literalRows};
   if(kind==='value'){try{data.value=constant(d.value);}catch(error){if(!(error instanceof Fault))throw error;}}
   external.set(d.name,data);

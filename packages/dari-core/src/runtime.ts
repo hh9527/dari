@@ -166,8 +166,19 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   candidateCounts.set(name,count);
  }
  const viewportRows=new Map<string,{rows:SqlRow[];overview?:import('./model.ts').OverviewBucket[];total:number;fetchedCount:number;viewport:import('./model.ts').ViewportSlice}>();
+ // Aliases carry the same result type, but only the original query owns the plan and cache.
+ function queryOwner(name:string):string {
+  const seen=new Set<string>();
+  while(!seen.has(name)){
+   seen.add(name);
+   const b=p.bindings.get(name);
+   if(!b?.type.evidence||b.ast.k!=='ref'||b.ast.path.length!==1)return name;
+   name=b.ast.path[0];
+  }
+  throw Error('Cyclic query alias: '+name);
+ }
  async function remoteViewport(name:string,viewport:import('./model.ts').ViewportSlice){
-  try{return await loadViewport(name,viewport);}
+  try{return await loadViewport(queryOwner(name),viewport);}
   catch(error){throwBindingDiagnostic(name,error);}
  }
  async function loadViewport(name:string,viewport:import('./model.ts').ViewportSlice){
@@ -901,7 +912,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   return {spec,xField,valueField,seriesField,isTimeSeries,isBar,isNumericVal,multiplier,axisFormatter};
  }
  async function renderChart(n:Node,overrideViewport?:import('./model.ts').ViewportSlice,renderOptions?:import('./host.ts').FigureRenderOptions):Promise<import('./host.ts').FigureOutput & {viewportOffset?:number;viewportWindowSize?:number}> {
-  const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));const ref=(key:string)=>a[key].path[0];
+  const a=Object.fromEntries(n.attrs.map((f:Node)=>[f.name,f.value]));const ref=(key:string)=>queryOwner(a[key].path[0]);
   const input=p.bindings.get(ref('data'))!;
   const ovSpec=await overviewChartSpec(n,input);
   const hasOverview=Boolean(input.viewport?.has_overview&&ovSpec.valueField&&ovSpec.isNumericVal);

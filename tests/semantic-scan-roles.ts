@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {canonicalIntent,check,type EncodedIntent,type IntentType} from '@local/dari-core';
+import {compileQuery} from '../../lab-ontology/query/src/compiler.ts';
 import {openModel} from '../packages/dari-model/src/telora-model.ts';
 
 const artifact=process.argv[2];
@@ -37,6 +38,14 @@ function reject(request:ReturnType<typeof compile>,role:string,edit:(nav:Navigat
  assert.throws(()=>bridge.model.check_type(intent,{...encoded,wire,json,digest}),reason);
 }
 try {
+ const source=query('project({id:d.id})');
+ const {type,plan}=compileQuery(source,source.indexOf('query!'),bridge.model);
+ assert.equal(type.evidence?.columns?.[0].member?.member,'id');
+ assert.equal(type.evidence?.columns?.[0].nullable,false);
+ assert.equal(type.evidence?.maxRows,5);
+ assert.ok(plan.sql&&Array.isArray(plan.bindings));
+ assert.throws(()=>compile('filter(exists(d.child_devices as c, True)) |> project({id:d.id})'),/d->child_devices as c/);
+
  db.exec(`CREATE TABLE EntNetworkElementView(id INTEGER,refParentNE INTEGER);
  INSERT INTO EntNetworkElementView VALUES (1,NULL),(2,1),(3,2),(4,2)`);
  const rows=(sql:string)=>db.prepare(sql).all().map(r=>[r.id,r.peer]).sort();

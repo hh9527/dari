@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {compileQuery,builtinTypes} from '../../lab-ontology/query/src/compiler.ts';
+import {compileQuery,builtinTypes,createQuerySession,same} from '../../lab-ontology/query/src/compiler.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
 import {check} from '@local/dari-core';
 
@@ -25,4 +25,17 @@ assert.throws(()=>compileQuery(source,prefix.length,model),/target/);
 assert.throws(()=>compileQuery('query! {from(fake as x) |> project({label:x.name}) |> top(1)}',0,model,
  new Map([['fake',{type:host.type}]])),/from cannot use fake/);
 assert.equal(stats.checks,2);
+assert.equal(result.type,result.binding.type);
+assert.equal(result.plan.executable,result.binding.modelPlan);
+assert.ok(Object.isFrozen(result.type.evidence));
+const smaller=check(source.replace('top(3)','top(1)'),model).bindings.get('result')!;
+assert.ok(same(smaller.type,result.type));
+assert.equal(smaller.type.evidence?.maxRows,1);
+assert.equal(result.type.evidence?.maxRows,3);
+assert.notEqual(smaller.type.evidence?.inputDigest,result.type.evidence?.inputDigest);
+const bindings=new Map([['copied',{type:{...smaller.type}}]]);
+const session=createQuerySession(source,model,{bindings,types:new Map(),failed:new Set()},e=>{throw e},()=>{});
+assert.throws(()=>session.checkBoundRow({k:'call',name:'into_opt',args:[],at:0},'copied','into_opt'),/Missing model intent/);
+const alias=check(source.replace('answer tree! {Answer []}', 'data copy=result; answer tree! {Answer [Table(data=copy)]}'),model);
+assert.equal(alias.bindings.get('copy')!.type,alias.bindings.get('result')!.type);
 console.log('Ontology compiles a query from source and typed parameters independently of the host');
