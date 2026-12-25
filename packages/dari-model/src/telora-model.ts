@@ -31,7 +31,7 @@ type QueryProgram={
     conversions:{name:string;kind:string}[];
     projections?:{name:string;source:string;member:string;optional:boolean}[];
 };
-type Outcome<T>={name:string;diagnostics:import('@local/dari-core').ModelDiagnostic[];blocked:string[];result:T|null};
+type Outcome<T>={exports:{name:string;column:number;lift:boolean}[];name:string;diagnostics:import('@local/dari-core').ModelDiagnostic[];blocked:string[];result:T|null};
 type CompiledQuery={
     type:Pick<WireTemplate,'ordering'|'boundary_tie'|'columns'|'min_rows'|'max_rows'|'key_columns'|'result_evidence'|'container'|'receipt'|'result_kind'|'viewport'|'pivot'|'pivot_index_bound'|'pivot_column_bound'>;
     plan:WireTemplate;
@@ -465,21 +465,21 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         const queries=response.queries.map((item,index)=>{
             if(item.name!==program.queries[index].name)throw Error('Unexpected program declaration');
             const result=item.result?verifyQuery(item.result,environment):undefined;
-            if(result?.type.result_kind==='into_one'){
-                for(const {name,logical,nullable} of result.type.columns)environment.push({name:item.name+'.'+name,logical,nullable});
-            }
-            if(result?.type.result_kind==='into_scalar'){
-                const [column]=result.type.columns;
-                if(result.type.columns.length!==1||column.nullable||column.name!=='count'||column.logical!=='Int')
-                    throw Error('Invalid scalar program dependency');
-                environment.push({name:item.name,logical:column.logical,nullable:false});
-            }
-            for(const p of program.projections??[]){
-                if(!result||p.source!==item.name)continue;
-                const kind=result.type.result_kind;
-                if(kind!==(p.optional?'into_opt':p.member?'into_one':'into_scalar'))continue;
-                const col=result.type.columns.find(c=>c.name===(p.member||'count'));
-                if(col)environment.push({name:p.name,logical:col.logical,nullable:p.optional||col.nullable});
+            // Validate the model's column references against the declared paths.
+            // SQL codecs come from the referenced columns, never their labels.
+            for(const {name,column,lift} of item.exports){
+                const col=result?.type.columns[column],kind=result?.type.result_kind;
+                if(!Number.isSafeInteger(column)||!col||!kind||lift!==(kind==='into_opt')||
+                    !['into_scalar','into_one','into_opt'].includes(kind)||
+                    (kind==='into_scalar'&&result!.type.columns.length!==1)||environment.some(e=>e.name===name))
+                    throw Error('Invalid query export');
+                const member=kind==='into_scalar'?'':col.name;
+                const path=(base:string)=>member?`${base}.${member}`:base;
+                const direct=!lift&&path(item.name)===name;
+                const alias=program.projections?.some(p=>p.source===item.name&&p.optional===lift&&
+                    (p.member===member&&p.name===name||!lift&&!p.member&&path(p.name)===name));
+                if(!direct&&!alias)throw Error('Invalid query export path');
+                environment.push({name,logical:col.logical,nullable:lift||col.nullable});
             }
             return {...item,result};
         });

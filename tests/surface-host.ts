@@ -89,6 +89,33 @@ try{
  assert.deepEqual(capacity.bindings.get('rows')!.parameters![0].path,['stats','mean']);
  assert.throws(()=>check(average.replace('from(ic::STORAGE_DEVICE as s) |> filter(deny_none(s.capacity',
   'from(ic::NETWORK_DEVICE_KPI as s) |> filter(deny_none(s.cpu_usage'),live.checker,live.options),/incompatible dimensional families/);
+ const renamed=average.replace('data rows=', 'data first=stats; data second=first; data rows=').replace('stats.mean','second.mean');
+ const projected=renamed.replace('data rows=', 'data value=second.mean; data threshold=value; data rows=').replace('< second.mean','< threshold');
+ for(const [src,path] of [[renamed,['second','mean']],[projected,['threshold']]] as const){
+  const before=live.bridge.stats.requests;
+  const plan=check(src,live.checker,live.options);
+  assert.equal(live.bridge.stats.requests-before,1);
+  assert.deepEqual(plan.bindings.get('rows')!.parameters![0].path,path);
+  assert.throws(()=>check(src.replace('from(ic::STORAGE_DEVICE as s) |> filter(deny_none(s.capacity',
+   'from(ic::NETWORK_DEVICE_KPI as s) |> filter(deny_none(s.cpu_usage'),live.checker,live.options),/incompatible dimensional families/);
+ }
+ const optionalRow=`data first=query! {from(ic::NETWORK_DEVICE as d) |> filter(d.name=="B")
+  |> project({label:d.name}) |> order_by(asc($.label)) |> top(1) |> into_opt()};
+ data copy=first; data picked=map_opt(copy,$.label); data needle=picked;
+ data matches=query! {from(ic::NETWORK_DEVICE as d) |> filter(deny_none(d.name==needle)) |> count()};
+ answer tree! {Answer [UseValue(ref=matches)]};`;
+ for(const [label,expected] of [['B',2],['missing',0]] as const){
+  const before=live.bridge.stats.requests;
+  const plan=check(optionalRow.replace('"B"',JSON.stringify(label)),live.checker,live.options);
+  assert.equal(live.bridge.stats.requests-before,1);
+  const result=await resolve(plan,{}, {model:live.executor,contextContractId:live.options.contextContractId});
+  assert.equal(result.values.matches,expected);
+ }
+ const forged=structuredClone(proofs);
+ forged.resolutions[0][1].queries[1].exports[0].name='target';
+ const forgedHost=await createIntegration({proofs:forged,sqlite});
+ try{assert.throws(()=>check(source,forgedHost.checker,forgedHost.options),/Invalid query export/);}
+ finally{await forgedHost.close();}
  const time=`data ctx=context! {now:Context::Now};
  data rows=query! {from(ic::CURRENT_ALARM as a) |> filter(a.occur_utc < ctx.now) |> count()};
  answer tree! {Answer [UseValue(ref=rows)]};`;
