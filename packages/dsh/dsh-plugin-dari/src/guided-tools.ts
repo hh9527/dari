@@ -243,6 +243,12 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
           const target=id.slice(5);
           return {id,error:'`'+id+'` 不是内置算子 ID（ops:: 为小写算子名，如 ops::connect）；模型关系路径请用 dari_kg_routes 发现（优先用 ->role 导航），枚举请查当前领域的类型目录。'};
         }
+        if(/^help::[a-zA-Z_]\w*::/.test(id)){
+          const entry=knowledge.ensureWorkspace(exec);
+          const prefix='help::'+entry.settings.domain+'::';
+          const ids=['DATASETS','TYPES','RELATIONS','UNITS',...(entry.domainDefaults?['DOMAIN_DEFAULTS']:[])];
+          return {id,error:'未找到 '+id+'。当前领域目录 '+ids.map(key=>'`'+prefix+key+'`').join('、')+'。业务术语用 dari_vocab，指标用 dari_kg_discover，常见问题见 dari-work 中的 faq:: 条目。'};
+        }
         return {id,error:'请按 dari-work 目录选择完整的参考或 FAQ 条目 ID（领域目录须带命名空间，如 `help::<domain>::DATASETS`）。'};
       });
       if(!modelIds.length)return {ok:true,data:{items:[],manuals:orderedHelp,errors:helpErrors}};

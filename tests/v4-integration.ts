@@ -423,6 +423,24 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         check(query(`from(ic::NETWORK_DEVICE_KPI as a)
             |> group_by({}) |> project({n:count()}) |> nth(1)`),bridge.model);
 
+        const identityMatch=query(`from(ic::ALL_DEVICES as d)
+            |> filter(exists(d.manufacturer, reference.brand))
+            |> filter(!exists(d.device_id, reference.id))
+            |> project({id:d.device_id}) |> order_by(asc($.id)) |> top(3)`,
+            'data reference=query! {from(ic::ALL_DEVICES as r) |> filter(r.name == "Example") |> project({id:r.device_id,brand:r.manufacturer})};');
+        check(identityMatch,bridge.model);
+        const nestedNull=query(`from(ic::NETWORK_INTERFACE_KPI as k)
+            |> project({total:deny_none(k.inbound_byte_rate) + deny_none(k.outbound_byte_rate)})
+            |> order_by(desc($.total)) |> top(5)`);
+        const nestedError=analyze(nestedNull,bridge.model).diagnostics[0];
+        assert.equal(nestedError.code,'nested-null-policy');
+        assert.match(nestedError.suggestion??'',/project 逐列/);
+        const invalidSite=query(`from(ic::PON_OLT as o) |> project({id:o.id})
+            |> connect(allow_none($->site) as st) |> project({site:st.name}) |> order_by(asc($.site)) |> top(5)`);
+        const siteError=analyze(invalidSite,bridge.model).diagnostics[0];
+        assert.match(siteError.message,/Unknown model member st\.name/);
+        assert.equal(siteError.at,invalidSite.indexOf('st.name'));
+        assert.match(siteError.reason??'',/site_name/);
         const projectedFans = query(`${fanDevices} |> project({key:d.device_id})
             |> connect(allow_none($->fans) as f) |> project({dev:$.key,detail:f.component_name})
             |> order_by(asc($.dev),asc($.detail)) |> top(5)`);
@@ -442,7 +460,11 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /未发布能力/);
             return bridge.model.check_type(intent,input);
         }});
-        assert.throws(()=>check(projectedFans.replace(' + ic::WithFan',''),bridge.model), /WithFan|published.*relation/);
+        assert.throws(()=>check(projectedFans.replace(' + ic::WithFan',''),bridge.model), /requires ic::WithFan/);
+        const conflict=query(`from(ic::NETWORK_DEVICE as d) |> project({id:d.id,label:d.name})
+            |> connect(deny_none(peer) as p) |> project({id:$.id}) |> order_by(asc($.id)) |> top(5)`,
+            'data peer=query! {from(ic::NETWORK_DEVICE as d) |> project({id:d.id,label:d.name})};');
+        assert.throws(()=>check(conflict,bridge.model),/outside shared identity keys: label/);
         const projectedExists = query(`${fanDevices} |> project({key:d.device_id})
             |> filter(exists($->fans)) |> project({dev:$.key}) |> order_by(asc($.dev)) |> top(5)`);
         check(projectedExists,bridge.model);

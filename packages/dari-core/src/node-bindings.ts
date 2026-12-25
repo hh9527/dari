@@ -192,7 +192,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   });
  }
  const lineage=rowLineage(datasets,currents,model);
- const peerMembers=new Map<string,Set<string>>();
+ const peerMembers=new Map<string,Map<string,Node>>();
  const pendingPeers:Array<()=>void>=[];
  function resolveMember(node:Node){
   if(node.k==='ref'&&node.path.length===2){
@@ -206,7 +206,8 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
      node.path=[origin.source,member];
     }
    }
-   peerMembers.get(node.path[0])?.add(member);
+   const reads=peerMembers.get(node.path[0]);
+   if(reads&&!reads.has(member))reads.set(member,node);
   }
   for(const value of Object.values(node)){
    if(Array.isArray(value)){
@@ -215,7 +216,7 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   }
  }
  function projectedPeer(binding:Node,peer:DatasetSymbol,step:Node,publicEdge=false){
-  const members=new Set<string>();
+  const members=new Map<string,Node>();
   peerMembers.set(binding.name,members);
   datasets.set(binding.name,peer);
   const index=next++,source='@peer/'+index,result='@projected_peer/'+index;
@@ -228,8 +229,8 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   const fields:Node[]=[];
   if(!publicEdge)fields.push({k:'field',name:prefix,at:step.at,value:{...ref(source,step.at),identityMembers:true}});
   pendingPeers.push(()=>{
-   for(const member of members)fields.push({k:'field',name:prefix+member,at:step.at,
-    value:{k:'ref',path:[source,member],at:step.at}});
+   for(const [member,read] of members)fields.push({k:'field',name:prefix+member,at:read.at,
+    value:{k:'ref',path:[source,member],displayPath:read.displayPath??read.path,at:read.at,end:read.end}});
   });
   const project={k:'call',name:'project',args:[{k:'object',fields,at:step.at}],at:step.at};
   nodes.push({k:'let',name:result,at:step.at,value:{k:'pipeline',start:ref(source,step.at),steps:[project],at:step.at}});
@@ -249,10 +250,11 @@ export function lowerNodeBindings(block:Node,model:ModelPort|undefined,report:(e
   // A join also needs the witness columns. Prefix them separately from
   // the anchor keys so a same-named field cannot change the match.
   const prefix='witness_'+index+'_',role=target.path[0];
-  const members=peerMembers.get(role)??new Set<string>();
+  const members=peerMembers.get(role)??new Map<string,Node>();
   peerMembers.set(role,members);
   pendingPeers.push(()=>{
-   for(const member of members)fields.push({k:'field',name:prefix+member,at,value:{k:'ref',path:[role,member],at}});
+   for(const [member,read] of members)fields.push({k:'field',name:prefix+member,at:read.at,
+    value:{k:'ref',path:[role,member],displayPath:read.displayPath??read.path,at:read.at,end:read.end}});
   });
   return {...call,args:[{...arg,args:[ref(name,at)]}],navigation:symbol.path[0],witness:{role,prefix}};
  }

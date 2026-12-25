@@ -1446,7 +1446,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     return {kind:'utc_bucket',...base};
    }
    if(nullPolicy(value)){
-    if(!allowNotNone)err(value,value.name+' must wrap a complete filter predicate, group key or projection field');
+    if(!allowNotNone)err(value,value.name+' must wrap a complete filter predicate, group key or projection field',{
+     code:'nested-null-policy',end:value.end,
+     reason:value.name+' 决定整行或分组的空值处理，不能只作用于表达式中的某个操作数。',
+     suggestion:'把空值策略放在完整的条件、分组键或投影字段外。若需分别处理各列，先用 project 逐列处理，再在下一步通过 $.列名 计算。'
+    });
     const inner=expression(value.args[0]);
     if(value.name==='allow_none')return inner;
     return {kind:'call',name:'deny_none',args:[inner]};
