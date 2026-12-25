@@ -142,9 +142,15 @@ assert.deepEqual(words(render([term('datasets/device', '设备', 'Dataset', ['�
 const collections = renderWholeVocabulary({
   terms: [term('datasets/fc_switch_device', 'FC_SWITCH', 'Dataset', ['ic::FC_SWITCH', 'FC_SWITCH'])],
   knowledge: { ...baseGraph, datasets: { fc_switch_device: { symbol: 'ic::FC_SWITCH' } },
-    abstractDatasetUnions: new Map([['ic::ALL_DEVICES', { id: 'ic::ALL_DEVICES', all: 'ic::ALL_DEVICES', names: ['device'] }]]) },
+    abstractDatasetUnions: new Map([['ic::ALL_DEVICES', {
+      id: 'ic::ALL_DEVICES', all: 'ic::ALL_DEVICES', names: ['device'],
+      members: [
+        {dataset: 'server', traits: [['ic::WithDisk', 'disks'], ['ic::IsManaged', 'main_alarms']]},
+        {dataset: 'storage', traits: [['ic::WithDisk', 'disks'], ['ic::source_hidden', 'hidden']]},
+      ],
+    }]]) },
 } as any);
-assert.deepEqual(words(collections), ['ALL_DEVICES', 'device', 'FC_SWITCH']);
+assert.deepEqual(words(collections), ['ALL_DEVICES', 'device', 'FC_SWITCH', 'IsManaged', 'WithDisk']);
 const dictionary = render([
   term('datasets/a#fields/raw_secret', 'raw_secret', 'Field'),
   term('datasets/a#dimensions/x', 'CPU'),

@@ -1,5 +1,5 @@
 import {readReferences} from './reference-contracts.ts';
-import {readUnionSets} from './abstract-dataset-unions.ts';
+import {readUnionSets, unionTraits} from './abstract-dataset-unions.ts';
 import {readRelationPaths} from './relation-paths.ts';
 import { readSubsets } from './virtual-subdatasets.ts';
 import { collectProgrammedKnowledge, programmedKnowledgeContract } from './programmed-knowledge.ts';
@@ -84,7 +84,7 @@ export async function buildRetrievalIndex(entry: IndexWorkspace, sha: string, lo
   return index;
 }
 
-/** VA 检索候选保留集合的全大写公开名，其余公开符号、名称和别名拆词去重，跳过内部物理 Field 与内部源表 ID。 */
+/** VA 词表保留集合的全大写公开名和 Trait 的原始短名，其余名称和别名拆词去重。 */
 export function renderWholeVocabulary(index: RetrievalIndex): string {
   const kinds = new Set(['Dimension','Measure','Dataset','Entity','Ty','Type','Value','Relation']);
   const words = new Set<string>();
@@ -102,6 +102,10 @@ export function renderWholeVocabulary(index: RetrievalIndex): string {
     for (const symbol of [union.id, union.all]) {
       const name = symbol?.split('::').at(-1);
       if (name && isCollectionName(name)) words.add(name);
+    }
+    for (const {symbol} of unionTraits(union)) {
+      const name = symbol.split('::').at(-1);
+      if (name && !symbol.includes('@') && !name.startsWith('source_')) words.add(name);
     }
     union.names.forEach(add);
   }
