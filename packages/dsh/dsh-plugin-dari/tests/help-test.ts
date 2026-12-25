@@ -9,6 +9,7 @@ assert.equal(canonicalManualId('faq::UNION_BY_TRAIT'), 'faq::WORK_WITH_DATASET')
 const datasetGuide = manuals.get('faq::WORK_WITH_DATASET')!.body;
 for (const op of ['from', 'from_union!', 'union_all!', 'connect']) assert(datasetGuide.includes(op + '('), op);
 assert.match(manuals.get('ops::time_windows')?.body ?? '', /TimeUnit::Hour/);
+for(const op of ['time_window','time_windows'])assert.match(manuals.get('ops::'+op)!.body,/1\.\.50/);
 assert(!skill.includes('query_local!'));
 assert.match(skill, /group_by/);
 assert.match(skill, /用 `&&` 表示且、`\|\|` 表示或、`!` 表示取反/);

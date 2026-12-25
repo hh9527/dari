@@ -101,5 +101,13 @@ try {
   assert.equal(run(nav('main_alarms'),collision),baseline);
   assert.equal(run(nav('main_alarms'),[...collision].reverse()),run(nav('site')));
  }
+ // Specializing the union must bind site before testing its concrete self-relation.
+ const anchored=`from_union!(ic::AbstractDevice + ic::WithDisk + ic::IsManaged, ic::ALL_DEVICES as d)
+  |> connect(deny_none(d->site) as site)
+  |> filter(((site.site_name == "A") |> unwrap_or(False))
+     || exists(site->parent_site as p, exists(p->parent_site as g, g.site_name == "A")))
+  |> filter(exists(d->disks as disk, disk.capacity < TB(1)))`;
+ check(query(`${anchored} |> project({n:d.name})`),model);
+ check(`data n=query! {${anchored} |> count()}; answer tree! {Answer []};`,model);
  console.log('union audit OK');
 } finally { await bridge.close(); }
