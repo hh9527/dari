@@ -225,6 +225,20 @@ function unwrapScan(intent: IntentType): IntentType {
  return intent.source.kind === 'regroup' ? unwrapScan(intent.source.inputs[0]) : intent;
 }
 
+for(const [projection,field,predicate] of [
+ ['', 'd.name', 'starts_with(d.name, "edge")'],
+ ['|> project({name: d.name})', '$.name', '$.name == "edge"'],
+]){
+ const source=`data hit = query! {
+  from(demo::DeviceA as d) ${projection} |> filter(exists(${field}, ${predicate})) |> count()
+ }; answer tree! { Answer [] };`;
+ const [diagnostic]=analyze(source,testModel).diagnostics;
+ assert.equal(diagnostic.code,'exists-predicate-not-supported');
+ assert.equal(diagnostic.at,source.indexOf(predicate));
+ assert.match(diagnostic.reason ?? '',/exists\(left\.field, right\.field\)/);
+ assert.match(diagnostic.suggestion ?? '',/filter\(starts_with\(d\.name/);
+}
+
 // 1. 1-arg exists(a->role) and !exists(a->role)
 {
  const prog = compile(`

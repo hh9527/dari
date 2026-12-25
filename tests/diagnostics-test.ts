@@ -22,6 +22,22 @@ for(const [pipeline,replacement] of [['|> and(a.b == 2)','&&'],['|> not()','!(a)
  assert(diagnostic.suggestion?.includes(replacement));
  assert(result.message.includes(diagnostic.suggestion!));
 }
+for(const predicate of [
+ 'exists(d.ip_address_ipv4, in_subnet($, "10.137.0.0/16"))',
+ 'exists(d.site_name, starts_with($, "test"))',
+ 'exists(d.product_name, starts_with($, "AR65"))',
+ 'starts_with($, "test")',
+]){
+ const source=`data rows = query! { from(demo::Entity as d) |> filter(${predicate}) }; answer tree! { Answer [] };`;
+ const result=failure(source);
+ const [diagnostic]=result.diagnostics;
+ assert.equal(diagnostic.stage,'syntax');
+ assert.equal(diagnostic.code,'bare-current-value');
+ assert.equal(source.slice(diagnostic.at,diagnostic.end),'$');
+ assert.match(diagnostic.reason ?? '',/\$\.列名.*\$->role/);
+ assert.match(diagnostic.suggestion ?? '',predicate.startsWith('exists')?/filter\(starts_with\(d\.name/:/\$\.name/);
+ assert(result.message.includes(diagnostic.suggestion!));
+}
 const wrongOr=failure('data active = True |> or(False); answer tree! { Answer [] };');
 assert.equal(wrongOr.diagnostics[0].code,'or-requires-option');
 assert.equal(wrongOr.diagnostics[0].stage,'type');

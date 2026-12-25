@@ -433,7 +433,17 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const explicitPolicy=connecting&&policy?.k==='call'&&['allow_none','deny_none'].includes(policy.name)&&policy.args.length===1?policy:undefined;
   if(connecting&&!explicitPolicy&&policy?.k!=='ref')
    fail(op,'Projected connect requires connect(right), connect(deny_none(right)) or connect(allow_none(right))');
-  const byValue=!connecting&&op.args.length===2&&(op.args[0]?.k==='ref'&&op.args[0].path.length===2||op.args[0]?.k==='projection'&&op.args[0].path.length===1&&!op.args[0].path[0].endsWith('?'))&&op.args[1]?.k==='ref'&&op.args[1].path.length===2;
+  const [leftArg,rightArg]=op.args;
+  const leftField=leftArg.k==='ref'&&leftArg.path.length===2||
+   leftArg.k==='projection'&&leftArg.path.length===1&&!leftArg.path[0].endsWith('?');
+  if(!connecting&&op.args.length===2&&leftField&&
+     (['call','binary','unary'].includes(rightArg.k)||rightArg.k==='literal'&&rightArg.literal==='Bool'))
+   fail(rightArg,'exists does not take a field and a predicate',{
+    code:'exists-predicate-not-supported',end:rightArg.end,
+    reason:'两列形式的 exists(left.field, right.field) 按列值匹配独立的关系结果。',
+    suggestion:'按当前行字段筛选时，把条件直接传给 filter，例如 filter(starts_with(d.name, "test"))。按关系对端筛选时，使用 filter(exists(d->role as peer, peer.field == ...))。'
+   });
+  const byValue=!connecting&&op.args.length===2&&leftField&&rightArg.k==='ref'&&rightArg.path.length===2;
   const edge=!byValue&&op.args.length===2?(connecting?(explicitPolicy?explicitPolicy.args[0]:policy):op.args[0]):undefined;
   if(edge&&(edge.k!=='ref'||edge.path.length!==1))fail(edge,'Expected a published Relation symbol');
   const peer=byValue?{...op.args[1],path:[op.args[1].path[0]]}:connecting&&!edge?(explicitPolicy?explicitPolicy.args[0]:policy):op.args.at(-1);
