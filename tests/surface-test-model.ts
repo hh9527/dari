@@ -16,6 +16,7 @@ export async function surfaceTestModel(){
    for(const [key,result] of bridge.proofs().resolutions){
     const method=JSON.parse(key)[0];
     if(method==='query_inputs'){assert.ok(Array.isArray(result));continue;}
+    if(method==='validate_display'){assert.deepEqual(result,JSON.parse(key)[1].evidence.receipt);continue;}
     assert.equal(method,'compile_query');
     const {intent}=result as {intent:unknown};
     assert.ok(intent);

@@ -568,9 +568,17 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             if(startByte===undefined||endByte===undefined||endByte<=startByte)throw Error('Missing source span for model warning');
             return {...diagnostic,locs:[{source:'<input>',start:{offset:startByte},end:{offset:endByte}}]};
         });
-        return {shape:checkedShape({...checked,...type},{constants,parameterTypes}),dependencies,parameters,references,warnings:notices};
+        // Capture only the verified result type, never a caller-supplied plan or AST.
+        const evidence=structuredClone(type);
+        const shape=checkedShape({...checked,...type},{constants,parameterTypes});
+        const validateDisplay=(display:SurfaceDisplay)=>{
+            const receipt=resolve('validate_display',{evidence,display});
+            if(JSON.stringify(receipt)!==JSON.stringify(evidence.receipt))throw Error('Inconsistent display proof receipt');
+            return shape;
+        };
+        return {validateDisplay,shape,dependencies,parameters,references,warnings:notices};
     }:undefined;
-    if(compileSurface)model.queryInputs=(ast,candidates)=>resolve('query_inputs',{ast,candidates});
+    if(compileSurface)model.queryInputs=batch=>resolve('query_inputs',batch);
     model.compileSurface=compileSurface;
     return {model,bind,compileQueryAst,stats,contract,codecs,
         proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,resolutions:[...resolutions]};},

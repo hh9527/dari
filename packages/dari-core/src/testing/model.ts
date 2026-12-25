@@ -148,7 +148,8 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
             consumedStepIds:steps.map((step,i)=>`${i}:${step.name}`)};
         const shape=prepare(output,filter,order,take,slots,resultKind,receipt,viewport);
         stats.checks++;
-        return {shape:{...shape,ordering:order.map(({key,direction})=>({key,direction:direction==='Asc'?'asc' as const:'desc' as const}))},parameters,dependencies:parameters.map(p=>p.name),references};
+        const checked={...shape,ordering:order.map(({key,direction})=>({key,direction:direction==='Asc'?'asc' as const:'desc' as const}))};
+        return {shape:checked,validateDisplay:()=>checked,parameters,dependencies:parameters.map(p=>p.name),references};
     };
     const model:ModelPort={
         contractId:'dari-fixture-v2',

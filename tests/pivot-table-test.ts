@@ -23,7 +23,7 @@ const model:ModelPort = {
  datasets:{Sample:{id,symbol:'Sample',kind:'dataset',members:Object.fromEntries(
   Object.entries(fields).map(([name,type])=>[name,{id:name,symbol:name,owner:id,type,kind:name==='rate'?'measure':'dimension'}])
  )}},
- compileSurface(ast,_env,_origins,display){
+ compileSurface(ast){
   const step=ast.steps.at(-1);
   assert.equal(step.name,'pivot');
   const options=Object.fromEntries(step.args[0].fields.map((f:Ast)=>[f.name,f.value]));
@@ -42,9 +42,9 @@ const model:ModelPort = {
    devices.add(n.right.value);
   }
   if(filter)collect(filter.args[0]);
-  if(display)checkDeviceCount(display,pivot.max_columns,filter?devices.size:undefined);
-  return reply(id,ast,{container:'table',element:{kind:'schema',fields},maxRows:pivot.max_rows,
+  const result=reply(id,ast,{container:'table',element:{kind:'schema',fields},maxRows:pivot.max_rows,
    pivotIndexBound:100,pivotColumnBound:filter?devices.size:undefined,pivot,plan:pivot});
+  return {...result,validateDisplay(display){checkDeviceCount(display,pivot.max_columns,filter?devices.size:undefined);return result.shape;}};
  },
  execute(plan){
   calls++;
@@ -125,10 +125,10 @@ function closedDeviceModel(size:number):ModelPort {
   ...model,
   datasets:{Sample:{...dataset,members:{...dataset.members,device:{...dataset.members.device,type:device}}}},
   compileSurface(...args){
-   const [ast,env,origins,display]=args;
+   const [ast,env,origins]=args;
    const result=model.compileSurface!(ast,env,origins);
-   if(display)checkDeviceCount(display,result.shape.pivot!.max_columns,size);
-   return {...result,shape:{...result.shape,pivotColumnBound:size,element:{kind:'schema',fields:{...fields,device}}}};
+   const shape={...result.shape,pivotColumnBound:size,element:{kind:'schema' as const,fields:{...fields,device}}};
+   return {...result,shape,validateDisplay(display){checkDeviceCount(display,shape.pivot!.max_columns,size);return shape;}};
   }
  };
 }
@@ -171,7 +171,8 @@ const program=check(source,model,{host:dariHost});
    hour:{...model.datasets.Sample.members.hour,type:day}}}},
   compileSurface(...args){
    const result=model.compileSurface!(...args);
-   return {...result,shape:{...result.shape,element:{kind:'schema',fields:{...fields,hour:day}}}};
+   const shape={...result.shape,element:{kind:'schema' as const,fields:{...fields,hour:day}}};
+   return {...result,shape,validateDisplay(display){result.validateDisplay(display);return shape;}};
   },
   async execute(){
    const result=await model.execute(undefined,[]);

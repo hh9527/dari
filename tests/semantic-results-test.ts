@@ -10,8 +10,9 @@ type Compile=NonNullable<ModelPort['compileSurface']>;
 type Ast=Parameters<Compile>[0];
 const seen:Ast[]=[];
 function reply(ast:Ast,shape:Omit<ReturnType<Compile>['shape'],'receipt'|'plan'>):ReturnType<Compile>{
- return {dependencies:[],parameters:[],references:[],shape:{...shape,plan:null,
-  receipt:{contractId:model.contractId,inputDigest:JSON.stringify(ast),consumedStepIds:ast.steps.map((s:Ast,i:number)=>`${i}:${s.name}`)}}};
+ const checked={...shape,plan:null,
+  receipt:{contractId:model.contractId,inputDigest:JSON.stringify(ast),consumedStepIds:ast.steps.map((s:Ast,i:number)=>`${i}:${s.name}`)}};
+ return {dependencies:[],parameters:[],references:[],shape:checked,validateDisplay:()=>checked};
 }
 const rejecting:ModelPort={...model,
  relations:{peers:{kind:'relation',id:'peers',symbol:'peers',from:dataset.id,to:dataset.id,
@@ -94,20 +95,21 @@ const pivotSource=`data rows=query! {from(demo::DeviceKpi as a) |> filter(a.name
  |> pivot({index:$.id,columns:$.name,values:$.cpu,max_columns:2})}; answer tree! {Answer [Table(data=rows)]};`;
 let bound:number|undefined=3;
 let indexBound:number|undefined=1;
-const pivotModel:ModelPort={...model,compileSurface(ast,_env,_origins,display){
+const pivotModel:ModelPort={...model,compileSurface(ast){
  const pivot=ast.steps.at(-1);
  assert.equal(pivot.name,'pivot');
  const options=Object.fromEntries(pivot.args[0].fields.map((f:Ast)=>[f.name,f.value.path?.[0]??f.value.value]));
  assert.deepEqual(options,{index:'id',columns:'name',values:'cpu',max_columns:2});
- if(display){
+ const {device_id,name,cpu_usage}=dataset.members;
+ const result=reply(ast,{container:'table',element:{kind:'schema',fields:{id:device_id.type,name:name.type,cpu:cpu_usage.type}},
+  pivot:{index:options.index,columns:options.columns,values:options.values,max_columns:options.max_columns},
+  pivotColumnBound:bound,pivotIndexBound:indexBound,maxRows:100});
+ return {...result,validateDisplay(display){
   assert.deepEqual(display,{component:'Table',kind:'pivot',rows:100,columns:14});
   if(bound===undefined||bound>options.max_columns)throw new ModelCheckFailure([{code:'pivot-column-bound',message:'Fixture cannot prove columns'}]);
   if(indexBound===undefined)throw new ModelCheckFailure([{code:'pivot-index-bound',message:'Fixture cannot prove index'}]);
- }
- const {device_id,name,cpu_usage}=dataset.members;
- return reply(ast,{container:'table',element:{kind:'schema',fields:{id:device_id.type,name:name.type,cpu:cpu_usage.type}},
-  pivot:{index:options.index,columns:options.columns,values:options.values,max_columns:options.max_columns},
-  pivotColumnBound:bound,pivotIndexBound:indexBound,maxRows:100});
+  return result.shape;
+ }};
 }};
 assert.equal(analyze(pivotSource,pivotModel,{host:dariHost}).diagnostics[0]?.code,'pivot-column-bound');
 bound=NaN;
@@ -118,11 +120,12 @@ check(pivotSource,pivotModel,{host:dariHost});
 for(const mismatch of ['digest','axis']){
  const inconsistent:ModelPort={...pivotModel,compileSurface(...args){
   const result=pivotModel.compileSurface!(...args);
-  if(!args[3])return result;
-  const {shape}=result;
-  return {...result,shape:mismatch==='digest'
+  return {...result,validateDisplay(display){
+   const shape=result.validateDisplay(display);
+   return mismatch==='digest'
    ?{...shape,receipt:{...shape.receipt,inputDigest:'different'}}
-   :{...shape,pivot:{...shape.pivot!,columns:'cpu'}}};
+   :{...shape,pivot:{...shape.pivot!,columns:'cpu'}};
+  }};
  }};
  assert.equal(analyze(pivotSource,inconsistent,{host:dariHost}).diagnostics[0]?.code,'model-protocol');
 }

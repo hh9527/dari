@@ -56,8 +56,8 @@ await test('Host and standalone queries use only the published query compiler',a
        const proofs=bridge.proofs();
        const calls=proofs.resolutions.map(([key])=>JSON.parse(key));
        assert.deepEqual(calls.map(([method,input])=>[method,input.display?.component]),entry==='host'?
-        [['compile_query',undefined],['compile_query','Table']]:[['compile_query',undefined]]);
-       assert.equal(surfaceCalls,calls.length);
+        [['compile_query',undefined],['validate_display','Table']]:[['compile_query',undefined]]);
+       assert.equal(surfaceCalls,1);
        break;
       }
       case 'missing capability':
@@ -78,7 +78,7 @@ await test('Host and standalone queries use only the published query compiler',a
        assert.equal(surfaceCalls,1);
        break;
      }
-     assert.equal(bridge.stats.requests-before,surfaceCalls,'unexpected model request or retry');
+     assert.equal(bridge.stats.requests-before,surfaceCalls+Number(entry==='host'&&scenario==='success'),'unexpected model request or retry');
     }finally{
      bridge.resetProofs();
      assert.equal(legacyReads,0,'query compilation accessed check_type');

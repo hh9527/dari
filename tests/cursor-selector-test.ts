@@ -33,7 +33,7 @@ const peerDataset = {
 
 const cursorModel: ModelCheckPort = {
  ...baseModel,
- queryInputs:(_ast,candidates)=>{assert.deepEqual(candidates,[{name:'rhs',terminal:'project'}]);return [['rhs'],[]];},
+ queryInputs:([{candidates}])=>{assert.deepEqual(candidates,[{name:'rhs',terminal:'project'}]);return [[['rhs'],[]]];},
  datasets: {'demo::DeviceKpi': dataset, 'demo::DeviceInfo': peerDataset},
  relations: {
   'demo::ReqPeer': {

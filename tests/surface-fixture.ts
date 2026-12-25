@@ -5,8 +5,9 @@ import {ModelCheckFailure,type ModelCheckPort,type SurfaceCheck,type CheckedInte
 export type Ast=Parameters<SurfaceCheck>[0];
 export type Origins=Parameters<SurfaceCheck>[2];
 export function reply(contractId:string,ast:Ast,shape:Omit<CheckedIntent,'receipt'>):ReturnType<SurfaceCheck>{
- return {shape:{...shape,receipt:{contractId,inputDigest:createHash('sha256').update(JSON.stringify(ast)).digest('hex'),
-  consumedStepIds:ast.steps.map((step:Ast,i:number)=>`${i}:${step.name}`)}},dependencies:[],parameters:[],references:[]};
+ const checked={...shape,receipt:{contractId,inputDigest:createHash('sha256').update(JSON.stringify(ast)).digest('hex'),
+  consumedStepIds:ast.steps.map((step:Ast,i:number)=>`${i}:${step.name}`)}};
+ return {shape:checked,validateDisplay:()=>checked,dependencies:[],parameters:[],references:[]};
 }
 // Use the transport's byte ranges, including when non-ASCII source precedes the query.
 export function located(ast:Ast,origins:Origins,node:Ast,message:string,code?:string):ModelDiagnostic{
