@@ -435,9 +435,17 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    fail(op,'Projected connect requires connect(right), connect(deny_none(right)) or connect(allow_none(right))');
   const byValue=!connecting&&op.args.length===2&&(op.args[0]?.k==='ref'&&op.args[0].path.length===2||op.args[0]?.k==='projection'&&op.args[0].path.length===1&&!op.args[0].path[0].endsWith('?'))&&op.args[1]?.k==='ref'&&op.args[1].path.length===2;
   const edge=!byValue&&op.args.length===2?(connecting?(explicitPolicy?explicitPolicy.args[0]:policy):op.args[0]):undefined;
-  if(edge&&(edge.k!=='ref'||edge.path.length!==1))fail(edge,'Expected a published Relation symbol');
+  if(edge&&(edge.k!=='ref'||edge.path.length!==1))fail(edge,'Expected a published Relation symbol',connecting?{}:{
+   code:'exists-endpoints',end:edge.end,
+   reason:'关系形式的 exists 需要发布的 Relation 或导航角色，不能在此给查询结果起别名。',
+   suggestion:'按列匹配使用 exists(当前输入.列, 参照结果.列)。按模型关系匹配使用 exists(node->role as peer, predicate)。',
+  });
   const peer=byValue?{...op.args[1],path:[op.args[1].path[0]]}:connecting&&!edge?(explicitPolicy?explicitPolicy.args[0]:policy):op.args.at(-1);
-  if(peer.k!=='ref'||peer.path.length!==1)fail(peer,'Expected a projected result binding');
+  if(peer.k!=='ref'||peer.path.length!==1)fail(peer,'Expected a projected result binding',connecting?{}:{
+   code:'exists-endpoints',end:peer.end,
+   reason:'此处需要已绑定的参照结果名。exists(结果集, 谓词) 不是受支持的参数形态。',
+   suggestion:'按列匹配使用 exists(当前输入.列, 参照结果.列)，先在参照结果中投影匹配列。对已投影的当前输入，使用 $.列。按模型关系匹配使用 exists(node->role as peer, predicate)。',
+  });
   if(connecting&&!edge&&(peer.path[0].includes('::')||model.relations?.[peer.path[0]]))
    fail(peer,'Cannot connect model relation '+displayBinding(peer)+' directly on a projected or union_all! result',{
     code:'projected-connect-relation',end:peer.end,
@@ -529,6 +537,11 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   function bind(node:Node,parent?:string):Node{
    const child=(v:Node)=>bind(v,parent);
    if(node.k==='call'&&node.name==='exists'){
+    if(node.args.length===3)fail(node,'exists does not accept three arguments',{
+     code:'exists-arity',end:node.end,
+     reason:'两列半连接只接收当前输入列与独立参照列。显式的 Relation 写法需要两个绑定节点和对端谓词。',
+     suggestion:'将 exists(参照结果, 当前输入.列, 参照结果.列) 改为 exists(当前输入.列, 参照结果.列)。也可以使用 exists(node->role as peer, predicate) 按模型关系匹配。',
+    });
     if(node.args.length===1||node.args.length===2){
      if(parent)fail(node,'A projected existence check cannot reference a nested model peer');
      rows=derivedRelation(rows,{...filter,args:[node]})!;
