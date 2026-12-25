@@ -6,7 +6,7 @@ export const operatorGroups = {
   '投影、筛选、排名与标量': valueEntries,
   '分组与聚合': {
     count: "`count()` 统计输入行，`count(列)` 统计非空值，在 `project({...})` 内返回 Int；也可作为查询管道末尾算子（`... |> count()` 或 `... |> count($.col)`）直接返回 `Int`（不经过 `Option(Schema)`）。保留零条匹配见 `faq::KEEP_ZERO`。联合集合属性的计数见 `ops::from_union!`。",
-    count_distinct: "`count_distinct(列)` 在聚合投影中按组统计不同非空值。作为查询管道末尾算子 `... |> count_distinct($.key)` 直接返回 `Int`。见 `faq::DEDUPLICATE`。",
+    count_distinct: "`count_distinct(列)` 在聚合投影中按组统计不同非空值。作为查询管道末尾算子，投影前用 `count_distinct(k.res_id)`，投影后用 `count_distinct($.key)`，都直接返回 `Int`。见 `faq::DEDUPLICATE`。",
     count_if: "`count_if(条件)` 统计条件为真的行，返回 Int。可空条件可用 `条件 |> unwrap_or(False)` 排除未知行。",
     sum: "`sum(列)` 求和，输入业务类型须允许 `Sum`。`Percent` 和 `Ratio` 默认不支持 `Sum`，两者之间换算仍不支持求和。若题目要求汇总多项利用率，先明确是各项等权平均、整体利用率还是已用总量。各项等权时先按业务口径为每项取一个利用率，再用 `avg`。整体利用率应分别汇总用量和容量后求比值，已用总量应对可加的用量求和。",
     avg: "`avg(列)` 对非空输入求算术平均，类型须允许 Mean。投影后可用 `avg(rows.value, rows.key)` 作分区筛选阈值，见 `faq::FILTER_BY_AGGREGATE`。",

@@ -45,6 +45,20 @@ try {
     assert.equal(db.prepare(stmt.sql).get(...stmt.bindings)?.count,1);
 
     db.exec("CREATE TABLE V_SITE(SITE_ID TEXT, NAME TEXT); INSERT INTO V_SITE VALUES ('1',NULL),('2','north'),('3','south')");
+    db.exec("INSERT INTO V_SITE VALUES ('4','south')");
+    const total=(steps:string)=>{
+        const src=`data n=query! {from(ic::SITE as s) |> ${steps}}; answer tree! {Answer []};`;
+        const binding=check(src,bridge.model).bindings.get('n')!;
+        assert.equal(binding.type.name,'Int');
+        const plan=bridge.bind(binding.modelPlan,[]);
+        return db.prepare(plan.sql).get(...plan.bindings)?.count;
+    };
+    assert.equal(total('count_distinct(s.site_name)'),2);
+    assert.equal(total('project({label:s.site_name}) |> count_distinct($.label)'),2);
+    assert.equal(total('filter(s.site_name == "unknown") |> count_distinct(s.site_name)'),0);
+    assert.throws(()=>total('count_distinct(s.missing)'),/Unknown model member/);
+    assert.throws(()=>total('count_distinct("constant")'),/requires a column/);
+    db.exec("DELETE FROM V_SITE WHERE SITE_ID='4'");
     for(const [predicate,expected] of [
         ['contains(s.site_name |> unwrap_or(""), "north")',['2']],
         ['!contains(s.site_name |> unwrap_or(""), "north")',['1','3']],
