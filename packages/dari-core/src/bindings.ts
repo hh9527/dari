@@ -419,6 +419,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   const row=exportRow(input.row);
   for(const [name,source] of input.scope)scope.set(name,exportRow(source));
   const project=call('project',[{k:'object',fields,at:site.at}],site.at);
+  project.identityProjection=true;
   return {...input,scope,row,steps:[...input.steps,project],stage:advanceStage(input.stage,project),dataset:{...columnDataset,columns,alignedType:input.dataset.alignedType}};
  }
  function derivedRelation(left:Relation,operation:Node):Relation|undefined{

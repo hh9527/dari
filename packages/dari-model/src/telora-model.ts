@@ -231,6 +231,27 @@ async function parseContractModel(
         inheritedRelations:relations.filter(r=>r.inherited_from),
         check_type,
     };
+    // Casts describe storage. Publish a unit only when every implementation
+    // maps the field directly to the same measured business quantity.
+    const byId=new Map(Object.values(datasets).map(d=>[d.id,d]));
+    for(const [target,cast] of castTargets){
+        const branches=[...model.abstractDatasetUnions?.values()??[]]
+            .filter(u=>u.rowType===target&&u.all).flatMap(u=>u.members??[]);
+        if(!branches.length||!cast.sources.every(source=>branches.some(b=>byId.get(b.dataset)?.symbol===source)))continue;
+        for(const dim of cast.dimensions){
+            if(!/^(Float|Int|Option\((Float|Int)\))$/.test(dim.type_name))continue;
+            const measures=branches.map(branch=>{
+                if(branch.variants?.some(([key])=>key===dim.name)||branch.constants?.some(([key])=>key===dim.name))return;
+                const key=branch.fields.find(([name])=>name===dim.name)?.[1];
+                const type=key?byId.get(branch.dataset)?.members[key]?.type:undefined;
+                return (type?.kind==='option'?type.inner:type)?.measure;
+            });
+            const unit=measures[0];
+            if(unit&&measures.every(m=>m?.metric===unit.metric&&m.quant===unit.quant)){
+                dim.type_name=dim.type_name.startsWith('Option(')?`Option(${unit.quant})`:unit.quant;
+            }
+        }
+    }
     if(resolvedRelationPaths!==undefined){
         for(const path of readRelationPaths(resolvedRelationPaths)){
             const {from,to,symbol,paths}=path;

@@ -22,8 +22,14 @@ export function bindNodeRanking(query:Node):Node {
   if(['group_by','top_per','wide_per','truncate_per'].includes(step.name)&&key?.k==='ref'&&key.path.length===1&&!scopes.has(key.path[0]))
    scopes.set(key.path[0],'rank_scope_'+scopes.size+'_');
  }
- const columnSet=(tag:string)=>{
+ // asColumns inserts a private projection for a derived join. Its identity
+ // exports need scan aliases, which no longer exist in the regroup scope.
+ const joinIndex=steps.findIndex((s,i)=>i>index&&s.name==='project');
+ const join=steps[joinIndex];
+ const forward=join?.identityProjection&&steps.slice(index+1,joinIndex).every(s=>s.name==='filter');
+ const columnSet=(tag:string,initial:Node[]=[])=>{
   const fields=new Map<string,Node>();
+  for(const field of initial)if(!field.value.identityMembers)fields.set(field.value.path.join('.'),field);
   function add(v:Node):Node{
    const id=v.path.join('.');
    let field=fields.get(id);
@@ -35,10 +41,10 @@ export function bindNodeRanking(query:Node):Node {
    }
    return output(v,field.name);
   }
-  const projection=project([]);
+  const projection=project([...initial]);
   return {add,projection};
  };
- const inputs=columnSet('rank_input_');
+ const inputs=columnSet('rank_input_',forward?join.args[0].fields:[]);
  const sources=new Map([...active].map(name=>[name,inputs]));
  let groupedSource:string|undefined;
  function rewrite(v:Node):Node{
@@ -96,6 +102,7 @@ export function bindNodeRanking(query:Node):Node {
    i++;
    continue;
   }
+  if(forward&&step===join){projected=true;continue;}
   const next=rewrite(step);
   const key=step.args[0];
   if(step.name==='group_by')groupedSource=undefined;

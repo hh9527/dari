@@ -12,7 +12,7 @@ import {infoContracts} from '../packages/dari-model/src/dari-info-contract.ts';
 import {routesByDatasetSymbol} from '../packages/dari-model/src/dataset-routes.ts';
 import {collectProgrammedKnowledge} from '../packages/dari-model/src/programmed-knowledge.ts';
 import {derivePublishedKnowledge} from '../packages/dari-model/src/published-knowledge.ts';
-import {check, ModelCheckFailure, type EncodedIntent} from '@local/dari-core';
+import {analyze, check, ModelCheckFailure, type EncodedIntent} from '@local/dari-core';
 const draft = `data second = query! {
     from(ic::NETWORK_DEVICE as b) |> filter(b.name != "Beta") |> project({peer:b.id})
 };
@@ -62,6 +62,25 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         }
 
         const query = (body: string, decls = '') => `${decls}\ndata rows=query! {${body}}; answer tree! {Answer [Table(data=rows)]};`;
+        const devices='data devices=query! {from_union!(ic::AbstractDevice + ic::IsManaged, ic::ALL_DEVICES as d) |> project({id:d.device_id})};';
+        const latest=`from(ic::DEVICE_MEMORY_SAMPLES as s)
+            |> top_per({device:s.device_id},desc(s.ts),1)`;
+        const selectMemory='|> project({id:s.device_id,usage:s.memory_usage})';
+        const pageMemory='|> order_by(asc($.id)) |> top(5)';
+        const memory=query(`${latest} |> filter(s.memory_usage > Percent(80))
+            |> filter(exists(s.device_id, devices.id)) ${selectMemory} ${pageMemory}`,devices);
+        const projectedMemory=query(`${latest} ${selectMemory}
+            |> filter($.usage > Percent(80)) |> filter(exists($.id, devices.id)) ${pageMemory}`,devices);
+        const invalid=`data rows=query! {${latest} |> filter(s.memory_usage > 80) ${selectMemory}};
+            data first=query! {rows |> count()}; data second=query! {rows |> count()}; answer tree! {Answer []};`;
+        const errors=analyze(invalid,bridge.model).diagnostics.filter(d=>d.severity!=='warning');
+        assert.equal(errors.length,1,JSON.stringify(errors));
+        assert.match(errors[0].suggestion??'',/右侧.*Percent/);
+        assert.equal(errors[0].at,invalid.indexOf('s.memory_usage'));
+        assert.equal(errors[0].asset,'first, second');
+        const reversed=analyze(invalid.replace('s.memory_usage > 80','80 < s.memory_usage'),bridge.model);
+        assert.match(reversed.diagnostics[0].suggestion??'',/左侧.*Percent/);
+
         const explicit = 'from_union!(ic::AbstractDevice,[ic::NETWORK_DEVICE,ic::SERVER_DEVICE] as d)';
         const grouped = (source:string, key:string, member:string) => query(`${source}
             |> group_by(${key}) |> project({name:${member},n:count()}) |> order_by(desc($.n)) |> top(5)`);
@@ -249,14 +268,14 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             |> order_by(asc($.id)) |> top(3)
         `),bridge.model);
 
-        function statementFor(source:string) {
+        function statementFor(source:string,parameters:unknown[]=[]) {
             let checked:unknown;
             check(source,{...bridge.model,check_type(intent,input) {
                 const result=bridge.model.check_type(intent,input);
                 checked=result.plan;
                 return result;
             }});
-            return bridge.bind(checked,[]);
+            return bridge.bind(checked,parameters);
         }
         const alarmModels = query(`
             from(ic::CURRENT_ALARM as a)
@@ -459,6 +478,17 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         const snapshot = dialect==='Sqlite' && process.env.IC_TEST_SQLITE
             ? new DatabaseSync(process.env.IC_TEST_SQLITE,{readOnly:true}) : undefined;
         try {
+            const rankedMemory=statementFor(memory,[80]), projected=statementFor(projectedMemory,[80]);
+            assert.match(rankedMemory.sql,/ROW_NUMBER/i);
+            if(snapshot){
+                const allRows=(stmt:typeof rankedMemory)=>{
+                    assert.match(stmt.sql,/ LIMIT [56]$/);
+                    return snapshot.prepare(stmt.sql.replace(/ LIMIT [56]$/,'')).all(...stmt.bindings);
+                };
+                const expected=allRows(projected);
+                assert.ok(expected.length>0);
+                assert.deepEqual(allRows(rankedMemory),expected);
+            }
             for(const [source,alias,key,role,item] of navigationCases)for(const policy of ['deny_none','allow_none']){
                 const build = (projected:boolean) => statementFor(query(`${source}
                     ${projected?`|> project({key:${alias}.${key}})`:''}
@@ -812,6 +842,11 @@ try {
     const payload = await fetchWasmGcKnowledge(artifact);
     assert.ok(payload.knowledge);
     assert.ok(payload.contractModel);
+    const sampleCard=infoContracts(payload.contractModel,[{id:'sample',kind:'Symbol',symbol:'ic::DeviceMemorySample'}]);
+    const sample=sampleCard.sample as {typeContract:{cast:{dimensions:{name:string;type_name:string}[]}}};
+    for(const name of ['memory_usage','cpu_usage']){
+        assert.equal(sample.typeContract.cast.dimensions.find(d=>d.name===name)?.type_name,'Option(Percent)');
+    }
     const collected = await collectProgrammedKnowledge(payload.knowledge);
     const index = derivePublishedKnowledge(collected.graph, undefined, collected.vocabulary);
     index.knowledge.abstractDatasetUnions = readUnionSets(payload.abstract_dataset_unions,

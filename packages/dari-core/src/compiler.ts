@@ -104,9 +104,15 @@ function comparisonSuggestion(left:Type,right:Type):string {
  if(comparesReferenceAndIdentity(left,right)||comparesReferenceAndIdentity(right,left))return '用 dari_kg_routes 查找实体关系，再用 connect(Relation) 关联';
  const enumeration=[present(left),present(right)].find(type=>type.codec?.variants);
  if(enumeration)return '使用 '+show(enumeration)+'::Variant 形式的已发布成员，或引用同类型的值';
- const constructor=newtypeConstructor(present(left),present(right))??
-  newtypeConstructor(present(right),present(left));
- return constructor?'用 '+constructor+'(...) 显式构造同一业务类型的比较值':'比较同一业务类型的值；时间表示不同则先显式转换到同一时间类型';
+ const targetLeft=newtypeConstructor(present(left),present(right));
+ const constructor=targetLeft??newtypeConstructor(present(right),present(left));
+ if(constructor){
+  const side=targetLeft?'右':'左';
+  return present(targetLeft?left:right).conversionUnit
+   ?'将'+side+'侧的数值按实际单位构造为 '+constructor+'(...)，核对两侧的单位和刻度'
+   :'用 '+constructor+'(...) 显式构造'+side+'侧的比较值';
+ }
+ return '比较同一业务类型的值；时间表示不同则先显式转换到同一时间类型';
 }
 
 function modelPresence(root:number,pair:ScanSource['pair'],steps:QueryOperation[],nodeCount:number,causes?:Map<number,RelationSymbol>):Map<number,boolean>{
@@ -1249,7 +1255,10 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    if(value.k==='projection'&&branches&&value.path.length===1&&!value.path[0].endsWith('?'))return {kind:'output',name:value.path[0]};
    if(value.identityMembers){
     const node=aliases.get(value.path[0]);
-    if(node===undefined)return err(value,'Unknown identity source');
+    if(node===undefined)return err(value,'Identity source is outside the current query scope',{
+     code:'identity-source-scope',reason:'当前查询阶段无法再访问原节点的身份字段',
+     suggestion:'在切换查询阶段前用 project 显式保留匹配键，后续通过 $.列名 引用。'
+    });
     return {kind:'identity_members',node,purpose:value.purpose};
    }
    if(value.k==='collection_count')return {kind:'collection_count',member:value.member};
