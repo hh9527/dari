@@ -11,14 +11,16 @@ const dataset = baseModel.datasets['demo::DeviceKpi'];
 const exactModel: ModelCheckPort = {
  ...baseModel,
  check_type(intent, encoded) {
-  const isDistinctCount = intent.steps.at(-1)?.kind === 'count_distinct';
+  const terminal=intent.steps.at(-1)?.kind;
+  const resultKind=terminal==='into_one'||terminal==='into_opt'||terminal==='into_scalar'?terminal:undefined;
+  const isDistinctCount = intent.steps.at(-2)?.kind === 'count_distinct';
   if (isDistinctCount) {
    return {
     container: 'table',
     element: {kind: 'schema', fields: {count: {kind: 'scalar', name: 'Int'}}},
     minRows: 1,
     maxRows: 1,
-    plan: {tag: 'count_distinct'},
+    resultKind,plan: {tag: 'count_distinct'},
     receipt: proofTarget(intent, baseModel.contractId, encoded),
    };
   }
@@ -64,8 +66,9 @@ const exactModel: ModelCheckPort = {
    minRows = minRows >= nth.count ? 1 : 0;
   }
 
+  if(resultKind==='into_one'&&(minRows!==1||maxRows!==1))throw Error('into_one requires a proven exact bound 1..=1');
   return {
-   container: 'table',
+   resultKind,container: 'table',
    element: {kind: 'schema', fields},
    minRows,
    maxRows,
@@ -222,9 +225,11 @@ function makeExec(rowsByTag: (plan: any) => Record<string, any>[]): ModelExecuti
  assert.equal(prog.bindings.get('row')?.type.kind, 'schema');
  assert.equal(prog.bindings.get('n')?.type.name, 'Int');
 
+ let executions=0;
  const res = await resolve(prog, {}, {
-  model: makeExec(() => [{n: 7}])
+  model: makeExec(() => {executions++;return [{n: 7}];})
  });
+ assert.equal(executions,1);
  assert.equal(res.values.n, 7);
 }
 

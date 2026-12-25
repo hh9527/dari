@@ -93,7 +93,9 @@ export type QueryOperation =
     {kind:'take';count:number;checkTie?:boolean;tieBreak?:{direction:'Asc'|'Desc';value:QueryExprType}[]} |
     {kind:'nth';count:number} |
     {kind:'count_distinct';column:string} |
+    {kind:ResultKind} |
     {kind:'distinct'};
+export type ResultKind='into_one'|'into_opt'|'into_scalar';
 // This is the dependent query type passed to the model's semantic checker.
 export type ScanSource = {kind:'scan';nodes:NodeType[];root:number;pair?:{left:number;right:number}};
 export type InputSource =
@@ -103,7 +105,7 @@ export type InputSource =
 export type IntentType = {source:ScanSource|InputSource;steps:(QueryOperation&{id:string})[]};
 export type ProofReceipt={contractId:string;inputDigest:string;consumedStepIds:string[]};
 export type ModelShape = {element:Type;container:'table'|'option'|'viewport';minRows?:number;maxRows?:number;keyColumns?:readonly string[];pivot?:PivotOptions;pivotColumnBound?:number;pivotIndexBound?:number;viewport?:ViewportContract;boundaryTie?:BoundaryTieContract};
-export type CheckedIntent = ModelShape & {plan:unknown;receipt:ProofReceipt;hasTotal?:boolean};
+export type CheckedIntent = ModelShape & {resultKind?:ResultKind;plan:unknown;receipt:ProofReceipt;hasTotal?:boolean};
 export type ResultColumn = {name:string;type:string;nullable:boolean};
 export type Subset = {
     dataset:string;
@@ -284,7 +286,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'take':body={count:step.count,...(step.checkTie?{check_tie:true}:{}),...(step.tieBreak?.length?{tie_break:step.tieBreak.map(t=>({direction:t.direction,value:expression(t.value)}))}:{})};break;
                 case 'count_distinct':body={column:step.column};break;
                 case 'lookup_identity':body={identity:step.identity,domain:step.domain,label:step.label};break;
-                case 'distinct':case 'include_empty':case 'viewport':body={};break;
+                case 'into_one':case 'into_opt':case 'into_scalar':case 'distinct':case 'include_empty':case 'viewport':body={};break;
                 case 'pivot':{
                     const {max_rows,...rest}=step.options;
                     body=mark({...rest,...(max_rows===undefined?{}:{max_rows})},step.options);

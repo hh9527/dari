@@ -211,6 +211,7 @@ const testModel: ModelCheckPort = {
    minRows: emptyGroup ? 1 : undefined,
    maxRows,
    plan: null,
+   resultKind: intent.steps.at(-1)?.kind==='into_scalar'?'into_scalar':undefined,
    receipt: proofTarget(intent, baseModel.contractId, encoded),
   };
  },

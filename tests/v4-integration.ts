@@ -62,6 +62,52 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         }
 
         const query = (body: string, decls = '') => `${decls}\ndata rows=query! {${body}}; answer tree! {Answer [Table(data=rows)]};`;
+        {
+            const terminal={id:'result',kind:'into_opt',body:{}};
+            const transform=(steps:any[],base=wire)=>bridge.checkWire(JSON.stringify({...base,steps}));
+            const plain=transform(wire.steps);
+            const optional=transform([...wire.steps,terminal]);
+            assert.equal(optional.result_kind,'into_opt');
+            assert.equal(optional.sql,plain.sql);
+            assert.notEqual(optional.receipt.inputDigest,plain.receipt.inputDigest);
+            assert.deepEqual(optional.receipt.consumedStepIds,[...plain.receipt.consumedStepIds,'result']);
+            assert.throws(()=>transform([...wire.steps,{...terminal,kind:'into_one'}]),/exact bound/);
+            assert.throws(()=>transform([...wire.steps,{...terminal,body:{limit:1}}]),/no arguments/);
+            assert.throws(()=>transform([...wire.steps,{...terminal,id:wire.steps[0].id}]),/unique/);
+            assert.throws(()=>transform([...wire.steps.slice(0,-1),terminal,wire.steps.at(-1)]),/outermost/);
+            const child=structuredClone(wire);
+            child.source.inputs[1].steps.push(terminal);
+            assert.throws(()=>transform(child.steps,child),/outermost/);
+            const from='from(ic::NETWORK_DEVICE as d)';
+            const top=from+' |> project({id:d.id}) |> order_by(asc($.id)) |> top(1)';
+            const aggregate=from+' |> group_by({}) |> project({n:count()})';
+            const program=(body:string,extra='')=>`data rows=query! {${body}}; ${extra} answer tree! {Answer []};`;
+            for(const body of [top+' |> into_opt()',aggregate+' |> into_one()',aggregate+' |> into_opt()',from+' |> count()'])check(program(body),bridge.model);
+            check(program(aggregate,'data row=rows |> into_one();'),bridge.model);
+            check(program(top,'data row=into_opt(rows);'),bridge.model);
+            check(program(top,'data alias=rows;data row=into_opt(alias);'),bridge.model);
+            for(const [src,code] of [
+                [program(top+' |> into_one()'),'exact-row-bound'],
+                [program(top,'data row=rows |> into_one();'),'exact-row-bound'],
+                [program(aggregate+' |> filter($.n > 0) |> into_one()'),'exact-row-bound'],
+                [program(top.replace('top(1)','top(2)')+' |> into_opt()'),'optional-row-bound'],
+            ]){
+                const [error]=analyze(src,bridge.model).diagnostics;
+                assert.equal(error?.code,code,JSON.stringify(error));
+                assert.equal(error.stage,'model');
+                assert.match(error.expression??'',/into_(one|opt)/);
+            }
+            check(program(aggregate),{...bridge.model,check_type(intent,input){
+                const base=JSON.parse(input.json);
+                assert.throws(()=>transform([...base.steps,{...terminal,kind:'into_scalar'}],base),/exact count column/);
+                return bridge.model.check_type(intent,input);
+            }});
+            for(const missing of ['receipt','kind'])assert.throws(()=>check(program(top+' |> into_opt()'),{...bridge.model,check_type(intent,input){
+                const result=bridge.model.check_type(intent,input);
+                if(missing==='kind')return {...result,resultKind:undefined};
+                return {...result,receipt:{...result.receipt,consumedStepIds:result.receipt.consumedStepIds.slice(0,-1)}};
+            }}),/complete intent|result conversion/);
+        }
         const devices='data devices=query! {from_union!(ic::AbstractDevice + ic::IsManaged, ic::ALL_DEVICES as d) |> project({id:d.device_id})};';
         const dotNavigation=query(`from(ic::PON_OLT as o) |> connect(deny_none(o.tenant) as t)
             |> project({id:o.id}) |> order_by(asc($.id)) |> top(5)`);

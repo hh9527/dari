@@ -14,7 +14,7 @@ import {collectionCount} from './union-traits.ts';
 import {lowerNodeBindings,resolvePublicEndpoints,relationForEndpoints,virtualEndpointSuggestion,datasetNavRoles} from './node-bindings.ts';
 import {faultDiagnostic,DiagnosticCollector,DiagnosticFailure,UpstreamTypeUnavailable,modelErrorText,type WarnReporter} from './diagnostics.ts';
 import {findDataset,encodeIntent,proofTarget,verifyReceipt,storage,ModelCheckFailure,normalizeModelDiagnostic} from './model.ts';
-import type {ModelCheckPort as ModelPort,ModelDiagnostic,CheckedIntent,IntentType,QueryExprType,QueryOperation,ScanSource} from './model.ts';
+import type {ModelCheckPort as ModelPort,ModelDiagnostic,CheckedIntent,ResultKind,IntentType,QueryExprType,QueryOperation,ScanSource} from './model.ts';
 import {parse,Fault,type FaultDetails,type Node} from './syntax.ts';
 import {presentationLimit,MAX_TOP_ROWS,MAX_RESULT_ROWS,MAX_PIVOT_COLUMNS,MAX_PIVOT_TABLE_COLUMNS,type ResultContract,type Ordering} from './plan.ts';
 import {primaryCodecs} from './primary-codecs.ts';
@@ -228,7 +228,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const findings=modelDiagnostics.map(d=>{
     const normalized=normalizeModelDiagnostic(d);
     const valid=(Array.isArray(normalized.locs)?normalized.locs:[]).flatMap(loc=>loc?.source==='<input>'&&loc.start&&loc.end?(()=>{const range=sourceOffsets.toChars({start:loc.start.offset,end:loc.end.offset});return range?[range]:[];})():[]);
-    const formatted=formatModelDiagnostic(normalized,intent,query,valid[0]);
+    const formatted=formatModelDiagnostic(normalized,intent,query,valid[0]??focus);
     return {at:formatted.at,...formatted.details,message:formatted.message,stage:'model' as const,related:normalized.locs};
    });
    if(findings.length)return new DiagnosticFailure(source,findings);
@@ -490,7 +490,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      err(n,'into_opt input is already an optional row',{code:'plan-operator-context',reason:name+': '+show(input)+' 已经是可选单行结果，无需再次取首行',suggestion:'直接引用 '+name+'；读取列用 map_opt('+name+', $.field)，或在 tree! 中用 if let Some(row) 解构'});
     }
     if(!table||table.pivot||input.kind!=='table'||input.inner?.kind!=='schema')err(n,'into_opt requires a bound Table(Schema)');
-    requireOptionalRowBound(n,table!.result?.maxRows);
+    checkBoundRow(n,source.path[0],'into_opt');
     return n.resolvedType=optional(input.inner!);
    }
    if(n.name==='into_one'&&n.args.length===1){
@@ -502,7 +502,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
      err(n,'into_one input is already a single row',{code:'plan-operator-context',reason:name+': '+show(input)+' 已经是单行结果，无需再次解包',suggestion:'直接通过 '+name+'.字段 读取列'});
     }
     if(!table||table.pivot||input.kind!=='table'||input.inner?.kind!=='schema')err(n,'into_one requires a bound Table(Schema)');
-    requireSingleRowBound(n,table!.result?.minRows,table!.result?.maxRows);
+    checkBoundRow(n,source.path[0],'into_one');
     return n.resolvedType=input.inner!;
    }
    if(n.name==='map_opt'){
@@ -573,26 +573,39 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   return err(n,'Unsupported expression '+n.k);
  }
  const fieldsOf=(n:Node)=>{if(n.k!=='object')err(n,'Expected named projection');return n.fields as Node[];};
- function requireOptionalRowBound(step:Node,maxRows:number|undefined):void{
-
-  if(maxRows===undefined||maxRows>1)err(step,'into_opt requires a proven result bound <= 1',{
-   code:'optional-row-bound',end:step.end,
-   reason:maxRows===undefined?'输入表尚未证明行数上界':'输入表的行数上界为 '+maxRows,
-   suggestion:'若要按业务排序选一行，先用 order_by(...) |> top(1)。若要汇总完整输入，可用空键分组和聚合投影。'
-  });
+ function proveQuery(base:IntentType,query:Node,site:Node,resultKind?:ResultKind):CheckedIntent{
+  let intent=base;
+  if(resultKind){
+   const terminal={kind:resultKind,id:'step_'+base.steps.length};
+   modelLocations.set(terminal,site);
+   intent={...base,steps:[...base.steps,terminal]};
+   modelLocations.set(intent,query);
+  }
+  const encoded=encodeIntent(intent,sourceEvidence,model!.supportsLiteralFalse);
+  const expected=proofTarget(intent,model!.contractId,encoded);
+  let shape!:CheckedIntent;
+  try{shape=model!.check_type(intent,encoded);}catch(error){throw modelFailure(error,intent,query,resultKind?{start:site.at,end:site.end}:undefined);}
+  try{verifyReceipt(shape.receipt,expected);}catch(e){err(site,(e as Error).message);}
+  if(shape.resultKind!==resultKind)err(site,'Model result conversion does not match the authored query');
+  if(resultKind&&(shape.container!=='table'||shape.pivot||shape.viewport))err(site,'Invalid model result conversion contract');
+  return shape;
  }
- function requireSingleRowBound(step:Node,minRows:number|undefined,maxRows:number|undefined):void{
-  if(minRows===1&&maxRows===1)return;
-  if(maxRows===1)err(step,'into_one requires a proven exact bound 1..=1; got 0..=1',{
-   code:'exact-row-bound',end:step.end,
-   reason:'该查询虽然至多返回 1 行，但未证明恒返回 1 行（例如 top(1)、nth(k)、含 HAVING filter 或 deny_none(avg(...)) 在空表或未命中时可能返回 0 行）',
-   suggestion:'对可能为空的单行查询请改用 into_opt()，再用 map_opt(..., $.字段) 或 if let Some(...) 处理空值。'
-  });
-  err(step,'into_one requires a proven exact bound 1..=1',{
-   code:'exact-row-bound',end:step.end,
-   reason:maxRows===undefined?'输入表尚未证明恒为 1 行':'输入表的行数证明范围为 '+(minRows??0)+'..='+maxRows,
-   suggestion:'全表汇总可用 group_by({}) |> project({...}) |> into_one()（单值计数可直接用 |> count()）；按口径选取至多一行请用 order_by(...) |> top(1) |> into_opt()。'
-  });
+ function checkBoundRow(site:Node,name:string,kind:'into_one'|'into_opt'){
+  let binding=p.bindings.get(name)!;
+  while(binding.ast.k==='ref'&&binding.ast.path.length===1){
+   name=binding.ast.path[0];
+   binding=p.bindings.get(name)!;
+  }
+  if(binding.kind==='literal_table'){
+   const length=binding.ast.args[0].items.length;
+   if(kind==='into_opt'&&length>1)err(site,'into_opt requires a proven result bound <= 1',{code:'optional-row-bound',reason:`字面量有 ${length} 行`,suggestion:'请提供至多一行。远端查询可按业务排序后用 top(1)。'});
+   if(kind==='into_one'&&length!==1)err(site,'into_one requires a proven exact bound 1..=1',{code:'exact-row-bound',reason:`字面量有 ${length} 行`,suggestion:'请提供恰好一行。'});
+   return;
+  }
+  const base=queryIntents.get(name);
+  if(!base||!model)return err(site,'Missing model intent for '+name);
+  const checked=proveQuery(base,binding.ast,site,kind);
+  if(!same(checked.element,binding.type.inner!))err(site,'Model conversion changed the bound table schema');
  }
  function hasAggregate(n:Node):boolean{return n.k==='unary'&&hasAggregate(n.value)||n.k==='call'&&(aggregateNames.has(n.name)||n.args.some(hasAggregate))||n.k==='binary'&&(hasAggregate(n.left)||hasAggregate(n.right));}
  function visitEditorRefs(nodes:Node[],observe:(ref:Node)=>void):void{
@@ -2650,10 +2663,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const query={...d.value,steps};
    const intent=modelQuery(query,parameters);
    queryIntents.set(d.name,intent);
-   const encoded=encodeIntent(intent,sourceEvidence,model?.supportsLiteralFalse);
-   const expectedProof=proofTarget(intent,model!.contractId,encoded);
-   let shape!:CheckedIntent;try{shape=model!.check_type(intent,encoded);}catch(error){throw modelFailure(error,intent,d.value);}
-   try{verifyReceipt(shape.receipt,expectedProof);}catch(e){err(d,(e as Error).message);}
+   const resultKind=conversion?.name??(intent.steps.at(-1)?.kind==='count_distinct'?'into_scalar':undefined);
+   const shape=proveQuery(intent,d.value,conversion??lastStep??d,resultKind);
    const scan=intent.source.kind==='scan'?intent.source:undefined;
    const projection=intent.steps.find(s=>s.kind==='project');
    const cast=intent.steps.findLast(step=>step.kind==='cast_as');
@@ -2667,9 +2678,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     }
    }
    const actualFields=Object.entries(shape.element.fields??{});
-   const distinctCount=intent.steps.at(-1)?.kind==='count_distinct';
-   const scalarCount=distinctCount||conversion?.name==='into_scalar';
-   if(scalarCount&&(shape.container!=='table'||shape.minRows!==1||shape.maxRows!==1||actualFields.length!==1||actualFields[0][0]!=='count'||!same(actualFields[0][1],scalar('Int'))))err(d,'Model result must be a single exact count column');
+   const scalarCount=shape.resultKind==='into_scalar';
+   if(scalarCount&&(shape.container!=='table'||actualFields.length!==1||actualFields[0][0]!=='count'||!same(actualFields[0][1],scalar('Int'))))err(d,'Model result must be a single exact count column');
    if(!cast&&!scalarCount&&scan){
     if(shape.element.kind!=='schema')err(d,'Model result Schema does not match the authored projection: expected schema, got '+show(shape.element));
     const schemaIssues:string[]=[],actualMap=new Map(actualFields),expectedNames=new Set(expectedFields.map(([name])=>name));
@@ -2768,12 +2778,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
       const options={...wanted,max_rows:MAX_RESULT_ROWS,max_columns:Math.min(pivotNode.explicitBudget??capacity,capacity)};
       if(!pivotNode.businessSeriesLimit)delete options.rank_columns;
       const complete:IntentType={source:intent.source,steps:intent.steps.filter(step=>step.kind!=='viewport').map(step=>step.kind==='pivot'?{...step,options}:step)};
-      const wire=encodeIntent(complete,sourceEvidence,model!.supportsLiteralFalse);
-      let checked:CheckedIntent;
-      try{
-       checked=model!.check_type(complete,wire);
-       verifyReceipt(checked.receipt,proofTarget(complete,model!.contractId,wire));
-      }catch(error){throw modelFailure(error,complete,d.value);}
+      const checked=proveQuery(complete,d.value,ref);
       const actual=checked.pivot;
       if(checked.container!=='table'||checked.viewport||!actual||!same(checked.element,shape.element)
        ||actual.index!==options.index||actual.columns!==options.columns||actual.values!==options.values
@@ -2789,18 +2794,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    }else if(shape.pivot)err(d,'Model returned an unexpected pivot contract');
    const take=intent.steps.find(s=>s.kind==='take');
    if(viewportStep){
-    if(conversion)err(conversion,'Cannot apply '+conversion.name+' after fit_to_view()');
     if(shape.container!=='viewport'||!shape.viewport||!shape.hasTotal||!Number.isSafeInteger(shape.viewport.default_limit)||!Number.isSafeInteger(shape.viewport.max_limit)||shape.viewport.default_limit<1||shape.viewport.default_limit>shape.viewport.max_limit||shape.viewport.max_limit>MAX_RESULT_ROWS)err(modelLocations.get(viewportStep)??d,'Model returned an invalid viewport contract');
    }else if(shape.container!=='table')err(d,'Model result container does not match the authored query');
-   if(conversion?.name==='into_opt'){
-    if(shape.pivot)err(conversion,'into_opt requires Table(Schema)');
-    requireOptionalRowBound(conversion,shape.maxRows);
-   }else if(conversion?.name==='into_one'){
-    if(shape.pivot)err(conversion,'into_one requires Table(Schema)');
-    requireSingleRowBound(conversion,shape.minRows,shape.maxRows);
-   }else if(conversion?.name==='into_scalar'){
-    if(shape.pivot)err(conversion,'count requires Table(Schema)');
-   }
    if(take&&(shape.maxRows===undefined||shape.maxRows>take.count))err(d,'Model result bound exceeds the authored limit('+take.count+')');
    if(shape.element.kind!=='schema'||shape.maxRows!==undefined&&(!Number.isInteger(shape.maxRows)||shape.maxRows<0))err(d,'Model query must publish a record Schema and valid result bound');
    for(const t of Object.values(shape.element.fields!)){const base=present(t);if(!['scalar','nominal'].includes(base.kind))err(d,'Model columns must be logical scalars');}
@@ -2820,8 +2815,8 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const fields=shape.element.fields!;
    t=axes?{kind:'pivot',inner:shape.element,fields:{index:fields[axes.index],key:fields[axes.columns],value:fields[axes.values]}}
     :scalarCount?scalar('Int')
-    :conversion?.name==='into_one'?shape.element
-    :{kind:conversion?.name==='into_opt'?'option':shape.container,inner:shape.element};
+    :shape.resultKind==='into_one'?shape.element
+    :{kind:shape.resultKind==='into_opt'?'option':shape.container,inner:shape.element};
    kind='model';modelShape=shape;
   }
   else if(d.value.k==='tree'){t=tree(d.value.root);kind='tree';}
