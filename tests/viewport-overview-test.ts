@@ -1,3 +1,4 @@
+import {openUqlReferenceExecutor} from './uql-reference-executor.ts';
 import {observeProgram} from './surface-fixture.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
@@ -479,7 +480,6 @@ try {
   assert.equal(barDetail.fetched, 50);
 
   const uqlDb = new DatabaseSync(dbPath);
-  uqlDb.function('UNIX_TIMESTAMP', (value) => Date.parse(String(value)) / 1000);
   const insert = uqlDb.prepare(`INSERT INTO "NetworkDeviceKPI" VALUES (?, 50, ?, 'UQL overview', 'p-uql', 'proj', 't1', ?)`);
   for (let i = 0; i < 180; i++) {
     const ts = new Date(baseMs + i * 300_000).toISOString();
@@ -488,6 +488,7 @@ try {
       insert.run(i + series, `s-${series}`, ts);
     }
   }
+  const reference = openUqlReferenceExecutor(dbPath);
   let axisColumns: string[] = [];
   let expectPackedNullability = false;
   let uqlRowTransform: ((rows: Record<string, unknown>[]) => Record<string, unknown>[]) | undefined;
@@ -495,11 +496,11 @@ try {
     model: wasmPath,
     dialect: 'Uql',
     uql: {
-      read(page) {
+      async read(page) {
         assert.equal(Reflect.get(page, 'pivot'), undefined);
         assert.equal(page.max_rows, 80);
-        const statement = uqlDb.prepare(page.sql);
-        assert.deepEqual(page.columns?.map(column => column.name).sort(), statement.columns().map(column => column.name).sort());
+        const {rows} = await reference.read(page);
+        assert.deepEqual(page.columns?.map(column => column.name).sort(), Object.keys(rows[0]).sort());
         for (const name of axisColumns) {
           assert.equal(page.columns?.find(column => column.name === name)?.type, 'DateTimeUtc');
         }
@@ -511,11 +512,10 @@ try {
             assert.equal(page.columns?.find(column => column.name === name)?.nullable, false, `expected ${name} non-nullable on packed UQL overview`);
           }
         }
-        const rows = statement.all(...page.bindings as Parameters<typeof statement.all>) as Record<string, unknown>[];
         assert.ok(rows.length <= page.max_rows);
         return { rows: uqlRowTransform ? uqlRowTransform(rows) : rows };
       },
-      async close() { uqlDb.close(); },
+      async close() { await reference.close(); uqlDb.close(); },
     },
   });
   try {

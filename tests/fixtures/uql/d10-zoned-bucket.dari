@@ -1,0 +1,9 @@
+data zone = TimeZone("America/New_York");
+data rows = query! {
+    from(ic::NETWORK_DEVICE_KPI as k)
+    |> group_by({bucket: time_bucket(k.ts, BucketUnit::Day, zone)})
+    |> project({bucket: $.bucket, cpu: avg(k.cpu_usage)})
+    |> order_by(asc($.bucket))
+    |> top(5)
+};
+answer tree! {Answer [Table(data=rows)]};

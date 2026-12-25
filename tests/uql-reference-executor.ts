@@ -1,3 +1,5 @@
+import {registerSqliteRegexp} from '../packages/dari-core/src/database.ts';
+import {calendarBucket} from '../packages/dari-core/src/calendar.ts';
 import {DatabaseSync} from 'node:sqlite';
 import type {UqlExecutor, UqlPage, UqlQuery} from '../packages/dari-model/src/uql-executor.ts';
 
@@ -30,6 +32,9 @@ const tokenPattern = new RegExp(String.raw`'(?:''|[^'])*'|` + '`(?:``|[^`])*`|[A
 function normalize(sql: string): string {
   // OneQuery names the column of `count(1)` as `count`; SQLite keeps the expression text.
   sql = sql.replace(/SELECT count\(1\) FROM /g, 'SELECT count(1) AS count FROM ');
+  // SQLite can restart the right CTE for every left row. Materialize named
+  // relation inputs once in the emulator without changing the submitted UQL.
+  sql = sql.replace(/\b(__rel_\w+) AS \(SELECT /g, '$1 AS MATERIALIZED (SELECT ');
   // SQLite TIMESTAMP affinity coerces text to a number. The shims consume UTC text.
   const tokens = sql.match(tokenPattern) ?? [];
   const stack: number[] = [];
@@ -58,14 +63,24 @@ function normalize(sql: string): string {
 
 export function openUqlReferenceExecutor(database: string): UqlExecutor & {statements: string[]} {
   const db = new DatabaseSync(database, {readOnly: true});
+  registerSqliteRegexp({registerFunction: db.function.bind(db)});
   const statements: string[] = [];
   const register = (name: string, implementation: (...args: unknown[]) => unknown) =>
     db.function(name, {varargs: true}, (...args: unknown[]) => (args.includes(null) ? null : implementation(...args)));
+  register('date_diff', (unit, end, start) => {
+    if (unit !== 'millisecond') throw Error('unsupported date_diff unit');
+    return date(end).getTime() - date(start).getTime();
+  });
+  register('unix_timestamp', value => Math.floor(date(value).getTime() / 1000));
   register('mod', (a, b) => Number(a) % Number(b));
   register('concat', (...values) => values.join(''));
   register('char_length', value => Array.from(text(value)).length);
   register('regexp_count', (value, pattern) => [...text(value).matchAll(new RegExp(text(pattern), 'g'))].length);
-  register('date_trunc', (unit, value) => {
+  register('date_trunc', (unit, value, zone) => {
+    if (zone !== undefined) {
+      const name = text(unit).toLowerCase();
+      return calendarBucket(date(value).toISOString(), name[0].toUpperCase() + name.slice(1), zone);
+    }
     const start = text(unit) === 'month' ? month(date(value)) : date(value);
     start.setUTCHours(0, 0, 0, 0);
     return clock(start, value).slice(0, text(value).trim().length === 10 ? 10 : undefined);

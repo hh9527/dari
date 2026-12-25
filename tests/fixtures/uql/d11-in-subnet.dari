@@ -1,0 +1,8 @@
+data rows = query! {
+    from(ic::NETWORK_DEVICE as d)
+    |> filter(in_subnet(d.ip_address_ipv4, "10.0.0.0/8"))
+    |> project({name: d.name, ip: d.ip_address, id: d.id})
+    |> order_by(asc($.name), asc($.id))
+    |> top(10)
+};
+answer tree! {Answer [Table(data=rows)]};

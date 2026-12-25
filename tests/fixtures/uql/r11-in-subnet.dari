@@ -1,7 +1,0 @@
-data rows = query! {
-    let a = from(ic::device);
-    let kept = a |> filter(in_subnet(a.device_ip_address_ipv4, "10.0.0.0/8") |> unwrap_or(False));
-    let output = kept |> project({name: kept.device_name});
-    output |> order_by(asc(output.name)) |> top(10)
-};
-answer tree! {Answer [Table(data=rows)]};

@@ -15,15 +15,13 @@ if (!model || !database) throw Error('Pass the IC model path and an IC SQLite da
 const directory = customDirectory ?? fileURLToPath(new URL('./fixtures/uql/', import.meta.url));
 const asserting = customDirectory === undefined;
 const expectedRejections: Record<string, RegExp> = {
-  'r10-zoned-bucket.dari': /UQL does not define region timezone buckets/,
-  'r11-in-subnet.dari': /UQL spec does not define binary text collation/,
   'r12-bucket-week.dari': /UQL buckets support hour, day and month units only/,
   'r14-bucket-quarter.dari': /UQL buckets support hour, day and month units only/,
 };
 const anchor = '2026-11-25T02:44:00.000Z';
 const context = {now: anchor, epochMillis: Date.parse(anchor), timeZone: null};
 const request = (source: string) => ({method: 'resolve', source, context, contextContractId: 'dari-context/v2'});
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error)).split('\n')[0].slice(0, 160);
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error)).split('表达式：')[0].replace(/\s+/g, ' ').trim().slice(0, 200);
 
 const sqlite = await createIntegration({model, database, dialect: 'Sqlite'});
 const reference = openUqlReferenceExecutor(database);
@@ -32,6 +30,15 @@ try {
   await assert.rejects(() => createIntegration({model, dialect: 'Uql'}), /requires a UQL executor/);
   await assert.rejects(() => createIntegration({model, database, dialect: 'mysql' as never, uql: reference}), /must be one of/);
   console.log('UQL 方言缺少执行器或拼写非法时在打开模型前拒绝');
+
+  const boundary = await reference.read({
+    sql: `SELECT date_diff('millisecond', CAST(t AS TIMESTAMP), TIMESTAMP '1970-01-01 00:00:00') AS ms,
+                 unix_timestamp(t) AS sec FROM (SELECT ? AS t UNION ALL SELECT ? UNION ALL SELECT ? UNION ALL SELECT NULL)
+          ORDER BY ms`,
+    bindings: ['1970-01-01 00:00:00.999', '1969-12-31 23:59:59.999', '1970-01-01 00:00:00.001'],
+  });
+  assert.deepEqual(boundary.rows.map(r => [r.ms, r.sec]), [[null, null], [-1, -1], [1, 0], [999, 0]]);
+  reference.statements.length = 0;
 
   const runSqlite = createServiceHandler(sqlite), runUql = createServiceHandler(uql);
   const files = readdirSync(directory).filter(name => name.endsWith('.dari')).sort();
@@ -49,7 +56,7 @@ try {
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
       const expectedRejection = expectedRejections[file];
-      if (asserting && (!expectedRejection || !expectedRejection.test(why))) mismatched.push([file, 'unexpected rejection: ' + why]);
+      if (asserting && (!why.startsWith('CheckFailed\n') || !expectedRejection || !expectedRejection.test(why))) mismatched.push([file, 'unexpected rejection: ' + why]);
       else rejected.push([file, message(error)]);
     }
   }

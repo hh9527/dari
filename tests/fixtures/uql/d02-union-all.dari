@@ -1,8 +1,7 @@
 data rows = query! {
-    let a = from(ic::NETWORK_DEVICE);
-    let b = from(ic::NETWORK_DEVICE);
-    let both = union_all!(ic::AbstractDevice, [a, b]);
-    let projected = both |> project({id:both.device_id, Name:both.name});
-    projected |> order_by(asc(projected.Name), asc(projected.id)) |> top(20)
+    union_all!(ic::AbstractDevice, [from(ic::NETWORK_DEVICE), from(ic::SERVER_DEVICE)])
+    |> project({id: $.device_id, name: $.name})
+    |> order_by(asc($.name), asc($.id))
+    |> top(20)
 };
 answer tree! {Answer [Table(data=rows)]};

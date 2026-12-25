@@ -153,6 +153,18 @@ try{
   assert.ok(analyze(invalid,live.checker,live.options).diagnostics.some(d=>d.code==='model-grouping'));
  }
  assert.throws(()=>check(countRows(byName.replace('group_by(d)','group_by(selected)')),live.checker,live.options));
+ const converted=`data rows=query! {from(ic::NETWORK_INTERFACE_KPI as k)
+  |> group_by({}) |> project({rate:convert!(avg(k.inbound_byte_rate), MegabytesPerSecond)}) |> into_one()};
+ answer tree! {Answer [UseValue(ref=rows.rate)]};`;
+ check(converted,live.checker,live.options);
+ assert.throws(()=>check(converted.replace('MegabytesPerSecond','Percent'),live.checker,live.options),/incompatible/);
+ const enums=`data rows=query! {from(ic::CURRENT_ALARM as a)
+  |> group_by(deny_none(a.severity))
+  |> project({severity:$.severity,n:count_if(a.cleared == ic::AlarmCleared::Uncleared)})
+  |> include_empty() |> order_by(desc($.n))};
+ answer tree! {Answer [Table(data=rows)]};`;
+ check(enums,live.checker,live.options);
+ assert.throws(()=>check(enums.replace('count_if(a.cleared == ic::AlarmCleared::Uncleared)','max(a.occur_utc)'),live.checker,live.options),/include_empty/);
  const forged=structuredClone(proofs);
  forged.resolutions[0][1].queries[1].exports[0].name='target';
  const forgedHost=await createIntegration({proofs:forged,sqlite});

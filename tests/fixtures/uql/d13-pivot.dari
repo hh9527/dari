@@ -1,0 +1,7 @@
+data rows = query! {
+    from(ic::NETWORK_DEVICE as d)
+    |> group_by({cls: deny_none(d.device_class), status: deny_none(d.unified_status)})
+    |> project({cls: $.cls, status: $.status, n: count()})
+    |> pivot({index: $.cls, columns: $.status, values: $.n, max_columns: 10})
+};
+answer tree! {Answer [Table(data=rows)]};

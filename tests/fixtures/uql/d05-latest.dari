@@ -1,6 +1,8 @@
 data rows = query! {
-    let a = from(ic::device_kpi);
-    let grouped = a |> project({day: time_bucket(a.ts, CalendarUnit::Day), cpu: a.device_cpu_latest});
-    grouped |> order_by(asc(grouped.day)) |> top(5)
+    from(ic::NETWORK_DEVICE_KPI as k)
+    |> project({id: k.res_id, ts: k.ts, cpu: k.cpu_usage})
+    |> top_per({id: $.id}, desc($.ts), 1)
+    |> order_by(asc($.id))
+    |> top(5)
 };
 answer tree! {Answer [Table(data=rows)]};

@@ -1,8 +1,9 @@
 data rows = query! {
-    let a = from(ic::device_kpi);
-    let b = from(ic::device_kpi);
-    let combined = a |> pair(b) |> group_by({before:a,after:b});
-    let results = combined |> project({before: a.cpu_usage, after: b.cpu_usage});
-    results |> order_by(desc(difference(results.after, results.before))) |> top(1)
+    from(ic::NETWORK_DEVICE_KPI as a)
+    |> pair(from(ic::NETWORK_DEVICE_KPI as b))
+    |> group_by({before: a, after: b})
+    |> project({before: avg(a.cpu_usage), after: avg(b.cpu_usage)})
+    |> order_by(desc($.before), asc($.after))
+    |> top(1)
 };
 answer tree! {Answer [Table(data=rows)]};

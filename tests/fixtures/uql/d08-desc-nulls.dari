@@ -1,6 +1,9 @@
 data rows = query! {
-    let a = from(ic::device_kpi);
-    let grouped = a |> group_by(a) |> project({id: a.res_id, cpu: a.cpu_usage, peak: a.cpu_peak});
-    grouped |> order_by(desc(grouped.cpu), asc(grouped.id)) |> top(20)
+    from(ic::NETWORK_DEVICE_KPI as k)
+    |> connect(deny_none(k->device) as d)
+    |> group_by(d)
+    |> project({id: d.id, cpu: avg(k.cpu_usage), peak: max(k.cpu_usage)})
+    |> order_by(desc($.cpu), asc($.id))
+    |> top(20)
 };
 answer tree! {Answer [Table(data=rows)]};

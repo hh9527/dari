@@ -1,7 +1,8 @@
 data rows = query! {
-    let a = from(ic::device);
-    let kept = a |> filter(a.device_name != "");
-    let output = kept |> project({name: kept.device_name, ip: kept.device_ip_address, cls: kept.device_class});
-    output |> order_by(asc(output.name), asc(output.ip)) |> top(50)
+    from(ic::NETWORK_DEVICE as d)
+    |> filter(d.name != "")
+    |> project({name: d.name, ip: d.ip_address, cls: d.device_class, id: d.id})
+    |> order_by(asc($.name), asc($.ip), asc($.id))
+    |> top(50)
 };
 answer tree! {Answer [Table(data=rows)]};
