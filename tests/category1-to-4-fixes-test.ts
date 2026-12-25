@@ -285,10 +285,15 @@ try {
         |> group_by({hour:time_bucket(k.ts,BucketUnit::Hour)})
         |> project({hour:$.hour,n:count()}) |> order_by(asc($.hour)) |> top(24)};
       data projected=query! {from(ic::CURRENT_ALARM as k)
-        |> project({ts:k.occur_utc}) |> project({hour:time_bucket($.ts,BucketUnit::Hour)})
+        |> project({hour:time_bucket(k.occur_utc,BucketUnit::Hour),ts:k.occur_utc})
         |> order_by(asc($.hour)) |> top(24)};
       answer tree! {Answer [LineChart(data=rows,spec={x:$.hour,value:$.n}),Table(data=utc),Table(data=projected)]};`;
     assert.throws(()=>compile(timeSource.replace('in_range($.ts,complete)','in_range($.res_id,complete)')),/requires an Instant column/);
+    assert.throws(()=>compile(timeSource.replace('hour:time_bucket(k.occur_utc,BucketUnit::Hour),ts:',
+      'hour:time_bucket(k.occur_utc,BucketUnit::Hour,123),ts:')),/external TimeZone/);
+    assert.throws(()=>compile(`data bad=query! {from(ic::NETWORK_DEVICE_KPI as k)
+      |> project({hour:time_bucket($.res_id,BucketUnit::Hour)}) |> top(1)};
+      answer tree! {Answer [Table(data=bad)]};`),/requires an Instant/);
     const time=compile(timeSource);
     assert.equal(time.proofs.length,3);
     const [epoch,utc,projected]=time.proofs;
@@ -303,13 +308,18 @@ try {
       assert.equal(bucket.kind,'utc_bucket');
       assert.equal(bucket.unit,'Hour');
     }
+    const raw=projected.intent.source.inputs[0].steps.find((s:Ast)=>s.kind==='project').body.fields;
+    assert.equal(raw.length,1);
+    assert.equal(raw[0].value.member,'occur_utc');
     const projectedHour=projected.intent.steps.find((s:Ast)=>s.kind==='project').body.fields[0].value;
+    assert.equal(projectedHour.value.name,raw[0].name);
     assert.equal(projectedHour.kind,'utc_bucket');
     assert.equal(projectedHour.unit,'Hour');
     const resolved=await run(time.program);
     assert.deepEqual(resolved.values.rows,[{hour:start,n:1},{hour:end-3600000,n:3}]);
     assert.deepEqual(resolved.values.utc,[{hour:end-86400000,n:1},{hour:end-3600000,n:1}]);
     assert.equal(resolved.values.projected[0].hour,start-3600000);
+    assert.equal(resolved.values.projected[0].ts,start-1);
     assert.match(resolved.answer,/chart_1\.svg/);
     assert.match(String(resolved.artifacts['chart_1.svg']??''),/<svg/);
 

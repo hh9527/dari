@@ -210,12 +210,12 @@ try {
     { message: /^SubmitFailed\n[\s\S]*L2:19 \[series\]: Pivot (?:overview )?columns exceed max_columns \(2\)[\s\S]*修复建议：.*rank_columns/ }
   );
   const priority = '[desc(window_measure($.cpu)), asc($.dev)]';
-  const rankedQuery = (limit:number) => `query! {
+  const rankedQuery = (limit?:number) => `query! {
       from(ic::NETWORK_DEVICE_KPI as k)
       |> filter(starts_with(k.device_name, "Bar-") && in_range(k.ts, window))
       |> group_by({ ts: deny_none(fixed_bucket(k.ts, window.start, days(1), 10)), dev: k.res_id })
       |> project({ ts: $.ts, dev: $.dev, cpu: avg(k.cpu_usage) })
-      |> pivot({index: $.ts, columns: $.dev, values: $.cpu, max_columns: ${limit}, rank_columns: ${priority}})
+      |> pivot({index: $.ts, columns: $.dev, values: $.cpu${limit===undefined?'':`, max_columns: ${limit}, rank_columns: ${priority}`}})
     `;
   const range = 'data window = rolling_range(Instant("2026-12-11T00:00:00Z"), days(10));';
   const plain = `${range} data series = ${rankedQuery(12)}};
@@ -229,29 +229,35 @@ try {
   const [conflict] = analyze(plain.replace('};\n    answer', `|> ${conflicting}};\n    answer`),integration.checker,integration.options).diagnostics;
   assert.equal(conflict.stage,'model');
   assert.equal(conflict.expression,conflicting);
-  assert.match(conflict.message,/unexpected result arguments/);
+  assert.match(conflict.message,/same order/);
+  const adaptiveSource = `${range} data series = ${rankedQuery()} |> fit_to_view({columns: ${priority}})};
+    answer tree! { Answer [LineChart(data = series)] };`;
+  assert.throws(()=>compile(singleSrc.replace('fit_to_view()',`fit_to_view({columns: ${priority}})`)),/columns requires pivot/);
+  assert.throws(()=>compile(adaptiveSource.replace('asc($.dev)','asc($.ts)')),/ascending column key/);
+  assert.throws(()=>compile(adaptiveSource.replace('window_measure($.cpu)','window_measure($.ts)')),/score the pivot value/);
+  assert.throws(()=>compile(adaptiveSource.replace('window_measure','sum')),/additive numeric metric/);
+  assert.throws(()=>compile(adaptiveSource.replace('LineChart(data = series)','Table(data = series)')),/proven column bound/);
   const full = await render(compile(plain.replace('LineChart(data = series), ', '')));
   assert.match(full.answerWidgets![0].summary!, /13 列/);
-  // Surface v1 accepts fit_to_view() without arguments. Compile the two limits
-  // separately and supply only the display policy to the runtime fixture.
-  // Both plans, their candidate counts and their rows come from the IC model.
   const rankedView = (businessLimit?:number, tableFirst=false) => {
-    const limit=Math.min(businessLimit??10,10);
     const widgets=['LineChart(data = series)'];
-    const separate=businessLimit!==undefined && businessLimit>limit;
-    if(businessLimit!==undefined)widgets.push(`Table(data = ${separate?'complete':'series'})`);
+    if(businessLimit!==undefined)widgets.push('Table(data = series)');
     if(tableFirst)widgets.reverse();
     const program=compile(`${range}
-      data series = ${rankedQuery(limit)} |> fit_to_view()};
-      ${separate?`data complete = ${rankedQuery(businessLimit)}};`:''}
+      data series = ${rankedQuery(businessLimit)} |> fit_to_view({columns: ${priority}})};
       answer tree! { Answer [${widgets.join(', ')}] };`);
     const series=program.bindings.get('series')!;
-    assert.equal(series.pivot?.max_columns,limit);
+    assert.equal(series.pivot?.max_columns,Math.min(businessLimit??10,10));
     assert.equal(series.pivot?.rank_columns,'WindowMeasureDescKeyAsc');
     assert.equal(series.type.evidence?.pivotIndexBound,10);
-    const complete=program.bindings.get('complete');
-    if(separate)assert.equal(complete!.pivot?.rank_columns,series.pivot.rank_columns);
-    program.bindings.set('series',{...series,viewPriority:true,businessSeriesLimit:complete?.pivot?.max_columns??businessLimit});
+    assert.equal(series.viewPriority,true);
+    assert.equal(series.businessSeriesLimit,businessLimit);
+    if(businessLimit!==undefined){
+      const complete=program.bindings.get('series#table')!;
+      assert.equal(complete.pivot?.max_columns,businessLimit);
+      assert.equal(complete.pivot?.rank_columns,series.pivot?.rank_columns);
+      assert.equal(complete.viewport,undefined);
+    }
     return render(program);
   };
   for(const tableFirst of [true,false]){

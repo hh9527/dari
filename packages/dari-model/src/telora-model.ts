@@ -31,6 +31,7 @@ type CompiledQuery={
     dependencies:string[];
     parameters:{name:string;field?:'start'|'end'|null;logical:string}[];
     constants:{index:number;logical:string;value:unknown;factor?:number|null}[];
+    warnings?:{at:number;end:number;code:string;message:string;suggestion:string}[];
     references:{at:number;alias:string;dataset:string;member?:string|null}[];
 };
 export class ModelAbiTimeout extends Error {
@@ -396,7 +397,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
     function compileQueryAst(ast:Node,environment:readonly QueryExternal[]=[],version=1,origins:InputOrigin[]=[]){
         const input={version,ast,environment,dialect,
             ...(contract.default_max_rows!==undefined?{max_rows:contract.default_max_rows}:{})};
-        const {type,plan,intent,dependencies,parameters,constants:literals,references}:CompiledQuery=resolve('compile_query',input,origins);
+        const {type,plan,intent,dependencies,parameters,constants:literals,references,warnings=[]}:CompiledQuery=resolve('compile_query',input,origins);
         for(const key of ['columns','container','receipt','result_kind','min_rows','max_rows','result_evidence','key_columns','viewport'] as const){
             if(JSON.stringify(type[key])!==JSON.stringify(plan[key]))throw Error('Inconsistent query result type for '+key);
         }
@@ -434,7 +435,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             constants.set(index,factor==null?value:Number(value)*factor);
             parameterTypes.set(index,model.quantityTypes?.[logical]??parsed.business(logical,logical));
         }
-        return {type,intent,plan:{...plan,constants,parameterTypes},dependencies,parameters,references};
+        return {type,intent,plan:{...plan,constants,parameterTypes},dependencies,parameters,references,warnings};
     }
     function bind(plan:unknown,parameters:unknown[],total=false,bindingTypes?:string[],viewport?:import('../../dari-core/src/model.ts').ViewportSlice){
             const {checked=plan as WireTemplate,constants,parameterTypes}=plan as {checked?:WireTemplate;constants:Map<number,unknown>;parameterTypes:Map<number,Type>};
@@ -550,10 +551,23 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
     }
     const compileSurface:ModelCheckPort['compileSurface']=contract.query_ast_version===1?(ast,environment,origins)=>{
         const start=performance.now();
-        const {type,plan,dependencies,parameters,references}=compileQueryAst(ast,environment,1,origins);
+        const {type,plan,dependencies,parameters,references,warnings}=compileQueryAst(ast,environment,1,origins);
         stats.checkMs.push(performance.now()-start);
         const {constants,parameterTypes,...checked}=plan;
-        return {shape:checkedShape({...checked,...type},{constants,parameterTypes}),dependencies,parameters,references};
+        const notices=warnings.map(({at,end,...diagnostic})=>{
+            // AST offsets are UTF-16. Use the original transport span for byte locations.
+            let startByte:number|undefined,endByte:number|undefined;
+            for(const origin of origins){
+                if(origin.key)continue;
+                const node=origin.path.slice(2).reduce<any>((v,key)=>v?.[key],ast);
+                if(node?.at===at)startByte=origin.span.start;
+                if(node?.end===end)endByte=origin.span.end;
+                if(startByte!==undefined&&endByte!==undefined)break;
+            }
+            if(startByte===undefined||endByte===undefined||endByte<=startByte)throw Error('Missing source span for model warning');
+            return {...diagnostic,locs:[{source:'<input>',start:{offset:startByte},end:{offset:endByte}}]};
+        });
+        return {shape:checkedShape({...checked,...type},{constants,parameterTypes}),dependencies,parameters,references,warnings:notices};
     }:undefined;
     if(compileSurface)model.queryInputs=(ast,candidates)=>resolve('query_inputs',{ast,candidates});
     model.compileSurface=compileSurface;

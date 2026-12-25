@@ -27,6 +27,47 @@ try {
     assert.deepEqual(db.prepare(sql).all(...bindings).map(row => [row.label, row.n]),
         [['same', 1], ['same', 1], [null, 2]]);
 
+    // Projected group keys carry the original text type through a null policy.
+    const base=`data base=query! {from(ic::PON_ONU_KPI as k)
+      |> connect(allow_none(k->onu) as onu) |> project({label:onu.name})};`;
+    for (const policy of ['allow_none','deny_none']) {
+        const src = `${base} data rows=query! {base |> group_by({label:${policy}($.label)})
+          |> project({label:$.label,n:count()}) |> order_by(asc($.label)) |> top(10)};
+          answer tree! {Answer []};`;
+        const plan=check(src,bridge.model).bindings.get('rows')!.modelPlan;
+        const stmt=bridge.bind(plan,[]);
+        const rows=db.prepare(stmt.sql).all(...stmt.bindings).map(r=>[r.label,r.n]);
+        assert.deepEqual(rows,policy==='allow_none'?[[null,2],['same',2]]:[['same',2]]);
+    }
+    const counted=check(`${base} data n=query! {from(base as b) |> count_distinct(b.label)};
+        answer tree! {Answer []};`,bridge.model);
+    const stmt=bridge.bind(counted.bindings.get('n')!.modelPlan,[]);
+    assert.equal(db.prepare(stmt.sql).get(...stmt.bindings)?.count,1);
+
+    db.exec("CREATE TABLE V_SITE(SITE_ID TEXT, NAME TEXT); INSERT INTO V_SITE VALUES ('1',NULL),('2','north'),('3','south')");
+    for(const [predicate,expected] of [
+        ['contains(s.site_name |> unwrap_or(""), "north")',['2']],
+        ['!contains(s.site_name |> unwrap_or(""), "north")',['1','3']],
+        ['contains(s.site_name |> unwrap_or(""), "")',['1','2','3']],
+    ] as const){
+        const src=`data rows=query! {from(ic::SITE as s) |> filter(${predicate})
+            |> project({id:s.id}) |> order_by(asc($.id)) |> top(5)}; answer tree! {Answer []};`;
+        const plan=check(src,bridge.model).bindings.get('rows')!.modelPlan;
+        const stmt=bridge.bind(plan,[]);
+        assert.deepEqual(db.prepare(stmt.sql).all(...stmt.bindings).map(r=>r.id),expected);
+    }
+
+    for(const [steps,expected] of [
+        ['group_by({}) |> project({n:count_if(s.site_name != "north")})',[1]],
+        ['project({n:case_when(s.site_name != "north",1,0)})',[0,0,1]],
+    ] as const){
+        const src=`data rows=query! {from(ic::SITE as s) |> ${steps} |> order_by(asc($.n)) |> top(5)}; answer tree! {Answer []};`;
+        const checked=check(src,bridge.model);
+        assert.deepEqual(checked.warnings.map(d=>d.code),['nullable-negation-predicate']);
+        const stmt=bridge.bind(checked.bindings.get('rows')!.modelPlan,[]);
+        assert.deepEqual(db.prepare(stmt.sql).all(...stmt.bindings).map(r=>r.n),expected);
+    }
+
     function reject(source: string, code = 'model-grouping') {
         const diagnostics = analyze(source, bridge.model).diagnostics;
         assert.deepEqual(diagnostics.map(d => d.code), [code], JSON.stringify(diagnostics));

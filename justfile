@@ -42,6 +42,7 @@ test-query model:
     node tests/query-only.ts "$1"
     node tests/surface-host.ts "$1"
     node tests/surface-relations.ts "$1"
+    node tests/surface-key-matches.ts "$1"
     node tests/surface-kpi.ts "$1"
     node tests/semantic-optional-groups.ts "$1"
     node tests/semantic-scan-roles.ts "$1"

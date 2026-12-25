@@ -94,14 +94,19 @@ const dataset=model.datasets['demo::DeviceKpi'];
   const fixed=(zone==='TimeZone("UTC")'||zone==='TimeZone("Etc/UTC")')&&unit!=='Month';
   assert.equal(bucket.kind,fixed?'utc_bucket':'calendar_bucket');
   assert.equal(bucket.unit,unit);
-  assert.equal(bucket.value.kind,projected?'output':'member');
+  assert.equal(bucket.value.kind,'output');
+  const input=intent.source.inputs[0].steps.find((s:{kind:string})=>s.kind==='project');
+  const [timestamp]=input.body.fields;
+  assert.equal(timestamp.name,bucket.value.name);
+  assert.equal(timestamp.value.kind,'member');
+  assert.equal(timestamp.value.member,'ts');
   assert.equal('timeZone' in bucket,!fixed);
   if(!fixed)assert.equal(bucket.timeZone.index,0);
  }
  // The first actual parameter must still occupy slot zero after a fixed UTC bucket.
  const filtered=compilePlan(`${kpi} |> project({bucket:time_bucket(a.ts,BucketUnit::Hour,TimeZone("UTC"))})
   |> filter($.bucket >= instant) ${bounded}`,[{name:'instant',logical:'DateTimeUtc',nullable:false,value:'2026-01-01T00:00:00Z'}]);
- const [filter]=filtered.steps;assert.equal(filter.kind,'filter');
+ const [projection,filter]=filtered.steps;assert.equal(projection.kind,'project');assert.equal(filter.kind,'filter');
  assert.equal(filter.body.kind,'binary');
  assert.equal(filter.body.right.kind,'parameter');
  assert.equal(filter.body.right.index,0);
@@ -109,7 +114,7 @@ const dataset=model.datasets['demo::DeviceKpi'];
   |> project({bucket:time_bucket(a.ts,BucketUnit::Hour,TimeZone("UTC")),tenant:a.tenant_id})
   |> filter($.tenant == "demo") ${bounded}}`,0).node);
  assert.deepEqual([...literal.plan.constants],[[0,'demo']]);
- assert.equal(JSON.parse(JSON.stringify(literal.intent)).steps[0].body.right.index,0);
+ assert.equal(JSON.parse(JSON.stringify(literal.intent)).steps[1].body.right.index,0);
  const intent=compilePlan(`${kpi} |> group_by(a) |> project({n:count(),peak:max(a.cpu_usage)}) |> order_by(desc($.n)) |> top(5)`);
  assert.equal(intent.source.kind,'regroup');
  const [source]=intent.source.inputs;
