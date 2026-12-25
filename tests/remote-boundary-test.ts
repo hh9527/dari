@@ -1,3 +1,5 @@
+import {fixtureProgram} from '../packages/dari-core/src/testing/model.ts';
+import {rowFixture} from './surface-fixture.ts';
 import assert from 'node:assert/strict';
 import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 import {DiagnosticFailure} from '../packages/dari-core/src/diagnostics.ts';
@@ -15,6 +17,7 @@ const sample=(id:string,n:number|null=1):SqlRow=>({id,rate:0.12,phase:10,active:
 function fixture(rows:SqlRow[]){
  const trace={calls:0};
  const model:ModelPort={contractId:'remote-boundary/v1',implementationId:'remote-boundary/impl1',datasets:{'demo::Device':dataset},types:{'demo::Phase':phase},
+  compileProgram:fixtureProgram,
   compileSurface(ast,_environment,origins){
    const steps:Ast[]=ast.steps;
    const start=ast.start.args[0];
@@ -48,6 +51,8 @@ function fixture(rows:SqlRow[]){
   },
   execute(plan){trace.calls++;const p=plan as {request:string;columns:ResultColumn[];max_rows:number};assert.equal(p.request,'REMOTE_ONLY');return {rows:rows.map(row=>Object.fromEntries(p.columns.map(c=>[c.name,row[c.name]]))),columns:p.columns,max_rows:p.max_rows};}
  };
+
+ model.compileSurface=rowFixture(model.compileSurface!);
  const run=(source:string)=>resolve(check(source,model),{},{model});
 
  return {model,trace,run};
@@ -277,9 +282,9 @@ try{
   |> project({incremented:$.n+1}) |> project({score:$.incremented})
  };answer tree! {Answer []};`,bridge.model);
  assert.equal(result.bindings.get('result')?.result?.maxRows,2);
- const proofs=bridge.proofs().resolutions.filter(([key])=>JSON.parse(key)[0]==='compile_query');
+ const proofs=bridge.proofs().resolutions.filter(([key])=>JSON.parse(key)[0]==='compile_program');
  assert.equal(proofs.length,1);
- const {intent}=JSON.parse(JSON.stringify(proofs[0][1]));
+ const {intent}=JSON.parse(JSON.stringify(proofs[0][1])).queries[0].result;
  assert.equal(intent.source.kind,'regroup');
  const [middle]=intent.source.inputs;
  assert.equal(middle.source.kind,'regroup');

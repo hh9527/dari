@@ -15,12 +15,11 @@ export async function surfaceTestModel(){
    const program=check(source,bridge.model);
    for(const [key,result] of bridge.proofs().resolutions){
     const method=JSON.parse(key)[0];
-    if(method==='query_inputs'){assert.ok(Array.isArray(result));continue;}
-    if(method==='validate_display'){assert.deepEqual(result,JSON.parse(key)[1].evidence.receipt);continue;}
-    assert.equal(method,'compile_query');
-    const {intent}=result as {intent:unknown};
-    assert.ok(intent);
-    captured.push(intent);
+    assert.equal(method,'compile_program');
+    for(const {result:query} of (result as any).queries)if(query){
+     assert.ok(query.intent);
+     captured.push(query.intent);
+    }
    }
    assert.ok(captured.length>0);
    return program;

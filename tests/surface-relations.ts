@@ -21,23 +21,15 @@ try{
  host.bridge.startProofs();
  const before=host.bridge.stats.requests;
  const program=check(source,host.checker,host.options);
- assert.equal(host.bridge.stats.requests-before,4,'one dependency batch, two query plans, one display validation');
+ assert.equal(host.bridge.stats.requests-before,1);
  assert.ok(!program.bindings.has('sites'));
  const proofs=host.bridge.proofs();
- assert.ok(!('templates' in proofs));
- assert.equal(proofs.resolutions.length,4);
- assert.equal(proofs.resolutions.filter(([key])=>JSON.parse(key)[1].display?.component==='Table').length,1);
- for(const [key] of proofs.resolutions){
-  const [method,input]=JSON.parse(key);
-  if(method==='query_inputs'){
-   assert.equal(input.length,2);
-   for(const item of input)assert.deepEqual(item.candidates,[{name:'sites',terminal:'distinct'}]);
-   continue;
-  }
-  if(method==='validate_display'){assert.ok(input.evidence.receipt);assert.ok(!input.ast&&!input.evidence.sql);continue;}
-  assert.equal(method,'compile_query');
-  assert.deepEqual(input.ast.relations.map((r:{name:string})=>r.name),['sites']);
- }
+ assert.equal(proofs.resolutions.length,1);
+ const [method,input]=JSON.parse(proofs.resolutions[0][0]);
+ assert.equal(method,'compile_program');
+ assert.deepEqual(input.queries.map((q:any)=>q.name),['sites','rows','n']);
+ assert.ok(input.queries.every((q:any)=>!q.ast.relations));
+ assert.equal(input.displays,undefined);
  for(const name of ['rows','n']){
   const result=host.bridge.bind(program.bindings.get(name)!.modelPlan,['site A']);
   assert.ok(result.bindings.includes('site A'));
@@ -56,7 +48,7 @@ try{
  answer tree! {Answer [Table(data=rows),UseValue(ref=n)]};`;
  host.bridge.startProofs();
  check(shared,host.checker,host.options);
- assert.equal(host.bridge.proofs().resolutions.filter(([k])=>JSON.parse(k)[0]==='compile_query').length,2);
+ assert.equal(host.bridge.proofs().resolutions.filter(([k])=>JSON.parse(k)[0]==='compile_program').length,1);
  assert.ok(!('templates' in host.bridge.proofs()));
  const shadow=shared.replace('answer tree!',`data independent=query! {
   from(ic::NETWORK_DEVICE as base) |> project({label:base.name}) |> order_by(asc($.label)) |> top(3)

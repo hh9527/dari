@@ -1,4 +1,5 @@
-import {createExpressions,createQuerySession,composeRemotePlans,builtinTypes,scalar,show,same,present,err,bool,compatible,checkedProjection,mismatchDetails,type ExternalData,type Type,type Binding,type CheckedReference} from '../../../../lab-ontology/query/src/compiler.ts';
+import {referencesIn} from '../../../../lab-ontology/query/src/surface.ts';
+import {createExpressions,createQuerySession,builtinTypes,scalar,show,same,present,err,bool,compatible,checkedProjection,mismatchDetails,type ExternalData,type Type,type Binding,type CheckedReference} from '../../../../lab-ontology/query/src/compiler.ts';
 export {builtinTypes,show,same,present,optional,projectionType,type Type,type Binding,type CheckedReference} from '../../../../lab-ontology/query/src/compiler.ts';
 import {builtinComponents,commonAttributes,componentContract,type ComponentContract} from './components.ts';
 import {calendarFunctions} from './calendar.ts';
@@ -416,9 +417,33 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   throw error;
  }
- const declarations=composeRemotePlans(parsedDeclarations,model);
+ const declarations=parsedDeclarations;
  for(const e of syntaxFindings)diagnostics.report(faultDiagnostic(e,'syntax'));
+ // Type independent host declarations in source order, including parameters
+ // between two queries. Restore the lexical environment before consuming proofs.
+ const early=new Set<Node>(),dependent=new Set<string>(),seen=new Set<string>();
  for(const d of declarations){
+  let defer=d.value?.k==='query'||d.value?.k==='tree'||seen.has(d.name);
+  seen.add(d.name);
+  if(!defer)referencesIn(d.value,n=>{if(n.k==='ref'&&dependent.has(n.path[0]))defer=true;});
+  if(defer)dependent.add(d.name);
+  else early.add(d);
+ }
+ const initialTypes=new Map(p.types);
+ checkDeclarations([...early]);
+ queries.prepare(declarations);
+ const preparedBindings=new Map(p.bindings),preparedData=new Map(external),preparedTypes=new Map(p.types);
+ p.bindings.clear();external.clear();p.types.clear();
+ for(const [name,t] of initialTypes)p.types.set(name,t);
+ checkDeclarations(declarations,early);
+ function checkDeclarations(items:Node[],prepared?:Set<Node>){
+ for(const d of items){
+  if(prepared?.has(d)){
+   const binding=preparedBindings.get(d.name),t=preparedTypes.get(d.name);
+   if(binding){p.bindings.set(d.name,binding);external.set(d.name,preparedData.get(d.name)!);}
+   if(t)p.types.set(d.name,t);
+   continue;
+  }
   asset=d.owner?d.owner+(d.label?' / '+d.label:''):d.name;
   if(d.k==='invalid'){failed.add(d.name);continue;}
   try{
@@ -454,6 +479,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    t={kind:'table',inner:element};kind='literal_table';
   }
   else if(d.value.k==='query'){
+   if(queries.intermediate(d.name))continue;
    const {binding,dependencies}=queries.compile(d);
    for(const [name,dependency] of dependencies)p.bindings.set(name,dependency);
    remote=binding;t=remote.type;kind=remote.kind;
@@ -482,6 +508,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   external.set(d.name,data);
   p.bindings.set(d.name,binding);
   }catch(error){finding(error);if(!p.bindings.has(d.name)&&!p.types.has(d.name))failed.add(d.name);}
+ }
  }
  if(diagnostics.hasErrors()&&!partial)throw new DiagnosticFailure(source,diagnostics.list(),p.warnings);
  if(p.bindings.get(p.answer)?.type.kind!=='answer'&&!diagnostics.hasErrors())diagnostics.report(faultDiagnostic(new Fault('One answer tree! { Answer [...] }; is required',source.length),'type'));

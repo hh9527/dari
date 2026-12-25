@@ -1,3 +1,4 @@
+import {relationFixture} from './surface-fixture.ts';
 import {reply,type Ast} from './surface-fixture.ts';
 import type {DatasetSymbol,Type} from '../packages/dari-core/src/index.ts';
 import assert from 'node:assert/strict';
@@ -33,7 +34,7 @@ const peerDataset = {
 
 const cursorModel: ModelCheckPort = {
  ...baseModel,
- queryInputs:([{candidates}])=>{assert.deepEqual(candidates,[{name:'rhs',terminal:'project'}]);return [[['rhs'],[]]];},
+ compileProgram:relationFixture('rhs'),
  datasets: {'demo::DeviceKpi': dataset, 'demo::DeviceInfo': peerDataset},
  relations: {
   'demo::ReqPeer': {

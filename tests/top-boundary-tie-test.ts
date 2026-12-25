@@ -1,3 +1,4 @@
+import {fixtureProgram} from '../packages/dari-core/src/testing/model.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -27,6 +28,7 @@ function makeFixtureModel(rows: { id: string; grp: string; a: number; b: number 
     contractId: 'tie-fixture-v1',
     implementationId: 'tie-fixture-impl-v1',
     datasets: { 'demo::Score': ds },
+    compileProgram:fixtureProgram,
     compileSurface(ast) {
       const find=(name:string):Ast|undefined=>ast.steps.find((s:Ast)=>s.name===name);
       const projection=find('project')!.args[0];

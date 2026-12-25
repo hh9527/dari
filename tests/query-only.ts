@@ -19,20 +19,21 @@ await test('Host and standalone queries use only the published query compiler',a
    await t.test(`${entry}: ${scenario}`,()=>{
     let legacyReads=0,surfaceCalls=0;
     let environment:unknown;
-    // Do not install bridge.compileSurface here. The model itself must publish this capability.
+    // Do not install bridge.compileProgram here. The model itself must publish this capability.
     const model=new Proxy(bridge.model,{
      get(target,key,receiver){
       if(key==='check_type'){
        legacyReads++;
        throw Error('Unexpected access to check_type');
       }
-      if(key==='compileSurface'){
+      if(key==='compileSurface')return undefined;
+      if(key==='compileProgram'){
        if(scenario==='missing capability')return undefined;
-       const compile=target.compileSurface;
+       const compile=target.compileProgram;
        if(!compile)return undefined;
        return new Proxy(compile,{apply(fn,self,args){
         surfaceCalls++;
-        environment=args[1];
+        environment=args[0].environment;
         return Reflect.apply(fn,self,args);
        }});
       }
@@ -55,13 +56,12 @@ await test('Host and standalone queries use only the published query compiler',a
        assert.equal(compile().evidence?.maxRows,3);
        const proofs=bridge.proofs();
        const calls=proofs.resolutions.map(([key])=>JSON.parse(key));
-       assert.deepEqual(calls.map(([method,input])=>[method,input.display?.component]),entry==='host'?
-        [['compile_query',undefined],['validate_display','Table']]:[['compile_query',undefined]]);
+       assert.deepEqual(calls.map(([method,input])=>[method,input.displays]),[['compile_program',undefined]]);
        assert.equal(surfaceCalls,1);
        break;
       }
       case 'missing capability':
-       assert.throws(compile,/requires compile_query v1/i);
+       assert.throws(compile,/requires compile_program v1/i);
        assert.equal(surfaceCalls,0);
        break;
       case 'unmigrated syntax':
@@ -78,7 +78,7 @@ await test('Host and standalone queries use only the published query compiler',a
        assert.equal(surfaceCalls,1);
        break;
      }
-     assert.equal(bridge.stats.requests-before,surfaceCalls+Number(entry==='host'&&scenario==='success'),'unexpected model request or retry');
+     assert.equal(bridge.stats.requests-before,surfaceCalls,'unexpected model request or retry');
     }finally{
      bridge.resetProofs();
      assert.equal(legacyReads,0,'query compilation accessed check_type');

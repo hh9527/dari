@@ -1,3 +1,4 @@
+import {fixtureProgram} from '../packages/dari-core/src/testing/model.ts';
 import {reply,type Ast} from './surface-fixture.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
@@ -64,6 +65,7 @@ import {openSqlite} from '../packages/dari-model/src/sqlite-executor.ts';
         members: {id: {symbol: 'id', kind: 'dimension', id: 'id', owner: 'item', type: {kind: 'scalar', name: 'String'}}},
       },
     },
+    compileProgram:fixtureProgram,
     compileSurface(ast) {
       assert.deepEqual(ast.steps.map((s:Ast)=>s.name),['project','order_by','top']);
       const limit=ast.steps.at(-1).args[0].value;

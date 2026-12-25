@@ -15,9 +15,9 @@ try{
  const good=source('device.cpu_usage');const program=check(good,host.model);assert(program.bindings.has('rows'));
  host.startProofs();
  check(good,host.model);
- const proof=host.proofs().resolutions.find(([key])=>JSON.parse(key)[0]==='compile_query');
+ const proof=host.proofs().resolutions.find(([key])=>JSON.parse(key)[0]==='compile_program');
  assert.ok(proof);
- const {intent,plan}=proof[1] as {intent:any,plan:{receipt:{inputDigest:string}}};
+ const {intent,plan}= (proof[1] as any).queries[0].result as {intent:any,plan:{receipt:{inputDigest:string}}};
  const recorded={wire:intent,json:canonicalIntent(intent),digest:plan.receipt.inputDigest};
  host.resetProofs();
  assert.equal(host.checkWire(recorded.json).receipt.inputDigest,recorded.digest);

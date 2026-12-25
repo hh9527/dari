@@ -149,14 +149,14 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
         const shape=prepare(output,filter,order,take,slots,resultKind,receipt,viewport);
         stats.checks++;
         const checked={...shape,ordering:order.map(({key,direction})=>({key,direction:direction==='Asc'?'asc' as const:'desc' as const}))};
-        return {shape:checked,validateDisplay:()=>checked,parameters,dependencies:parameters.map(p=>p.name),references};
+        return {shape:checked,parameters,dependencies:parameters.map(p=>p.name),references};
     };
-    const model:ModelPort={
+    const model:ModelPort & {compileSurface:SurfaceCheck}={
         contractId:'dari-fixture-v2',
         implementationId:'dari-fixture-implementation-v2',
         types:{'demo::DeviceId':deviceId,'demo::TenantId':tenantId},
         datasets:{'demo::DeviceKpi':dataset},
-        compileSurface,
+        compileSurface,compileProgram:fixtureProgram,
         execute(plan:unknown,parameters:unknown[],includeTotal,viewport){
             stats.executions++;
             const checked=plan as Prepared;
@@ -180,4 +180,9 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
         }
     };
     return {model,stats};
+}
+
+// Test doubles implement the same batch port as the model bridge.
+export function fixtureProgram(this:{compileSurface:SurfaceCheck},program:Parameters<NonNullable<ModelPort['compileProgram']>>[0]){
+    return new Map(program.queries.map(({name})=>[name,this.compileSurface!]));
 }

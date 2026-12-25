@@ -1,3 +1,4 @@
+import {observeProgram} from './surface-fixture.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -170,11 +171,10 @@ try {
   const unranked = pivotSrc.replace(/max_columns: 3,\s+rank_columns: \[.*\]/, 'max_columns: 2');
   function columnFailure(source:string, expected:number|undefined) {
     const bounds:(number|undefined)[]=[];
-    const {diagnostics}=analyze(source,{...integration.checker,compileSurface(...args){
-      const result=integration.checker.compileSurface!(...args);
+    const {diagnostics}=analyze(source,{...integration.checker,compileProgram:observeProgram(integration.checker,result=>{
       bounds.push(result.shape.pivotColumnBound);
       return result;
-    }},integration.options);
+    })},integration.options);
     assert.deepEqual(bounds,[expected]);
     assert.deepEqual(diagnostics.map(d=>d.code),['pivot-column-bound'],JSON.stringify(diagnostics));
     assert.match(diagnostics[0].message,/max_columns \(2\)/);
@@ -183,13 +183,12 @@ try {
   const bounded = unranked.replace(/filter\(.*\)/, 'filter(k.res_id == ic::NetworkDeviceById("dev-1") || k.res_id == ic::NetworkDeviceById("dev-2"))');
   const boundedPlan = check(bounded, {
     ...integration.checker,
-    compileSurface(...args) {
-      const result = integration.checker.compileSurface!(...args);
+    compileProgram:observeProgram(integration.checker,result=>{
       const checked = result.shape;
       assert.equal(checked.pivotColumnBound, 2, `Expected proof for both filtered devices from ${wasmPath}`);
       assert.equal(checked.pivotIndexBound, undefined);
       return result;
-    },
+    }),
   }, integration.options);
   const boundedResult = await resolve(boundedPlan, {}, {
     model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true,
@@ -200,13 +199,10 @@ try {
   columnFailure(tooMany,3);
   const overflow = check(unranked, {
     ...integration.checker,
-    compileSurface(...args) {
-      // Simulate a faulty model certifying two columns even for the display request.
-      const [ast,env,origins]=args;
-      const result = integration.checker.compileSurface!(ast,env,origins);
+    compileProgram:observeProgram(integration.checker,result=>{
       const shape={...result.shape,pivotColumnBound:2};
-      return {...result,shape,validateDisplay:()=>shape};
-    },
+      return {...result,shape};
+    }),
   }, integration.options);
   await assert.rejects(
     resolve(overflow, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true }),
@@ -534,11 +530,9 @@ try {
         answer tree! { Answer [] };
       `, {
         ...uql.checker,
-        compileSurface(...args) {
-          // Simulate a remote result violating the model's proven series bound.
-          const result = uql.checker.compileSurface!(...args);
+        compileProgram:observeProgram(uql.checker,result=>{
           return { ...result, shape: { ...result.shape, pivotColumnBound: 10 } };
-        },
+        }),
       }, uql.options);
       return uql.executor.execute(program.bindings.get('trend')!.modelPlan, [], false,
         { mode: 'overview', offset, limit: 100, windowSize: 160, buckets: 80 });

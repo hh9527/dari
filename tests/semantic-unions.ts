@@ -1,3 +1,4 @@
+import {observeProgram} from './surface-fixture.ts';
 import {DatabaseSync} from 'node:sqlite';
 import assert from 'node:assert/strict';
 import {check,type ModelCheckPort} from '@local/dari-core';
@@ -14,27 +15,25 @@ try {
  const query=(body:string)=>`data rows=query! {${body} |> order_by(asc($.n)) |> top(5)}; answer tree! {Answer [Table(data=rows)]};`;
  const source='from_union!(ic::AbstractDevice,[ic::NETWORK_DEVICE,ic::SERVER_DEVICE] as d)';
  const nav=(role:string)=>query(`${source} |> filter(exists(d->${role} as p, True)) |> project({n:d.name})`);
- assert.ok(model.compileSurface);
+ assert.ok(model.compileProgram);
  const selections:string[][]=[];
  function run(text:string,relations=edges,execute?:(statement:ReturnType<typeof bridge.bind>)=>void){
   const unions=new Map(model.abstractDatasetUnions);
   unions.set(id,{...union,relations});
   const sql:string[]=[];
-  const port:ModelCheckPort={...model,abstractDatasetUnions:unions,compileSurface(ast,environment,origins,display){
-   const result=model.compileSurface!(ast,environment,origins,display);
-   if(display)return result;
+  const port:ModelCheckPort={...model,abstractDatasetUnions:unions,compileProgram:observeProgram(model,result=>{
    const statement=bridge.bind(result.shape.plan,[]);
    execute?.(statement);
    sql.push(statement.sql);
    return result;
-  }};
+  })};
   bridge.startProofs();
   try {
    check(text,port);
    for(const [key,response] of bridge.proofs().resolutions){
     const [method,input]=JSON.parse(key);
-    if(method!=="compile_query"||input.display)continue;
-    const {intent}=response as {intent:unknown};
+    assert.equal(method,"compile_program");
+    const intent=(response as any).queries.map((q:any)=>q.result?.intent);
     JSON.stringify(intent,(key,value)=>{
      if(key==='union'&&value?.id===id&&value.datasets)selections.push(value.datasets);
      return value;

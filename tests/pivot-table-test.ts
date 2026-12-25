@@ -1,3 +1,4 @@
+import {fixtureProgram} from '../packages/dari-core/src/testing/model.ts';
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 import {openModel} from '../packages/dari-model/src/telora-model.ts';
@@ -11,18 +12,12 @@ const fields = {hour:type, device:key, rate:type};
 const id = 'sample';
 let payload:{index:number;cells:[string,number][]}[] = [];
 let calls = 0;
-function checkDeviceCount(display:import('../packages/dari-core/src/model.ts').Display,max:number,size?:number){
- assert.equal(display.kind,'pivot');
- assert.equal(display.rows,100);
- assert.equal(display.columns,display.component==='Table'?14:10);
- const limit=Math.min(max,display.columns);
- if(size===undefined||size>limit)throw new ModelCheckFailure([{code:'pivot-column-bound',message:`Sample exceeds max_columns (${limit})`}]);
-}
 const model:ModelPort = {
  contractId:id, implementationId:id,
  datasets:{Sample:{id,symbol:'Sample',kind:'dataset',members:Object.fromEntries(
   Object.entries(fields).map(([name,type])=>[name,{id:name,symbol:name,owner:id,type,kind:name==='rate'?'measure':'dimension'}])
  )}},
+ compileProgram:fixtureProgram,
  compileSurface(ast){
   const step=ast.steps.at(-1);
   assert.equal(step.name,'pivot');
@@ -44,7 +39,7 @@ const model:ModelPort = {
   if(filter)collect(filter.args[0]);
   const result=reply(id,ast,{container:'table',element:{kind:'schema',fields},maxRows:pivot.max_rows,
    pivotIndexBound:100,pivotColumnBound:filter?devices.size:undefined,pivot,plan:pivot});
-  return {...result,validateDisplay(display){checkDeviceCount(display,pivot.max_columns,filter?devices.size:undefined);return result.shape;}};
+  return result;
  },
  execute(plan){
   calls++;
@@ -124,11 +119,12 @@ function closedDeviceModel(size:number):ModelPort {
  return {
   ...model,
   datasets:{Sample:{...dataset,members:{...dataset.members,device:{...dataset.members.device,type:device}}}},
+  compileProgram:fixtureProgram,
   compileSurface(...args){
    const [ast,env,origins]=args;
    const result=model.compileSurface!(ast,env,origins);
    const shape={...result.shape,pivotColumnBound:size,element:{kind:'schema' as const,fields:{...fields,device}}};
-   return {...result,shape,validateDisplay(display){checkDeviceCount(display,shape.pivot!.max_columns,size);return shape;}};
+   return {...result,shape};
   }
  };
 }
@@ -169,10 +165,11 @@ const program=check(source,model,{host:dariHost});
   ...model,
   datasets:{Sample:{...model.datasets.Sample,members:{...model.datasets.Sample.members,
    hour:{...model.datasets.Sample.members.hour,type:day}}}},
+  compileProgram:fixtureProgram,
   compileSurface(...args){
    const result=model.compileSurface!(...args);
    const shape={...result.shape,element:{kind:'schema' as const,fields:{...fields,hour:day}}};
-   return {...result,shape,validateDisplay(display){result.validateDisplay(display);return shape;}};
+   return {...result,shape};
   },
   async execute(){
    const result=await model.execute(undefined,[]);

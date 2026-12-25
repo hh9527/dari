@@ -1,3 +1,4 @@
+import {relationFixture} from './surface-fixture.ts';
 import assert from 'node:assert/strict';
 import {check,type Type} from '../packages/dari-core/src/compiler.ts';
 import {reply,located,type Ast} from './surface-fixture.ts';
@@ -46,7 +47,7 @@ const captured:Ast[]=[];
 
 const permissiveModel: ModelCheckPort = {
  ...baseModel,
- queryInputs:bridge.model.queryInputs,
+ compileProgram:relationFixture('rhs'),
  types: {
   ...baseModel.types,
   'demo::Status': {kind: 'nominal', name: 'demo::Status', displayName: 'demo::Status', inner: {kind: 'scalar', name: 'String'}, codec:statusCodec}
@@ -251,9 +252,9 @@ console.log('Nullable predicate and optional connect Clippy warning tests passed
  const program=check(`data rows=query! {from(ic::NETWORK_DEVICE as a)
   |> connect(a->slots as b) |> project({id:a.id}) |> order_by(asc($.id)) |> top(5)
  };answer tree! {Answer []};`,bridge.model);
- const proofs=bridge.proofs().resolutions.filter(([key])=>JSON.parse(key)[0]==='compile_query');
+ const proofs=bridge.proofs().resolutions.filter(([key])=>JSON.parse(key)[0]==='compile_program');
  assert.equal(proofs.length,1);
- const {intent}=JSON.parse(JSON.stringify(proofs[0][1]));
+ const {intent}=JSON.parse(JSON.stringify(proofs[0][1])).queries[0].result;
  const [connection]=intent.steps;
  assert.equal(connection.kind,'connect_default');
  assert.equal(connection.body.edge.required,null);

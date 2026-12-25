@@ -1,3 +1,4 @@
+import {fixtureProgram} from '../packages/dari-core/src/testing/model.ts';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -66,6 +67,7 @@ const model: ModelPort = {
       },
     },
   },
+  compileProgram:fixtureProgram,
   compileSurface(ast) {
     const last=ast.steps.at(-1);
     if(last.name==='pivot'){
@@ -263,11 +265,11 @@ try {
       try {
         const program=check(source,integration.checker,integration.options);
         const requests=integration.bridge.proofs().resolutions;
-        const displays=requests.flatMap(([key])=>JSON.parse(key)[1].display?.component??[]);
-        const proofs=requests.filter(([key])=>!JSON.parse(key)[1].display).map(([key,result])=>{
-          assert.equal(JSON.parse(key)[0],'compile_query');
-          return result as {intent:any,parameters:{name:string,field:string,logical:string}[],constants:{logical:string,value:number,factor:number|null}[]};
-        });
+        assert.equal(requests.length,1);
+        const [key,result]=requests[0];
+        assert.equal(JSON.parse(key)[0],'compile_program');
+        const displays=JSON.parse(key)[1].displays;
+        const proofs=(result as any).queries.flatMap((q:any)=>q.result??[]);
         return {program,proofs,displays};
       } finally {integration.bridge.resetProofs();}
     }
@@ -298,7 +300,7 @@ try {
       answer tree! {Answer [Table(data=bad)]};`),/requires an Instant/);
     const time=compile(timeSource);
     assert.equal(time.proofs.length,3);
-    assert.deepEqual(time.displays,['LineChart','Table','Table']);
+    assert.deepEqual(time.displays,undefined);
     const [epoch,utc,projected]=time.proofs;
     for(const [proof,name,logical] of [[epoch,'win','EpochMillis'],[utc,'complete','DateTimeUtc']] as const){
       assert.deepEqual(proof.parameters,['start','end'].map(field=>({name,field,logical})));

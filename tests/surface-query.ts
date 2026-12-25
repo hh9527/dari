@@ -1,3 +1,4 @@
+import {checkDisplay} from '../../lab-ontology/query/src/display.ts';
 import assert from 'node:assert/strict';
 import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
 import {parseQuery} from '../../lab-ontology/query/src/parser.ts';
@@ -38,7 +39,10 @@ try{
  const display=(kind:string,rows:number,columns:number,series?:string,view=false)=>{
   const node=view?parseQuery(`query! {from(ic::NETWORK_DEVICE as d) |> project({label:d.name})
     |> order_by(asc($.label)) |> fit_to_view()}`,0).node:ast();
-  return bridge.compileQueryAst(node,[],1,[],{kind,component:series?'LineChart':'Table',rows,columns,series});
+  const result=bridge.compileQueryAst(node);
+  const shape={container:result.type.container,maxRows:result.type.max_rows??undefined,columns:result.type.result_evidence??undefined};
+  checkDisplay(node,shape,{kind,component:series?'LineChart':'Table',rows,columns,series});
+  return result;
  };
  assert.deepEqual(display('data',3,3,'label').type.ordering,[{key:'label',direction:'asc'}]);
  assert.throws(()=>display('data',3,2,'label'),/proven series bound/);
@@ -101,7 +105,7 @@ try{
  assert.throws(()=>bridge.compileQueryAst(duplicate,[]),/duplicate alias d/i);
  assert.throws(()=>bridge.compileQueryAst(filtered,[external('target'),external('target')]),/duplicate external name/i);
  assert.throws(()=>bridge.compileQueryAst(ast(),[],2),/unsupported query AST version/i);
- console.log('compile_query: result contract, dependency slots, nested exists scope, SQLite execution and rejection cases passed');
+ console.log('compile_program: result contract, dependency slots, nested exists scope, SQLite execution and rejection cases passed');
 }finally{
  db.close();
  await bridge.close();

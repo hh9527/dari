@@ -1,3 +1,4 @@
+import {rowFixture} from './surface-fixture.ts';
 import assert from 'node:assert/strict';
 import {analyze,check,ModelCheckFailure,type ModelPort} from '../packages/dari-core/src/index.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
@@ -6,13 +7,13 @@ import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 const {model}=createFixtureModel();
 const dataset=model.datasets['demo::DeviceKpi'];
 const program=(steps:string,after='')=>`data rows=query! {from(demo::DeviceKpi as a) |> ${steps}}; ${after} answer tree! {Answer []};`;
-type Compile=NonNullable<ModelPort['compileSurface']>;
+type Compile=typeof model.compileSurface;
 type Ast=Parameters<Compile>[0];
 const seen:Ast[]=[];
 function reply(ast:Ast,shape:Omit<ReturnType<Compile>['shape'],'receipt'|'plan'>):ReturnType<Compile>{
  const checked={...shape,plan:null,
   receipt:{contractId:model.contractId,inputDigest:JSON.stringify(ast),consumedStepIds:ast.steps.map((s:Ast,i:number)=>`${i}:${s.name}`)}};
- return {dependencies:[],parameters:[],references:[],shape:checked,validateDisplay:()=>checked};
+ return {dependencies:[],parameters:[],references:[],shape:checked};
 }
 const rejecting:ModelPort={...model,
  relations:{peers:{kind:'relation',id:'peers',symbol:'peers',from:dataset.id,to:dataset.id,
@@ -58,6 +59,8 @@ for(const kind of ['into_one','into_opt'] as const){
     resultKind:converted&&response!=='wrong'?kind:undefined,
     ...(converted?bounds:{minRows:0,maxRows:5})});
   }};
+
+ checker.compileSurface=rowFixture(checker.compileSurface!);
   seen.length=0;
   check(source,checker);
   assert.deepEqual(seen.map(i=>i.steps.at(-1)?.name),alias?['project',kind]:[kind]);
@@ -104,31 +107,13 @@ const pivotModel:ModelPort={...model,compileSurface(ast){
  const result=reply(ast,{container:'table',element:{kind:'schema',fields:{id:device_id.type,name:name.type,cpu:cpu_usage.type}},
   pivot:{index:options.index,columns:options.columns,values:options.values,max_columns:options.max_columns},
   pivotColumnBound:bound,pivotIndexBound:indexBound,maxRows:100});
- return {...result,validateDisplay(display){
-  assert.deepEqual(display,{component:'Table',kind:'pivot',rows:100,columns:14});
-  if(bound===undefined||bound>options.max_columns)throw new ModelCheckFailure([{code:'pivot-column-bound',message:'Fixture cannot prove columns'}]);
-  if(indexBound===undefined)throw new ModelCheckFailure([{code:'pivot-index-bound',message:'Fixture cannot prove index'}]);
-  return result.shape;
- }};
+ return result;
 }};
 assert.equal(analyze(pivotSource,pivotModel,{host:dariHost}).diagnostics[0]?.code,'pivot-column-bound');
 bound=NaN;
 assert.throws(()=>check(pivotSource,pivotModel,{host:dariHost}),/Invalid model pivot bound/);
 bound=1;
 check(pivotSource,pivotModel,{host:dariHost});
-// A display receipt cannot change the query or substitute a different axis.
-for(const mismatch of ['digest','axis']){
- const inconsistent:ModelPort={...pivotModel,compileSurface(...args){
-  const result=pivotModel.compileSurface!(...args);
-  return {...result,validateDisplay(display){
-   const shape=result.validateDisplay(display);
-   return mismatch==='digest'
-   ?{...shape,receipt:{...shape.receipt,inputDigest:'different'}}
-   :{...shape,pivot:{...shape.pivot!,columns:'cpu'}};
-  }};
- }};
- assert.equal(analyze(pivotSource,inconsistent,{host:dariHost}).diagnostics[0]?.code,'model-protocol');
-}
 // A locally visible equality cannot replace the proof of the full axis.
 bound=undefined;
 assert.equal(analyze(pivotSource,pivotModel,{host:dariHost}).diagnostics[0]?.code,'pivot-column-bound');

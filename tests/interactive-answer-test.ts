@@ -1,3 +1,4 @@
+import {fixtureProgram} from '../packages/dari-core/src/testing/model.ts';
 import {reply,type Ast} from './surface-fixture.ts';
 import assert from 'node:assert/strict';
 import {
@@ -30,6 +31,7 @@ function makeModel() {
     contractId: 'interactive-fixture-v1',
     implementationId: 'interactive-fixture-impl-v1',
     datasets: { 'demo::Item': ds },
+    compileProgram:fixtureProgram,
     compileSurface(ast) {
       const vp = ast.steps.at(-1).name==='fit_to_view';
       const order = ast.steps.find((s:Ast)=>s.name==='order_by').args;
@@ -300,6 +302,7 @@ const src = `
       },
       'demo::Item': ds,
     },
+    compileProgram:fixtureProgram,
     compileSurface(ast) {
       const last = ast.steps.at(-1);
       if (last.name === 'pivot') {

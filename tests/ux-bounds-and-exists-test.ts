@@ -1,3 +1,4 @@
+import {fixtureProgram} from '../packages/dari-core/src/testing/model.ts';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -70,7 +71,8 @@ try {
   let unboundedRequests = 0;
   const unboundedModel = {
     ...bridge.model,
-    compileSurface(...args: Parameters<NonNullable<typeof bridge.model.compileSurface>>) {
+    compileProgram:fixtureProgram,
+    compileSurface(...args: Parameters<import('../packages/dari-core/src/model.ts').SurfaceCheck>) {
       unboundedRequests++;
       const [ast] = args;
       assert.deepEqual(ast.steps.map((step: {name:string}) => step.name), ['project']);

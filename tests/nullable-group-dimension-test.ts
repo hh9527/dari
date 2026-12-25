@@ -18,9 +18,9 @@ try {
   const result=check(`data result=query! {from(ic::NETWORK_DEVICE as a)
    |> group_by(${key}) |> project({manufacturer:$.manufacturer,total:count()})
    |> order_by(desc($.total)) |> top(5)};answer tree! {Answer []};`,bridge.model);
-  const proof=bridge.proofs().resolutions.find(([k])=>JSON.parse(k)[0]==='compile_query');
+  const proof=bridge.proofs().resolutions.find(([k])=>JSON.parse(k)[0]==='compile_program');
   assert(proof,key);
-  const {intent}=JSON.parse(JSON.stringify(proof[1]));
+  const {intent}=JSON.parse(JSON.stringify(proof[1])).queries[0].result;
   bridge.resetProofs();
   assert.equal(intent.source.kind,'regroup');
   const projection=intent.source.inputs[0].steps[0];

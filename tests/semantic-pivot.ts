@@ -1,3 +1,5 @@
+import {checkDisplay} from '../../lab-ontology/query/src/display.ts';
+import {observeProgram} from './surface-fixture.ts';
 import assert from 'node:assert/strict';
 import {analyze,check,type CheckedIntent,type ModelCheckPort} from '@local/dari-core';
 import {parseQuery} from '../../lab-ontology/query/src/parser.ts';
@@ -8,13 +10,10 @@ if(!artifact)throw Error('Usage: node tests/semantic-pivot.ts <ontology_ic.wasm>
 const bridge=await openModel(artifact,'Sqlite');
 try{
  let shape:CheckedIntent|undefined;
- const compile=bridge.model.compileSurface;
- assert.ok(compile,'Model must publish compile_query v1');
- const model:ModelCheckPort={...bridge.model,compileSurface(ast,environment,origins){
-  const result=compile(ast,environment,origins);
+ const model:ModelCheckPort={...bridge.model,compileProgram:observeProgram(bridge.model,result=>{
   shape=result.shape;
   return result;
- }};
+ })};
  const device=(id:string,column='k.res_id')=>`${column} == ic::NetworkDeviceById("${id}")`;
  const two=`${device('a')} || ${device('b')}`;
  const query=(value:string,rank:string,filter='',viewport=false,post='')=>{
@@ -79,7 +78,15 @@ try{
   |> group_by({cls:deny_none(d.device_class),st:deny_none(d.unified_status)})
   |> project({cls:$.cls,st:$.st,n:count()})
   |> pivot({index:$.cls,columns:$.st,values:$.n,max_columns:14}) |> fit_to_view()}`,0).node;
- const display=(component:string,rows:number,columns:number)=>bridge.compileQueryAst(ast,[],1,[],{component,rows,columns,kind:'pivot'});
+ const before=bridge.stats.requests;
+ const batch=bridge.compileProgram({queries:[{name:'rows',ast}],outputs:['rows'],environment:[],conversions:[]});
+ const display=(component:string,rows:number,columns:number)=>{
+  const proof=component==='Table'?batch.variants.get('rows#complete')!:batch.queries[0];
+  assert.ok(proof.result);
+  const type=proof.result.type;
+  checkDisplay(ast,{container:type.container,pivot:type.pivot!,pivotIndexBound:type.pivot_index_bound!,pivotColumnBound:type.pivot_column_bound!},{component,rows,columns,kind:'pivot'});
+  return proof.result;
+ };
  const rows=enums.pivotIndexBound!,columns=enums.pivotColumnBound!;
  assert.ok(rows>1&&columns>1);
  const chart=display('LineChart',1,columns);
@@ -98,5 +105,6 @@ try{
  assert.throws(()=>display('Table',rows-1,columns),/proven index bound/);
  assert.throws(()=>display('Table',rows,columns-1),/proven column bound/);
  assert.throws(()=>display('LineChart',1,columns-1),/proven column bound/);
+ assert.equal(bridge.stats.requests-before,1);
  console.log('IC pivot ranking and full axis bounds passed');
 }finally{await bridge.close();}

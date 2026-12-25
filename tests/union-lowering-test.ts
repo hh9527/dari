@@ -140,8 +140,7 @@ const artifact=process.argv[2]??new URL('../../lab-ontology/dist/ontology_ic.was
       `, bridge.model, contextOptions));
 
       // Null extension must happen once, outside the union of matching rows.
-      let sql = '';
-      check(`
+      const program=check(`
         data u = query! { from_union!(ic::AbstractDevice, ic::ALL_DEVICES) };
         data r = query! {
           from(ic::CURRENT_ALARM as a)
@@ -150,11 +149,8 @@ const artifact=process.argv[2]??new URL('../../lab-ontology/dist/ontology_ic.was
           |> order_by(asc($.id)) |> top(5)
         };
         answer tree! { Answer [Table(data = r)] };
-      `, {...bridge.model, compileSurface(...args) {
-        const checked=bridge.model.compileSurface!(...args);
-        sql=bridge.bind(checked.shape.plan,[]).sql;
-        return checked;
-      }}, contextOptions);
+      `, bridge.model, contextOptions);
+      const sql=bridge.bind(program.bindings.get('r')!.modelPlan,[]).sql;
       // Count the outer union lookup independently of member-local joins.
       assert.equal(sql.match(/LEFT JOIN __rel_\d+ AS r/g)?.length,1);
       assert.match(sql,/UNION ALL[\s\S]+LEFT JOIN/);

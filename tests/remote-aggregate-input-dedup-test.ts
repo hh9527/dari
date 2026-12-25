@@ -12,9 +12,9 @@ try {
   |> order_by(desc($.rate_peak)) |> top(20)};answer tree! {Answer []};`;
  bridge.startProofs();
  const program=check(source,bridge.model);
- const entries=bridge.proofs().resolutions.filter(([key])=>JSON.parse(key)[0]==='compile_query');
+ const entries=bridge.proofs().resolutions.filter(([key])=>JSON.parse(key)[0]==='compile_program');
  assert.equal(entries.length,1);
- const {intent}=JSON.parse(JSON.stringify(entries[0][1]));
+ const {intent}=JSON.parse(JSON.stringify(entries[0][1])).queries[0].result;
  assert.equal(intent.source.kind,'regroup');
  assert.equal(intent.source.inputs.length,1);
  assert.deepEqual(intent.steps.map((step:{kind:string})=>step.kind),['group_by','project','order_by','take']);

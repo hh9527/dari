@@ -7,7 +7,7 @@ export type Origins=Parameters<SurfaceCheck>[2];
 export function reply(contractId:string,ast:Ast,shape:Omit<CheckedIntent,'receipt'>):ReturnType<SurfaceCheck>{
  const checked={...shape,receipt:{contractId,inputDigest:createHash('sha256').update(JSON.stringify(ast)).digest('hex'),
   consumedStepIds:ast.steps.map((step:Ast,i:number)=>`${i}:${step.name}`)}};
- return {shape:checked,validateDisplay:()=>checked,dependencies:[],parameters:[],references:[]};
+ return {shape:checked,dependencies:[],parameters:[],references:[]};
 }
 // Use the transport's byte ranges, including when non-ASCII source precedes the query.
 export function located(ast:Ast,origins:Origins,node:Ast,message:string,code?:string):ModelDiagnostic{
@@ -41,4 +41,24 @@ export function compoundFixture(model:ModelCheckPort){
  };
  const compoundModel={...model,datasets:{[compound.symbol]:compound},compileSurface:compoundCheck};
  return {compoundModel,groupedRows};
+}
+
+// Inspect or corrupt a returned proof without issuing another model request.
+export function observeProgram(model:ModelCheckPort,inspect:(result:ReturnType<SurfaceCheck>)=>ReturnType<SurfaceCheck>):NonNullable<ModelCheckPort['compileProgram']>{
+ return (...args)=>{
+  const batch=model.compileProgram!(...args);
+  for(const [key,proof] of batch)if(typeof proof==='function')batch.set(key,(...args)=>inspect(proof(...args)));
+  return batch;
+ };
+}
+// Static relation fixtures have one upstream and one consumer.
+export function relationFixture(upstream:string):NonNullable<ModelCheckPort['compileProgram']>{
+ return function(this:ModelCheckPort & {compileSurface:SurfaceCheck},{queries}){
+  const relation=queries.find(q=>q.name===upstream);
+  return new Map(queries.map(({name})=>[name,name===upstream?'intermediate':(ast,env,origins)=>
+   this.compileSurface!(relation?{...ast,relations:[relation]}:ast,env,origins)]));
+ };
+}
+export function rowFixture(compile:SurfaceCheck):SurfaceCheck{
+ return (ast,env,origins)=>({...compile(ast,env,origins),variant:kind=>compile({...ast,steps:[...ast.steps,{k:'call',name:kind,args:[]}]},env,origins)});
 }

@@ -43,33 +43,58 @@ try{
  await execute(live);
  const proofs=JSON.parse(JSON.stringify(live.bridge.proofs()));
  assert.ok(!('templates' in proofs));
- const operations=proofs.resolutions.map(([key]:[string])=>{
-  const [method,input]=JSON.parse(key);
-  if(method==='validate_display'){assert.ok(input.evidence.receipt);return input.display.component;}
-  assert.equal(method,'compile_query');
-  assert.equal(input.version,1);
-  return (input.display?input.display.component+':':'')+input.ast.steps.map((step:{name:string})=>step.name).join('/');
- });
- assert.deepEqual(operations.sort(),[
-  'filter/project/order_by/top','filter/project/order_by/top/into_opt','count','group_by/project/order_by/top','Table','Table'
- ].sort());
+ assert.equal(proofs.resolutions.length,1);
+ const [method,input]=JSON.parse(proofs.resolutions[0][0]);
+ assert.equal(method,'compile_program');
+ assert.equal(input.displays,undefined);
+ assert.deepEqual(input.queries.map((q:any)=>q.name),['rows','total','groups']);
+ assert.deepEqual(input.conversions,[{name:'rows',kind:'into_opt'}]);
  const replay=await createIntegration({proofs,sqlite});
  try{await execute(replay);}finally{await replay.close();}
 
  const swapped=structuredClone(proofs);
- const displays=swapped.resolutions.filter(([key]:[string])=>JSON.parse(key)[0]==='validate_display');
- displays[0][1]=displays[1][1];
+ swapped.resolutions[0][1].variants[0].result=swapped.resolutions[0][1].queries[1].result;
  const invalid=await createIntegration({proofs:swapped,sqlite});
  try{
-  assert.throws(()=>check(source,invalid.checker,invalid.options),/Inconsistent display proof receipt/);
+  assert.throws(()=>check(source,invalid.checker,invalid.options),/Inconsistent query variant/);
  }finally{await invalid.close();}
  const altered=structuredClone(proofs);
- altered.resolutions[0][1].type.max_rows=42;
+ altered.resolutions[0][1].queries[0].result.type.max_rows=42;
  const mismatched=await createIntegration({proofs:altered,sqlite});
  try{
   assert.throws(()=>check(source,mismatched.checker,mismatched.options),/Inconsistent query result type for max_rows/);
  }finally{await mismatched.close();}
  live.bridge.resetProofs();
+ const mixed=`data first=query! {from(ic::NETWORK_DEVICE as d) |> count()};
+ data target="B";
+ data rows=query! {from(ic::NETWORK_DEVICE as d) |> filter(d.name==target) |> count()};
+ answer tree! {Answer [UseValue(ref=rows)]};`;
+ const start=live.bridge.stats.requests;
+ const mixedPlan=check(mixed,live.checker,live.options);
+ assert.equal(live.bridge.stats.requests-start,1);
+ const resolved=await resolve(mixedPlan,{}, {model:live.executor,contextContractId:live.options.contextContractId});
+ assert.equal(resolved.values.rows,2);
+ assert.throws(()=>check(mixed.replace('data target="B";','').replace('answer tree!', 'data target="B"; answer tree!'),live.checker,live.options),/unknown external name target/);
+ const shared=`data stats=query! {from(ic::NETWORK_DEVICE as d) |> group_by({}) |> project({n:count()}) |> into_one()};
+ data rows=query! {from(ic::SERVER_FAN as d) |> filter(deny_none(d.slot_number < stats.n)) |> count()};
+ answer tree! {Answer [UseValue(ref=rows)]};`;
+ const dependent=check(shared,live.checker,live.options);
+ assert.deepEqual(dependent.bindings.get('rows')!.parameters![0].path,['stats','n']);
+ assert.deepEqual(live.bridge.bind(dependent.bindings.get('rows')!.modelPlan,[10]).bindings,[1,10]);
+ const average=`data stats=query! {from(ic::STORAGE_DEVICE as s)
+  |> group_by({}) |> project({mean:avg(s.capacity)}) |> into_one()};
+ data rows=query! {from(ic::STORAGE_DEVICE as s) |> filter(deny_none(s.capacity < stats.mean)) |> count()};
+ answer tree! {Answer [UseValue(ref=rows)]};`;
+ const capacity=check(average,live.checker,live.options);
+ assert.deepEqual(capacity.bindings.get('rows')!.parameters![0].path,['stats','mean']);
+ assert.throws(()=>check(average.replace('from(ic::STORAGE_DEVICE as s) |> filter(deny_none(s.capacity',
+  'from(ic::NETWORK_DEVICE_KPI as s) |> filter(deny_none(s.cpu_usage'),live.checker,live.options),/incompatible dimensional families/);
+ const time=`data ctx=context! {now:Context::Now};
+ data rows=query! {from(ic::CURRENT_ALARM as a) |> filter(a.occur_utc < ctx.now) |> count()};
+ answer tree! {Answer [UseValue(ref=rows)]};`;
+ const timestamp=check(time,live.checker,live.options).bindings.get('rows')!;
+ assert.deepEqual(timestamp.parameters![0].path,['ctx','now']);
+ assert.ok(live.bridge.bind(timestamp.modelPlan,[1798185600000]).bindings.length>=1);
  const simple=lookup+'\nanswer tree! {Answer [Table(data=rows)]};';
  const bad=simple.replace('d.name == target','z.name == target');
  const alias=analyze(bad,live.checker,live.options).diagnostics;
@@ -82,7 +107,7 @@ try{
  const bounds=analyze(wide,live.checker,live.options).diagnostics;
  assert.deepEqual(bounds.map(d=>d.code),['optional-row-bound']);
  assert.equal(bounds[0].at,wide.indexOf('into_opt'));
- console.log('Host compile_query: SQLite lookup, count, grouped top, JSON proof replay, alias spans and into_opt bounds passed');
+ console.log('Host compile_program: SQLite lookup, count, grouped top, JSON proof replay, alias spans and into_opt bounds passed');
 }finally{
  await live.close();
  await sqlite.close();

@@ -1,3 +1,4 @@
+import {rowFixture} from './surface-fixture.ts';
 import assert from 'node:assert/strict';
 import {check} from '../packages/dari-core/src/compiler.ts';
 import {DiagnosticFailure} from '../packages/dari-core/src/diagnostics.ts';
@@ -64,6 +65,8 @@ const exactModel: ModelCheckPort = {
    element:{kind:'schema',fields},plan:{tag:scalar?'count_distinct':'query',fields:Object.keys(fields)}});
  }
 };
+ exactModel.compileSurface=rowFixture(exactModel.compileSurface!);
+
 
 function diagnostic(source:string,code:string,model=exactModel,host?:NonNullable<Parameters<typeof check>[2]>['host']){
  try{check(source,model,{host});}

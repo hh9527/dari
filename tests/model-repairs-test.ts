@@ -1,3 +1,4 @@
+import {relationFixture} from './surface-fixture.ts';
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
@@ -38,7 +39,7 @@ function rejected(source:string,message:string,expression?:string,meta?:{code?:s
  const span=expression?new SourceOffsets(source).toBytes(source.indexOf(expression),source.indexOf(expression)+expression.length):undefined;
  const devId=model.datasets['demo::DeviceKpi'].id;
  const fullMessage=meta?`${message}\n@model-diag ${JSON.stringify({code:meta.code??'',reason:meta.reason??'',suggestion:meta.suggestion??''})}`:message;
- const checker={...model,queryInputs:ic.model.queryInputs,types:{...model.types,'demo::TenantId':{...model.types['demo::TenantId'],modelLogical:'types/demo_tenant'}},relations:{...model.relations,'demo::Peer':{
+ const checker={...model,types:{...model.types,'demo::TenantId':{...model.types['demo::TenantId'],modelLogical:'types/demo_tenant'}},relations:{...model.relations,'demo::Peer':{
   kind:'relation' as const,id:'peer',symbol:'demo::Peer',from:devId,to:devId,
   fromCardinality:'One' as const,toCardinality:'Many0' as const,fromRole:'peer',toRole:'source'
  }},compileSurface(){throw new ModelCheckFailure([{message:fullMessage,locs:span?[{source:'<input>',start:{offset:span.start},end:{offset:span.end}}]:[]}]);}};
@@ -173,7 +174,7 @@ for(const [ranking,expression,field] of [
 const withSortKey=partitionDraft('top_per({device: $.device}, desc($.ts), 1)',', ts:k.cpu_usage');
 check(withSortKey,ic.model);
 
-const partitionModel={...model,queryInputs:ic.model.queryInputs,compileSurface:((ast)=>{
+const partitionModel={...model,compileProgram:relationFixture('ranked'),compileSurface:((ast)=>{
  assert.deepEqual(ast.relations.map((r:Ast)=>r.name),['ranked']);
  const [projection,join]=ast.steps;
  assert.deepEqual(projection.args[0].fields[0].value.path,['a','device_id']);
@@ -332,7 +333,7 @@ function capturePeerPlan(source:string){
   plan=ast;
   throw new ModelCheckFailure([{message:'captured peer plan'}]);
  };
- assert.match(analyze(source,{...ic.model,compileSurface:capture}).diagnostics[0].message,/captured peer plan/);
+ assert.match(analyze(source,{...ic.model,compileProgram:relationFixture('selected'),compileSurface:capture}).diagnostics[0].message,/captured peer plan/);
  assert(plan);
  assert.deepEqual(plan.relations.map((r:Ast)=>r.name),['selected']);
  assert.deepEqual(plan.relations[0].ast.steps[0].args[0].fields[0].value.path,['c','id']);

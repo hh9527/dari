@@ -1,3 +1,4 @@
+import {observeProgram} from './surface-fixture.ts';
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 import {check} from '@local/dari-core';
@@ -14,10 +15,10 @@ async function verify(dataset:string,steps:string,expected:[string,string][]){
  bridge.startProofs();
  const {warnings}=check(source,bridge.model);
  const proofs=bridge.proofs();
- const results=proofs.resolutions.filter(([key])=>JSON.parse(key)[0]==='compile_query');
+ const results=proofs.resolutions.filter(([key])=>JSON.parse(key)[0]==='compile_program');
  assert.equal(results.length,1);
  // Inspect the original wasm reply independently of the host's diagnostics.
- const wire=results[0][1] as {warnings:{code:string;at:number;end:number}[]};
+ const wire=(results[0][1] as any).queries[0].result as {warnings:{code:string;at:number;end:number}[]};
  assert.deepEqual(wire.warnings.map(w=>[w.code,source.slice(w.at,w.end)]),expected,steps);
  assert.deepEqual(warnings.map(w=>[w.code,w.expression]),expected,steps);
  for(const w of warnings){
@@ -31,11 +32,10 @@ async function verify(dataset:string,steps:string,expected:[string,string][]){
   const replay=await replayModel(proofs);
   try{assert.deepEqual(check(source,replay.model).warnings,warnings);}finally{await replay.close();}
   // Even a model that omits warnings must not trigger host inference.
-  const silent={...bridge.model,compileSurface(...args:Parameters<NonNullable<typeof bridge.model.compileSurface>>){
-   const {warnings:omitted,...result}=bridge.model.compileSurface!(...args);
+  const silent={...bridge.model,compileProgram:observeProgram(bridge.model,({warnings:omitted,...result})=>{
    assert.equal(omitted?.length,expected.length);
    return result;
-  }};
+  })};
   assert.deepEqual(check(source,silent).warnings,[]);
  }
  bridge.resetProofs();
