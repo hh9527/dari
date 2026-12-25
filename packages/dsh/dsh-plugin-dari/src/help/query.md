@@ -2,6 +2,8 @@
 
 `data rows = query! { from(DATASET as a) |> ... };` 由单条流式管道组成。图节点通过 `from(... as x)`、`connect(x->role as y)`、`exists(x->role as y, ...)` 绑定；`project` 之后一律用 `$.列名`；可复用的中间查询提取为顶层 `data`。与行无关的外部表达式按类型作为查询参数传入。只用于后续远端组合的中间表可保留全量，见 `faq::INTERMEDIATE_QUERY`。
 
+按输入行的字段值筛选时，直接写 `filter(starts_with(a.name, "test"))` 或 `filter(in_subnet(a.ip_address_ipv4, "10.137.0.0/16"))`。若名称已投影为 `name`，写 `filter(starts_with($.name, "test"))`。误写 `filter(exists(a.name, starts_with($, "test")))` 会在裸 `$` 处报错。使用 `exists(left.field, right.field)` 匹配另一关系的列值，或用 `exists(a->role as peer, peer.field == ...)` 沿关系筛选对端。
+
 独立执行或面向展示的远端查询只需落入**有限视界**，无需手算取回行数。以下算子自然构成有限视界：
 
 - **汇总与标量**：`count()`、`count_distinct(...)`、`group_by({})`、`into_one()`、`into_opt()`（均无需限行）。
