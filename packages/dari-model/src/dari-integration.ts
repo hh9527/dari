@@ -53,7 +53,7 @@ export async function createIntegration(options:{model?:string;database?:string;
    const axis=column(index),key=column(series),value=column(values);
    columns.push({...axis,name:'first_index'},{...axis,name:'last_index'});
    if(query.overviewPivotPacked){
-    columns.push(integer('series_count'));
+    columns.push(integer('series_count'),integer('column_count'),integer('null_axes'),integer('duplicate_coordinates'));
     if(query.pivot.rank_columns)columns.push(integer('candidate_count'));
     for(let slot=0;slot<max_columns;slot++){
      columns.push({...key,name:'k'+slot,nullable:true},...metrics(value,'min'+slot,'avg'+slot,'max'+slot,'cnt'+slot,true));
@@ -82,7 +82,16 @@ export async function createIntegration(options:{model?:string;database?:string;
   if(query.isPivotOverview){
    const byBucket=new Map<number,OverviewBucket>();
    const maxColumns=query.pivot!.max_columns;
+   if(rawRows.length>0){
+    const first=rawRows[0];
+    if(Number(first.null_axes??0)>0)throw Error('Pivot overview contains null axis values');
+    if(Number(first.duplicate_coordinates??0)>0)throw Error('Pivot overview contains duplicate coordinates');
+    if(first.column_count!==undefined&&first.column_count!==null&&Number(first.column_count)>maxColumns){
+     throw Error('Pivot overview columns exceed max_columns ('+maxColumns+')');
+    }
+   }
    for(const row of rawRows){
+    if(row.bucket===null||row.bucket===undefined)continue;
     const bucket=Number(row.bucket);
     let entry=byBucket.get(bucket);
     if(!entry){
