@@ -25,6 +25,13 @@ type Statement=Fragment&{prefix?:Fragment[]|null};
 type WireTemplate=Statement&{ordering?:{key:string;direction:'asc'|'desc'}[];result_evidence?:import('../../dari-core/src/model.ts').ColumnEvidence[];result_kind?:import('../../dari-core/src/model.ts').ResultKind;pivot_column_bound?:number|null;pivot_index_bound?:number|null;pivot_rank?:Statement|null;pivot_packed?:boolean|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;viewport?:import('../../dari-core/src/model.ts').ViewportContract|null;overview_prefix?:Fragment[]|null;overview_sql?:string|null;overview_pivot_packed?:boolean|null;overview_numeric_cols?:string[]|null;overview_axis_cols?:string[]|null;boundary_tie?:{limit:number;keys:string[];display_keys:string[]}|null;container:'table'|'option'|'viewport';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(UqlResultColumn&{logical:string;measure?:WireMeasure|null})[];min_rows?:number|null;max_rows:number|null;key_columns?:string[]|null};
 type SurfaceDisplay=import('../../dari-core/src/model.ts').SurfaceDisplay;
 type QueryExternal={name:string;logical:string;nullable:boolean;value?:unknown};
+type QueryProgram={
+    queries:{name:string;ast:Node}[];
+    environment:QueryExternal[];
+    outputs:string[];
+    displays:{name:string;display:SurfaceDisplay}[];
+};
+type Outcome<T>={name:string;diagnostics:import('@local/dari-core').ModelDiagnostic[];blocked:string[];result:T|null};
 type CompiledQuery={
     type:Pick<WireTemplate,'ordering'|'boundary_tie'|'columns'|'min_rows'|'max_rows'|'key_columns'|'result_evidence'|'container'|'receipt'|'result_kind'|'viewport'|'pivot'|'pivot_index_bound'|'pivot_column_bound'>;
     plan:WireTemplate;
@@ -398,7 +405,10 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
     function compileQueryAst(ast:Node,environment:readonly QueryExternal[]=[],version=1,origins:InputOrigin[]=[],display?:SurfaceDisplay){
         const input={version,ast,environment,dialect,...(display?{display}:{}),
             ...(contract.default_max_rows!==undefined?{max_rows:contract.default_max_rows}:{})};
-        const {type,plan,intent,dependencies,parameters,constants:literals,references,warnings=[]}:CompiledQuery=resolve('compile_query',input,origins);
+        return verifyQuery(resolve('compile_query',input,origins),environment);
+    }
+    function verifyQuery(result:CompiledQuery,environment:readonly QueryExternal[]){
+        const {type,plan,intent,dependencies,parameters,constants:literals,references,warnings=[]}=result;
         for(const key of ['ordering','boundary_tie','columns','container','receipt','result_kind','min_rows','max_rows','result_evidence','key_columns','viewport','pivot','pivot_index_bound','pivot_column_bound'] as const){
             if(JSON.stringify(type[key])!==JSON.stringify(plan[key]))throw Error('Inconsistent query result type for '+key);
         }
@@ -437,6 +447,45 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             parameterTypes.set(index,model.quantityTypes?.[logical]??parsed.business(logical,logical));
         }
         return {type,intent,plan:{...plan,constants,parameterTypes},dependencies,parameters,references,warnings};
+    }
+    function compileProgram(program:QueryProgram,origins:InputOrigin[]=[]){
+        const input={...program,version:1,dialect,max_rows:contract.default_max_rows??null};
+        const response:{accepted:boolean;queries:Outcome<CompiledQuery>[];displays:Outcome<ProofReceipt|CompiledQuery>[]}=resolve('compile_program',input,origins);
+        if(response.queries.length!==program.queries.length||response.displays.length!==program.displays.length)
+            throw Error('Incomplete program proof');
+        const environment=[...program.environment];
+        const queries=response.queries.map((item,index)=>{
+            if(item.name!==program.queries[index].name)throw Error('Unexpected program declaration');
+            const result=item.result?verifyQuery(item.result,environment):undefined;
+            if(result?.type.result_kind==='into_scalar'){
+                const [column]=result.type.columns;
+                if(result.type.columns.length!==1||column.nullable||column.name!=='count'||column.logical!=='Int')
+                    throw Error('Invalid scalar program dependency');
+                environment.push({name:item.name,logical:column.logical,nullable:false});
+            }
+            return {...item,result};
+        });
+        const roots=new Map(queries.map(item=>[item.name,item.result]));
+        const displays=response.displays.map((item,index)=>{
+            const use=program.displays[index];
+            if(item.name!==use.name)throw Error('Unexpected display target');
+            const proof=item.result;
+            if(!proof)return {...item,result:undefined};
+            const root=roots.get(item.name);
+            if(!root)throw Error('Display has no query proof');
+            const complete=use.display.component==='Table'&&use.display.kind==='pivot'&&root.type.container==='viewport';
+            if('plan' in proof){
+                if(!complete||proof.type.container!=='table'||JSON.stringify(root.type.columns)!==JSON.stringify(proof.type.columns)||
+                   JSON.stringify(root.parameters)!==JSON.stringify(proof.parameters))throw Error('Unexpected program display plan');
+                return {...item,result:verifyQuery(proof,environment)};
+            }
+            if(complete||JSON.stringify(proof)!==JSON.stringify(root.type.receipt))throw Error('Inconsistent program display proof');
+            return {...item,result:root};
+        });
+        if(response.accepted&&(program.outputs.some(name=>!roots.get(name))||displays.some(d=>!d.result)||
+           queries.some(q=>q.blocked.length||q.diagnostics.some(d=>('severity' in d)&&d.severity==='Error'))))
+            throw Error('Incomplete program proof');
+        return {accepted:response.accepted,queries,displays};
     }
     function bind(plan:unknown,parameters:unknown[],total=false,bindingTypes?:string[],viewport?:import('../../dari-core/src/model.ts').ViewportSlice){
             const {checked=plan as WireTemplate,constants,parameterTypes}=plan as {checked?:WireTemplate;constants:Map<number,unknown>;parameterTypes:Map<number,Type>};
@@ -580,7 +629,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
     }:undefined;
     if(compileSurface)model.queryInputs=batch=>resolve('query_inputs',batch);
     model.compileSurface=compileSurface;
-    return {model,bind,compileQueryAst,stats,contract,codecs,
+    return {model,bind,compileProgram,compileQueryAst,stats,contract,codecs,
         proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,resolutions:[...resolutions]};},
         startProofs(){resolutions.clear();recording=true;},
         resetProofs(){resolutions.clear();recording=false;},
