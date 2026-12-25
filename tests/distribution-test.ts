@@ -17,7 +17,9 @@ try{
  const integration=join(root,'integration.mjs');writeFileSync(integration,`import {createFixtureModel} from ${JSON.stringify(pathToFileURL(join(repository,'packages/dari-core/src/testing/model.ts')).href)};import {DatabaseSync} from 'node:sqlite';export function createIntegration(options){let db;const {model}=createFixtureModel({query(sql,args){db??=new DatabaseSync(options.database,{readOnly:true});return db.prepare(sql).all(...args);}});return {checker:model,executor:model,close(){db?.close();}};}`);
  const db=new DatabaseSync(dbfile);db.exec("CREATE TABLE devices(id TEXT,name TEXT,cpu REAL,tenant TEXT);INSERT INTO devices VALUES('a','A',20,'t'),('b','B',50,'t')");db.close();
  assert.match(run([cli,'check',file,'--integration',integration]),/highest: Option/);
- assert.match(run([cli,'run',file,'--integration',integration,'--database',dbfile,'--inputs','{"request":{"floor":5}}']),/50/);
+ const runWithFloor=(floor:number)=>run([cli,'run',file,'--integration',integration,'--database',dbfile,'--inputs',JSON.stringify({request:{floor}})]);
+ assert.match(runWithFloor(5),/50/);
+ assert.doesNotMatch(runWithFloor(55),/50/);
  const requests=[{id:1,method:'check',source:'answer tree! {Answer []};'},{id:2,method:'resolve',source:'data x=1;answer tree! {Answer [UseValue(ref=x)]};'}].map(v=>JSON.stringify(v)).join('\n')+'\n';
  const replies=run([cli,'serve','--database',dbfile],requests).trim().split('\n').map(v=>JSON.parse(v));assert(!replies[0].error);assert.equal(replies[1].result.answer,'*1*');
  const local='data input=table([{n:1}]);data output=query_local! {from(input).as!(r) |> project({n:r.n})};answer tree! {Answer []};';

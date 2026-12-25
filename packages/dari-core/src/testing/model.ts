@@ -69,6 +69,7 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
             fail('from cannot use '+(table?.path?.[0]??source?.name)+' in the single-table fixture');
         const alias=root.k==='bind'?root.name:'$';
         const references:ReturnType<SurfaceCheck>['references']=[];
+        if(root.k==='bind')references.push({at:root.nameAt,alias,dataset:dataset.symbol});
         const parameters:ReturnType<SurfaceCheck>['parameters']=[];
         const slots:Slot[]=[];
         const output:Record<string,MemberSymbol>=Object.create(null);
@@ -83,7 +84,7 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
             return dataset.members[key];
         }
         function operand(n:Node){
-            if(n.k==='projection'||n.k==='ref'&&n.path.length===2){
+            if(n.k==='projection'||n.k==='ref'&&n.path[0]===alias){
                 const m=member(n);
                 return {sql:mapping[m.id],type:m.type,measure:m.kind==='measure'};
             }
@@ -91,8 +92,8 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
                 slots.push({kind:'literal',value:n.value});
                 return {sql:'?',type:{kind:'scalar',name:n.literal},measure:false};
             }
-            if(n.k!=='ref'||n.path.length!==1)fail('Expected a fixture scalar');
-            const name=n.path[0];
+            if(n.k!=='ref'||!n.path.length)fail('Expected a fixture scalar');
+            const name=n.path.join('.');
             const ext=environment.find(e=>e.name===name)??fail('Unknown external name '+name);
             const scalar:Type={kind:'scalar',name:ext.logical};
             const type=ext.nullable?optional(scalar):scalar;
@@ -143,7 +144,7 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
                 viewport=true;
             }else fail('Unsupported fixture operation '+step.name);
         }
-        const receipt={contractId:model.contractId,inputDigest:createHash('sha256').update(JSON.stringify({ast,environment})).digest('hex'),
+        const receipt={contractId:model.contractId,inputDigest:createHash('sha256').update(JSON.stringify({ast,environment},(key,value)=>['at','end','sourceStart','keyEnd','nameAt','roleAt'].includes(key)?undefined:value)).digest('hex'),
             consumedStepIds:steps.map((step,i)=>`${i}:${step.name}`)};
         const shape=prepare(output,filter,order,take,slots,resultKind,receipt,viewport);
         stats.checks++;

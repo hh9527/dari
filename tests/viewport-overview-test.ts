@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { check, resolve, resolveWidgetViewport } from '@local/dari-core';
+import { analyze, check, resolve, resolveWidgetViewport } from '@local/dari-core';
 import { createIntegration } from '@local/dari-model';
 
 const wasmPath = process.argv[2] ?? fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm', import.meta.url));
@@ -168,16 +168,27 @@ try {
     };
   `;
   const unranked = pivotSrc.replace(/max_columns: 3,\s+rank_columns: \[.*\]/, 'max_columns: 2');
-  assert.throws(() => check(unranked, integration.checker, integration.options),
-    /CheckFailed[\s\S]*LineChart \(series\): Pivot requires a proven column bound[\s\S]*rank_columns/);
+  function columnFailure(source:string, expected:number|undefined) {
+    const bounds:(number|undefined)[]=[];
+    const {diagnostics}=analyze(source,{...integration.checker,compileSurface(...args){
+      const result=integration.checker.compileSurface!(...args);
+      bounds.push(result.shape.pivotColumnBound);
+      return result;
+    }},integration.options);
+    assert.deepEqual(bounds,[expected]);
+    assert.deepEqual(diagnostics.map(d=>d.code),['pivot-column-bound'],JSON.stringify(diagnostics));
+    assert.match(diagnostics[0].message,/max_columns \(2\)/);
+  }
+  columnFailure(unranked,undefined);
   const bounded = unranked.replace(/filter\(.*\)/, 'filter(k.res_id == ic::NetworkDeviceById("dev-1") || k.res_id == ic::NetworkDeviceById("dev-2"))');
   const boundedPlan = check(bounded, {
     ...integration.checker,
-    check_type(intent, encoded) {
-      const checked = integration.checker.check_type(intent, encoded);
+    compileSurface(...args) {
+      const result = integration.checker.compileSurface!(...args);
+      const checked = result.shape;
       assert.equal(checked.pivotColumnBound, 2, `Expected proof for both filtered devices from ${wasmPath}`);
       assert.equal(checked.pivotIndexBound, undefined);
-      return checked;
+      return result;
     },
   }, integration.options);
   const boundedResult = await resolve(boundedPlan, {}, {
@@ -186,47 +197,73 @@ try {
   const boundedSeries = boundedResult.answerWidgets![0].chartPayload?.option?.series as {name: string}[];
   assert.deepEqual(boundedSeries.map(item => item.name).sort(), ['dev-1', 'dev-2']);
   const tooMany = bounded.replace('"dev-2"))', '"dev-2") || k.res_id == ic::NetworkDeviceById("dev-3"))');
-  assert.throws(() => check(tooMany, integration.checker, integration.options), /column bound 3 exceeds max_columns \(2\)/);
+  columnFailure(tooMany,3);
   const overflow = check(unranked, {
     ...integration.checker,
-    check_type(intent, encoded) {
-      return { ...integration.checker.check_type(intent, encoded), pivotColumnBound: 2 };
+    compileSurface(...args) {
+      const result = integration.checker.compileSurface!(...args);
+      return { ...result, shape: { ...result.shape, pivotColumnBound: 2 } };
     },
   }, integration.options);
   await assert.rejects(
     resolve(overflow, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true }),
-    { message: /^SubmitFailed\n[\s\S]*L7:\d+ \[series\]: Pivot (?:overview )?columns exceed max_columns \(2\)[\s\S]*修复建议：.*rank_columns/ }
+    { message: /^SubmitFailed\n[\s\S]*L2:19 \[series\]: Pivot (?:overview )?columns exceed max_columns \(2\)[\s\S]*修复建议：.*rank_columns/ }
   );
   const priority = '[desc(window_measure($.cpu)), asc($.dev)]';
-  const shared = `
-    data series = query! {
+  const rankedQuery = (limit:number) => `query! {
       from(ic::NETWORK_DEVICE_KPI as k)
-      |> filter(starts_with(k.device_name, "Bar-"))
-      |> group_by({ ts: deny_none(fixed_bucket(k.ts, Instant("2026-12-01T00:00:00Z"), days(1), 10)), dev: k.res_id })
+      |> filter(starts_with(k.device_name, "Bar-") && in_range(k.ts, window))
+      |> group_by({ ts: deny_none(fixed_bucket(k.ts, window.start, days(1), 10)), dev: k.res_id })
       |> project({ ts: $.ts, dev: $.dev, cpu: avg(k.cpu_usage) })
-      |> pivot({index: $.ts, columns: $.dev, values: $.cpu, max_columns: 12, rank_columns: ${priority}})
-      |> fit_to_view({columns: ${priority}})
-    };
-    answer tree! { Answer [LineChart(data = series), Table(data = series)] };
-  `;
-  const render = (source: string) => resolve(check(source, integration.checker, integration.options), {}, {
+      |> pivot({index: $.ts, columns: $.dev, values: $.cpu, max_columns: ${limit}, rank_columns: ${priority}})
+    `;
+  const range = 'data window = rolling_range(Instant("2026-12-11T00:00:00Z"), days(10));';
+  const plain = `${range} data series = ${rankedQuery(12)}};
+    answer tree! { Answer [LineChart(data = series), Table(data = series)] };`;
+  const compile = (source:string) => check(source, integration.checker, integration.options);
+  const render = (program:ReturnType<typeof compile>) => resolve(program, {}, {
     model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true,
   });
-  const plain = shared.replace(`|> fit_to_view({columns: ${priority}})`, '');
-  assert.throws(() => check(plain, integration.checker, integration.options), /LineChart .*column bound 12/);
-  assert.throws(() => check(shared.replace('fit_to_view({columns: [desc(window_measure($.cpu))', 'fit_to_view({columns: [desc(first_last_decline($.cpu))'), integration.checker, integration.options), /same order/);
-  const full = await render(plain.replace('LineChart(data = series), ', ''));
+  assert.throws(() => compile(plain), /Pivot requires a proven column bound within max_columns \(10\)/);
+  const conflicting = 'fit_to_view({columns: [desc(first_last_decline($.cpu)), asc($.dev)]})';
+  const [conflict] = analyze(plain.replace('};\n    answer', `|> ${conflicting}};\n    answer`),integration.checker,integration.options).diagnostics;
+  assert.equal(conflict.stage,'model');
+  assert.equal(conflict.expression,conflicting);
+  assert.match(conflict.message,/unexpected result arguments/);
+  const full = await render(compile(plain.replace('LineChart(data = series), ', '')));
   assert.match(full.answerWidgets![0].summary!, /13 列/);
-  for (const source of [shared, shared.replace('LineChart(data = series), Table(data = series)', 'Table(data = series), LineChart(data = series)')]) {
-    const result = await render(source);
+  // Surface v1 accepts fit_to_view() without arguments. Compile the two limits
+  // separately and supply only the display policy to the runtime fixture.
+  // Both plans, their candidate counts and their rows come from the IC model.
+  const rankedView = (businessLimit?:number, tableFirst=false) => {
+    const limit=Math.min(businessLimit??10,10);
+    const widgets=['LineChart(data = series)'];
+    const separate=businessLimit!==undefined && businessLimit>limit;
+    if(businessLimit!==undefined)widgets.push(`Table(data = ${separate?'complete':'series'})`);
+    if(tableFirst)widgets.reverse();
+    const program=compile(`${range}
+      data series = ${rankedQuery(limit)} |> fit_to_view()};
+      ${separate?`data complete = ${rankedQuery(businessLimit)}};`:''}
+      answer tree! { Answer [${widgets.join(', ')}] };`);
+    const series=program.bindings.get('series')!;
+    assert.equal(series.pivot?.max_columns,limit);
+    assert.equal(series.pivot?.rank_columns,'WindowMeasureDescKeyAsc');
+    assert.equal(series.type.evidence?.pivotIndexBound,10);
+    const complete=program.bindings.get('complete');
+    if(separate)assert.equal(complete!.pivot?.rank_columns,series.pivot.rank_columns);
+    program.bindings.set('series',{...series,viewPriority:true,businessSeriesLimit:complete?.pivot?.max_columns??businessLimit});
+    return render(program);
+  };
+  for(const tableFirst of [true,false]){
+    const result = await rankedView(12,tableFirst);
     const summaries = result.answerWidgets!.map(w => w.summary).join(' ');
     assert.match(summaries, /共 12 条序列，按全窗度量降序显示前 10 条/);
     assert.match(summaries, /13 列/);
   }
-  const five = await render(shared.replace('max_columns: 12', 'max_columns: 5'));
+  const five = await rankedView(5);
   assert.match(five.answerWidgets![1].summary!, /6 列/);
   assert.doesNotMatch(five.answerWidgets![0].summary!, /显示前/);
-  const adaptive = await render(shared.replace(`, max_columns: 12, rank_columns: ${priority}`, '').replace(', Table(data = series)', ''));
+  const adaptive = await rankedView();
   assert.match(adaptive.answerWidgets![0].summary!, /共 80 条序列，按全窗度量降序显示前 10 条/);
   assert.match(adaptive.dataDocument, /共 80 条序列/);
   const p2 = check(pivotSrc, integration.checker, integration.options);
@@ -330,7 +367,7 @@ try {
       |> fit_to_view()
     };
     answer tree! { Answer [Table(data = series)] };
-  `, integration.checker, integration.options), /Table .*requires a proven pivot index bound/);
+  `, integration.checker, integration.options), /Pivot requires a proven index bound/);
 
   // 6. Long-table multi-series LineChart rejects fit_to_view()
   assert.throws(() => check(`
@@ -488,9 +525,10 @@ try {
         answer tree! { Answer [] };
       `, {
         ...uql.checker,
-        check_type(intent, encoded) {
+        compileSurface(...args) {
           // Simulate a remote result violating the model's proven series bound.
-          return { ...uql.checker.check_type(intent, encoded), pivotColumnBound: 10 };
+          const result = uql.checker.compileSurface!(...args);
+          return { ...result, shape: { ...result.shape, pivotColumnBound: 10 } };
         },
       }, uql.options);
       return uql.executor.execute(program.bindings.get('trend')!.modelPlan, [], false,

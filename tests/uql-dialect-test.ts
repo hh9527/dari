@@ -1,3 +1,4 @@
+import {reply,type Ast} from './surface-fixture.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -48,7 +49,7 @@ console.log('UQL 执行器：空路径、工厂契约与 read/close 校验');
 
 // 异步并发与 SQLite async worker 回归测试
 import {DatabaseSync} from 'node:sqlite';
-import {check, resolve, proofTarget, type ModelPort} from '../packages/dari-core/src/index.ts';
+import {check, resolve, type ModelPort} from '../packages/dari-core/src/index.ts';
 import {openSqlite} from '../packages/dari-model/src/sqlite-executor.ts';
 
 {
@@ -63,13 +64,15 @@ import {openSqlite} from '../packages/dari-model/src/sqlite-executor.ts';
         members: {id: {symbol: 'id', kind: 'dimension', id: 'id', owner: 'item', type: {kind: 'scalar', name: 'String'}}},
       },
     },
-    check_type(intent, encoded) {
-      return {
+    compileSurface(ast) {
+      assert.deepEqual(ast.steps.map((s:Ast)=>s.name),['project','order_by','top']);
+      const limit=ast.steps.at(-1).args[0].value;
+      assert.equal(limit,1);
+      return reply('async-uql-v1',ast,{
         element: {kind: 'schema', fields: {id: {kind: 'scalar', name: 'String'}}},
-        container: 'table', minRows: 0, maxRows: 1,
-        receipt: proofTarget(intent, 'async-uql-v1', encoded),
+        container: 'table', minRows: 0, maxRows: limit,
         plan: {},
-      };
+      });
     },
     async execute() {
       inFlight++;

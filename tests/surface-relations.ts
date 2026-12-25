@@ -23,9 +23,10 @@ try{
  assert.ok(!program.bindings.has('sites'));
  const proofs=host.bridge.proofs();
  assert.ok(!('templates' in proofs));
- assert.equal(proofs.resolutions.length,2);
+ assert.equal(proofs.resolutions.length,4);
  for(const [key] of proofs.resolutions){
   const [method,input]=JSON.parse(key);
+  if(method==='query_inputs') {assert.deepEqual(input.candidates,[{name:'sites',terminal:'distinct'}]);continue;}
   assert.equal(method,'compile_query');
   assert.deepEqual(input.ast.relations.map((r:{name:string})=>r.name),['sites']);
  }
@@ -47,7 +48,13 @@ try{
  answer tree! {Answer [Table(data=rows),UseValue(ref=n)]};`;
  host.bridge.startProofs();
  check(shared,host.checker,host.options);
- assert.equal(host.bridge.proofs().resolutions.length,2);
+ assert.equal(host.bridge.proofs().resolutions.filter(([k])=>JSON.parse(k)[0]==='compile_query').length,2);
  assert.ok(!('templates' in host.bridge.proofs()));
+ const shadow=shared.replace('answer tree!',`data independent=query! {
+  from(ic::NETWORK_DEVICE as base) |> project({label:base.name}) |> order_by(asc($.label)) |> top(3)
+ }; answer tree!`);
+ const scoped=check(shadow,host.checker,host.options);
+ assert.ok(!scoped.bindings.has('base'));
+ assert.ok(scoped.bindings.has('independent'));
  console.log('Surface relation sharing, identity checks, union roles and unit bindings passed');
 }finally{await host.close();}

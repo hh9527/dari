@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import {existsSync} from 'node:fs';
-import {DatabaseSync} from 'node:sqlite';
-import {analyze,check,resolve,proofTarget,ModelCheckFailure,type ModelPort} from '../packages/dari-core/src/index.ts';
+import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
+import {analyze,check,resolve} from '../packages/dari-core/src/index.ts';
 import {renderInfo} from '../packages/dari-model/src/info-receipt.ts';
 import {routePoints} from '../packages/dari-model/src/point-navigation.ts';
 import {openModel} from '../packages/dari-model/src/telora-model.ts';
@@ -9,114 +8,15 @@ import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 import type {SemanticGraph} from '../packages/dari-model/src/knowledge-graph.ts';
 import {valueEntries} from '../packages/dsh/dsh-plugin-dari/src/value-entries.ts';
 
-const strT={kind:'scalar' as const,name:'String'};
-const intT={kind:'scalar' as const,name:'Int'};
-const floatT={kind:'scalar' as const,name:'Float'};
-const optStrT={kind:'option' as const,inner:strT};
-
-function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<string,any>={},abstractDatasetUnions?:ModelPort['abstractDatasetUnions'],onCheck?:(intent:any,encoded:any)=>void):ModelPort{
- return {
-  contractId:'m240',implementationId:'m240',
-  datasets:{
-   'demo::Device':{
-    kind:'dataset',id:'ds/device',symbol:'demo::Device',identityKeys:['id'],grainKeys:['id'],
-    members:{
-     id:{kind:'dimension',id:'id',symbol:'id',owner:'ds/device',type:strT,capabilities:{projectable:true,groupable:true,orderable:true,filters:['Eq','Ne','StartsWith','StartsWithExact','Contains','EndsWith']}},
-     name:{kind:'dimension',id:'name',symbol:'name',owner:'ds/device',type:optStrT,capabilities:{projectable:true,groupable:true,orderable:true,filters:['Eq','Ne','StartsWith','Contains','EndsWith']}},
-    },
-   },
-   'demo::Alert':{
-    kind:'dataset',id:'ds/alert',symbol:'demo::Alert',identityKeys:['alert_id'],grainKeys:['alert_id'],
-    members:{
-     alert_id:{kind:'dimension',id:'alert_id',symbol:'alert_id',owner:'ds/alert',type:strT,capabilities:{projectable:true,groupable:true,orderable:true,filters:['Eq']}},
-     device_id:{kind:'dimension',id:'device_id',symbol:'device_id',owner:'ds/alert',type:strT,capabilities:{projectable:true,groupable:true,orderable:true,filters:['Eq']}},
-    },
-   },
-   'demo::Sample':{
-    kind:'dataset',id:'ds/sample',symbol:'demo::Sample',identityKeys:['sample_id'],grainKeys:['sample_id'],
-    members:{
-     sample_id:{kind:'dimension',id:'sample_id',symbol:'sample_id',owner:'ds/sample',type:strT,capabilities:{projectable:true,groupable:true,orderable:true,filters:['Eq']}},
-     val:{kind:'measure',id:'val',symbol:'val',owner:'ds/sample',type:floatT},
-    },
-   },
-   ...extraDatasets,
-  },
-  relations:{
-   'demo::DEV_ALERT':{
-    kind:'relation',id:'rel/dev_alert',symbol:'demo::DEV_ALERT',
-    from:'ds/device',to:'ds/alert',cardinality:{from:'One',to:'Many0'},
-    fromCardinality:'One',toCardinality:'Many0',fromRole:'alerts',toRole:'device',
-   },
-   ...extraRelations,
-  },
-  castTargets:new Map([
-   ['demo::AbstractDevice',{sources:['demo::Device'],dimensions:[{name:'id',type_name:'String'}],measures:[]}],
-  ]),
-  ...(abstractDatasetUnions?{abstractDatasetUnions}:{}),
-  check_type(intent,encoded){
-   onCheck?.(intent,encoded);
-   const last=intent.steps.at(-1);
-   const proj=intent.steps.findLast((s:any)=>s.kind==='project');
-   const fields:Record<string,any>={};
-   const fieldsObj=proj?.body?.fields??proj?.fields??proj?.value?.fields;
-   if(Array.isArray(fieldsObj)){
-    for(const f of fieldsObj)fields[f.name]=f.name==='id'||f.name==='name'?strT:intT;
-   }
-   if(!Object.keys(fields).length)fields.id=strT;
-   if(last?.kind==='viewport'){
-    return {
-     container:'viewport',
-     element:{kind:'schema',fields},
-     minRows:0,
-     maxRows:100,
-     viewport:{default_limit:10,max_limit:100},
-     hasTotal:true,
-     receipt:proofTarget(intent,'m240',encoded),
-     plan:{intent,kind:'viewport',maxRows:100},
-    };
-   }
-   const maxRows=last?.kind==='take'?last.count:10;
-   const minRows=0;
-   return {
-    container:intent.container??'table',
-    element:{kind:'schema',fields},
-    minRows,
-    maxRows,
-    hasTotal:true,
-    receipt:proofTarget(intent,'m240',encoded),
-    plan:{intent,maxRows},
-   };
-  },
-  execute(plan:any,_parameters,includeTotal,viewport){
-   if(plan?.kind==='viewport'){
-    const limit=viewport?.limit??10;
-    const rows=Array.from({length:Math.min(limit,25)},(_,i)=>({id:`d${i}`}));
-    return {
-     rows,
-     columns:[{name:'id',type:'String',nullable:false}],
-     max_rows:100,
-     ...(includeTotal?{total:25}:{}),
-    };
-   }
-   const maxRows=plan?.maxRows??10;
-   const rows=Array.from({length:Math.min(3,maxRows)},(_,i)=>({id:`d${i}`}));
-   return {
-    rows,
-    columns:[{name:'id',type:'String',nullable:false}],
-    max_rows:maxRows,
-    ...(includeTotal?{total:25}:{}),
-   };
-  },
- };
-}
-
+import {artifact,surfaceTestModel} from './surface-test-model.ts';
+import {createIntegration} from '../packages/dari-model/src/dari-integration.ts';
+const {model,compile,captured,close}=await surfaceTestModel();
+try {
 // 1. compiler.ts forwards projected text predicates into wire Calls
 {
- let capturedEncoded:any;
- const model=makePort({}, {}, undefined, (_intent,encoded)=>{capturedEncoded=encoded;});
  const src=`data res = query! {
-  from(demo::Device as d)
-   |> project({id: d.id, name: d.name})
+  from(ic::NETWORK_DEVICE as d)
+   |> project({id: d.name, name: d.name})
    |> filter(ends_with($.id, "0"))
    |> group_by({id: $.id})
    |> project({
@@ -126,8 +26,8 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
    })
    |> order_by(asc($.id)) |> top(5)
  }; answer tree! { Answer [Table(data = res)] };`;
- check(src,model);
- const wire=JSON.parse(capturedEncoded.json);
+ compile(src);
+ const wire=captured[0];
  const projStep=wire.steps.findLast((s:any)=>s.kind==='project');
  const nCall=projStep.body.fields.find((f:any)=>f.name==='n').value;
  assert.equal(nCall.name,'count_if');
@@ -172,14 +72,14 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
 
 // 4. Local Table alias & top-level Table alias preserve total_count and fetched_count
 {
- const model=makePort();
+
  const src=`
   data ranked = query! {
-   from(demo::Device as d)
+   from(ic::NETWORK_DEVICE as d)
     |> project({id: d.id}) |> order_by(asc($.id)) |> top(3)
   };
   data viewed = query! {
-   from(demo::Device as d)
+   from(ic::NETWORK_DEVICE as d)
     |> project({id: d.id}) |> order_by(asc($.id)) |> fit_to_view()
   };
   data top_alias = ranked;
@@ -196,53 +96,62 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
   data viewed_total = viewed_alias.total_count;
   answer tree! { Answer [UseValue(ref = local_total), " / ", UseValue(ref = local_fetched), " / ", UseValue(ref = alias_total), " / ", UseValue(ref = viewed_total), Table(data = viewed_alias)] };
  `;
- const checked=check(src,model);
- const out=await resolve(checked,{},{model});
+ const db=new DatabaseSync(':memory:');
+ db.exec(`CREATE TABLE EntNetworkElementView(id TEXT PRIMARY KEY);
+  WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<25)
+  INSERT INTO EntNetworkElementView SELECT CAST(i AS TEXT) FROM ids`);
+ const host=await createIntegration({model:artifact,sqlite:{
+  async read(page,count){
+   const rows=db.prepare(page.sql).all(...page.bindings as SQLInputValue[]);
+   const total=count?Number(Object.values(db.prepare(count.sql).get(...count.bindings as SQLInputValue[])!)[0]):undefined;
+   return {rows,total};
+  },async close(){db.close();}
+ }});
+ try {
+ const checked=check(src,host.checker,host.options);
+ const out=await resolve(checked,{},{model:host.executor,contextContractId:host.options.contextContractId});
  assert.equal(out.values.local_total,3);
  assert.equal(out.values.local_fetched,3);
  assert.equal(out.values.alias_total,3);
  assert.equal(out.values.viewed_total,25);
+ } finally {await host.close();}
 }
 
 // 5. Upgraded high-frequency diagnostics + value-entries docs
 {
- const model=makePort({},{},new Map([
-  ['demo::Device::ALL',{id:'demo::Device::ALL',rowType:'demo::AbstractDevice',datasets:['demo::Device'],members:[{dataset:'demo::Device',symbol:'demo::Device'}],relations:[{symbol:'demo::DEV_ALERT',fromRole:'alerts',toRole:'device',peer:'ds/alert',cardinality:{from:'One',to:'Many0'},members:[{dataset:'demo::Device',relation:'demo::DEV_ALERT'}]}]}],
- ]));
-
  // 5a. truncate_per removed from docs; explicit usage still gets error suggestions
  assert.equal(valueEntries.truncate_per,undefined);
  assert.match(valueEntries.fit_to_view,/fit_to_view\(\)/);
  const truncErr=analyze(`data r = query! {
-  from(demo::Device) |> project({id: $.id})
+  from(ic::NETWORK_DEVICE) |> project({id: $.id})
    |> truncate_per({id: $.id}, 5)
  }; answer tree! { Answer [Table(data = r)] };`,model);
  assert.match(truncErr.diagnostics[0].suggestion??'',/\{key: rows\.col\}/);
 
  // 5b. legacy relation connect & union_all! peer connect diagnostics
  const uProjConnect1=analyze(`data r = query! {
-  from(demo::Device) |> project({id: $.id})
-   |> connect(demo::DEV_ALERT)
+  from(ic::NETWORK_DEVICE) |> project({id: $.id})
+   |> connect(ic::relations::PORT_BELONGS_TO_NETWORK_DEVICE)
  }; answer tree! { Answer [Table(data = r)] };`,model);
  assert.equal(uProjConnect1.diagnostics[0].code,'removed-relation-connect');
  assert.match(uProjConnect1.diagnostics[0].suggestion??'',/node->role/);
 
  const uProjConnect3=analyze(`data u = query! {
-  union_all!(demo::AbstractDevice, [from(demo::Device)]) |> project({id: $.id})
+  union_all!(ic::AbstractDevice, [from(ic::NETWORK_DEVICE)]) |> project({id: $.device_id})
  };
  data r = query! {
-  from(demo::Alert as al) |> connect(al->device, u as d) |> project({id: al.alert_id})
+  from(ic::NETWORK_PORT as al) |> connect(al->device, u as d) |> project({id: al.id})
  }; answer tree! { Answer [Table(data = r)] };`,model);
  assert.ok(['projected-connect-relation','relation-endpoint-mismatch'].includes(uProjConnect3.diagnostics[0].code??''));
 
  // 5c. union_all! branch with cross-query exists (blocked from alignment by distinct)
  const unionExists=analyze(`data peer = query! {
-  from(demo::Alert) |> project({device_id: $.device_id})
+  from(ic::NETWORK_PORT) |> project({device_id: $.parent_device_id})
  };
  data r = query! {
-  union_all!(demo::AbstractDevice, [
-   from(demo::Device as a) |> filter(exists(a.id, peer.device_id)) |> distinct(),
-   from(demo::Device)
+  union_all!(ic::AbstractDevice, [
+   from(ic::NETWORK_DEVICE as a) |> filter(exists(a.id, peer.device_id)) |> distinct(),
+   from(ic::NETWORK_DEVICE)
   ]) |> project({id: $.id})
  }; answer tree! { Answer [Table(data = r)] };`,model);
  assert.equal(unionExists.diagnostics[0].code,'union-alignment');
@@ -251,7 +160,7 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
  // 5e. Inlined data plan error keeps original planOwner asset
  const spanReport=analyze(`
   data base = query! {
-   from(demo::Device as a) |> project({id: a.id}) |> filter(a.id == "x")
+   from(ic::NETWORK_DEVICE as a) |> project({id: a.id}) |> filter(a.id == "x")
   };
   data traffic = query! {
    from(base) |> project({id: $.id})
@@ -263,12 +172,12 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
 
 // 6. Relation diagnostics distinguish known results and out-of-scope columns.
 {
- const model=makePort();
+
  const peer=(suffix:string)=>`data peer = query! {
-  from(demo::Device as a) |> project({id: a.id}) ${suffix}
+  from(ic::NETWORK_DEVICE as a) |> project({id: a.id}) ${suffix}
  };`;
  const query=(operation:string)=>`data r = query! {
-  from(demo::Device as a) |> project({id: a.id}) ${operation}
+  from(ic::NETWORK_DEVICE as a) |> project({id: a.id}) ${operation}
   |> order_by(asc($.id)) |> top(5)
  }; answer tree! { Answer [] };`;
  for(const operation of ['|> connect(deny_none(peer) as p)','|> filter(exists(peer))','|> filter(exists($.id, peer.id))']){
@@ -283,15 +192,13 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
  assert.match(comparison.diagnostics[0].suggestion??'',/exists\(当前列, peer\.id\)/);
  const scalarView=peer('|> order_by(asc($.id)) |> fit_to_view()');
  check(scalarView+'data total = peer.total_count; answer tree! { Answer [UseValue(ref = total)] };',model);
- check(scalarView+`data r = query! {from(demo::Device as peer) |> filter(peer.id == "d1")
+ check(scalarView+`data r = query! {from(ic::NETWORK_DEVICE as peer) |> filter(peer.name == "d1")
   |> project({id: peer.id}) |> order_by(asc($.id)) |> top(5)}; answer tree! { Answer [] };`,model);
 }
 
-// 7. Optional end-to-end verification against rebuilt ontology_ic.wasm + SQLite when available
-const wasmUrl=new URL('../../lab-ontology/dist/ontology_ic.wasm',import.meta.url);
-if(existsSync(wasmUrl)){
- const bridge=await openModel(wasmUrl.pathname,'Sqlite');
- const db=new DatabaseSync(':memory:');
+// 7. End-to-end verification against the same model.
+{
+ const bridge=await openModel(artifact,'Sqlite');
  try{
   const schemaCheck=`data r = query! {
    from(ic::NETWORK_DEVICE) |> project({mfg: $.manufacturer, name: $.name})
@@ -348,14 +255,13 @@ if(existsSync(wasmUrl)){
   assert.equal(unionAllowNone.diagnostics[0].code,'remote-row-bound');
   assert.match(unionAllowNone.diagnostics[0].suggestion??'',/fit_to_view/);
  }finally{
-  db.close();
   await bridge.close();
  }
 }
 
 // 7. Session b6ed0f97 P1: postfix field access on calls (<expr>.field) + 4 upgraded diagnostics
 {
- const ctxModel=makePort();
+ const ctxModel=model;
  const postFieldSrc=`
   data ctx = context! { now: Context::Now, tz: Context::ClientTz };
   data s = day_range(date_of(ctx.now, ctx.tz), ctx.tz).start;
@@ -375,26 +281,28 @@ if(existsSync(wasmUrl)){
 
  // 7a. exists-column suggestion (out-of-scope node column inside exists)
  const existsColErr=analyze(`data ids = query! {
-  from(demo::Alert) |> project({device_id: $.device_id})
+  from(ic::NETWORK_PORT) |> project({device_id: $.parent_device_id})
  };
  data r = query! {
-  from(demo::Device as d) |> filter(exists(wrong.id, ids.device_id)) |> project({id: $.id})
+  from(ic::NETWORK_DEVICE as d) |> filter(exists(wrong.id, ids.device_id)) |> project({id: $.id})
  }; answer tree! { Answer [Table(data = r)] };`,ctxModel);
  assert.equal(existsColErr.diagnostics[0].code,'exists-column');
  assert.match(existsColErr.diagnostics[0].suggestion??'',/\$\.列名|project/);
 
  // 7b. unknown-binding hint
  const selfRefErr=analyze(`data r = query! {
-  from(demo::Device) |> filter(k.id == "x") |> project({id: $.id})
+  from(ic::NETWORK_DEVICE) |> filter(k.id == "x") |> project({id: $.id})
  }; answer tree! { Answer [Table(data = r)] };`,ctxModel);
  assert.equal(selfRefErr.diagnostics[0].code,'unknown-binding');
 
  // 7c. unknown-cast-target suggestion
  const badCastErr=analyze(`data r = query! {
-  union_all!(demo::Device, [from(demo::Device), from(demo::Device)]) |> project({id: $.id})
+  union_all!(ic::NETWORK_DEVICE, [from(ic::NETWORK_DEVICE), from(ic::NETWORK_DEVICE)]) |> project({id: $.device_id})
  }; answer tree! { Answer [Table(data = r)] };`,ctxModel);
  assert.equal(badCastErr.diagnostics[0].code,'unknown-cast-target');
  assert.match(badCastErr.diagnostics[0].suggestion??'',/filter\(cond1 \|\| cond2\)/);
 }
 
 console.log('Issue #240 Batch 1 + Batch 2 fixes (projected text ops, info receipt, route expansion, local total_count, diagnostics & spans) passed');
+
+} finally {await close();}

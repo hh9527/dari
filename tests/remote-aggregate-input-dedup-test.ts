@@ -1,44 +1,40 @@
 import assert from 'node:assert/strict';
-import {analyze} from '../packages/dari-core/src/compiler.ts';
-import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
-const {model}=createFixtureModel();
-const dataset=model.datasets['demo::DeviceKpi'];
-const tenant=dataset.members.tenant_id;
-let checked=false;
-const groupedModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
-    ...dataset,members:{...dataset.members,tenant_id:{
-        ...tenant,type:tenant.type,
-        capabilities:{projectable:true,groupable:true,filters:[],orderable:true}
-    }}
-}},check_type(intent){
-    assert.equal(intent.source.kind,'regroup');
-    const [source]=intent.source.inputs;
-    assert(source);
-    assert.deepEqual(intent.steps.map(step=>step.kind),['group_by','project','order_by','take']);
-    const input=source.steps[0];
-    assert(input.kind==='project'&&input.value.kind==='record');
-    const fields=Object.values(input.value.fields);
-    // Aggregates over the same member share one materialized input column.
-    const cpu=fields.filter(value=>value.kind==='member'&&value.member.symbol==='cpu_usage');
-    assert.equal(cpu.length,1,'same-member aggregate inputs materialize one column');
-    assert(fields.some(value=>value.kind==='member'&&value.member.symbol==='tenant_id'));
-    const names=Object.keys(input.value.fields);
-    assert.deepEqual(new Set(names).size,names.length,'input field names stay unique');
-    // Top-level aggregates reference the shared input column.
-    const projection=intent.steps[1];
-    assert(projection.kind==='project'&&projection.value.kind==='record');
-    const refs=Object.values(projection.value.fields).filter(value=>value.kind==='call'&&['avg','max'].includes(value.name))
-        .map(value=>value.args[0]);
-    assert.equal(refs.length,2);
-    assert.deepEqual(refs[0],refs[1],'avg and max reference the same input field');
-    checked=true;
-    throw new Error('test stops after checking the translated plan');
-}};
-const source='data result=query! {from(demo::DeviceKpi as a) |> group_by({owner:a.tenant_id}) |> project({rate_avg:avg(a.cpu_usage),rate_peak:max(a.cpu_usage),samples:count()}) |> order_by(desc($.rate_peak)) |> top(20)};answer tree! {Answer []};';
-const result=analyze(source,groupedModel);
-assert(checked,`check_type was not reached; diagnostics: ${JSON.stringify(result.diagnostics)}`);
-const cpuReferences=result.program?.references.filter(ref=>ref.symbol===dataset.symbol+'.cpu_usage');
-assert.deepEqual(cpuReferences?.map(ref=>ref.at).sort((a,b)=>a-b),[
-    source.indexOf('a.cpu_usage'),
-    source.lastIndexOf('a.cpu_usage'),
-],'each aggregate argument retains its source reference');
+import {fileURLToPath} from 'node:url';
+import {check} from '@local/dari-core';
+import {openModel} from '../packages/dari-model/src/telora-model.ts';
+
+const wasm=process.argv[2]??fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm',import.meta.url));
+const bridge=await openModel(wasm,'Sqlite');
+try {
+ const source=`data result=query! {from(ic::NETWORK_DEVICE_KPI as a)
+  |> group_by({owner:a.res_id})
+  |> project({rate_avg:avg(a.cpu_usage),rate_peak:max(a.cpu_usage),samples:count()})
+  |> order_by(desc($.rate_peak)) |> top(20)};answer tree! {Answer []};`;
+ bridge.startProofs();
+ const program=check(source,bridge.model);
+ const entries=bridge.proofs().resolutions.filter(([key])=>JSON.parse(key)[0]==='compile_query');
+ assert.equal(entries.length,1);
+ const {intent}=JSON.parse(JSON.stringify(entries[0][1]));
+ assert.equal(intent.source.kind,'regroup');
+ assert.equal(intent.source.inputs.length,1);
+ assert.deepEqual(intent.steps.map((step:{kind:string})=>step.kind),['group_by','project','order_by','take']);
+ const [input]=intent.source.inputs[0].steps;
+ assert.equal(input.kind,'project');
+ assert.equal(input.body.kind,'record');
+ const fields:{name:string,value:{kind:string,member:string}}[]=input.body.fields;
+ const cpu=fields.filter(f=>f.value.kind==='member'&&f.value.member==='cpu_usage');
+ assert.equal(cpu.length,1,'same-member aggregate inputs materialize one column');
+ assert(fields.some(f=>f.value.kind==='member'&&f.value.member==='res_id'));
+ assert.equal(new Set(fields.map(f=>f.name)).size,fields.length);
+ const projection=intent.steps[1].body;
+ assert.equal(projection.kind,'record');
+ const [avg,max]=projection.fields;
+ for(const [field,op] of [[avg,'avg'],[max,'max']]){
+  assert.deepEqual(field.value,{kind:'call',name:op,args:[{kind:'output',name:cpu[0].name}]});
+ }
+ const refs=program.references.filter(ref=>ref.symbol==='ic::NETWORK_DEVICE_KPI.cpu_usage');
+ assert.deepEqual(refs.map(ref=>ref.at).sort((a,b)=>a-b),[
+  source.indexOf('a.cpu_usage'),source.lastIndexOf('a.cpu_usage')
+ ],'each aggregate argument retains its source reference');
+ for(const ref of refs)assert.deepEqual(ref.type,bridge.model.datasets['ic::NETWORK_DEVICE_KPI'].members.cpu_usage.type);
+}finally{bridge.close();}

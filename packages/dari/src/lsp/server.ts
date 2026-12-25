@@ -1,4 +1,4 @@
-import {analyze,show,editorFunctions,type Program,type Type,type DatasetSymbol,type ModelCheckPort, type CheckOptions} from '@local/dari-core';
+import {analyze,parse,sourceMemberHints,show,editorFunctions,type Program,type Type,type DatasetSymbol,type ModelCheckPort, type CheckOptions} from '@local/dari-core';
 import {builtinTypes,contextSelectors,builtinComponents,commonAttributes,tokenize,Fault,type Token} from '@local/dari-core';
 import type {Integration} from '../integration.ts';
 import {offsetAt,positionAt,rangeAt,type Position} from './protocol.ts';
@@ -147,6 +147,16 @@ export class LanguageServer {
    const repaired=doc.text.slice(0,start)+path.join('.')+doc.text.slice(at),proof=analyze(repaired,this.integration.checker,this.integration.options);
    const ref=proof.program?.references.find(r=>r.at===start),known=typeOf(doc,path[0],at);
    let type=ref?.type??known;
+   if(!type&&path.length===1&&this.integration.checker){
+    const alias=declaration(doc,path[0],at);
+    if(alias)try{
+     const query=parse(repaired,[]).find(d=>d.value?.k==='query'&&d.value.at<=start&&start<=d.value.end);
+     if(query){
+      const hints=sourceMemberHints(query.value,alias.at,this.integration.checker,show);
+      return {isIncomplete:false,items:hints.filter(h=>h.label.startsWith(partial)).map(h=>({...h,kind:5}))};
+     }
+    }catch(error){if(!(error instanceof Fault))throw error;}
+   }
    if(!ref)for(const part of path.slice(1))type=type?.fields?.[part];
    return {isIncomplete:!type,items:Object.entries(type?.fields??{}).filter(([name])=>name.startsWith(partial)).map(([label,t])=>({label,kind:5,detail:show(t)}))};
   }

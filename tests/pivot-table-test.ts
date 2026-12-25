@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import {DatabaseSync} from 'node:sqlite';
-import {analyze, check, resolve, proofTarget, instantWireCodec, sharedTypes, type ModelPort} from '../packages/dari-core/src/index.ts';
+import {fileURLToPath} from 'node:url';
+import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {reply,type Ast} from './surface-fixture.ts';
+import {analyze, check, resolve, instantWireCodec, sharedTypes, type ModelPort} from '../packages/dari-core/src/index.ts';
 import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 
 const type = {kind:'scalar',name:'Int'};
@@ -14,10 +16,27 @@ const model:ModelPort = {
  datasets:{Sample:{id,symbol:'Sample',kind:'dataset',members:Object.fromEntries(
   Object.entries(fields).map(([name,type])=>[name,{id:name,symbol:name,owner:id,type,kind:name==='rate'?'measure':'dimension'}])
  )}},
- check_type(intent,encoded){
-  const step=intent.steps.at(-1);
-  assert.equal(step?.kind,'pivot');
-  return {container:'table',element:{kind:'schema',fields},maxRows:step.options.max_rows,pivotIndexBound:100,pivotColumnBound:intent.steps.some(s=>s.kind==='filter')?10:undefined,pivot:step.options,receipt:proofTarget(intent,id,encoded),plan:step.options};
+ compileSurface(ast){
+  const step=ast.steps.at(-1);
+  assert.equal(step.name,'pivot');
+  const options=Object.fromEntries(step.args[0].fields.map((f:Ast)=>[f.name,f.value]));
+  const axis=(name:string)=>{
+   assert.equal(options[name].k,'projection');
+   return options[name].path[0];
+  };
+  const pivot={index:axis('index'),columns:axis('columns'),values:axis('values'),max_columns:options.max_columns?.value??14,max_rows:100};
+  const filter=ast.steps.find((s:Ast)=>s.name==='filter');
+  const devices=new Set<string>();
+  function collect(n:Ast){
+   if(n.op==='||'){collect(n.left);collect(n.right);return;}
+   assert.equal(n.op,'==');
+   assert.deepEqual(n.left.path,['a',pivot.columns]);
+   assert.equal(n.right.literal,'String');
+   devices.add(n.right.value);
+  }
+  if(filter)collect(filter.args[0]);
+  return reply(id,ast,{container:'table',element:{kind:'schema',fields},maxRows:pivot.max_rows,
+   pivotIndexBound:100,pivotColumnBound:filter?devices.size:undefined,pivot,plan:pivot});
  },
  execute(plan){
   calls++;
@@ -45,44 +64,50 @@ const topLevelPivot='data result = pivot(rows, {}); answer tree! {Answer []};';
 const [topLevelDiagnostic]=analyze(topLevelPivot,model,{host:dariHost}).diagnostics;
 assert.equal(topLevelDiagnostic.code,'plan-operator-context');
 assert.match(topLevelDiagnostic.suggestion!,/ops::pivot/);
-{
- const invalid=source.replace('|> pivot(', '|> order_by(asc($.hour)) |> top(4)\n  |> pivot(');
- const [diagnostic]=analyze(invalid,model,{host:dariHost}).diagnostics;
- assert.equal(diagnostic.code,'pivot-after-row-limit');
- assert.equal(diagnostic.at,invalid.indexOf('pivot('));
- assert.ok(diagnostic.reason?.includes('top'));
- assert.ok(diagnostic.suggestion?.includes('rank_columns: [desc(window_measure($.rate)), asc($.device)]'));
-}
-{
- const invalid=source.replace('|> pivot(', '|> order_by(asc($.hour)) |> truncate(4)\n  |> pivot(');
- const [diagnostic]=analyze(invalid,model,{host:dariHost}).diagnostics;
- assert.equal(diagnostic.code,'truncate-removed');
-}
-assert.throws(()=>check(source.replace('index:$.hour','index:hour'),model,{host:dariHost}),/pivot index requires a direct projected field selector of the form \$\.field/);
-assert.throws(()=>check(source.replace('index:$.hour','x:$.hour'),model,{host:dariHost}),/missing index.*unknown x/);
-const nullableAxis:ModelPort={
- ...model,
- datasets:{Sample:{...model.datasets.Sample,members:{...model.datasets.Sample.members,
-  device:{...model.datasets.Sample.members.device,type:{kind:'option',inner:key}}}}},
- check_type(intent,encoded){
-  const shape=model.check_type(intent,encoded);
-  return {...shape,element:{kind:'schema',fields:{...fields,device:{kind:'option',inner:key}}}};
+// Validate query operators against IC. The Sample fixture only supplies rendering data.
+const wasm=process.argv[2]??fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm',import.meta.url));
+const bridge=await openModel(wasm,'Sqlite');
+try{
+ const query=`data hourly=query! {from(ic::NETWORK_DEVICE_KPI as k)
+  |> group_by({hour:k.ts,device:k.res_id})
+  |> project({hour:$.hour,device:$.device,rate:count()})
+  |> pivot({index:$.hour,columns:$.device,values:$.rate,max_columns:10})
+ };answer tree! {Answer []};`;
+ const ranked=query.replace('max_columns:10','max_columns:10,rank_columns:[desc(sum($.rate)),asc($.device)]');
+ const windowRanked=ranked.replace('sum($.rate)','window_measure($.rate)');
+ function rank(source:string){return check(source,bridge.model).bindings.get('hourly')!.pivot!.rank_columns;}
+ assert.equal(rank(ranked),'SumDescKeyAsc');
+ assert.equal(rank(windowRanked),'WindowMeasureDescKeyAsc');
+ function reject(source:string,reason:RegExp,expression?:string){
+  const diagnostics=analyze(source,bridge.model).diagnostics;
+  assert.equal(diagnostics.length,1,JSON.stringify(diagnostics));
+  const [d]=diagnostics;
+  assert.equal(d.stage,'model');
+  assert.match(d.message,reason);
+  if(expression){assert.equal(d.expression,expression);assert.equal(source.slice(d.at,d.end),expression);}
  }
-};
-assert.throws(()=>check(source,nullableAxis,{host:dariHost}),/pivot columns column device requires a nonnullable type; got Option\(String\)/);
-assert.throws(()=>check(unbounded,model,{host:dariHost}),/CheckFailed[\s\S]*proven column bound/);
+ reject(windowRanked.replace('|> pivot(', '|> order_by(asc($.hour)) |> top(4) |> pivot('),/window ranking requires the original observations/);
+ reject(query.replace('|> pivot(', '|> order_by(asc($.hour)) |> truncate(4) |> pivot('),/unsupported surface operation truncate/,'truncate(4)');
+ reject(query.replace('index:$.hour','index:hour'),/pivot requires a projected column/,'hour');
+ reject(query.replace('index:$.hour','x:$.hour'),/pivot option x/,'x');
+ reject(query.replace('index:$.hour,',''),/missing pivot option index/);
+ reject(query.replace('device:k.res_id','device:k.cpu_usage'),/pivot requires nonnullable axes.*device/);
+ reject(ranked.replace(',asc($.device)',''),/expected rank_columns/);
+ reject(windowRanked.replace('window_measure($.rate)','window_measure(avg($.rate))'),/pivot requires a projected column/,'avg($.rate)');
+ reject(query.replace('max_columns:10','max_columns:101'),/pivot max_columns must be in 1..100/);
+ reject(query.replace('max_columns:10','max_columns:10,max_rows:48'),/pivot does not accept max_rows/,'max_rows');
+}finally{await bridge.close();}
+function columnFailure(source:string,checker:ModelPort,limit:number){
+ const diagnostics=analyze(source,checker,{host:dariHost}).diagnostics;
+ assert.ok(diagnostics.length>0);
+ for(const d of diagnostics){
+  assert.equal(d.code,'pivot-column-bound',d.message);
+  assert.ok(d.message.includes(`max_columns (${limit})`),d.message);
+ }
+}
+columnFailure(unbounded,model,10);
 const eleven=source.replace('a.device == "d9"', 'a.device == "d9" || a.device == "d10"');
-assert.throws(()=>check(eleven,closedDeviceModel(11),{host:dariHost}),/column bound 11 exceeds/);
-const ranked=unbounded.replace('max_columns:10','max_columns:10,rank_columns:[desc(sum($.rate)),asc($.device)]');
-assert.doesNotThrow(()=>check(ranked,model,{host:dariHost}));
-assert.throws(()=>check(ranked.replace(',asc($.device)',''),model,{host:dariHost}),/Use rank_columns/);
-const windowRanked=ranked.replace('sum($.rate)','window_measure($.rate)');
-assert.doesNotThrow(()=>check(windowRanked,model,{host:dariHost}));
-const nestedAverage=windowRanked.replace('window_measure($.rate)','window_measure(avg($.rate))');
-const [windowDiagnostic]=analyze(nestedAverage,model,{host:dariHost}).diagnostics;
-assert.equal(windowDiagnostic.code,'pivot-window-measure-input');
-assert.equal(windowDiagnostic.at,nestedAverage.indexOf('avg($.rate)'));
-assert.match(windowDiagnostic.suggestion!,/window_measure\(\$\.rate\)/);
+columnFailure(eleven,model,10);
 function closedDeviceModel(size:number):ModelPort {
  const variants=Array.from({length:size},(_,i)=>'d'+i);
  const identity=(value:unknown)=>value;
@@ -91,22 +116,21 @@ function closedDeviceModel(size:number):ModelPort {
  return {
   ...model,
   datasets:{Sample:{...dataset,members:{...dataset.members,device:{...dataset.members.device,type:device}}}},
-  check_type(intent,encoded){
-   const shape=model.check_type(intent,encoded);
-   return {...shape,pivotColumnBound:size,element:{kind:'schema',fields:{...fields,device}}};
+  compileSurface(...args){
+   const result=model.compileSurface!(...args);
+   return {...result,shape:{...result.shape,pivotColumnBound:size,element:{kind:'schema',fields:{...fields,device}}}};
   }
  };
 }
 assert.doesNotThrow(()=>check(unbounded,closedDeviceModel(10),{host:dariHost}));
-assert.throws(()=>check(unbounded,closedDeviceModel(11),{host:dariHost}),/column bound 11 exceeds/);
+columnFailure(unbounded,closedDeviceModel(11),10);
 const tableOnly=unbounded.replace(',max_columns:10','').replace(',LineChart(data=hourly)','');
 assert.doesNotThrow(()=>check(tableOnly,closedDeviceModel(14),{host:dariHost}));
-assert.throws(()=>check(tableOnly,closedDeviceModel(15),{host:dariHost}),/Table .*column bound 15/);
-assert.throws(()=>check(unbounded.replace(',max_columns:10',''),closedDeviceModel(12),{host:dariHost}),/LineChart .*column bound 12/);
+columnFailure(tableOnly,closedDeviceModel(15),14);
+columnFailure(unbounded.replace(',max_columns:10',''),closedDeviceModel(12),10);
 assert.equal(calls,0);
 const program=check(source,model,{host:dariHost});
-const db=new DatabaseSync(':memory:');
-try{
+{
  const run=()=>resolve(program,{},{model});
  payload=Array.from({length:48},(_,hour)=>({
   index:hour,cells:Array.from({length:10},(_,device)=>['d'+device,hour*100+device])
@@ -129,17 +153,15 @@ try{
  assert.match(sparse.dataDocument,/hour,d0,d1\n0,0,\n1,,2/);
  assert.match(sparse.artifacts['overview.html'],/<td>0<\/td><td><\/td>/);
  assert.equal(calls,2);
- assert.throws(()=>check(source.replace('max_columns:10','max_columns:101'),model,{host:dariHost}),/column bound|expression limit/);
- assert.throws(()=>check(source.replace('max_columns:10','max_columns:10,max_rows:48'),model,{host:dariHost}),/does not accept max_rows/);
 
  const day={...sharedTypes.Instant,wireStorage:'DateTimeUtc',codec:instantWireCodec('DateTimeUtc')};
  const dateModel:ModelPort={
   ...model,
   datasets:{Sample:{...model.datasets.Sample,members:{...model.datasets.Sample.members,
    hour:{...model.datasets.Sample.members.hour,type:day}}}},
-  check_type(intent,encoded){
-   const shape=model.check_type(intent,encoded);
-   return {...shape,element:{kind:'schema',fields:{...fields,hour:day}}};
+  compileSurface(...args){
+   const result=model.compileSurface!(...args);
+   return {...result,shape:{...result.shape,element:{kind:'schema',fields:{...fields,hour:day}}}};
   },
   async execute(){
    const result=await model.execute(undefined,[]);
@@ -159,7 +181,7 @@ try{
   dateModel,{host:dariHost}),/Pivot Table formats can only target the index field hour/);
  assert.throws(()=>check(dated.replace('formats:{hour:day_format}', 'columns:[$.hour]'),
   dateModel,{host:dariHost}),/Unknown Pivot Table option columns/);
-}finally{db.close();}
+}
 
 {
  const long=source.replace('Table(data=hourly)','LineChart(data=hourly),Table(data=hourly)');

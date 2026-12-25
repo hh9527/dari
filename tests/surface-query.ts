@@ -74,9 +74,9 @@ try{
  assert.deepEqual(run(navigation),['A','Z']);
  // Closing the inner predicate removes g even while c is still in scope.
  const escaped=connect+` |> filter(exists(p->child_devices as c, ${inner} && g.name == target))`;
- assert.throws(()=>bridge.compileQueryAst(ast(escaped),env),/unknown alias g/i);
+ assert.throws(()=>bridge.compileQueryAst(ast(escaped),env),/expired exists alias g/i);
  for(const alias of ['c','g']){
-  const reason=new RegExp(`unknown alias ${alias}\\b`,'i');
+  const reason=new RegExp(`expired exists alias ${alias}\\b`,'i');
   assert.throws(()=>bridge.compileQueryAst(ast(nested,`label:${alias}.name`),env),reason);
   assert.throws(()=>bridge.compileQueryAst(ast(nested+` |> filter(${alias}.name == target)`),env),reason);
  }

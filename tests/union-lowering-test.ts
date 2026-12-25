@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { check } from '../packages/dari-core/src/index.ts';
 import { openModel } from '../packages/dari-model/src/telora-model.ts';
 import { dariHost } from '../packages/dari-model/src/dari-host.ts';
@@ -8,10 +7,8 @@ import { dariHost } from '../packages/dari-model/src/dari-host.ts';
 // Covers fit_to_view(), distinct(), pivot(), single-branch constant pruning,
 // inline union_all! branch filters, reverse exists / !exists, selectUniquePeer,
 // union count(), and incoming optional joins across Sqlite and Uql dialects.
-const wasmUrl = new URL('../../lab-ontology/dist/ontology_ic.wasm', import.meta.url);
-if (!existsSync(wasmUrl)) {
-  console.log('union-lowering-test skipped (ontology_ic.wasm not built)');
-} else {
+const artifact=process.argv[2]??new URL('../../lab-ontology/dist/ontology_ic.wasm', import.meta.url).pathname;
+{
   const contextOptions = {
     host: dariHost,
     contextContractId: 'ctx',
@@ -25,7 +22,7 @@ if (!existsSync(wasmUrl)) {
   };
 
   for (const dialect of ['Sqlite', 'Uql'] as const) {
-    const bridge = await openModel(wasmUrl.pathname, dialect);
+    const bridge = await openModel(artifact, dialect);
     try {
       // 1. D4-001 original pattern (session-8242fc26): connect union + group_by(d) + fit_to_view()
       const d4 = check(`
@@ -153,9 +150,9 @@ if (!existsSync(wasmUrl)) {
           |> order_by(asc($.id)) |> top(5)
         };
         answer tree! { Answer [Table(data = r)] };
-      `, {...bridge.model, check_type(intent,input) {
-        const checked=bridge.model.check_type(intent,input);
-        sql=bridge.bind(checked.plan,[]).sql;
+      `, {...bridge.model, compileSurface(...args) {
+        const checked=bridge.model.compileSurface!(...args);
+        sql=bridge.bind(checked.shape.plan,[]).sql;
         return checked;
       }}, contextOptions);
       // Count the outer union lookup independently of member-local joins.

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { check, resolve } from '@local/dari-core';
 import { openModel, dariHost } from '@local/dari-model';
 
-const wasmPath = fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm', import.meta.url));
+const wasmPath = process.argv[2] ?? fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm', import.meta.url));
 assert.ok(existsSync(wasmPath), 'Expected built ontology_ic.wasm');
 
 const contextOptions = {
@@ -56,7 +56,6 @@ try {
   });
 
   // dari-core query-bound diagnostic when model returns unbounded maxRows
-  const { proofTarget } = await import('@local/dari-core');
   const sampleBounded = check(`
     data rows = query! {
       from(ic::NETWORK_DEVICE as d)
@@ -68,15 +67,17 @@ try {
   `, bridge.model, { host: dariHost });
   const sampleShape = sampleBounded.bindings.get('rows')?.result;
   assert.ok(sampleShape);
+  let unboundedRequests = 0;
   const unboundedModel = {
     ...bridge.model,
-    check_type(intent: Parameters<typeof bridge.model.check_type>[0], encoded: Parameters<typeof bridge.model.check_type>[1]) {
+    compileSurface(...args: Parameters<NonNullable<typeof bridge.model.compileSurface>>) {
+      unboundedRequests++;
+      const [ast] = args;
+      assert.deepEqual(ast.steps.map((step: {name:string}) => step.name), ['project']);
       return {
-        element: sampleShape.element,
-        container: 'table' as const,
-        receipt: proofTarget(intent, bridge.model.contractId, encoded),
-        maxRows: undefined,
-        plan: null,
+        dependencies: [], parameters: [], references: [],
+        shape: {element: sampleShape.element, container: 'table' as const, maxRows: undefined, plan: null,
+          receipt: {contractId:bridge.model.contractId,inputDigest:JSON.stringify(ast),consumedStepIds:['project']}}
       };
     },
   };
@@ -87,6 +88,8 @@ try {
     };
     answer tree! { Answer [Table(data = rows)] };
   `, unboundedModel, { host: dariHost }), /Remote execution requires a proven result bound \(unbounded\)[\s\S]*有限视界[\s\S]*n <= 100[\s\S]*线数 <= 10、点数 <= 100/);
+
+  assert.equal(unboundedRequests,1);
 
   check(`
     data ctx = context! { now: Context::Now, tz: Context::ClientTz };
@@ -231,8 +234,7 @@ try {
       answer tree! { Answer [Table(data = rows)] };
     `, bridge.model, { host: dariHost });
     assert.ok(prog, label);
-    const plan = prog.bindings.get('rows')!.modelPlan as any;
-    const sqlText = (plan.checked?.prefix ?? []).map((p: any) => p.sql ?? '').join(' ') + ' ' + (plan.checked?.sql ?? '');
+    const sqlText = bridge.bind(prog.bindings.get('rows')!.modelPlan, []).sql;
     assert.match(sqlText, expr.startsWith('!') ? /NOT (?:IN|EXISTS)\b/i : /\b(?:IN|EXISTS)\b/i, `${label}: expected semi/anti join predicate in SQL`);
     assert.match(sqlText, /l\."evidence_\d+_id".*r\."id"/i, `${label}: expected match strictly on device id`);
     assert.doesNotMatch(sqlText, /site_id/i.test(sqlText) ? /l\."[^"]*site_id[^"]*"/i : /$^/, `${label}: site_id must not be matched in identity join`);

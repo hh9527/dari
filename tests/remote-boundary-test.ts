@@ -3,7 +3,8 @@ import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 import {DiagnosticFailure} from '../packages/dari-core/src/diagnostics.ts';
 import {check,type Type} from '../packages/dari-core/src/compiler.ts';
 import {resolve} from '../packages/dari-core/src/runtime.ts';
-import {proofTarget,storage,type ModelPort,type DatasetSymbol,type ResultColumn} from '../packages/dari-core/src/model.ts';
+import {reply,located,type Ast} from './surface-fixture.ts';
+import {ModelCheckFailure,type ModelDiagnostic,storage,type ModelPort,type DatasetSymbol,type ResultColumn} from '../packages/dari-core/src/model.ts';
 import type {SqlRow} from '../packages/dari-core/src/database.ts';
 import {sharedTypes,instantWireCodec} from '../packages/dari-core/src/index.ts';
 const scalar=(name:string):Type=>({kind:'scalar',name});
@@ -14,7 +15,37 @@ const sample=(id:string,n:number|null=1):SqlRow=>({id,rate:0.12,phase:10,active:
 function fixture(rows:SqlRow[]){
  const trace={calls:0};
  const model:ModelPort={contractId:'remote-boundary/v1',implementationId:'remote-boundary/impl1',datasets:{'demo::Device':dataset},types:{'demo::Phase':phase},
-  check_type(intent,encoded){const step=intent.steps.find(s=>s.kind==='project');assert(step?.kind==='project'&&step.value.kind==='record');const output=Object.fromEntries(Object.entries(step.value.fields).map(([name,value])=>{assert(value.kind==='member');return [name,value.member.type];}));const count=intent.steps.find(s=>s.kind==='take');const maxRows=count?.count;const resultKind=intent.steps.at(-1)?.kind==='into_opt'?'into_opt' as const:undefined;if(resultKind&&(maxRows===undefined||maxRows>1))throw Error('into_opt requires a proven result bound <= 1');const columns=Object.entries(output).map(([name,t])=>({name,...storage(t)}));return {resultKind,element:{kind:'schema',fields:output},maxRows,container:'table',receipt:proofTarget(intent,model.contractId,encoded),plan:{request:'REMOTE_ONLY',columns,max_rows:maxRows}};},
+  compileSurface(ast,_environment,origins){
+   const steps:Ast[]=ast.steps;
+   const start=ast.start.args[0];
+   if(start.value?.path[0]!==dataset.symbol)throw new ModelCheckFailure([located(ast,origins,ast.start,'Unknown Dataset')]);
+   const errors:ModelDiagnostic[]=[];
+   function inspect(node:Ast){
+    if(node.k==='ref'&&node.path[0]===start.name&&!Object.hasOwn(dataset.members,node.path[1]))
+     errors.push(located(ast,origins,node,'Unknown field '+node.path[1]));
+    if(node.k==='call'&&['avg','count'].includes(node.name))errors.push(located(ast,origins,node,'Aggregate requires grouping'));
+    for(const child of [node.left,node.right,node.value,...node.args??[],...node.fields??[]])if(child?.k)inspect(child);
+   }
+   for(const step of steps){
+    if(!['filter','project','order_by','top','into_opt'].includes(step.name))
+     errors.push(located(ast,origins,step,'Unsupported model query operation '+step.name));
+    else inspect(step);
+   }
+   if(errors.length)throw new ModelCheckFailure(errors);
+   const projection=steps.find(s=>s.name==='project')?.args[0];
+   assert.equal(projection.k,'object');
+   const output:Record<string,Type>={};
+   for(const {name,value} of projection.fields){
+    assert.equal(value.k,'ref');assert.equal(value.path[0],start.name);
+    output[name]=dataset.members[value.path[1]].type;
+   }
+   const maxRows=steps.find(s=>s.name==='top')?.args[0].value;
+   const resultKind=steps.at(-1)?.name==='into_opt'?'into_opt':undefined;
+   if(resultKind&&(maxRows===undefined||maxRows>1))throw Error('into_opt requires a proven result bound <= 1');
+   const columns=Object.entries(output).map(([name,t])=>({name,...storage(t)}));
+   return reply(model.contractId,ast,{resultKind,element:{kind:'schema',fields:output},maxRows,container:'table',
+    plan:{request:'REMOTE_ONLY',columns,max_rows:maxRows}});
+  },
   execute(plan){trace.calls++;const p=plan as {request:string;columns:ResultColumn[];max_rows:number};assert.equal(p.request,'REMOTE_ONLY');return {rows:rows.map(row=>Object.fromEntries(p.columns.map(c=>[c.name,row[c.name]]))),columns:p.columns,max_rows:p.max_rows};}
  };
  const run=(source:string)=>resolve(check(source,model),{},{model});
@@ -50,7 +81,7 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
 {
  const f=fixture([{...sample('A'),vendor:'A'},{...sample('B'),vendor:null}]);
 
-  await assert.rejects(()=>f.run(remote(2,'vendor:a.id')+answer('Table(data=raw)')),
+  await assert.rejects(()=>f.run(remote(2,'vendor:a.id').replace('asc($.id)','asc($.vendor)')+answer('Table(data=raw)')),
    /L1:.*\[raw\].*预期数据类型失配.*第 2 行，列 "vendor"[\s\S]*模型预期 String，远端返回 NULL/);
 }
 {
@@ -99,13 +130,54 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
   f.model.abstractDatasetUnions=new Map([['demo::ALL',{id:'demo::ALL',all,rowType:target,names:[],
    datasets:[dataset.id,peer.id],members:[dataset,peer].map((node,i)=>({dataset:node.id,fields:[['id','id'],['kind','']],constants:[['kind',i?'demo::Phase::Down':'demo::Phase::Up']]}))}]]);
   const element:Type={kind:'schema',fields:{id:scalar('String')}};
-  f.model.check_type=(intent,encoded)=>{
-   assert.equal(intent.source.kind,'scan');
-   assert.equal(intent.source.nodes.length,1);
-   assert.equal(intent.source.nodes[0].union?.id,'demo::ALL');
-   assert.equal(intent.steps.at(-1)?.kind,'take');
-   return {element,container:'table',maxRows:2,receipt:proofTarget(intent,f.model.contractId,encoded),
-    plan:{request:'REMOTE_ONLY',columns:[{name:'id',...storage(element.fields!.id)}],max_rows:2}};
+  const union=f.model.abstractDatasetUnions.get('demo::ALL')!;
+  f.model.compileSurface=(ast,environment)=>{
+   const [row,selection]=ast.start.args;
+   assert.equal(row.k,'ref');
+   if(row.path[0]!==union.rowType)throw Error('No Dataset member contract for '+row.path[0]);
+   assert.equal(selection.k,'bind');
+   const traits:Ast[]=row.traits;
+   if(new Set(traits.map(t=>t.path[0])).size!==traits.length)throw Error('Duplicate union constraint');
+   const members=selection.value;
+   if(ast.start.name==='from_union!'){
+    if(members.k==='ref')assert.equal(members.path[0],union.all);
+    else {
+     if(!members.items.length)throw Error('Expected nonempty static Dataset list');
+     assert.deepEqual(members.items.map((m:Ast)=>f.model.datasets[m.path[0]].id),union.datasets);
+    }
+   }else{
+    assert.equal(ast.start.name,'union_all!');
+    assert.equal(members.items.length,2);
+    for(const [index,branch] of members.items.entries()){
+     const binding=branch.start.args[0];
+     const source=f.model.datasets[binding.value.path[0]];
+     assert.equal(source.id,union.datasets[index]);
+     assert.deepEqual(branch.steps.map((s:Ast)=>s.name),['filter']);
+     const [pred]=branch.steps[0].args;
+     assert.equal(pred.k,'binary');assert.equal(pred.op,'==');
+     assert.deepEqual(pred.left.path,[binding.name,index===0?'id':'n']);
+     assert.equal(pred.right.value,index===0?'A':1);
+    }
+   }
+   const projected=ast.steps.at(-3);
+   assert.equal(projected.name,'project');
+   assert.deepEqual(projected.args[0].fields.map((f:Ast)=>[f.name,f.value.path]),[['id',[selection.name,'id']]]);
+   assert.equal(ast.steps.at(-2).name,'order_by');
+   assert.equal(ast.steps.at(-1).name,'top');
+   const maxRows=ast.steps.at(-1).args[0].value;
+   assert.equal(maxRows,2);
+   const result=reply(f.model.contractId,ast,{element,container:'table',maxRows,
+    plan:{request:'REMOTE_ONLY',columns:[{name:'id',...storage(element.fields!.id)}],max_rows:maxRows}});
+   if(environment.length){
+    const [filter]=ast.steps;
+    assert.equal(filter.name,'filter');
+    assert.deepEqual(filter.args[0].left.path,[selection.name,'kind']);
+    assert.equal(filter.args[0].op,'!=');
+    const [name]=filter.args[0].right.path;
+    assert.equal(name,environment[0].name);
+    result.dependencies=[name];result.parameters=[{name,logical:environment[0].logical}];
+   }
+   return result;
   };
   const source=(members:string,type=target)=>`data rows=query! {
    from_union!(${type}, ${members} as a)
@@ -121,37 +193,13 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
   const members=f.model.abstractDatasetUnions.get('demo::ALL')!.members!;
   members[0].traits=[['demo::WithParts','parts']];
   members[1].traits=[['demo::WithSensors','sensors']];
-  check(source(all,target+' + ?demo::Typo'),{...f.model,check_type(intent,encoded){
-   assert(intent.source.kind==='scan');
-   assert.deepEqual(intent.source.nodes[0].union?.optionalTraits,['demo::Typo']);
-   return f.model.check_type(intent,encoded);
+  check(source(all,target+' + ?demo::Typo'),{...f.model,compileSurface(ast,environment,origins){
+   assert.deepEqual(ast.start.args[0].traits.map((t:Ast)=>[t.path[0],t.optional]),[['demo::Typo',true]]);
+   return f.model.compileSurface!(ast,environment,origins);
   }});
   assert.throws(()=>check(source(all,target+' + demo::WithParts + ?demo::WithParts'),f.model),/Duplicate union constraint/);
-  const checkUnion=f.model.check_type;
-  f.model.check_type=(intent,encoded)=>{
-   assert.equal(intent.steps[0].kind,'filter');
-   const output=intent.steps[1];
-   assert(output.kind==='project'&&output.value.kind==='record');
-   assert.deepEqual(Object.keys(output.value.fields),['id']);
-   return checkUnion(intent,encoded);
-  };
   const dynamic='data excluded=demo::Phase::Up;'+source(all).replace('|> project','|> filter(a.kind != excluded) |> project');
   assert.deepEqual((await f.run(dynamic)).values.rows,[{id:'A'},{id:'B'}]);
-  f.model.check_type=checkUnion;
-  f.model.check_type=(intent,encoded)=>{
-   assert.equal(intent.source.kind,'scan');
-   assert.equal(intent.source.nodes[0].union?.id,'demo::ALL');
-   const bfs=intent.source.nodes[0].union?.branchFilters??[];
-   assert.equal(bfs.length,2);
-   for(const [index,bf] of bfs.entries()){
-    assert.equal(bf.predicates.length,1);
-    const pred=bf.predicates[0];
-    assert(pred.kind==='binary'&&pred.left.kind==='member');
-    assert.equal(pred.left.member.id,index===0?'id':'n');
-   }
-   return {element,container:'table',maxRows:2,receipt:proofTarget(intent,f.model.contractId,encoded),
-    plan:{request:'REMOTE_ONLY',columns:[{name:'id',...storage(element.fields!.id)}],max_rows:2}};
-  };
   const filtered=`data rows=query! {
    union_all!(demo::DeviceBase, [from(demo::Device as a) |> filter(a.id == "A"), from(demo::Second as b) |> filter(b.n == 1)] as merged)
     |> project({id:merged.id})
@@ -163,7 +211,7 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
   assert.throws(()=>check(`data rows=query! {from(demo::Device as a) |> filter(a.id == "A") |> cast_as!(demo::DeviceBase)};`+answer('Table(data=rows)'),f.model),/Unknown macro cast_as/);
   f.model.castTargets.get(target)!.sources=[dataset.symbol];
   check(filtered,f.model); // The model sees both requested branches despite stale editor metadata.
-  f.model.check_type=checkUnion;
+
 }
 
 {
@@ -196,15 +244,16 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
 {
  const f=fixture([]);
  const element:Type={kind:'schema',fields:{score:scalar('Int')}};
- f.model.check_type=(intent,encoded)=>{
-  assert.equal(intent.source.kind,'regroup');
-  if(intent.source.kind!=='regroup')assert.fail('Expected a selected input relation');
-  assert.deepEqual(intent.source.inputs[0].steps.map(step=>step.kind),['project','order_by','take']);
-  assert.deepEqual(intent.steps.map(step=>step.kind),['project','project']);
-  const projection=intent.steps[0];
-  assert(projection.kind==='project'&&projection.value.kind==='record');
-  assert.equal(projection.value.fields.incremented.kind,'binary');
-  return {element,maxRows:2,container:'table',receipt:proofTarget(intent,f.model.contractId,encoded),plan:{}};
+ f.model.compileSurface=ast=>{
+  const steps:Ast[]=ast.steps;
+  assert.equal(ast.start.name,'from');
+  assert.deepEqual(steps.map(step=>step.name),['project','order_by','top','project','project']);
+  assert.equal(steps[2].args[0].value,2);
+  const [increment]=steps[3].args[0].fields;
+  assert.equal(increment.name,'incremented');assert.equal(increment.value.k,'binary');
+  assert.deepEqual(increment.value.left.path,['n']);assert.equal(increment.value.right.value,1);
+  assert.deepEqual(steps[4].args[0].fields[0].value.path,['incremented']);
+  return reply(f.model.contractId,ast,{element,maxRows:steps[2].args[0].value,container:'table',plan:{}});
  };
  const source=`data result=query! {
   from(demo::Device as a)
@@ -215,3 +264,31 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
  };`+answer('Table(data=result)');
  assert.equal(check(source,f.model).bindings.get('result')?.result?.maxRows,2);
 }
+
+// Check the model's actual regroup boundaries as well as the opaque host port.
+import {fileURLToPath} from 'node:url';
+import {openModel} from '../packages/dari-model/src/telora-model.ts';
+const bridge=await openModel(process.argv[2]??fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm',import.meta.url)),'Sqlite');
+try{
+ bridge.startProofs();
+ const result=check(`data result=query! {from(ic::CURRENT_ALARM as a)
+  |> project({id:a.alarm_sequence_number,n:a.alarm_sequence_number})
+  |> order_by(asc($.id)) |> top(2)
+  |> project({incremented:$.n+1}) |> project({score:$.incremented})
+ };answer tree! {Answer []};`,bridge.model);
+ assert.equal(result.bindings.get('result')?.result?.maxRows,2);
+ const proofs=bridge.proofs().resolutions.filter(([key])=>JSON.parse(key)[0]==='compile_query');
+ assert.equal(proofs.length,1);
+ const {intent}=JSON.parse(JSON.stringify(proofs[0][1]));
+ assert.equal(intent.source.kind,'regroup');
+ const [middle]=intent.source.inputs;
+ assert.equal(middle.source.kind,'regroup');
+ const [inner]=middle.source.inputs;
+ assert.deepEqual(inner.steps.map((s:Ast)=>s.kind),['project','order_by','take']);
+ assert.equal(inner.steps[2].body.count,2);
+ const [inc]=middle.steps[0].body.fields;
+ assert.equal(inc.name,'incremented');
+ assert.equal(inc.value.op,'+');
+ assert.deepEqual(inc.value.left,{kind:'output',name:'n'});
+ assert.deepEqual(intent.steps[0].body.fields,[{name:'score',value:{kind:'output',name:'incremented'}}]);
+}finally{bridge.close();}

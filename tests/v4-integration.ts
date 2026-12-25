@@ -12,7 +12,7 @@ import {infoContracts} from '../packages/dari-model/src/dari-info-contract.ts';
 import {routesByDatasetSymbol} from '../packages/dari-model/src/dataset-routes.ts';
 import {collectProgrammedKnowledge} from '../packages/dari-model/src/programmed-knowledge.ts';
 import {derivePublishedKnowledge} from '../packages/dari-model/src/published-knowledge.ts';
-import {analyze, check, ModelCheckFailure, type EncodedIntent} from '@local/dari-core';
+import {analyze, check, ModelCheckFailure, type InputOrigin} from '@local/dari-core';
 const draft = `data second = query! {
     from(ic::NETWORK_DEVICE as b) |> filter(b.name != "Beta") |> project({peer:b.id})
 };
@@ -43,7 +43,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             } finally {bridge.resetProofs();}
         }
         bridge.startProofs();
-        let encoded: Pick<EncodedIntent,'json'|'origins'>;
+        let encoded: {json:string;origins:InputOrigin[]};
         let plan: unknown;
         check(draft, {...bridge.model, compileSurface(ast, environment, origins) {
             const result = bridge.model.compileSurface!(ast, environment, origins);
@@ -504,9 +504,9 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         equivalent(witness,witnessAlias);
         const nestedWitness=witness.replace('exists(d->slots)','exists(d->slots as sl2, exists(sl2->board_kpis))');
         equivalent(nestedWitness,nestedWitness.replace('as sl2, exists(sl2->board_kpis)','as inner, exists(inner->board_kpis)'));
-        assert.throws(()=>check(branch.replace('slot.id','other.id'),bridge.model),/Unknown binding other/);
+        assert.throws(()=>check(branch.replace('slot.id','other.id'),bridge.model),/unknown alias other/i);
         assert.throws(()=>check(query(`from(ic::NETWORK_DEVICE as d) |> pair(from(ic::NETWORK_DEVICE as d)) |> project({n:count()})`),bridge.model),
-            /Duplicate alias d|independent bound model nodes/);
+            /Duplicate alias d|independent bound model nodes/i);
         const paired=query(`
             from(ic::NETWORK_DEVICE_KPI as a)
             |> pair(from(ic::NETWORK_DEVICE_KPI as b))

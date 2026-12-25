@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {check,analyze,show} from '../packages/dari-core/src/compiler.ts';
-import {encodeIntent,proofTarget} from '../packages/dari-core/src/model.ts';
 import {resolve} from '../packages/dari-core/src/runtime.ts';
 import {sqlite} from '../packages/dari/src/adapters/sqlite.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
@@ -23,16 +22,8 @@ try{
  const [truncDiag]=analyze(source.replace('top(2)','truncate(1)'),checker).diagnostics;
  assert.equal(truncDiag.code,'truncate-removed');
 
- const vpChecker={...checker,check_type(...args:Parameters<typeof checker.check_type>){
-  const [intent,encoded]=args;
-  const hasViewport=intent.steps.some(step=>step.kind==='viewport');
-  if(!hasViewport)return checker.check_type(...args);
-  const inner={...intent,steps:intent.steps.filter(step=>step.kind!=='viewport')};
-  const checked=checker.check_type(inner,encodeIntent(inner));
-  return {...checked,container:'viewport' as const,maxRows:100,viewport:{default_limit:10,max_limit:100},hasTotal:true,receipt:proofTarget(intent,checker.contractId,encoded)};
- }};
  const vpSrc=source.replace('top(2)','fit_to_view()');
- const page=check(vpSrc,vpChecker);
+ const page=check(vpSrc,checker);
  const withTotal={...executor,async execute(plan:unknown,parameters:unknown[],includeTotal?:boolean,viewport?:{limit:number;offset:number}){
   assert.equal(includeTotal,true);
   const res=await execute(plan,parameters);
@@ -47,7 +38,7 @@ try{
 
  const reportSource=source.split('answer tree!')[0].replace('top(2)','fit_to_view()')+
   'report summary=tree! {Report(title="Summary") [Table(data=rows,spec={labels:{cpu:"CPU"}})]};answer tree! {Answer [UseReport(ref=summary)]};';
- const report=await resolve(check(reportSource,vpChecker),{},{model:withTotal});
+ const report=await resolve(check(reportSource,checker),{},{model:withTotal});
  assert.match(report.artifacts['summary.html'],/<p>共 2 条<\/p>/);
  assert.match(report.artifacts['summary.html'],/<th>CPU ↓<\/th>/);
  assert.match(report.dataDocument,/共 2 条/);

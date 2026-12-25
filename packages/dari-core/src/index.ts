@@ -1,10 +1,11 @@
+export {sourceMemberHints} from "../../../../lab-ontology/query/src/surface.ts";
 export {editorFunctions,builtinTypes,contextSelectors,check,analyze,show,same,optional,present,projectionType} from './compiler.ts';
 export type {Type,Program,Binding,CheckOptions,CheckedReference} from './compiler.ts';
 export {resolve,resolveWidgetViewport,resolveTableViewport,queryParameters,DeferredParameter,validateClientTimeZone} from './runtime.ts';
 export type {AnswerWidgetMeta,WidgetViewportSliceResult,TableViewportSliceResult} from './runtime.ts';
 export type {DatabasePort,SqlRow} from './database.ts';
-export type {ModelPort,ModelCheckPort,ModelExecutionPort,DatasetSymbol,MemberSymbol,RelationSymbol,IntentType,CheckedIntent,ModelShape,ProofReceipt,EncodedIntent,RemoteResult,ValueCodec,ViewportContract,ViewportSlice,OverviewBucket,OverviewStat,BoundaryTieContract,BoundaryTieResult} from './model.ts';
-export {storage,MODEL_ABI_VERSION,encodeIntent,proofTarget,verifyReceipt} from './model.ts';
+export type {ModelPort,ModelCheckPort,ModelExecutionPort,DatasetSymbol,MemberSymbol,RelationSymbol,CheckedIntent,ModelShape,ProofReceipt,RemoteResult,ValueCodec,ViewportContract,ViewportSlice,OverviewBucket,OverviewStat,BoundaryTieContract,BoundaryTieResult} from './model.ts';
+export {storage,MODEL_ABI_VERSION} from './model.ts';
 export type {HostPort,FigureOutput,FigureRenderOptions,ChartClientPayload,ChartOverviewPayload,ChartOverviewProfileBucket,ChartFormatMeta,ChartNumericFormat,ChartTimeFormat} from './host.ts';
 export {DiagnosticFailure,renderDiagnostics} from './diagnostics.ts';
 export type {Diagnostic} from './diagnostics.ts';
@@ -14,7 +15,7 @@ export {sharedTypes,buildSharedQuantityTypes} from './shared-types.ts';
 export type {PublishedQuantityUnit} from './model.ts';
 export type {Node,Token,FaultDetails} from './syntax.ts';
 export {modelErrorText} from './diagnostics.ts';
-export type {ResultColumn,QueryExprType,QueryOperation} from './model.ts';
+export type {ResultColumn} from './model.ts';
 
 export {builtinComponents,commonAttributes,componentContract} from './components.ts';
 export type {ComponentContract,AttributeContract} from './components.ts';

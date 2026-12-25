@@ -1,6 +1,8 @@
+import {reply,type Ast} from './surface-fixture.ts';
+import type {DatasetSymbol,Type} from '../packages/dari-core/src/index.ts';
 import assert from 'node:assert/strict';
 import {check} from '../packages/dari-core/src/compiler.ts';
-import {proofTarget,type IntentType,type ModelCheckPort} from '../packages/dari-core/src/model.ts';
+import {type ModelCheckPort} from '../packages/dari-core/src/model.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
 
 const {model: baseModel} = createFixtureModel();
@@ -20,7 +22,7 @@ const dataset = {
  }
 };
 
-const capturedIntents: IntentType[] = [];
+const queries: Ast[] = [];
 
 const peerDataset = {
  ...dataset,
@@ -31,6 +33,7 @@ const peerDataset = {
 
 const cursorModel: ModelCheckPort = {
  ...baseModel,
+ queryInputs:(_ast,candidates)=>{assert.deepEqual(candidates,[{name:'rhs',terminal:'project'}]);return [['rhs'],[]];},
  datasets: {'demo::DeviceKpi': dataset, 'demo::DeviceInfo': peerDataset},
  relations: {
   'demo::ReqPeer': {
@@ -38,42 +41,69 @@ const cursorModel: ModelCheckPort = {
    fromCardinality: 'One', toCardinality: 'One', fromRole: 'req_peer', toRole: 'kpi_source'
   }
  },
- check_type(intent, encoded) {
-  capturedIntents.push(intent);
-  const extractFields = (node: IntentType): Record<string, any> => {
-   const step = [...node.steps].reverse().find(s => s.kind === 'project');
-   if (step?.kind === 'project' && step.value.kind === 'record') {
-    const out: Record<string, any> = {};
-    for (const [k, v] of Object.entries(step.value.fields)) {
-     if (v.kind === 'call' && ['count', 'count_if', 'count_distinct'].includes(v.name)) {
-      out[k] = {kind: 'scalar', name: 'Int'};
-     } else if (v.kind === 'member') {
-      out[k] = v.member.type;
-     } else if (v.kind === 'output' && node.source.kind !== 'scan') {
-      const prev = extractFields(node.source.inputs[0]);
-      out[k] = prev[v.name] ?? {kind: 'scalar', name: 'String'};
-     } else {
-      out[k] = {kind: 'scalar', name: 'Float'};
-     }
+ compileSurface(ast) {
+  queries.push(ast);
+  type Fields=Record<string,Type>;
+  const schema=(ds:DatasetSymbol):Fields=>Object.fromEntries(Object.entries(ds.members).map(([k,m])=>[k,m.type]));
+  function project(query:Ast):Fields {
+   const root=query.start.args[0];
+   assert.equal((root.value??root).path[0],dataset.symbol);
+   const initial=schema(dataset);
+   let cursor=initial;
+   const related=new Map<string,Fields>((query.relations??[]).map((r:Ast)=>[r.name,project(r.ast)]));
+   function read(expr:Ast, input=cursor):Type {
+    if(expr.k==='projection')return input[expr.path[0]]??assert.fail('Unknown cursor field '+expr.path[0]);
+    if(expr.k==='ref'){
+     const [alias,key]=expr.path;
+     return (alias===root.name?initial:related.get(alias))?.[key]??assert.fail('Unknown reference '+expr.path);
     }
-    return out;
+    if(expr.k==='literal')return {kind:'scalar',name:expr.literal};
+    if(expr.k==='binary'){
+     read(expr.left,input);read(expr.right,input);
+     return {kind:'scalar',name:'Bool'};
+    }
+    assert.equal(expr.k,'call');
+    const args=expr.args.map((arg:Ast)=>read(arg,input));
+    switch(expr.name){
+     case 'exists':assert.deepEqual(args[0],args[1]);return {kind:'scalar',name:'Bool'};
+     case 'count_if':assert.equal(args[0].name,'Bool');return {kind:'scalar',name:'Int'};
+     case 'count':return {kind:'scalar',name:'Int'};
+     case 'avg':assert.equal(args[0].inner?.name,'Float');return args[0].inner;
+     case 'asc':case 'desc':return args[0];
+     default:assert.fail('Unexpected call '+expr.name);
+    }
    }
-   if (node.source.kind !== 'scan') return extractFields(node.source.inputs[0]);
-   return {device_id: {kind: 'scalar', name: 'String'}};
-  };
-  const take = intent.steps.find(s => s.kind === 'take');
-  return {
-   container: 'table',
-   element: {kind: 'schema', fields: extractFields(intent)},
-   maxRows: take?.kind === 'take' ? take.count : 10,
-   plan: null,
-   receipt: proofTarget(intent, baseModel.contractId, encoded)
-  };
+   let keys:Fields={};
+   for(const step of query.steps){
+    const [arg]=step.args;
+    switch(step.name){
+     case 'filter':assert.equal(read(arg).name,'Bool');break;
+     case 'group_by':keys=arg.k==='object'?Object.fromEntries(arg.fields.map((f:Ast)=>[f.name,read(f.value)])):{[arg.path[0]]:read(arg)};break;
+     case 'project':cursor=Object.fromEntries(arg.fields.map((f:Ast)=>[f.name,read(f.value,{...cursor,...keys})]));break;
+     case 'order_by':for(const term of step.args)read(term);break;
+     case 'connect':
+      if(arg.k==='bind'){
+       assert.equal(arg.value.role,'req_peer');assert.equal(arg.value.base.path[0],root.name);
+       cursor=schema(peerDataset);
+      }else{
+       assert.equal(arg.name,'deny_none');
+       cursor=related.get(arg.args[0].path[0])??assert.fail('Missing relation');
+      }
+      break;
+     case 'top':break;
+     default:assert.fail('Unexpected operation '+step.name);
+    }
+   }
+   return cursor;
+  }
+  const top=ast.steps.at(-1);
+  assert.equal(top.name,'top');
+  return reply(baseModel.contractId,ast,{container:'table',element:{kind:'schema',fields:project(ast)},maxRows:top.args[0].value,plan:null});
  }
 };
 
 function compile(source: string) {
- capturedIntents.length = 0;
+ queries.length = 0;
  return check(source, cursorModel);
 }
 
@@ -89,8 +119,8 @@ data res = query! {
 answer tree! { Answer [Table(data = res)] };
 `);
 assert.deepEqual(scanProg.warnings, []);
-assert.equal(capturedIntents[0].source.kind, 'scan');
-assert.deepEqual(capturedIntents[0].steps.map(s => s.kind), ['filter', 'project', 'order_by', 'take']);
+assert.equal(queries[0].start.name, 'from');
+assert.deepEqual(queries[0].steps.map((s:Ast) => s.name), ['filter', 'project', 'order_by', 'top']);
 
 // 2. Shorthand group_by($.name) + project({name: $.name, n: count(), hi: count_if($.opt_tag == "x")}) + filter + order_by($.n)
 const grpProg = compile(`
@@ -139,6 +169,7 @@ data res = query! {
 answer tree! { Answer [Table(data = res)] };
 `);
 assert.deepEqual(joinProg.warnings, []);
+assert.deepEqual(joinProg.bindings.get('res')!.type.inner!.fields!.id,baseDataset.members.device_id.type);
 
 // 5. Connect cursor advances to peer for $.member while keeping explicit left binding usable
 const peerProg = compile(`
@@ -153,6 +184,7 @@ data res = query! {
 answer tree! { Answer [] };
 `);
 assert.deepEqual(peerProg.warnings, []);
+assert.deepEqual(peerProg.bindings.get('res')!.type.inner!.fields,{id:baseDataset.members.device_id.type,pname:peerDataset.members.name.type});
 
 // 6. Local expressions outside query! still reject $.col
 assert.throws(() => compile(`

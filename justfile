@@ -48,3 +48,4 @@ test-query model:
     node tests/semantic-unions.ts "$1"
     node tests/semantic-pivot.ts "$1"
     node tests/semantic-ranking.ts "$1"
+    node tests/semantic-pair.ts "$1"

@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict';
-import {check} from '../packages/dari-core/src/compiler.ts';
-import {proofTarget,type IntentType,type ModelCheckPort} from '../packages/dari-core/src/model.ts';
+import {check,type Type} from '../packages/dari-core/src/compiler.ts';
+import {reply,located,type Ast} from './surface-fixture.ts';
+import {type ModelDiagnostic,type DatasetSymbol,type ModelCheckPort} from '../packages/dari-core/src/model.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
 
+import {fileURLToPath} from 'node:url';
+import {openModel} from '../packages/dari-model/src/telora-model.ts';
+const bridge=await openModel(process.argv[2]??fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm',import.meta.url)),'Sqlite');
+try{
 const {model: baseModel} = createFixtureModel();
 const baseDataset = baseModel.datasets['demo::DeviceKpi'];
 
-const dataset = {
+const statusCodec={variants:['Up','Down'],parse:status,encode:status,decode:status};
+function status(value:unknown){assert(value==='Up'||value==='Down');return value;}
+const dataset:DatasetSymbol = {
  ...baseDataset,
  identityKeys: ['device_id'],
  grainKeys: ['device_id'],
@@ -29,19 +36,20 @@ const dataset = {
   },
   status: {
    kind: 'dimension' as const, id: 'status', symbol: 'status', owner: baseDataset.id,
-   type: {kind: 'option' as const, inner: {kind: 'nominal' as const, name: 'demo::Status', displayName: 'demo::Status', inner: {kind: 'scalar' as const, name: 'String'}, codec: {variants: ['Up', 'Down']}}},
+   type: {kind: 'option' as const, inner: {kind: 'nominal' as const, name: 'demo::Status', displayName: 'demo::Status', inner: {kind: 'scalar' as const, name: 'String'}, codec:statusCodec}},
    capabilities: {projectable: true, groupable: true, filters: ['Eq', 'Ne'], orderable: false}
   }
  }
 };
 
-const capturedIntents: IntentType[] = [];
+const captured:Ast[]=[];
 
 const permissiveModel: ModelCheckPort = {
  ...baseModel,
+ queryInputs:bridge.model.queryInputs,
  types: {
   ...baseModel.types,
-  'demo::Status': {kind: 'nominal', name: 'demo::Status', displayName: 'demo::Status', inner: {kind: 'scalar', name: 'String'}, codec: {variants: ['Up', 'Down']}}
+  'demo::Status': {kind: 'nominal', name: 'demo::Status', displayName: 'demo::Status', inner: {kind: 'scalar', name: 'String'}, codec:statusCodec}
  },
  datasets: {'demo::DeviceKpi': dataset},
  relations: {
@@ -54,47 +62,59 @@ const permissiveModel: ModelCheckPort = {
    fromCardinality: 'One', toCardinality: 'One', fromRole: 'req_peer', toRole: 'req_source'
   }
  },
- check_type(intent, encoded) {
-  capturedIntents.push(intent);
-  const extractFields = (node: IntentType): Record<string, any> => {
-   const step = [...node.steps].reverse().find(s => s.kind === 'project');
-   if (step?.kind === 'project' && step.value.kind === 'record') {
-    const out: Record<string, any> = {};
-    for (const [k, v] of Object.entries(step.value.fields)) {
-     if (v.kind === 'call' && ['count', 'count_if', 'count_distinct'].includes(v.name)) {
-      out[k] = {kind: 'scalar', name: 'Int'};
-     } else if (v.kind === 'call' && v.name === 'case_when' && v.args[1]?.kind === 'parameter') {
-      out[k] = v.args[1].type;
-     } else if (v.kind === 'call' && v.name === 'deny_none' && v.args[0]?.kind === 'member') {
-      out[k] = v.args[0].member.type.kind === 'option' ? v.args[0].member.type.inner! : v.args[0].member.type;
-     } else if (v.kind === 'member') {
-      out[k] = v.member.type;
-     } else if (v.kind === 'output' && node.source.kind !== 'scan') {
-      const prev = extractFields(node.source.inputs[0]);
-      out[k] = prev[v.name] ?? {kind: 'scalar', name: 'String'};
-     } else {
-      out[k] = {kind: 'scalar', name: 'String'};
-     }
-    }
-    return out;
+ compileSurface(ast,_environment,origins) {
+  captured.push(ast);
+  const warnings:ModelDiagnostic[]=[];
+  const optionalRows=new Set<string>();
+  function nullable(node:Ast):boolean {
+   if(node.k==='ref'&&node.path.length===2){
+    const [alias,key]=node.path;
+    return optionalRows.has(alias)||dataset.members[key]?.type.kind==='option';
    }
-   if (node.source.kind !== 'scan') return extractFields(node.source.inputs[0]);
-   return {device_id: {kind: 'scalar', name: 'String'}};
-  };
-  const take = intent.steps.find(s => s.kind === 'take');
-  const fields = extractFields(intent);
-  return {
-   container: 'table',
-   element: {kind: 'schema', fields},
-   maxRows: take?.kind === 'take' ? take.count : 10,
-   plan: null,
-   receipt: proofTarget(intent, baseModel.contractId, encoded)
-  };
+   if(node.k==='binary')return nullable(node.left)||nullable(node.right);
+   if(node.k==='unary')return nullable(node.value);
+   if(node.k==='call'&&!['exists','is_some','is_none','allow_none','deny_none','unwrap_or'].includes(node.name))
+    return node.args.some(nullable);
+   return false;
+  }
+  function inspect(node:Ast){
+   if(node.k==='call'&&['allow_none','deny_none','unwrap_or'].includes(node.name))return;
+   const negative=node.k==='binary'&&['!=','not_in'].includes(node.op)||node.k==='unary'&&node.op==='!'||
+    node.k==='call'&&['not_contains','not_in_subnet'].includes(node.name);
+   if(negative&&nullable(node))warnings.push(located(ast,origins,node,'Negation on an optional operand','nullable-negation-predicate'));
+   for(const child of [node.left,node.right,node.value,...node.args??[],...node.fields??[]])if(child?.k)inspect(child);
+  }
+  for(const step of ast.steps){
+   if(step.name!=='connect'){inspect(step);continue;}
+   const [binding]=step.args;
+   const raw=binding.k==='bind'?binding.value:binding;
+   const policy=raw.k==='call'?raw.name:undefined;
+   const target=policy?raw.args[0]:raw;
+   let mayMiss:boolean;
+   if(target.k==='nav'){
+    const relation=Object.values(permissiveModel.relations!).find(r=>r.fromRole===target.role);
+    assert(relation);
+    mayMiss=optionalRows.has(target.base.path[0])||['Optional','Many0'].includes(relation.toCardinality);
+   }else{
+    assert(ast.relations.some((r:Ast)=>r.name===target.path[0]));
+    mayMiss=true;
+   }
+   if(policy==='allow_none')optionalRows.add(binding.name);
+   if(!policy&&mayMiss)warnings.push(located(ast,origins,step,'Implicit connection may discard unmatched rows','optional-connect'));
+  }
+  const fields:Record<string,Type>={};
+  const projection=ast.steps.find((step:Ast)=>step.name==='project');
+  for(const {name,value} of projection.args[0].fields){
+   const member=dataset.members[value.path?.at(-1)];
+   fields[name]=member?.type??{kind:'scalar',name:value.name==='count_if'||value.name==='case_when'?'Int':'String'};
+  }
+  const maxRows=ast.steps.find((s:Ast)=>s.name==='top')?.args[0].value;
+  return {...reply(baseModel.contractId,ast,{element:{kind:'schema',fields},container:'table',maxRows,plan:null}),warnings};
  }
 };
 
 function compile(body: string, decl = '') {
- capturedIntents.length = 0;
+ captured.length = 0;
  return check(`${decl}\ndata res = query! {\n${body}\n};\nanswer tree! { Answer [] };`, permissiveModel);
 }
 
@@ -157,10 +177,12 @@ const optConnect = compile(`
 `);
 assert.equal(optConnect.warnings.length, 1);
 assert.equal(optConnect.warnings[0].code, 'optional-connect');
-const findStep = (node: IntentType, kind: string): any =>
- node.steps.find(s => s.kind === kind) ?? (node.source.kind !== 'scan' ? node.source.inputs.map(i => findStep(i, kind)).find(Boolean) : undefined);
-const connectStep = findStep(capturedIntents[0], 'connect');
-assert(connectStep?.kind === 'connect' && connectStep.implicit === true && connectStep.required === undefined);
+assert.equal(captured.length,1);
+const connectStep=captured[0].steps.find((s:Ast)=>s.name==='connect');
+assert.equal(connectStep.args[0].value.k,'nav');
+assert.equal(connectStep.args[0].value.role,'opt_peer');
+assert.equal(connectStep.args[0].value.required,undefined);
+assert.equal(optConnect.warnings[0].expression,'connect(a->opt_peer as b)');
 
 // Explicit deny_none / allow_none on OptPeer silences optional-connect; One/One relation emits 0 warnings.
 for (const edge of ['deny_none(a->opt_peer) as b', 'allow_none(a->opt_peer) as b', 'a->req_peer as b']) {
@@ -223,3 +245,18 @@ assert.throws(() => check(`
 `, permissiveModel), /Predicate requires Bool; got Option\(Bool\)/);
 
 console.log('Nullable predicate and optional connect Clippy warning tests passed');
+
+// Verify the implicit connection policy through the executable IC plan.
+ bridge.startProofs();
+ const program=check(`data rows=query! {from(ic::NETWORK_DEVICE as a)
+  |> connect(a->slots as b) |> project({id:a.id}) |> order_by(asc($.id)) |> top(5)
+ };answer tree! {Answer []};`,bridge.model);
+ const proofs=bridge.proofs().resolutions.filter(([key])=>JSON.parse(key)[0]==='compile_query');
+ assert.equal(proofs.length,1);
+ const {intent}=JSON.parse(JSON.stringify(proofs[0][1]));
+ const [connection]=intent.steps;
+ assert.equal(connection.kind,'connect_default');
+ assert.equal(connection.body.edge.required,null);
+ assert.equal(connection.body.edge.allow_missing,null);
+ assert.match(bridge.bind(program.bindings.get('rows')!.modelPlan,[]).sql,/INNER JOIN/i);
+}finally{bridge.close();}

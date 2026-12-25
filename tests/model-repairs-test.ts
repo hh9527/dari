@@ -3,11 +3,13 @@ import {existsSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {analyze,check} from '../packages/dari-core/src/compiler.ts';
 import {modelErrorText} from '../packages/dari-core/src/diagnostics.ts';
-import {ModelCheckFailure,parseModelDiagnostic,proofTarget} from '../packages/dari-core/src/model.ts';
+import {ModelCheckFailure,parseModelDiagnostic,type SurfaceCheck} from '../packages/dari-core/src/model.ts';
 import {SourceOffsets} from '../packages/dari-core/src/source.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
 import {sharedTypes} from '../packages/dari-core/src/shared-types.ts';
 import {openModel} from '../packages/dari-model/src/index.ts';
+import {parseQuery} from '../../lab-ontology/query/src/parser.ts';
+import {compoundFixture,reply,located,type Ast} from './surface-fixture.ts';
 const {model}=createFixtureModel();
 const fixedText='answer tree! {Answer [h1 ["最近 7 天"],p ["超过 80%"]]};';
 assert.deepEqual(check(fixedText,model).warnings,[]);
@@ -30,14 +32,16 @@ assert.throws(()=>check('answer tree! {Answer [p [Lit(value="7")]]};',model), /U
  assert.deepEqual(malformed,{message:'broken payload'});
 }
 
+const ic=await openModel(process.argv[2]??fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm',import.meta.url)),'Postgres');
+try{
 function rejected(source:string,message:string,expression?:string,meta?:{code?:string;reason?:string;suggestion?:string}){
  const span=expression?new SourceOffsets(source).toBytes(source.indexOf(expression),source.indexOf(expression)+expression.length):undefined;
  const devId=model.datasets['demo::DeviceKpi'].id;
  const fullMessage=meta?`${message}\n@model-diag ${JSON.stringify({code:meta.code??'',reason:meta.reason??'',suggestion:meta.suggestion??''})}`:message;
- const checker={...model,types:{...model.types,'demo::TenantId':{...model.types['demo::TenantId'],modelLogical:'types/demo_tenant'}},relations:{...model.relations,'demo::Peer':{
+ const checker={...model,queryInputs:ic.model.queryInputs,types:{...model.types,'demo::TenantId':{...model.types['demo::TenantId'],modelLogical:'types/demo_tenant'}},relations:{...model.relations,'demo::Peer':{
   kind:'relation' as const,id:'peer',symbol:'demo::Peer',from:devId,to:devId,
   fromCardinality:'One' as const,toCardinality:'Many0' as const,fromRole:'peer',toRole:'source'
- }},check_type(){throw new ModelCheckFailure([{message:fullMessage,locs:span?[{source:'<input>',start:{offset:span.start},end:{offset:span.end}}]:[]}]);}};
+ }},compileSurface(){throw new ModelCheckFailure([{message:fullMessage,locs:span?[{source:'<input>',start:{offset:span.start},end:{offset:span.end}}]:[]}]);}};
  const result=analyze(source,checker);
  assert.equal(result.diagnostics.length,1);
  return result.diagnostics[0];
@@ -73,102 +77,72 @@ for(const [wireMsg,code,reasonRe] of [
 }
 
 const dataset=model.datasets['demo::DeviceKpi'];
-const timeDataset={...dataset,members:{...dataset.members,ts:{
- symbol:'ts',id:'ts',kind:'dimension' as const,owner:dataset.id,type:{kind:'scalar' as const,name:'Instant'},
-}}};
-for(const projected of [false,true])for(const unit of ['Hour','Day','Month'])for(const zone of ['TimeZone("UTC")','TimeZone("Etc/UTC")','TimeZone("Asia/Shanghai")','zone']){
- const source=`data zone=TimeZone("UTC");
- data result=query! {
-   from(demo::DeviceKpi as a)
-   ${projected?'|> project({ts:a.ts})':''}
-   |> project({bucket:time_bucket(${projected?'$.ts':'a.ts'}, BucketUnit::${unit}, ${zone})})
- };answer tree! {Answer []};`;
- const stop='checked time-bucket lowering';
- const checker={...model,datasets:{...model.datasets,[dataset.symbol]:timeDataset},check_type(intent){
-  const proj=intent.steps.at(-1);
-  assert(proj?.kind==='project'&&proj.value.kind==='record');
-  const bucket=proj.value.fields.bucket;
+ function compilePlan(body:string,environment:Parameters<typeof ic.compileQueryAst>[1]=[]){
+  const {intent}=ic.compileQueryAst(parseQuery(`query! {${body}}`,0).node,environment);
+  return JSON.parse(JSON.stringify(intent));
+ }
+ const kpi='from(ic::NETWORK_DEVICE_KPI as a)';
+ const bounded='|> order_by(asc($.bucket)) |> top(5)';
+ for(const projected of [false,true])for(const unit of ['Hour','Day','Month'])for(const zone of ['TimeZone("UTC")','TimeZone("Etc/UTC")','TimeZone("Asia/Shanghai")','zone']){
+  const intent=compilePlan(`${kpi} ${projected?'|> project({ts:a.ts})':''}
+   |> project({bucket:time_bucket(${projected?'$.ts':'a.ts'}, BucketUnit::${unit}, ${zone})}) ${bounded}`,
+   zone==='zone'?[{name:'zone',logical:'TimeZone',nullable:false}]:[]);
+  const [proj]=intent.steps;
+  assert.equal(proj.kind,'project');
+  assert.equal(proj.body.kind,'record');
+  const bucket=proj.body.fields[0].value;
   const fixed=(zone==='TimeZone("UTC")'||zone==='TimeZone("Etc/UTC")')&&unit!=='Month';
-  assert.equal(bucket.kind,'projected_bucket');
-  assert.equal('timeZone' in bucket&&bucket.timeZone!==undefined,!fixed);
-  throw Error(stop);
- }};
- assert.match(analyze(source,checker).diagnostics[0].message,new RegExp(stop));
-}
-// Verify explicit UTC fixed-length time_bucket does not allocate an unused parameter slot.
-{
- const source=`data result=query! {
-  from(demo::DeviceKpi as a)
-  |> project({bucket:time_bucket(a.ts, BucketUnit::Hour, TimeZone("UTC"))})
-  |> filter($.bucket >= Instant("2026-01-01T00:00:00Z"))
- };answer tree! {Answer []};`;
- const stop='checked parameter slot';
- const checker={...model,datasets:{...model.datasets,[dataset.symbol]:timeDataset},check_type(intent){
-  const filter=intent.steps.find(s=>s.kind==='filter');
-  assert(filter?.kind==='filter'&&filter.predicate.kind==='binary'&&filter.predicate.right.kind==='parameter');
-  assert.equal(filter.predicate.right.index,0);
-  throw Error(stop);
- }};
- assert.match(analyze(source,checker).diagnostics[0].message,new RegExp(stop));
-}
-const identityAggregate='data result=query! {from(demo::DeviceKpi as a) |> group_by(a) |> project({n:count(),peak:max(a.device_id)}) |> order_by(desc($.n)) |> top(5)};answer tree! {Answer []};';
-let checkedIdentity=false;
-const identityModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
- ...dataset,identityKeys:['tenant_id','device_id'],
-}},check_type(intent){
+  assert.equal(bucket.kind,fixed?'utc_bucket':'calendar_bucket');
+  assert.equal(bucket.unit,unit);
+  assert.equal(bucket.value.kind,projected?'output':'member');
+  assert.equal('timeZone' in bucket,!fixed);
+  if(!fixed)assert.equal(bucket.timeZone.index,0);
+ }
+ // The first actual parameter must still occupy slot zero after a fixed UTC bucket.
+ const filtered=compilePlan(`${kpi} |> project({bucket:time_bucket(a.ts,BucketUnit::Hour,TimeZone("UTC"))})
+  |> filter($.bucket >= instant) ${bounded}`,[{name:'instant',logical:'DateTimeUtc',nullable:false,value:'2026-01-01T00:00:00Z'}]);
+ const [filter]=filtered.steps;assert.equal(filter.kind,'filter');
+ assert.equal(filter.body.kind,'binary');
+ assert.equal(filter.body.right.kind,'parameter');
+ assert.equal(filter.body.right.index,0);
+ const literal=ic.compileQueryAst(parseQuery(`query! {${kpi}
+  |> project({bucket:time_bucket(a.ts,BucketUnit::Hour,TimeZone("UTC")),tenant:a.tenant_id})
+  |> filter($.tenant == "demo") ${bounded}}`,0).node);
+ assert.deepEqual([...literal.plan.constants],[[0,'demo']]);
+ assert.equal(JSON.parse(JSON.stringify(literal.intent)).steps[0].body.right.index,0);
+ const intent=compilePlan(`${kpi} |> group_by(a) |> project({n:count(),peak:max(a.cpu_usage)}) |> order_by(desc($.n)) |> top(5)`);
  assert.equal(intent.source.kind,'regroup');
  const [source]=intent.source.inputs;
- assert(source);
- assert.deepEqual(intent.steps.map(step=>step.kind),['group_by','project','order_by','take']);
- const keys=intent.steps[0];
- const input=source.steps[0];
- assert(keys.kind==='group_by'&&keys.value.kind==='record');
- assert.deepEqual(Object.values(keys.value.fields),[{kind:'identity',node:'node_0',policy:'default'}]);
- assert(input.kind==='project'&&input.value.kind==='record');
- assert.deepEqual(Object.values(input.value.fields).map(value=>
-  value.kind==='member'?value.member.symbol:undefined),['device_id']);
- checkedIdentity=true;
- throw new Error('test stops after checking the translated plan');
-}};
-analyze(identityAggregate,identityModel);
-assert(checkedIdentity);
-const relatedProjection=`data result=query! {
- from(demo::DeviceKpi as np)
-  |> connect(np->peer as nd)
-  |> group_by(np)
-  |> project({name:nd.name,n:count()})
-};answer tree! {Answer []};`;
-const peerId='device-peer';
-const peerDataset={...dataset,id:peerId,symbol:'demo::DevicePeer',identityKeys:['device_id'],identityAttributes:['name'],
- members:Object.fromEntries(Object.entries(dataset.members).map(([key,member])=>[key,{...member,owner:peerId}]))};
-const peer={kind:'relation' as const,id:'peer',symbol:'demo::Peer',from:dataset.id,to:peerDataset.id,
- fromCardinality:'One' as const,toCardinality:'One' as const,fromRole:'peer',toRole:'source',fromIdentityDeterminesJoin:true};
-let checkedRelatedProjection=false;
-const relatedModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
- ...dataset,identityKeys:['device_id'],identityAttributes:['name']
-},[peerDataset.symbol]:peerDataset},relations:{...model.relations,[peer.symbol]:peer},check_type(){
- checkedRelatedProjection=true;
- throw new Error('test stops after checking the translated plan');
-}};
-const compoundIdentityProj=`data result=query! {
- from(demo::DeviceKpi as np)
-  |> group_by(np)
-  |> project({id:np,n:count()})
-};answer tree! {Answer []};`;
-const compoundIdentityModel={...relatedModel,datasets:{...relatedModel.datasets,[dataset.symbol]:{...dataset,identityKeys:['tenant_id','device_id']}}};
-const [relatedDiagnostic]=analyze(compoundIdentityProj,compoundIdentityModel).diagnostics;
-assert.equal(relatedDiagnostic.code,'identity-projection');
-assert.equal(relatedDiagnostic.expression,'np');
-assert.equal(checkedRelatedProjection,false);
-analyze(relatedProjection,relatedModel);
-assert(checkedRelatedProjection);
+ assert.deepEqual(intent.steps.map((step:Ast)=>step.kind),['group_by','project','order_by','take']);
+ const keys=intent.steps[0].body;
+ assert.equal(keys.kind,'record');
+ assert.deepEqual(keys.fields.map((f:Ast)=>f.value),[{kind:'identity',node:'node_0',policy:'default',site:'ref'}]);
+ const [input]=source.steps;
+ assert.equal(input.kind,'project');
+ assert.equal(input.body.kind,'record');
+ assert.deepEqual(input.body.fields.map((f:Ast)=>f.value),[{kind:'member',member:'cpu_usage',node:'node_0'}]);
+ const related=compilePlan(`from(ic::NETWORK_DEVICE as np) |> connect(np->parent_device as nd)
+  |> group_by(np) |> project({name:nd.name,n:count()}) |> order_by(desc($.n)) |> top(5)`);
+ assert.equal(related.steps[0].body.fields[0].value.node,'node_0');
+ assert.deepEqual(related.source.inputs[0].steps[1].body.fields[0].value,{kind:'member',node:'node_1',member:'name'});
+ const identityProjection=`data result=query! {${kpi} |> group_by(a) |> project({id:a,n:count()})};answer tree! {Answer []};`;
+ const [relatedDiagnostic]=analyze(identityProjection,ic.model).diagnostics;
+ assert.equal(relatedDiagnostic.code,'identity-projection');
+ assert.equal(relatedDiagnostic.expression,'a');
+ assert.equal(relatedDiagnostic.at,identityProjection.indexOf('a,n:'));
 
-const tenant=dataset.members.tenant_id;
-// Missing ranking keys should be diagnosed before the model loses the source
-// expression, including when the ranked rows are only used for a count.
+const {compoundModel,groupedRows}=compoundFixture(model);
+const identityAggregate='data result=query! {from(demo::DeviceKpi as np) |> group_by(np) |> project({n:count(),peak:max(np.device_id)}) |> order_by(desc($.n)) |> top(5)};answer tree! {Answer []};';
+check(identityAggregate,compoundModel);
+const [compoundFailure]=analyze(identityAggregate.replace('peak:max(np.device_id)','id:np'),compoundModel).diagnostics;
+assert.equal(compoundFailure.code,'identity-projection');
+assert.equal(compoundFailure.expression,'np');
+assert.deepEqual(groupedRows,[['tenant_id','device_id'],['tenant_id','device_id']]);
+
+// Preserve the missing ranking expression even before count().
 const partitionDraft=(ranking:string,extra='',tail='|> count()')=>`data total=query! {
- from(demo::DeviceKpi as k)
- |> project({device:k.device_id, cpu:k.cpu_usage${extra}})
+ from(ic::NETWORK_DEVICE_KPI as k)
+ |> project({device:k.res_id, cpu:k.cpu_usage${extra}})
  |> ${ranking}
  ${tail}
 }; answer tree! { Answer [] };`;
@@ -180,7 +154,7 @@ for(const [ranking,expression,field] of [
  ['truncate_per({device: $.device}, desc($.ts), 1)','desc($.ts)','ts'],
 ]){
  const source=partitionDraft(ranking,'',ranking.startsWith('truncate_per')?'|> order_by(asc($.device)) |> top(5)':undefined);
- const [diagnostic]=analyze(source,{...model,check_type(){assert.fail('unexpected model proof');}}).diagnostics;
+ const [diagnostic]=analyze(source,ic.model).diagnostics;
  assert.equal(diagnostic.asset,'total');
  assert.equal(diagnostic.code,'partition-output-column');
  assert.ok(diagnostic.message.includes('$.'+field));
@@ -192,23 +166,31 @@ for(const [ranking,expression,field] of [
  if(ranking.startsWith('top_per'))assert.match(diagnostic.suggestion??'',/count\(\)/);
 }
 const withSortKey=partitionDraft('top_per({device: $.device}, desc($.ts), 1)',', ts:k.cpu_usage');
-assert.equal(rejected(withSortKey,'reached model proof').message,'reached model proof');
+check(withSortKey,ic.model);
 
-const partitionModel={...model,check_type(intent,encoded){
- const join=intent.steps[0];
- const limit=intent.steps.at(-1);
- assert(join.kind==='identity_join'&&limit?.kind==='take');
+const partitionModel={...model,queryInputs:ic.model.queryInputs,compileSurface:((ast)=>{
+ assert.deepEqual(ast.relations.map((r:Ast)=>r.name),['ranked']);
+ const [projection,join]=ast.steps;
+ assert.deepEqual(projection.args[0].fields[0].value.path,['a','device_id']);
+ assert.deepEqual(ast.relations[0].ast.steps.map((s:Ast)=>s.name),['project','order_by','top']);
+ const optional=join.name==='connect';
+ assert.deepEqual(ast.steps.map((s:Ast)=>s.name),['project',...(optional?['connect']:[]),'filter','truncate_per','order_by','top']);
+ assert.equal(join.args[0].name,optional?'allow_none':'exists');
+ assert.deepEqual(join.args[0].args[0].path,['ranked']);
+ if(optional)assert.equal(ast.steps[2].args[0].name,'is_some');
+ assert.equal(ast.steps.at(-3).args[2].value,4);
+ const limit=ast.steps.at(-1).args[0].value;
+ assert.equal(limit,20);
  const key=dataset.members.device_id.type;
  const integer={kind:'scalar',name:'Int'} as const;
  const fields={
   device:key,
-  ...(join.policy==='allow_none'?{ranked_device:{kind:'option' as const,inner:key}}:{}),
+  ...(optional?{ranked_device:{kind:'option' as const,inner:key}}:{}),
   partition_total_count:integer,
   partition_fetched_count:integer
  };
- return {element:{kind:'schema' as const,fields},container:'table' as const,maxRows:limit.count,
-  receipt:proofTarget(intent,model.contractId,encoded),plan:{}};
-}};
+ return reply(model.contractId,ast,{element:{kind:'schema',fields},container:'table',maxRows:limit,plan:{}});
+}) satisfies SurfaceCheck};
 const joinedPartition=`data ranked=query! {
  from(demo::DeviceKpi as b)
   |> project({ranked_device:b.device_id})
@@ -224,13 +206,22 @@ data rows=query! {
 };answer tree! {Answer []};`;
 check(joinedPartition,partitionModel);
 check(joinedPartition.replace('connect(allow_none(ranked))','filter(exists(ranked))').replace('|> filter(is_some($.ranked_device))',''),partitionModel);
-// The model owns the proof. Check that the host preserves the model's
-// decision and points failures at the operation even across joined branches.
+// Keep the failure on the operation across joined branches.
 const partitionMessage='truncate_per requires a proven partition count bound';
 const deniedPartition=rejected(joinedPartition,partitionMessage,'truncate_per');
 assert.equal(deniedPartition.message,partitionMessage);
 assert.equal(deniedPartition.at,joinedPartition.indexOf('truncate_per'));
-const nullableKeyModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
+const tenant=dataset.members.tenant_id;
+const nullableKeyModel={...model,compileSurface:((ast,_environment,origins)=>{
+ const predicate=ast.steps[0].args[0];
+ const call=predicate.k==='binary'?predicate.left:predicate;
+ assert(['is_some','is_none'].includes(call.name));
+ assert.deepEqual(call.args[0].path,['a','tenant_id']);
+ const member=nullableKeyModel.datasets[dataset.symbol].members.tenant_id;
+ assert.equal(member.type.kind,'option');
+ assert.deepEqual(member.capabilities.filters,[]);
+ throw new ModelCheckFailure([located(ast,origins,call,'Filter operation unavailable','model-filter-operation')]);
+}) satisfies SurfaceCheck,datasets:{...model.datasets,[dataset.symbol]:{
  ...dataset,members:{...dataset.members,tenant_id:{
   ...tenant,type:{kind:'option' as const,inner:tenant.type},
   capabilities:{projectable:false,groupable:true,filters:[],orderable:true}
@@ -251,8 +242,8 @@ for(const unrelated of [
  assert.equal(finding.suggestion,undefined);
 }
 
-const missingGroup='data result=query! {from(demo::DeviceKpi as a) |> project({n:count()})};answer tree! {Answer []};';
-const [aggregateFinding]=analyze(missingGroup,model).diagnostics;
+const missingGroup='data result=query! {from(ic::NETWORK_DEVICE_KPI as a) |> project({n:count()})};answer tree! {Answer []};';
+const [aggregateFinding]=analyze(missingGroup,ic.model).diagnostics;
 assert.equal(aggregateFinding.code,'remote-aggregate-group-by');
 assert.equal(missingGroup.slice(aggregateFinding.at,aggregateFinding.end),'count()');
 assert.match(aggregateFinding.suggestion!,/group_by\(\{\}\)/);
@@ -300,12 +291,12 @@ assert.match(aggregate.reason!,/demo::Peer/);
 assert.match(aggregate.suggestion!,/group_by.*count_distinct.*exists/);
 
 const scopeQuery=(steps:string)=>`data result=query! {
- from(demo::DeviceKpi as a) |> ${steps}
+ from(ic::NETWORK_DEVICE as a) |> ${steps}
 };answer tree! {Answer []};`;
-const probe='filter(exists(a->peer as peer, peer.name == "B"))';
+const probe='filter(exists(a->parent_device as peer, peer.name == "B"))';
 function scopeFinding(steps:string,code:string,target:string){
  const source=scopeQuery(steps);
- const finding=rejected(source,'unexpected model call');
+ const [finding]=analyze(source,ic.model).diagnostics;
  assert.equal(finding.code,code,JSON.stringify(finding));
  assert.equal(source.slice(finding.at,finding.end??finding.at+target.length),target);
  return finding;
@@ -314,39 +305,48 @@ const expired=scopeFinding(
  `${probe} |> filter(a.name == "A") |> project({name:peer.name})`,
  'exists-peer-scope','peer.name');
 assert.match(expired.suggestion!,/connect/);
-const nextHop='exists(a->peer as b, exists(b->peer as c, c.name == "C"))';
+const nextHop='exists(a->parent_device as b, exists(b->parent_device as c, c.name == "C"))';
 const aliasQuery=scopeQuery(`${probe} |> project({name:a.name})`);
 assert.equal(rejected(aliasQuery,'dimension is not authorized for grouping',undefined,{code:'model-grouping',reason:'未分组',suggestion:'使用 group_by'}).code,'model-grouping');
-const unrelated=scopeFinding(
- 'filter(exists(a->peer as b, other.name == "B")) |> project({name:a.name})',
+scopeFinding(
+ 'filter(exists(a->parent_device as b, other.name == "B")) |> project({name:a.name})',
  'unknown-binding','other.name');
 const projectedScope=scopeFinding(
  'project({name:a.name}) |> filter(a.name == "A")',
  'relation-scope','a.name');
 assert.match(projectedScope.suggestion!,/project/);
-const sequential=rejected(scopeQuery(
- `${probe} |> ${nextHop} |> project({name:a.name})`
-).replace('|> exists(a->peer', '|> filter(exists(a->peer').replace('")) |> project', '"))) |> project'),'passed binding checks');
-assert.match(sequential.message,/passed binding checks/);
+const sequential=compilePlan(`from(ic::NETWORK_DEVICE as a) |> ${probe} |> filter(${nextHop})
+ |> project({name:a.name}) |> order_by(asc($.name)) |> top(5)`);
+const edges=sequential.steps.filter((step:Ast)=>step.kind==='exists');
+assert.deepEqual(edges.map((step:Ast)=>step.body.anchor),['node_0','node_2','node_0']);
+assert.equal(edges[1].body.edge.parent,'node_2');
 
 function capturePeerPlan(source:string){
- let plan:unknown;
- const checker={...model,datasets:{...model.datasets,[dataset.symbol]:{...dataset,identityKeys:['device_id']}},
- relations:{...model.relations,'demo::Peer':{
-  kind:'relation' as const,id:'peer',symbol:'demo::Peer',from:dataset.id,to:dataset.id,
-  fromCardinality:'One' as const,toCardinality:'Many0' as const,fromRole:'peer',toRole:'source'
- }},check_type(intent:unknown){plan=intent;throw new ModelCheckFailure([{message:'captured peer plan'}]);}};
- assert.match(analyze(source,checker).diagnostics[0].message,/captured peer plan/);
- assert.ok(plan);
- return plan;
+ let plan:Ast|undefined;
+ const capture:SurfaceCheck=ast=>{
+  plan=ast;
+  throw new ModelCheckFailure([{message:'captured peer plan'}]);
+ };
+ assert.match(analyze(source,{...ic.model,compileSurface:capture}).diagnostics[0].message,/captured peer plan/);
+ assert(plan);
+ assert.deepEqual(plan.relations.map((r:Ast)=>r.name),['selected']);
+ assert.deepEqual(plan.relations[0].ast.steps[0].args[0].fields[0].value.path,['c','id']);
+ const [peer,predicate]=plan.steps[0].args[0].args;
+ assert.equal(peer.value.role,'parent_device');
+ assert.equal(peer.name,'b');
+ const test=predicate.left??predicate.value??predicate;
+ assert.equal(test.name,'exists');
+ assert.deepEqual(test.args[0].path,['selected']);
+ return predicate;
 }
 for(const predicate of ['exists(selected)', 'exists(selected) && True', '!exists(selected)', 'exists(selected) || b.name == "B"']){
- const projectedPeer=`data selected=query! {from(demo::DeviceKpi as c) |> project({id:c.device_id})};
-`+scopeQuery(`filter(exists(a->peer as b, ${predicate})) |> project({name:a.name})`);
- const explicitProjectedPeer=`data selected=query! {from(demo::DeviceKpi as c) |> project({id:c.device_id})};
-`+scopeQuery(`filter(exists(a->peer as b, ${predicate})) |> project({name:a.name})`);
- assert.deepEqual(capturePeerPlan(projectedPeer),capturePeerPlan(explicitProjectedPeer));
+ const selected=`data selected=query! {from(ic::NETWORK_DEVICE as c) |> project({id:c.id})};`;
+ const nested=capturePeerPlan(selected+scopeQuery(`filter(exists(a->parent_device as b, ${predicate})) |> project({name:a.name})`));
+ const direct=parseQuery(`query! {from(ic::NETWORK_DEVICE as b) |> filter(${predicate})}`,0).node.steps[0].args[0];
+ const structure=(node:Ast)=>JSON.parse(JSON.stringify(node,(key,value)=>['at','end','sourceStart','nameAt'].includes(key)?undefined:value));
+ assert.deepEqual(structure(nested),structure(direct));
 }
+}finally{ic.close();}
 
 const wasmPath=fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm',import.meta.url));
 if(existsSync(wasmPath)){

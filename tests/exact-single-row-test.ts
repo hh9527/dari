@@ -2,79 +2,66 @@ import assert from 'node:assert/strict';
 import {check} from '../packages/dari-core/src/compiler.ts';
 import {DiagnosticFailure} from '../packages/dari-core/src/diagnostics.ts';
 import {resolve} from '../packages/dari-core/src/runtime.ts';
-import {proofTarget,type IntentType,type ModelCheckPort,type ModelExecutionPort} from '../packages/dari-core/src/model.ts';
+import {ModelCheckFailure,type ModelCheckPort,type ModelExecutionPort} from '../packages/dari-core/src/model.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
+
+import {reply,type Ast} from './surface-fixture.ts';
 
 const {model: baseModel} = createFixtureModel();
 const dataset = baseModel.datasets['demo::DeviceKpi'];
 
 const exactModel: ModelCheckPort = {
  ...baseModel,
- check_type(intent, encoded) {
-  const terminal=intent.steps.at(-1)?.kind;
-  const resultKind=terminal==='into_one'||terminal==='into_opt'||terminal==='into_scalar'?terminal:undefined;
-  const isDistinctCount = intent.steps.at(-2)?.kind === 'count_distinct';
-  if (isDistinctCount) {
-   return {
-    container: 'table',
-    element: {kind: 'schema', fields: {count: {kind: 'scalar', name: 'Int'}}},
-    minRows: 1,
-    maxRows: 1,
-    resultKind,plan: {tag: 'count_distinct'},
-    receipt: proofTarget(intent, baseModel.contractId, encoded),
-   };
-  }
-  const project = [...intent.steps].reverse().find(s => s.kind === 'project');
-  const fields: Record<string, any> = {};
-  if (project?.kind === 'project' && project.value.kind === 'record') {
-   for (const [k, v] of Object.entries(project.value.fields)) {
-    if (v.kind === 'call' && ['count', 'count_if', 'count_distinct'].includes(v.name)) {
-     fields[k] = {kind: 'scalar', name: 'Int'};
-    } else if (v.kind === 'call' && ['avg', 'sum', 'min', 'max'].includes(v.name)) {
-     fields[k] = {kind: 'option', inner: {kind: 'scalar', name: 'Float'}};
-    } else if (v.kind === 'call' && v.name === 'deny_none') {
-     fields[k] = {kind: 'scalar', name: 'Float'};
-    } else if (v.kind === 'member') {
-     fields[k] = v.member.type;
-    } else {
-     fields[k] = {kind: 'scalar', name: 'String'};
-    }
+ compileSurface(ast,environment) {
+  const steps:Ast[]=ast.steps;
+  const root=ast.start.args?.[0];
+  const alias=root?.name;
+  const input=root?.value??root;
+  const external=environment.find(e=>e.name===input?.path?.[0]);
+  if(external?.logical==='viewport')throw new ModelCheckFailure([{
+   code:'from-query-source',message:'Expected a relation, got Viewport(Schema)',
+   suggestion:'移除 fit_to_view() 后再复用查询，见 faq::INTERMEDIATE_QUERY'
+  }]);
+  const fields:Record<string,typeof dataset.members[string]['type']>={};
+  let minRows=0,maxRows=10,scalar=false;
+  let resultKind:'into_scalar'|'into_one'|'into_opt'|undefined;
+  for(const step of steps){
+   const [arg]=step.args;
+   if(scalar)throw Error('count and count_distinct return Int directly');
+   switch(step.name){
+    case 'count':case 'count_distinct':
+     if(step.args.length>1)throw Error('count accepts at most one column argument');
+     if(arg)assert(dataset.members[arg.path[0]]);
+     scalar=true;resultKind='into_scalar';minRows=maxRows=1;
+     fields.count={kind:'scalar',name:'Int'};break;
+    case 'group_by':
+     if(arg.k==='ref'&&arg.path[0]!==alias)throw new ModelCheckFailure([{
+      code:'group-by-unbound',message:'Unknown group identity '+arg.path[0],suggestion:`使用 group_by(${alias})`
+     }]);
+     if(arg.k==='object'&&!arg.fields.length)minRows=maxRows=1;
+     break;
+    case 'project':
+     for(const {name,value} of arg.fields){
+      if(value.name==='count')fields[name]={kind:'scalar',name:'Int'};
+      else if(value.name==='avg')fields[name]=dataset.members[value.args[0].path.at(-1)].type;
+      else if(value.name==='deny_none'){
+       assert.equal(value.args[0].name,'avg');minRows=0;fields[name]={kind:'scalar',name:'Float'};
+      }else fields[name]=dataset.members[value.path.at(-1)].type;
+     }
+     break;
+    case 'filter':minRows=0;break;
+    case 'top':maxRows=Math.min(maxRows,arg.value);break;
+    case 'nth':minRows=Number(minRows>=arg.value);maxRows=Number(maxRows>=arg.value);break;
+    case 'into_one':case 'into_opt':resultKind=step.name;break;
+    case 'order_by':case 'fit_to_view':break;
+    default:assert.fail('Unexpected fixture step '+step.name);
    }
-  } else {
-   fields.device_id = {kind: 'scalar', name: 'String'};
   }
-  const group = intent.steps.find(s => s.kind === 'group_by');
-  const isEmptyGroup = group?.kind === 'group_by' && group.value.kind === 'record' && Object.keys(group.value.fields).length === 0;
-  const hasFilterAfterGroup = isEmptyGroup && intent.steps.some((s, i) => i > intent.steps.indexOf(group!) && s.kind === 'filter');
-  const hasDenyNoneAvg = project?.kind === 'project' && project.value.kind === 'record' &&
-   Object.values(project.value.fields).some(v => v.kind === 'call' && v.name === 'deny_none');
-  const nth = [...intent.steps].reverse().find(s => s.kind === 'nth');
-  const take = [...intent.steps].reverse().find(s => s.kind === 'take');
-
-  let minRows = 0;
-  let maxRows = 10;
-  if (isEmptyGroup) {
-   minRows = hasFilterAfterGroup || hasDenyNoneAvg ? 0 : 1;
-   maxRows = 1;
-  }
-  if (take?.kind === 'take') {
-   maxRows = Math.min(maxRows, take.count);
-   minRows = Math.min(minRows, maxRows);
-  }
-  if (nth?.kind === 'nth') {
-   maxRows = Math.min(maxRows, 1);
-   minRows = minRows >= nth.count ? 1 : 0;
-  }
-
   if(resultKind==='into_one'&&(minRows!==1||maxRows!==1))throw Error('into_one requires a proven exact bound 1..=1');
-  return {
-   resultKind,container: 'table',
-   element: {kind: 'schema', fields},
-   minRows,
-   maxRows,
-   plan: {tag: 'query', fields: Object.keys(fields)},
-   receipt: proofTarget(intent, baseModel.contractId, encoded),
-  };
+  const viewport=steps.at(-1)?.name==='fit_to_view';
+  return reply(baseModel.contractId,ast,{resultKind,minRows,maxRows,container:viewport?'viewport':'table',
+   ...(viewport?{hasTotal:true,viewport:{default_limit:10,max_limit:10,has_overview:false}}:{}),
+   element:{kind:'schema',fields},plan:{tag:scalar?'count_distinct':'query',fields:Object.keys(fields)}});
  }
 };
 
@@ -130,12 +117,7 @@ function diagnostic(source:string,code:string,model=exactModel,host?:NonNullable
 }
 
 {
- const viewportModel:ModelCheckPort={...exactModel,check_type(intent,encoded){
-  const shape=exactModel.check_type(intent,encoded);
-  return intent.steps.some(step=>step.kind==='viewport')
-   ?{...shape,container:'viewport',hasTotal:true,viewport:{default_limit:10,max_limit:10,has_overview:false}}
-   :shape;
- }};
+ const viewportModel=exactModel;
  const base='data rows = query! { from(demo::DeviceKpi as s) |> project({id: s.device_id}) };';
  const view='data page = query! { rows |> order_by(asc($.id)) |> fit_to_view() };';
  const reuse='data n = query! { from(page as p) |> count() }; answer tree! { Answer [ UseValue(ref = n), Table(data = page) ] };';

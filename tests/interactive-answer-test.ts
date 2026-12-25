@@ -1,6 +1,7 @@
+import {reply,type Ast} from './surface-fixture.ts';
 import assert from 'node:assert/strict';
 import {
-  check, resolve, resolveWidgetViewport, resolveTableViewport, proofTarget,
+  check, resolve, resolveWidgetViewport, resolveTableViewport,
   type ModelPort, type DatasetSymbol,
 } from '../packages/dari-core/src/index.ts';
 import { dariHost } from '../packages/dari-model/src/dari-host.ts';
@@ -29,35 +30,36 @@ function makeModel() {
     contractId: 'interactive-fixture-v1',
     implementationId: 'interactive-fixture-impl-v1',
     datasets: { 'demo::Item': ds },
-    check_type(intent, encoded) {
-      const vp = intent.steps.find(s => s.kind === 'viewport');
-      const take = intent.steps.find((s): s is Extract<typeof s, { kind: 'take' }> => s.kind === 'take');
-      const order = intent.steps.find((s): s is Extract<typeof s, { kind: 'order_by' }> => s.kind === 'order_by');
+    compileSurface(ast) {
+      const vp = ast.steps.at(-1).name==='fit_to_view';
+      const order = ast.steps.find((s:Ast)=>s.name==='order_by').args;
+      const top = ast.steps.find((s:Ast)=>s.name==='top');
+      const take = top && {count:top.args[0].value,checkTie:top.args.length>1};
+      assert.equal(order[0].args[0].path[0],'score');
+      if(take)assert.equal(top.args[1].args[0].path[0],'id');
       const fields: Record<string, any> = {
         id: { kind: 'scalar', name: 'String' },
         score: { kind: 'scalar', name: 'Int' },
       };
       if (vp) {
-        return {
+        return reply('interactive-fixture-v1',ast,{
           element: { kind: 'schema', fields },
           container: 'viewport',
           minRows: 0,
           maxRows: 100,
           viewport: { default_limit: 20, max_limit: 100 },
           hasTotal: true,
-          receipt: proofTarget(intent, 'interactive-fixture-v1', encoded),
           plan: { kind: 'viewport', order },
-        };
+        });
       }
-      return {
+      return reply('interactive-fixture-v1',ast,{
         element: { kind: 'schema', fields },
         container: 'table',
         minRows: 0,
         maxRows: take?.count ?? rows.length,
         ...(take?.checkTie ? { boundaryTie: { limit: take.count, keys: ['score'], displayKeys: ['score'] } } : {}),
-        receipt: proofTarget(intent, 'interactive-fixture-v1', encoded),
         plan: { kind: 'bounded', take, order },
-      };
+      });
     },
     execute(plan: any, _params, includeTotal, viewport) {
       const columns = [
@@ -298,28 +300,29 @@ const src = `
       },
       'demo::Item': ds,
     },
-    check_type(intent, encoded) {
-      const last = intent.steps.at(-1);
-      if (last?.kind === 'pivot') {
-        return {
+    compileSurface(ast) {
+      const last = ast.steps.at(-1);
+      if (last.name === 'pivot') {
+        const args=Object.fromEntries(last.args[0].fields.map((f:Ast)=>[f.name,f.value.path?.[0]??f.value.value]));
+        assert.deepEqual(args,{index:'hour',columns:'dev',values:'rate',max_columns:2});
+        const options={index:args.index,columns:args.columns,values:args.values,max_columns:args.max_columns,max_rows:100};
+        return reply('pivot-answer-v1',ast,{
           element: { kind: 'schema', fields: pivotFields },
           container: 'table',
-          maxRows: last.options.max_rows,
-          pivotIndexBound: 24, pivotColumnBound: 2, pivot: last.options,
-          receipt: proofTarget(intent, 'pivot-answer-v1', encoded),
-          plan: { kind: 'pivot', options: last.options },
-        };
+          maxRows: options.max_rows,
+          pivotIndexBound: 24, pivotColumnBound: 2, pivot: options,
+          plan: { kind: 'pivot', options: options },
+        });
       }
-      return {
+      return reply('pivot-answer-v1',ast,{
         element: { kind: 'schema', fields: { id: { kind: 'scalar', name: 'String' }, score: { kind: 'scalar', name: 'Int' } } },
         container: 'viewport',
         minRows: 0,
         maxRows: 100,
         viewport: { default_limit: 20, max_limit: 100 },
         hasTotal: true,
-        receipt: proofTarget(intent, 'pivot-answer-v1', encoded),
         plan: { kind: 'viewport' },
-      };
+      });
     },
     execute(plan: any, _params, includeTotal, viewport) {
       if (plan.kind === 'pivot') {

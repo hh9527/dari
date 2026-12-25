@@ -4,8 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { check, resolve, encodeIntent, proofTarget, type ModelPort, type DatasetSymbol } from '../packages/dari-core/src/index.ts';
-import { DiagnosticFailure } from '../packages/dari-core/src/diagnostics.ts';
+import { check, resolve, analyze, type ModelPort, type DatasetSymbol } from '../packages/dari-core/src/index.ts';
+import {reply,type Ast} from './surface-fixture.ts';
 import { createIntegration } from '../packages/dari-model/src/dari-integration.ts';
 import { openModel } from '../packages/dari-model/src/telora-model.ts';
 import { dariHost } from '../packages/dari-model/src/dari-host.ts';
@@ -23,65 +23,59 @@ const ds: DatasetSymbol = {
 };
 
 function makeFixtureModel(rows: { id: string; grp: string; a: number; b: number }[]): ModelPort {
-  const intents: any[] = [];
   const model: ModelPort = {
     contractId: 'tie-fixture-v1',
     implementationId: 'tie-fixture-impl-v1',
     datasets: { 'demo::Score': ds },
-    check_type(intent, encoded) {
-      intents.push(intent);
-      const proj = intent.steps.find((s): s is Extract<typeof s, { kind: 'project' }> => s.kind === 'project');
-      const fields: Record<string, any> = {};
-      if (proj?.value.kind === 'record') {
-        for (const [k, v] of Object.entries(proj.value.fields)) {
-          fields[k] = v.kind === 'member' ? v.member.type : { kind: 'scalar', name: 'Int' };
-        }
+    compileSurface(ast) {
+      const find=(name:string):Ast|undefined=>ast.steps.find((s:Ast)=>s.name===name);
+      const projection=find('project')!.args[0];
+      const fields=Object.fromEntries(projection.fields.map((field:Ast)=>{
+        const name=field.value.path.at(-1);
+        assert.equal(field.name,name);
+        return [name,ds.members[name].type];
+      }));
+      const order:Ast[]=find('order_by')?.args??[];
+      const orderKeys=order.map(term=>term.args[0].path[0]);
+      const top=find('top');
+      const limit=top?.args[0].value;
+      const ties:Ast[]=top?.args.slice(1)??[];
+      const checkTie=!!top&&order.length>0&&!orderKeys.includes('id');
+      const viewport=!!find('fit_to_view');
+      const filter=find('filter')?.args[0];
+      if(filter){
+        assert.equal(filter.op,'==');
+        assert.deepEqual(filter.left.path,['s','id']);
       }
-      const take = intent.steps.find((s): s is Extract<typeof s, { kind: 'take' }> => s.kind === 'take');
-      const order = intent.steps.find((s): s is Extract<typeof s, { kind: 'order_by' }> => s.kind === 'order_by');
-      const vp = intent.steps.find(s => s.kind === 'viewport');
-      if (vp) {
-        return {
-          element: { kind: 'schema', fields }, container: 'viewport', maxRows: 100, minRows: 0,
-          viewport: { default_limit: 20, max_limit: 100 }, hasTotal: true,
-          receipt: proofTarget(intent, 'tie-fixture-v1', encoded),
-          plan: { intent },
-        };
-      }
-      const orderKeys = (order?.terms ?? []).map(t => t.value.kind === 'output' ? t.value.name : '');
-      const hasFilter = intent.steps.some(s => s.kind === 'filter');
-      const hasTieContract = !!take?.checkTie && orderKeys.length > 0 && !orderKeys.includes('id');
-      return {
-        element: { kind: 'schema', fields }, container: 'table',
-        resultKind:intent.steps.at(-1)?.kind==='into_opt'?'into_opt':undefined,
-        maxRows: take?.count ?? (hasFilter ? 1 : rows.length), minRows: 0,
-        ...(hasTieContract ? { boundaryTie: { limit: take!.count, keys: orderKeys, displayKeys: orderKeys } } : {}),
-        receipt: proofTarget(intent, 'tie-fixture-v1', encoded),
-        plan: { intent, fields, take, order },
-      };
+      return reply('tie-fixture-v1',ast,{
+        element:{kind:'schema',fields},container:viewport?'viewport':'table',minRows:0,
+        resultKind:ast.steps.at(-1).name==='into_opt'?'into_opt':undefined,
+        maxRows:viewport?100:limit??(filter?1:rows.length),
+        ...(viewport?{viewport:{default_limit:20,max_limit:100},hasTotal:true}:{}),
+        ...(checkTie?{boundaryTie:{limit,keys:orderKeys,displayKeys:orderKeys}}:{}),
+        plan:{fields,limit,orderKeys,checkTie,sortTerms:[...order,...ties],id:filter?.right.value},
+      });
     },
     execute(plan: any) {
-      const { fields, take, order } = plan;
-      let data = [...rows];
-      const sortTerms = [...(order?.terms ?? []), ...(take?.tieBreak ?? [])];
+      const { fields, sortTerms, orderKeys, checkTie } = plan;
+      const data = rows.filter(row=>plan.id===undefined||row.id===plan.id);
       if (sortTerms.length) {
         data.sort((x: any, y: any) => {
           for (const t of sortTerms) {
-            const k = t.value.kind === 'output' ? t.value.name : t.value.member.id;
+            const k = t.args[0].path[0];
             const cmp = x[k] < y[k] ? -1 : x[k] > y[k] ? 1 : 0;
-            if (cmp !== 0) return t.direction === 'Desc' ? -cmp : cmp;
+            if (cmp !== 0) return t.name === 'desc' ? -cmp : cmp;
           }
           return x.id.localeCompare(y.id);
         });
       }
-      const limit = take?.count ?? data.length;
-      const orderKeys = (order?.terms ?? []).map((t: any) => t.value.kind === 'output' ? t.value.name : t.value.member.id);
-      const tied = !!take?.checkTie && data.length > limit && orderKeys.every((k: string) => data[limit - 1][k] === data[limit][k]);
+      const limit = plan.limit ?? data.length;
+      const tied = checkTie && data.length > limit && orderKeys.every((k: string) => data[limit - 1][k] === data[limit][k]);
       const sliced = data.slice(0, limit).map(r => Object.fromEntries(Object.keys(fields).map(k => [k, (r as any)[k]])));
       const columns = Object.entries(fields).map(([name, t]: any) => ({ name, type: t.name, nullable: false }));
       return {
         rows: sliced, columns, max_rows: limit,
-        ...(take?.checkTie && orderKeys.length && !orderKeys.includes('id')
+        ...(checkTie
           ? { boundaryTie: { tied, rank: limit, keys: orderKeys } }
           : {}),
       };
@@ -150,41 +144,12 @@ const sampleRows = [
   assert.equal(out.values.tied.length, 2);
   assert.deepEqual(out.values.tied.map((r: any) => r.id), ['d1', 'd2']);
 
-  // Rejections
-  assert.throws(() => check(`data r = query! { from(demo::Score as s) |> project({ id: s.id, a: s.a }) |> order_by(desc($.a)) |> top(2, $.id) }; answer tree! { Answer [Table(data = r)] };`, model), /asc\/desc/);
-  assert.throws(() => check(`data r = query! { from(demo::Score as s) |> project({ id: s.id, grp: s.grp, a: s.a }) |> top_per({ grp: $.grp }, desc($.a), 1, $.id) }; answer tree! { Answer [Table(data = r)] };`, model), /asc\/desc/);
   assert.throws(() => check(`data r = query! { from(demo::Score as s) |> project({ id: s.id, a: s.a }) |> order_by(desc($.a)) |> fit_to_view() }; answer tree! { Answer [UseValue(ref = r.has_boundary_tie)] };`, model), /has_boundary_tie is only available on top\(N\)/);
   assert.throws(() => check(`data r = query! { from(demo::Score as s) |> filter(s.id == "d1") |> project({ id: s.id }) |> into_opt() }; answer tree! { Answer [UseValue(ref = r.has_boundary_tie)] };`, model), /has_boundary_tie is only available on Table or top\(1\)/);
 }
 
-{
-  const model = makeFixtureModel(sampleRows);
-  const ranked = (operator: string, partition: string) => `data r = query! {
-    from(demo::Score as s)
-    |> project({ id: s.id, grp: s.grp, a: s.a })
-    |> ${operator}(${partition}, desc($.a), 1, asc($.id))
-  }; answer tree! { Answer [Table(data = r)] };`;
-  for (const operator of ['top_per', 'wide_per', 'truncate_per']) {
-    const source = ranked(operator, '$.grp');
-    assert.throws(() => check(source, model), error => {
-      assert(error instanceof DiagnosticFailure);
-      const [diagnostic] = error.diagnostics;
-      assert.equal(diagnostic.code, 'partition-keys');
-      assert.equal(diagnostic.message, operator + ' requires a named partition object or an identity binding as its first argument');
-      assert.equal(source.slice(diagnostic.at, diagnostic.end), '$.grp');
-      assert.equal(diagnostic.expression, '$.grp');
-      assert.match(diagnostic.suggestion ?? '', /\{grp: \$\.grp\}/u);
-      return true;
-    });
-  }
-  assert.doesNotThrow(() => check(ranked('top_per', '{grp: $.grp}'), model));
-  assert.doesNotThrow(() => check(`data r = query! {
-    from(demo::Score as s) |> top_per(s, desc(s.a), 1) |> project({ id: $.id })
-  }; answer tree! { Answer [Table(data = r)] };`, model));
-}
-
-// 2. Real IC Wasm + temporary SQLite DB end-to-end verification
-const wasmPath = fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm', import.meta.url));
+// Exercise ranking validation in the actual model.
+const wasmPath = process.argv[2] ?? fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm', import.meta.url));
 if (existsSync(wasmPath)) {
   const dir = mkdtempSync(join(tmpdir(), 'dari-top-tie-'));
   const dbPath = join(dir, 'ic-tie.sqlite');
@@ -217,6 +182,25 @@ if (existsSync(wasmPath)) {
     const pgBridge = await openModel(wasmPath, 'Postgres');
     const uqlBridge = await openModel(wasmPath, 'Uql');
     try {
+      const ranked=(steps:string)=>`data r=query! {from(ic::CURRENT_ALARM as s)
+        |> project({id:s.alarm_sequence_number,grp:s.alarm_name,a:s.severity})
+        |> ${steps}}; answer tree! {Answer [Table(data=r)]};`;
+      const reject=(steps:string,expression:string,reason:RegExp)=>{
+        const source=ranked(steps);
+        const diagnostics=analyze(source,integration.checker,integration.options).diagnostics;
+        assert.equal(diagnostics.length,1,JSON.stringify(diagnostics));
+        const [d]=diagnostics;
+        assert.equal(d.stage,'model');
+        assert.match(d.message,reason);
+        assert.equal(source.slice(d.at,d.end),expression);
+        assert.equal(d.expression,expression);
+      };
+      reject('order_by(desc($.a)) |> top(2,$.id)','$.id',/asc\/desc/);
+      reject('top_per({grp:$.grp},desc($.a),1,$.id)','$.id',/asc or desc/);
+      for(const op of ['top_per','wide_per','truncate_per'])reject(`${op}($.grp,desc($.a),1,asc($.id))`,'$.grp',/named .* keys or identity/);
+      check(ranked('top_per({grp:$.grp},desc($.a),1,asc($.id)) |> order_by(asc($.id)) |> top(5)'),integration.checker,integration.options);
+      check(`data r=query! {from(ic::CURRENT_ALARM as s) |> top_per(s,desc(s.severity),1)
+        |> project({id:s.alarm_sequence_number}) |> order_by(asc($.id)) |> top(5)}; answer tree! {Answer []};`,integration.checker,integration.options);
       const e2eSrc = `
         data top2_tied = query! {
           from(ic::CURRENT_ALARM as a)

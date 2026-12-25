@@ -11,7 +11,7 @@ import {accessSync,readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {resolve as pathResolve} from 'node:path';
 import type {ModelCheckPort,MemberSymbol,DatasetSymbol,RelationSymbol,ValueCodec} from '@local/dari-core';
-import {canonicalIntent,MODEL_ABI_VERSION,type EncodedIntent,type ProofReceipt} from '@local/dari-core';
+import {canonicalIntent,MODEL_ABI_VERSION,type ProofReceipt} from '@local/dari-core';
 import type {Node,Type} from '@local/dari-core';
 import {primaryCodecs} from '@local/dari-core/codecs';
 import type {ModelDialect} from './dialect.ts';
@@ -362,7 +362,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
     }catch(e){await close();throw e;}
     stats.contractMs=performance.now()-started;
     const {model,codecs,resolvedVirtualSubDatasets,resolvedAbstractDatasetUnions,resolvedRelationPaths}=parsed;
-    function checkedShape(checked:WireTemplate,encoded:Pick<EncodedIntent,'constants'|'parameterTypes'>):import('../../dari-core/src/model.ts').CheckedIntent {
+    function checkedShape(checked:WireTemplate,encoded:{constants:Map<number,unknown>;parameterTypes:Map<number,Type>}):import('../../dari-core/src/model.ts').CheckedIntent {
         const fields:Record<string,Type>=Object.create(null);
         for(const c of checked.columns){const t=parsed.withMeasure(parsed.business(c.logical,c.type),c.measure);fields[c.name]=c.nullable?{kind:'option',inner:t}:t;}
         const keyColumns=checked.key_columns??undefined;
@@ -555,6 +555,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         const {constants,parameterTypes,...checked}=plan;
         return {shape:checkedShape({...checked,...type},{constants,parameterTypes}),dependencies,parameters,references};
     }:undefined;
+    if(compileSurface)model.queryInputs=(ast,candidates)=>resolve('query_inputs',{ast,candidates});
     model.compileSurface=compileSurface;
     return {model,bind,compileQueryAst,stats,contract,codecs,
         proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,resolutions:[...resolutions]};},

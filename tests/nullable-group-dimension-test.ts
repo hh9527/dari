@@ -1,53 +1,42 @@
 import assert from 'node:assert/strict';
-import {analyze, optional} from '../packages/dari-core/src/compiler.ts';
-import type {IntentType} from '../packages/dari-core/src/model.ts';
-import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
+import {DatabaseSync} from 'node:sqlite';
+import {fileURLToPath} from 'node:url';
+import {check} from '@local/dari-core';
+import {openModel} from '../packages/dari-model/src/telora-model.ts';
 
-const {model} = createFixtureModel();
-const dataset = model.datasets['demo::DeviceKpi'];
-const tenant = dataset.members.tenant_id;
-let translated: IntentType | undefined;
-const groupedModel = {
-    ...model,
-    datasets: {...model.datasets, [dataset.symbol]: {
-        ...dataset,
-        dimensions: [{name: 'tenant', keys: ['tenant_id'], nullable_keys: ['tenant_id']}],
-        members: {...dataset.members, tenant_id: {
-            ...tenant,
-            type: optional(tenant.type),
-            capabilities: {projectable: true, groupable: true, filters: [], orderable: true}
-        }}
-    }},
-    check_type(intent: IntentType): never {
-        translated = intent;
-        throw new Error('test stops after translating the plan');
-    }
-};
-
-for (const policy of ['deny_none', 'allow_none']) {
-    for (const key of [
-        `${policy}(a.tenant_id)`,
-        `${policy}({tenant_id: a.tenant_id})`,
-        `{tenant_id: ${policy}(a.tenant_id)}`
-    ]) {
-        translated = undefined;
-        const result = analyze(`data result = query! {
-            from(demo::DeviceKpi as a)
-             |> group_by(${key})
-             |> project({tenant_id: $.tenant_id, total: count()})
-        }; answer tree! {Answer []};`, groupedModel);
-        const intent = translated as IntentType | undefined;
-        assert(intent, `${key}: ${JSON.stringify(result.diagnostics)}`);
-        assert.equal(intent.source.kind, 'regroup');
-        if (intent.source.kind !== 'regroup') throw new Error('expected regroup');
-        const projection = intent.source.inputs[0].steps[0];
-        assert(projection.kind === 'project' && projection.value.kind === 'record');
-        const input = Object.values(projection.value.fields)[0];
-        if (policy === 'deny_none') {
-            assert(input.kind === 'call' && input.name === 'deny_none');
-            assert.equal(input.args[0].kind, 'member');
-        } else {
-            assert.equal(input.kind, 'member');
-        }
-    }
-}
+const wasm=process.argv[2]??fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm',import.meta.url));
+const bridge=await openModel(wasm,'Sqlite');
+const db=new DatabaseSync(':memory:');
+try {
+ const dataset=bridge.model.datasets['ic::NETWORK_DEVICE'];
+ assert(dataset.dimensions?.some(d=>d.keys.length===1&&d.nullable_keys?.includes('manufacturer')));
+ db.exec('CREATE TABLE EntNetworkElementView(manufacturer TEXT)');
+ for(const policy of ['deny_none','allow_none'])for(const key of [
+  `${policy}(a.manufacturer)`,`${policy}({manufacturer:a.manufacturer})`,`{manufacturer:${policy}(a.manufacturer)}`
+ ]){
+  bridge.startProofs();
+  const result=check(`data result=query! {from(ic::NETWORK_DEVICE as a)
+   |> group_by(${key}) |> project({manufacturer:$.manufacturer,total:count()})
+   |> order_by(desc($.total)) |> top(5)};answer tree! {Answer []};`,bridge.model);
+  const proof=bridge.proofs().resolutions.find(([k])=>JSON.parse(k)[0]==='compile_query');
+  assert(proof,key);
+  const {intent}=JSON.parse(JSON.stringify(proof[1]));
+  bridge.resetProofs();
+  assert.equal(intent.source.kind,'regroup');
+  const projection=intent.source.inputs[0].steps[0];
+  assert.equal(projection.kind,'project');
+  assert.equal(projection.body.kind,'record');
+  const [input]=projection.body.fields;
+  assert.deepEqual(input.value,{kind:'member',node:'node_0',member:'manufacturer'});
+  // The wire applies the policy to the materialized key before grouping.
+  const group=intent.steps[0];
+  assert.equal(group.kind,'group_by');
+  const column={kind:'output',name:input.name};
+  assert.deepEqual(group.body.fields,[{name:'manufacturer',value:policy==='deny_none'?{kind:'call',name:policy,args:[column]}:column}]);
+  const {sql,bindings}=bridge.bind(result.bindings.get('result')!.modelPlan,[]);
+  db.exec('DELETE FROM EntNetworkElementView; INSERT INTO EntNetworkElementView VALUES(NULL),(NULL)');
+  db.prepare('INSERT INTO EntNetworkElementView VALUES(?)').run(bindings[0]);
+  const rows=db.prepare(sql).all(...bindings).map(row=>[row.manufacturer===null,row.total]);
+  assert.deepEqual(rows,policy==='deny_none'?[[false,1]]:[[true,2],[false,1]],key);
+ }
+}finally{db.close();bridge.close();}
