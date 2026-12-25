@@ -26,7 +26,7 @@ const call=async(name:string,args:object)=>tools.find(t=>t.name===name)!.execute
 assert.deepEqual(tools.map(t=>t.name).sort(),['report_extract_dari','move_entry','remove_file','dari_vocab','dari_check','dari_submit','dari_renew_context','dari_kg_discover','dari_kg_routes','dari_kg_info'].sort());
 const toolsWithContracts=guidedTools([],knowledge,createManuals(),async points=>infoContracts({
  datasets:{'demo::D':{id:'d',symbol:'demo::D',rowType:'demo::DRow',kind:'dataset',members:{}}},
- contractId:'routes-test',implementationId:'routes-test',check_type(){throw Error('unused');}
+ contractId:'routes-test',implementationId:'routes-test',compileSurface(){throw Error('unused');}
 },points));
 const routes=toolsWithContracts.find(tool=>tool.name==='dari_kg_routes')!;
 const boundInfo=toolsWithContracts.find(tool=>tool.name==='dari_kg_info')!;
@@ -109,7 +109,7 @@ console.log('Public knowledge tools: exact surface, domain boundaries, search/ro
 // An enum or abstract field can be published without a physical knowledge node.
 const sourceType={kind:'nominal' as const,name:'types/Kind',displayName:'demo::Kind',codec:{variants:['Switch']}};
 const publicModel={
- contractId:'scope',implementationId:'scope',check_type(){throw Error('unused');},
+ contractId:'scope',implementationId:'scope',compileSurface(){throw Error('unused');},
  types:{'demo::Kind':sourceType,'demo::Category':{...sourceType,name:'types/Category',displayName:'demo::Category',codec:{variants:['NetworkSwitch']}}},
  datasets:{'demo::Device::SOURCE':{id:'d',symbol:'demo::Device::SOURCE',rowType:'demo::Device',kind:'dataset',members:{
    kind:{kind:'dimension',id:'kind',owner:'d',symbol:'kind',type:sourceType,variantSourceCounts:{Switch:2}}

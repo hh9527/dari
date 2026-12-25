@@ -22,7 +22,7 @@ try{
  const program=check(source,host.checker,host.options);
  assert.ok(!program.bindings.has('sites'));
  const proofs=host.bridge.proofs();
- assert.equal(proofs.templates.length,0);
+ assert.ok(!('templates' in proofs));
  assert.equal(proofs.resolutions.length,2);
  for(const [key] of proofs.resolutions){
   const [method,input]=JSON.parse(key);
@@ -48,6 +48,6 @@ try{
  host.bridge.startProofs();
  check(shared,host.checker,host.options);
  assert.equal(host.bridge.proofs().resolutions.length,2);
- assert.deepEqual(host.bridge.proofs().templates,[]);
+ assert.ok(!('templates' in host.bridge.proofs()));
  console.log('Surface relation sharing, identity checks, union roles and unit bindings passed');
 }finally{await host.close();}

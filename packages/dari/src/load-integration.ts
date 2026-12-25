@@ -7,7 +7,7 @@ export async function loadIntegration(path?:string,options:Record<string,unknown
  if(typeof module.createIntegration!=='function')throw Error('Integration module must export createIntegration(options)');
  const integration=await module.createIntegration(options);
  if(!integration||typeof integration!=='object')throw Error('createIntegration must return an Integration');
- if(integration.checker&&(!integration.checker.contractId||!integration.checker.implementationId||typeof integration.checker.check_type!=='function'))throw Error('Invalid ModelCheckPort');
+ if(integration.checker&&(!integration.checker.contractId||!integration.checker.implementationId||typeof integration.checker.compileSurface!=='function'))throw Error('Invalid ModelCheckPort');
  if(integration.executor&&(!integration.executor.contractId||!integration.executor.implementationId||typeof integration.executor.execute!=='function'))throw Error('Invalid ModelExecutionPort');
  return integration;
 }

@@ -10,8 +10,8 @@ import {Worker} from 'node:worker_threads';
 import {accessSync,readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {resolve as pathResolve} from 'node:path';
-import type {ModelCheckPort,IntentType,MemberSymbol,DatasetSymbol,RelationSymbol,ValueCodec} from '@local/dari-core';
-import {MODEL_ABI_VERSION,type EncodedIntent,type ProofReceipt} from '@local/dari-core';
+import type {ModelCheckPort,MemberSymbol,DatasetSymbol,RelationSymbol,ValueCodec} from '@local/dari-core';
+import {canonicalIntent,MODEL_ABI_VERSION,type EncodedIntent,type ProofReceipt} from '@local/dari-core';
 import type {Node,Type} from '@local/dari-core';
 import {primaryCodecs} from '@local/dari-core/codecs';
 import type {ModelDialect} from './dialect.ts';
@@ -27,6 +27,7 @@ type QueryExternal={name:string;logical:string;nullable:boolean;value?:unknown};
 type CompiledQuery={
     type:Pick<WireTemplate,'columns'|'min_rows'|'max_rows'|'key_columns'|'result_evidence'|'container'|'receipt'|'result_kind'|'viewport'>;
     plan:WireTemplate;
+    intent:{steps:{id:string}[]};
     dependencies:string[];
     parameters:{name:string;field?:'start'|'end'|null;logical:string}[];
     constants:{index:number;logical:string;value:unknown;factor?:number|null}[];
@@ -124,7 +125,6 @@ type ModelContractPayload = {
 async function parseContractModel(
     contract:ModelContractPayload,
     implementationId:string,
-    check_type:ModelCheckPort['check_type'],
     overrides?:{virtualSubDatasets?:unknown;abstractDatasetUnions?:unknown;relationPaths?:unknown},
 ){
     if(contract.abi_version!==MODEL_ABI_VERSION)throw Error('Unsupported model proof ABI '+contract.abi_version);
@@ -240,7 +240,6 @@ async function parseContractModel(
         datasets,types,quantityTypes:activeSharedTypes,defaultMaxRows:contract.default_max_rows,castTargets,
         relations:Object.fromEntries(relations.filter(r=>!r.inherited_from||r.symbol.includes('::')).map(r=>[r.symbol,r])),
         inheritedRelations:relations.filter(r=>r.inherited_from),
-        check_type,
     };
     // Casts describe storage. Publish a unit only when every implementation
     // maps the field directly to the same measured business quantity.
@@ -329,7 +328,6 @@ export async function fetchWasmGcKnowledge(artifact:string):Promise<WasmGcKnowle
         const parsed=await parseContractModel(
             contract,
             implementationId,
-            ()=>{throw Error('Read-only knowledge contractModel cannot execute check_type');},
             {
                 virtualSubDatasets:payload.virtual_subdatasets,
                 abstractDatasetUnions:payload.abstract_dataset_unions,
@@ -344,12 +342,12 @@ export async function fetchWasmGcKnowledge(artifact:string):Promise<WasmGcKnowle
     }
 }
 
-type RequestModel = (method:string,input:unknown,origins?:InputOrigin[],digest?:string)=>any;
+type RequestModel = (method:string,input:unknown,origins?:InputOrigin[])=>any;
 export type ModelProofs = ReturnType<Awaited<ReturnType<typeof buildModelBridge>>['proofs']>;
 
 async function buildModelBridge(request:RequestModel,implementationId:string,dialect:ModelDialect,
     stats:ModelStats={requests:0,checkMs:[],contractMs:0},close=async()=>{},virtualSubDatasets?:unknown,abstractDatasetUnions?:unknown,relationPaths?:unknown){
-    let templates:Map<string,WireTemplate>|undefined;
+    let recording=false;
     const resolutions=new Map<string,unknown>();
     const started=performance.now();
     let contract:ModelContractPayload;
@@ -359,13 +357,6 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         parsed=await parseContractModel(
             contract,
             implementationId,
-            (intent:IntentType,encoded:EncodedIntent)=>{
-                const start=performance.now();
-                const checked:WireTemplate=request('ontology/model',{method:'transform',input:{intent:encoded.wire,dialect,...(contract.default_max_rows!==undefined?{max_rows:contract.default_max_rows}:{})}},encoded.origins.map(o=>({...o,path:['input','intent',...o.path]})),encoded.digest);
-                templates?.set(encoded.digest,checked);
-                stats.checkMs.push(performance.now()-start);
-                return checkedShape(checked,encoded);
-            },
             {virtualSubDatasets,abstractDatasetUnions,relationPaths},
         );
     }catch(e){await close();throw e;}
@@ -386,7 +377,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
     }
     function resolve(method:string,input:unknown,origins:InputOrigin[]=[]){
         const result=request('ontology/model',{method,input},origins);
-        if(templates)resolutions.set(JSON.stringify([method,input]),result);
+        if(recording)resolutions.set(JSON.stringify([method,input]),result);
         return result;
     }
     if(contract.resolves_navigation)model.resolveNavigation=(anchors,role)=>{
@@ -405,11 +396,16 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
     function compileQueryAst(ast:Node,environment:readonly QueryExternal[]=[],version=1,origins:InputOrigin[]=[]){
         const input={version,ast,environment,dialect,
             ...(contract.default_max_rows!==undefined?{max_rows:contract.default_max_rows}:{})};
-        const {type,plan,dependencies,parameters,constants:literals,references}:CompiledQuery=resolve('compile_query',input,origins);
+        const {type,plan,intent,dependencies,parameters,constants:literals,references}:CompiledQuery=resolve('compile_query',input,origins);
         for(const key of ['columns','container','receipt','result_kind','min_rows','max_rows','result_evidence','key_columns','viewport'] as const){
             if(JSON.stringify(type[key])!==JSON.stringify(plan[key]))throw Error('Inconsistent query result type for '+key);
         }
         if(plan.receipt?.contractId!==model.contractId||!plan.receipt.inputDigest||!Array.isArray(plan.receipt.consumedStepIds))throw Error('Missing query proof receipt');
+        if(createHash('sha256').update(canonicalIntent(intent)).digest('hex')!==plan.receipt.inputDigest)throw Error('Inconsistent query proof digest');
+        const consumed=plan.receipt.consumedStepIds;
+        if(!Array.isArray(intent.steps)||consumed.length!==intent.steps.length||new Set(consumed).size!==consumed.length||
+           intent.steps.some((step,index)=>typeof step.id!=='string'||step.id!==consumed[index]))
+            throw Error('Model proof receipt does not cover the complete intent');
         if(new Set(dependencies).size!==dependencies.length)throw Error('Duplicate query dependency');
         const externals=new Map(environment.map(entry=>[entry.name,entry]));
         const constants=new Map<number,unknown>(),parameterTypes=new Map<number,Type>();
@@ -438,7 +434,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             constants.set(index,factor==null?value:Number(value)*factor);
             parameterTypes.set(index,model.quantityTypes?.[logical]??parsed.business(logical,logical));
         }
-        return {type,plan:{...plan,constants,parameterTypes},dependencies,parameters,references};
+        return {type,intent,plan:{...plan,constants,parameterTypes},dependencies,parameters,references};
     }
     function bind(plan:unknown,parameters:unknown[],total=false,bindingTypes?:string[],viewport?:import('../../dari-core/src/model.ts').ViewportSlice){
             const {checked=plan as WireTemplate,constants,parameterTypes}=plan as {checked?:WireTemplate;constants:Map<number,unknown>;parameterTypes:Map<number,Type>};
@@ -559,27 +555,22 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         const {constants,parameterTypes,...checked}=plan;
         return {shape:checkedShape({...checked,...type},{constants,parameterTypes}),dependencies,parameters,references};
     }:undefined;
-    return {model,bind,compileQueryAst,compileSurface,stats,contract,codecs,
-        proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,resolutions:[...resolutions],templates:[...(templates??[])]};},
-        startProofs(){resolutions.clear();templates=new Map();},
-        resetProofs(){resolutions.clear();templates=undefined;},
+    model.compileSurface=compileSurface;
+    return {model,bind,compileQueryAst,stats,contract,codecs,
+        proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,resolutions:[...resolutions]};},
+        startProofs(){resolutions.clear();recording=true;},
+        resetProofs(){resolutions.clear();recording=false;},
         checkWire(intentJson:string):WireTemplate{return request('ontology/model',{method:'transform',input:{intent:JSON.parse(intentJson),dialect,...(contract.default_max_rows!==undefined?{max_rows:contract.default_max_rows}:{})}});},
         close};
 }
 
 
 export function replayModel(proofs:ModelProofs){
-    const templates=new Map(proofs.templates);
     const resolutions=new Map(proofs.resolutions);
-    return buildModelBridge((_method,input:any,_origins,digest)=>{
+    return buildModelBridge((_method,input:any)=>{
         if(input.method==='contract')return proofs.contract;
-        if(input.method!=='transform'){
-            const key=JSON.stringify([input.method,input.input]);
-            if(!resolutions.has(key))throw Error('Missing model resolution for '+input.method);
-            return resolutions.get(key);
-        }
-        const template=digest===undefined?undefined:templates.get(digest);
-        if(!template)throw Error('Missing checked model template for this intent');
-        return template;
+        const key=JSON.stringify([input.method,input.input]);
+        if(!resolutions.has(key))throw Error('Missing model resolution for '+input.method);
+        return resolutions.get(key);
     },proofs.implementationId,proofs.dialect,undefined,undefined,proofs.virtualSubDatasets,proofs.abstractDatasetUnions,proofs.relationPaths);
 }

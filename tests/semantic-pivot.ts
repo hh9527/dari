@@ -7,9 +7,12 @@ if(!artifact)throw Error('Usage: node tests/semantic-pivot.ts <ontology_ic.wasm>
 const bridge=await openModel(artifact,'Sqlite');
 try{
  let shape:CheckedIntent|undefined;
- const model:ModelCheckPort={...bridge.model,check_type(intent,encoded){
-  shape=bridge.model.check_type(intent,encoded);
-  return shape;
+ const compile=bridge.model.compileSurface;
+ assert.ok(compile,'Model must publish compile_query v1');
+ const model:ModelCheckPort={...bridge.model,compileSurface(ast,environment,origins){
+  const result=compile(ast,environment,origins);
+  shape=result.shape;
+  return result;
  }};
  const device=(id:string,column='k.res_id')=>`${column} == ic::NetworkDeviceById("${id}")`;
  const two=`${device('a')} || ${device('b')}`;

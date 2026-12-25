@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {canonicalIntent,check,type EncodedIntent,type IntentType} from '@local/dari-core';
+import {canonicalIntent} from '@local/dari-core';
+import {parseQuery} from '../../lab-ontology/query/src/parser.ts';
 import {compileQuery} from '../../lab-ontology/query/src/compiler.ts';
 import {openModel} from '../packages/dari-model/src/telora-model.ts';
 
@@ -13,19 +14,17 @@ const query=(body:string)=>`data rows=query! {from(ic::NETWORK_DEVICE as d) |> $
  |> order_by(asc($.id)) |> top(5)}; answer tree! {Answer [Table(data=rows)]};`;
 type Navigation={role:string;anchor:string;edge:{relation:string;from:string;to:string;parent?:string}};
 function compile(body:string){
- let request:{intent:IntentType;encoded:EncodedIntent;sql:string};
- check(query(body),{...bridge.model,check_type(intent,encoded){
-  const checked=bridge.model.check_type(intent,encoded);
-  assert.equal(checked.receipt.inputDigest,encoded.digest);
-  request={intent,encoded,sql:bridge.bind(checked.plan,[]).sql};
-  return checked;
- }});
- assert.ok(request);
- return request;
+ const source=query(body);
+ const ast=parseQuery(source,source.indexOf('query!')).node;
+ const {intent,plan}=bridge.compileQueryAst(ast);
+ const json=canonicalIntent(intent);
+ const digest=createHash('sha256').update(json).digest('hex');
+ assert.equal(plan.receipt.inputDigest,digest);
+ return {json,digest,sql:bridge.bind(plan,[]).sql};
 }
 // 重算请求摘要，直接检查模型裁决，避免把回执不匹配当作语义拒绝。
 function reject(request:ReturnType<typeof compile>,role:string,edit:(nav:Navigation)=>void,reason:RegExp){
- const {intent,encoded}=request;
+ const encoded=request;
  let hits=0;
  const wire=JSON.parse(encoded.json,(key,value)=>{
   if(key==='body'&&value?.role===role&&value.edge){edit(value);hits++;}
@@ -35,7 +34,7 @@ function reject(request:ReturnType<typeof compile>,role:string,edit:(nav:Navigat
  const json=canonicalIntent(wire);
  const digest=createHash('sha256').update(json).digest('hex');
  assert.notEqual(digest,encoded.digest);
- assert.throws(()=>bridge.model.check_type(intent,{...encoded,wire,json,digest}),reason);
+ assert.throws(()=>bridge.checkWire(json),reason);
 }
 try {
  const source=query('project({id:d.id})');

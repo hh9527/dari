@@ -45,7 +45,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   const entry:import('./diagnostics.ts').Diagnostic={...d,expression,stage:d.stage??'model',asset,severity:'warning'};
   if(!p.warnings.some(existing=>existing.at===entry.at&&existing.code===entry.code))p.warnings.push(entry);
  };
- function finding(error:unknown){if(error instanceof DiagnosticFailure){for(const d of error.diagnostics)diagnostics.report(d);return;}if(error instanceof UpstreamTypeUnavailable)return;if(!(error instanceof Fault))throw error;diagnostics.report(faultDiagnostic(error,'type',asset));}
+ function finding(error:unknown){if(error instanceof DiagnosticFailure){for(const d of error.diagnostics)diagnostics.report({...d,asset:d.asset??asset});return;}if(error instanceof UpstreamTypeUnavailable)return;if(!(error instanceof Fault))throw error;diagnostics.report(faultDiagnostic(error,'type',asset));}
  for(const [name,t]of [...Object.entries(options.host?.types??{}),...Object.entries(model?.types??{})]){if(p.types.has(name))throw new Fault('Duplicate model type '+name,0);p.types.set(name,t);}
  const external=new Map<string,ExternalData>();
  const environment={types:p.types,bindings:external,failed};
@@ -426,7 +426,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   throw error;
  }
- const declarations=composeRemotePlans(parsedDeclarations,(asset,d)=>d.severity==='error'?diagnostics.report({...d,asset}):p.warnings.push({...d,asset,severity:'warning'}),!!model?.compileSurface);
+ const declarations=composeRemotePlans(parsedDeclarations);
  for(const e of syntaxFindings)diagnostics.report(faultDiagnostic(e,'syntax'));
  for(const d of declarations){
   asset=d.owner?d.owner+(d.label?' / '+d.label:''):d.name;

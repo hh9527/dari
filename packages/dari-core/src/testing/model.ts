@@ -1,11 +1,14 @@
 import type {DatabasePort} from '../database.ts';
-import {same,present,optional,type Type} from '../compiler.ts';
-import {proofTarget,type EncodedIntent} from '../model.ts';
+import {createHash} from 'node:crypto';
+import type {Type} from '../compiler.ts';
+import type {Node} from '../syntax.ts';
 import {MAX_RESULT_ROWS} from '../plan.ts';
-import {storage,type DatasetSymbol,type MemberSymbol,type ModelPort,type IntentType,type QueryExprType,type ResultColumn} from '../model.ts';
+import {ModelCheckFailure,storage,type DatasetSymbol,type MemberSymbol,type ModelPort,type SurfaceCheck,type ProofReceipt,type CheckedIntent,type ResultColumn} from '../model.ts';
 
 // Small executable model fixture, independent of any production model.
 export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
+    const present=(t:Type)=>t.kind==='option'?t.inner!:t;
+    const optional=(t:Type):Type=>t.kind==='option'?t:{kind:'option',inner:t};
     const string:Type={kind:'scalar',name:'String'},number:Type={kind:'scalar',name:'Float'};
     const deviceId:Type={kind:'nominal',name:'demo::DeviceId',inner:string};
     const tenantId:Type={kind:'nominal',name:'demo::TenantId',inner:string};
@@ -17,111 +20,142 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
     }};
     const stats={checks:0,executions:0};
     type Slot={kind:'literal';value:any}|{kind:'parameter';index:number;type:Type};
-    type Prepared={sql:string;slots:Slot[];columns:ResultColumn[];max_rows?:number};
+    type Prepared={sql:string;slots:Slot[];columns:ResultColumn[];max_rows?:number;viewport?:boolean};
     const quote=(s:string)=>'"'+s.replaceAll('"','""')+'"';
     function fail(message:string):never{throw Error(message);}
+    const mapping:Record<string,string>={device_id:'"id"',name:'"name"',tenant_id:'"tenant"',cpu_usage:'AVG("cpu")'};
+    const operators=new Map([['==','='],['!=','<>'],['>','>'],['>=','>='],['<','<'],['<=','<=']]);
+    function compare(op:string,left:Type,right:Type,measure:boolean){
+        const operator=operators.get(op)??fail('Unsupported model operator '+op);
+        const a=present(left),b=present(right);
+        const numeric=(t:Type)=>['Int','Float'].includes(t.name??'');
+        if((a.kind!==b.kind||a.name!==b.name)&&!(numeric(a)&&numeric(b)))fail('Model predicate compares incompatible business types');
+        if(!numeric(a)&&!['==','!='].includes(op))fail('Model type does not allow ordered comparison');
+        if(right.kind==='option'||left.kind==='option'&&!measure)fail('Fixture predicates require a nonnullable threshold');
+        return operator;
+    }
+    type Filter={sql:string;measure:boolean};
+    type Order={member:MemberSymbol;direction:'Asc'|'Desc'};
+    function prepare(output:Record<string,MemberSymbol>,filter:Filter|undefined,order:Order[],take:number|undefined,
+        slots:Slot[],resultKind:'into_opt'|'into_one'|undefined,receipt:ProofReceipt,viewport=false):CheckedIntent{
+        const members=Object.values(output);
+        if(!members.length)fail('Model query requires a projection');
+        const dimensions=members.filter(m=>m.kind==='dimension');
+        const aggregate=members.some(m=>m.kind==='measure')||filter?.measure||order.some(t=>t.member.kind==='measure');
+        const sql=(m:MemberSymbol)=>mapping[m.id];
+        let text='SELECT '+Object.entries(output).map(([name,m])=>sql(m)+' AS '+quote(name)).join(', ')+' FROM "devices"';
+        if(filter&&!filter.measure)text+=' WHERE '+filter.sql;
+        if(aggregate&&dimensions.length)text+=' GROUP BY '+[...new Set(dimensions.map(sql))].join(', ');
+        if(filter?.measure)text+=' HAVING '+filter.sql;
+        for(const {member} of order)if(aggregate&&member.kind==='dimension'&&!dimensions.includes(member))fail('Model ordering uses an ungrouped dimension');
+        if(order.length)text+=' ORDER BY '+order.map(t=>sql(t.member)+' '+t.direction.toUpperCase()).join(', ');
+        if(take!==undefined)text+=' LIMIT '+take;
+        const single=aggregate&&!dimensions.length;
+        const maxRows=viewport?MAX_RESULT_ROWS:single?1:take;
+        if(resultKind==='into_opt'&&maxRows!==1)fail('into_opt requires a proven result bound <= 1');
+        if(resultKind==='into_one'&&(!single||filter?.measure))fail('into_one requires a proven exact bound 1..=1');
+        const fields=Object.fromEntries(Object.entries(output).map(([name,m])=>[name,m.type]));
+        const columns=Object.entries(fields).map(([name,t])=>({name,...storage(t)}));
+        return {resultKind,element:{kind:'schema',fields},container:viewport?'viewport':'table',receipt,maxRows,
+            ...(viewport?{viewport:{default_limit:10,max_limit:MAX_RESULT_ROWS},hasTotal:true}:{}),
+            ...(resultKind==='into_one'?{minRows:1}:{}),
+            plan:{sql:text,slots,columns,max_rows:maxRows,...(viewport?{viewport:true}:{})} satisfies Prepared};
+    }
+    const compileSurface:SurfaceCheck=(ast,environment)=>{
+        const source=ast.start,root=source?.args?.[0];
+        const table=root?.k==='bind'?root.value:root;
+        if(ast.k!=='query'||ast.bindings?.length||ast.relations?.length||source?.k!=='call'||source.name!=='from'||source.args.length!==1||
+            table?.k!=='ref'||table.path.length!==1||table.path[0]!==dataset.symbol)
+            fail('from cannot use '+(table?.path?.[0]??source?.name)+' in the single-table fixture');
+        const alias=root.k==='bind'?root.name:'$';
+        const references:ReturnType<SurfaceCheck>['references']=[];
+        const parameters:ReturnType<SurfaceCheck>['parameters']=[];
+        const slots:Slot[]=[];
+        const output:Record<string,MemberSymbol>=Object.create(null);
+        const order:Order[]=[];
+        let filter:Filter|undefined,take:number|undefined,resultKind:'into_opt'|'into_one'|undefined;
+        function member(n:Node):MemberSymbol{
+            const local=n.k==='projection'&&n.path.length===1;
+            if(!local&&(n.k!=='ref'||n.path.length!==2||n.path[0]!==alias))fail('Expected a member of '+alias);
+            const key=n.path.at(-1);
+            if(!Object.hasOwn(dataset.members,key))fail('Unknown fixture member '+key);
+            references.push({at:n.at,alias,dataset:dataset.symbol,member:key});
+            return dataset.members[key];
+        }
+        function operand(n:Node){
+            if(n.k==='projection'||n.k==='ref'&&n.path.length===2){
+                const m=member(n);
+                return {sql:mapping[m.id],type:m.type,measure:m.kind==='measure'};
+            }
+            if(n.k==='literal'&&['String','Int','Float','Bool'].includes(n.literal)){
+                slots.push({kind:'literal',value:n.value});
+                return {sql:'?',type:{kind:'scalar',name:n.literal},measure:false};
+            }
+            if(n.k!=='ref'||n.path.length!==1)fail('Expected a fixture scalar');
+            const name=n.path[0];
+            const ext=environment.find(e=>e.name===name)??fail('Unknown external name '+name);
+            const scalar:Type={kind:'scalar',name:ext.logical};
+            const type=ext.nullable?optional(scalar):scalar;
+            let index=parameters.findIndex(p=>p.name===name);
+            if(index<0)index=parameters.push({name,logical:ext.logical})-1;
+            slots.push({kind:'parameter',index,type});
+            return {sql:'?',type,measure:false};
+        }
+        const steps:Node[]=ast.steps;
+        let viewport=false;
+        for(const step of steps){
+            const [arg]=step.args;
+            if(step.name==='truncate')throw new ModelCheckFailure([{code:'truncate-removed',message:'truncate has been removed; use top or fit_to_view'}]);
+            if(step.name==='pair'&&arg?.name==='from'&&arg.args[0]?.name===alias)fail('Duplicate alias '+alias);
+            if(step.name==='into_opt'||step.name==='into_one'){
+                if(step.args.length||step!==steps.at(-1))fail(step.name+' requires no arguments and must be terminal');
+                resultKind=step.name;
+                continue;
+            }
+            if(take!==undefined)fail('take is terminal in a model query');
+            const projected=Object.keys(output).length>0;
+            if(step.name==='filter'){
+                if(filter||projected||step.args.length!==1||arg.k!=='binary')fail('Fixture supports one comparison before project');
+                const left=operand(arg.left),right=operand(arg.right);
+                const op=compare(arg.op,left.type,right.type,left.measure);
+                filter={sql:`(${left.sql} ${op} ${right.sql})`,measure:left.measure||right.measure};
+            }else if(step.name==='project'){
+                if(projected||step.args.length!==1||arg.k!=='object'||!arg.fields.length)fail('Model projection requires a nonempty record');
+                for(const field of arg.fields){
+                    if(Object.hasOwn(output,field.name))fail('Duplicate projection '+field.name);
+                    output[field.name]=member(field.value);
+                }
+            }else if(step.name==='order_by'){
+                if(!projected||order.length||!step.args.length)fail('Model ordering requires a projection');
+                for(const term of step.args){
+                    const ref=term.args?.[0];
+                    if(!['asc','desc'].includes(term.name)||term.args?.length!==1||ref.k!=='projection'||ref.path.length!==1)fail('Expected projected ordering');
+                    order.push({member:output[ref.path[0]]??fail('Unknown projected model field '+ref.path[0]),direction:term.name==='asc'?'Asc':'Desc'});
+                }
+            }else if(step.name==='top'){
+                if(step.args.length!==1||arg.k!=='literal'||arg.literal!=='Int'||!Number.isInteger(arg.value)||arg.value<1||arg.value>MAX_RESULT_ROWS)
+                    fail('top requires a positive static integer <= '+MAX_RESULT_ROWS);
+                if(!projected||!order.length&&Object.values(output).some(m=>m.kind==='dimension'))fail('Model query requires order_by');
+                take=arg.value;
+            }else if(step.name==='fit_to_view'){
+                if(step.args.length||step!==steps.at(-1))fail('fit_to_view requires no arguments and must be terminal');
+                if(!order.length)fail('fit_to_view requires order_by');
+                viewport=true;
+            }else fail('Unsupported fixture operation '+step.name);
+        }
+        const receipt={contractId:model.contractId,inputDigest:createHash('sha256').update(JSON.stringify({ast,environment})).digest('hex'),
+            consumedStepIds:steps.map((step,i)=>`${i}:${step.name}`)};
+        const shape=prepare(output,filter,order,take,slots,resultKind,receipt,viewport);
+        stats.checks++;
+        return {shape,parameters,dependencies:parameters.map(p=>p.name),references};
+    };
     const model:ModelPort={
         contractId:'dari-fixture-v2',
         implementationId:'dari-fixture-implementation-v2',
         types:{'demo::DeviceId':deviceId,'demo::TenantId':tenantId},
         datasets:{'demo::DeviceKpi':dataset},
-        check_type(intent:IntentType,encoded:EncodedIntent){
-            stats.checks++;
-            if(intent.source.kind!=='scan'||intent.source.nodes.length!==1||intent.source.root!==0||intent.source.nodes[0].dataset!==dataset)fail('Fixture model supports one DeviceKpi node');
-            const output:Record<string,QueryExprType>=Object.create(null);
-            const fields:Record<string,Type>=Object.create(null);
-            const slots:Slot[]=[];
-            let filter:QueryExprType|undefined;
-            let order:{direction:'Asc'|'Desc';value:QueryExprType}[]=[];
-            let take:number|undefined,projected=false,ordered=false;
-            const consumed=new Set<string>();
-            function member(e:QueryExprType):MemberSymbol{
-                if(e.kind!=='member'||e.node!==0||!Object.values(dataset.members).includes(e.member))fail('Model member is outside the query node');
-                return e.member;
-            }
-            function outputRef(e:QueryExprType):QueryExprType{
-                if(e.kind!=='output')return e;
-                return output[e.name]??fail('Unknown projected model field '+e.name);
-            }
-            function type(e:QueryExprType):Type{
-                e=outputRef(e);
-                if(e.kind==='member')return member(e).type;
-                if(e.kind==='literal'||e.kind==='parameter')return e.type;
-                if(e.kind==='binary'){
-                    if(!['>','>=','<','<=','==','!='].includes(e.op))fail('Unsupported model operator '+e.op);
-                    const left=type(e.left),right=type(e.right),a=present(left),b=present(right);
-                    const numeric=['Int','Float'].includes(a.name??'')&&['Int','Float'].includes(b.name??'');
-                    if(!same(a,b)&&!numeric)fail('Model predicate compares incompatible business types');
-                    if(!['Int','Float'].includes(a.name??'')&&!['==','!='].includes(e.op))fail('Model type does not allow ordered comparison');
-                    if(right.kind==='option'||left.kind==='option'&&!(e.left.kind==='member'&&e.left.member.kind==='measure'))fail('Fixture predicates require a nonnullable threshold');
-                    return {kind:'scalar',name:'Bool'};
-                }
-                return fail('Unsupported model expression '+e.kind);
-            }
-            for(const step of intent.steps){
-                if(!step.id||consumed.has(step.id))fail('step identity must be nonempty and unique');
-                if(step.kind==='into_opt'&&step===intent.steps.at(-1)){consumed.add(step.id);continue;}
-                if(take!==undefined)fail('take is terminal in a model query');
-                if(step.kind==='filter'){
-                    if(filter||projected)fail('Fixture supports one filter before project');
-                    if(type(step.predicate).name!=='Bool')fail('Model filter requires Bool');
-                    filter=step.predicate;
-                }else if(step.kind==='project'){
-                    if(projected||step.value.kind!=='record'||!Object.keys(step.value.fields).length)fail('Model projection requires a nonempty record');
-                    for(const [name,e]of Object.entries(step.value.fields)){
-                        member(e); // The fixture projects declared members; the full model defines further abilities.
-                        output[name]=e;fields[name]=type(e);
-                    }
-                    projected=true;
-                }else if(step.kind==='order_by'){
-                    if(!projected||ordered||!step.terms.length)fail('Model ordering requires a projection');
-                    for(const term of step.terms){member(outputRef(term.value));type(term.value);}
-                    order=step.terms;ordered=true;
-                }else if(step.kind==='take'){
-                    const count=step.count;
-                    if((!ordered&&!Object.values(output).every(e=>member(e).kind==='measure'))||!Number.isInteger(count)||count<1||count>MAX_RESULT_ROWS)fail('Model query requires order_by and a static take <= '+MAX_RESULT_ROWS);
-                    take=count;
-                }else fail('Unsupported model operation '+(step as {kind:string}).kind);
-                consumed.add(step.id);
-            }
-            if(!projected)fail('Model query requires a projection');
-            function hasMeasure(e:QueryExprType):boolean{
-                e=outputRef(e);
-                return e.kind==='member'?member(e).kind==='measure':e.kind==='binary'&&(hasMeasure(e.left)||hasMeasure(e.right));
-            }
-            function sql(e:QueryExprType):string{
-                e=outputRef(e);
-                if(e.kind==='member'){
-                    const m=member(e);
-                    const mapping:Record<string,string>={device_id:'"id"',name:'"name"',tenant_id:'"tenant"',cpu_usage:'AVG("cpu")'};
-                    return mapping[m.id];
-                }
-                if(e.kind==='literal'||e.kind==='parameter'){slots.push(e);return '?';}
-                if(e.kind==='binary')return '('+sql(e.left)+' '+({'==':'=','!=':'<>'}[e.op]??e.op)+' '+sql(e.right)+')';
-                return fail('Unsupported SQL expression');
-            }
-            const aggregate=Object.values(output).some(hasMeasure)||!!filter&&hasMeasure(filter)||order.some(term=>hasMeasure(term.value));
-            let text='SELECT '+Object.entries(output).map(([name,e])=>sql(e)+' AS '+quote(name)).join(', ')+' FROM "devices"';
-            if(filter&&!hasMeasure(filter))text+=' WHERE '+sql(filter);
-            const dimensions=Object.values(output).filter(e=>member(e).kind==='dimension');
-            if(aggregate&&dimensions.length)text+=' GROUP BY '+[...new Set(dimensions.map(sql))].join(', ');
-            if(filter&&hasMeasure(filter))text+=' HAVING '+sql(filter);
-            for(const term of order)if(aggregate&&member(outputRef(term.value)).kind==='dimension'&&!dimensions.includes(outputRef(term.value))) {
-                const id=member(outputRef(term.value)).id;
-                if(!dimensions.some(e=>member(e).id===id))fail('Model ordering uses an ungrouped dimension');
-            }
-            if(order.length)text+=' ORDER BY '+order.map(term=>sql(term.value)+' '+term.direction.toUpperCase()).join(', ');
-            if(take!==undefined)text+=' LIMIT '+take;
-            const maxRows=aggregate&&!dimensions.length?1:take;
-            const resultKind=intent.steps.at(-1)?.kind==='into_opt'?'into_opt' as const:undefined;
-            if(resultKind&&maxRows!==1)fail('into_opt requires a proven result bound <= 1');
-            if(aggregate&&!dimensions.length)for(const [name,e]of Object.entries(output)) {
-                if(member(e).kind==='measure')fields[name]=optional(fields[name]);
-            }
-            const columns=Object.entries(fields).map(([name,t])=>({name,...storage(t)}));
-            return {resultKind,element:{kind:'schema',fields},container:'table',receipt:proofTarget(intent,model.contractId,encoded),maxRows,plan:{sql:text,slots,columns,max_rows:maxRows} satisfies Prepared};
-        },
-        execute(plan:unknown,parameters:unknown[]){
+        compileSurface,
+        execute(plan:unknown,parameters:unknown[],includeTotal,viewport){
             stats.executions++;
             const checked=plan as Prepared;
             const bindings=checked.slots.map(slot=>{
@@ -132,7 +166,15 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
                 return typeof v==='boolean'?Number(v):v;
             });
             if(!database)fail('Fixture execution requires a backend database');
-            return {rows:database!.query(checked.sql,bindings),columns:checked.columns.map(c=>({...c})),max_rows:checked.max_rows};
+            const columns=checked.columns.map(c=>({...c}));
+            if(checked.viewport){
+                const {limit=10,offset=0}=viewport??{};
+                if(!Number.isSafeInteger(limit)||limit<1||limit>MAX_RESULT_ROWS||!Number.isSafeInteger(offset)||offset<0)fail('Invalid fixture viewport');
+                const rows=database.query(checked.sql+' LIMIT ? OFFSET ?',[...bindings,limit,offset]);
+                const total=includeTotal?Number(database.query(`SELECT COUNT(*) AS n FROM (${checked.sql})`,bindings)[0].n):undefined;
+                return {rows,columns,max_rows:checked.max_rows,total};
+            }
+            return {rows:database.query(checked.sql,bindings),columns,max_rows:checked.max_rows};
         }
     };
     return {model,stats};

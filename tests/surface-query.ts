@@ -51,6 +51,20 @@ try{
  // Two siblings share the matching parent. A grandchild belongs to a different parent.
  db.prepare('UPDATE EntNetworkElementView SET refParentNE=2 WHERE id IN (1,3)').run();
  db.exec("INSERT INTO EntNetworkElementView(id,name,refParentNE) VALUES (4,'Other',1)");
+ const implicit=(predicate:string,limit='top(3)')=>bridge.compileQueryAst(parseQuery(
+  `query! {from(ic::NETWORK_DEVICE) |> filter(${predicate}) |> project({label:$.name}) |> order_by(asc($.label)) |> ${limit}}`,0
+ ).node,[]);
+ assert.deepEqual(run(implicit('exists($->parent_device)')),['A','Other','Z']);
+ assert.deepEqual(run(implicit('!exists($->parent_device)')),[target]);
+ assert.deepEqual(run(bridge.compileQueryAst(ast(' |> filter(exists(d->parent_device))'))),
+  run(bridge.compileQueryAst(ast(' |> filter(exists(d->parent_device as p, True))'))));
+ assert.throws(()=>implicit('True','top(0)'),/positive top count/);
+ assert.throws(()=>implicit('True','top(3,$.label)'),/asc\/desc/);
+ const ranked=bridge.compileQueryAst(parseQuery(
+  'query! {from(ic::NETWORK_DEVICE) |> project({id:$.id,label:$.name}) |> order_by(asc($.label)) |> top(2,desc($.id))}',0
+ ).node,[]);
+ assert.equal(ranked.type.max_rows,2);
+ assert.partialDeepStrictEqual(ranked.intent.steps.at(-1),{body:{tie_break:[{value:{name:'id'}}]}});
  const env=[external('target',target)];
  const connect=' |> connect(deny_none(d->parent_device) as p)';
  const inner='exists(c->parent_device as g, g.name == target)';

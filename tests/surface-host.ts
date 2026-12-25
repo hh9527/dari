@@ -41,7 +41,7 @@ try{
  live.bridge.startProofs();
  await execute(live);
  const proofs=JSON.parse(JSON.stringify(live.bridge.proofs()));
- assert.deepEqual(proofs.templates,[]);
+ assert.ok(!('templates' in proofs));
  const operations=proofs.resolutions.map(([key]:[string])=>{
   const [method,input]=JSON.parse(key);
   assert.equal(method,'compile_query');

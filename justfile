@@ -39,6 +39,7 @@ test-query model:
     node tests/query-compiler-boundary-test.ts
     node tests/semantic-results-test.ts
     node tests/surface-query.ts "$1"
+    node tests/query-only.ts "$1"
     node tests/surface-host.ts "$1"
     node tests/surface-relations.ts "$1"
     node tests/surface-kpi.ts "$1"
@@ -46,3 +47,4 @@ test-query model:
     node tests/semantic-scan-roles.ts "$1"
     node tests/semantic-unions.ts "$1"
     node tests/semantic-pivot.ts "$1"
+    node tests/semantic-ranking.ts "$1"

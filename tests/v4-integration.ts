@@ -32,20 +32,33 @@ if (!artifact) throw Error('Pass the IC model path');
 for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
     const bridge = await openModel(artifact, dialect);
     try {
-        let encoded: EncodedIntent;
+        function inspected(...args:Parameters<NonNullable<typeof bridge.model.compileSurface>>){
+            bridge.startProofs();
+            try {
+                const response=bridge.model.compileSurface!(...args);
+                const entry=bridge.proofs().resolutions.find(([key])=>JSON.parse(key)[0]==='compile_query');
+                assert.ok(entry);
+                const intent=JSON.parse(JSON.stringify(entry[1])).intent;
+                return {response,intent};
+            } finally {bridge.resetProofs();}
+        }
+        bridge.startProofs();
+        let encoded: Pick<EncodedIntent,'json'|'origins'>;
         let plan: unknown;
-        check(draft, {...bridge.model, check_type(intent, input) {
-            encoded = input;
-            const result = bridge.model.check_type(intent, input);
-            plan = result.plan;
+        check(draft, {...bridge.model, compileSurface(ast, environment, origins) {
+            const result = bridge.model.compileSurface!(ast, environment, origins);
+            const proof = bridge.proofs().resolutions.at(-1)?.[1] as {intent: unknown};
+            encoded = {json:JSON.stringify(proof.intent),origins};
+            plan = result.shape.plan;
             return result;
         }});
+        bridge.resetProofs();
         const wire = JSON.parse(encoded.json);
         const [nested, scan] = wire.source.inputs;
         assert.equal(wire.source.kind, 'identity_join');
         assert.equal(nested.source.kind, 'identity_join');
         assert.deepEqual([...nested.source.inputs, scan].map(node => node.source.kind), ['scan', 'scan', 'scan']);
-        const path = ['source', 'inputs', 0, 'source', 'inputs', 1, 'steps', 0, 'body', 'left', 'member'];
+        const path = ['input', 'ast', 'relations', 0, 'ast', 'steps', 0, 'args', 0, 'left'];
         const origin = encoded.origins.find(o => !o.key && JSON.stringify(o.path) === JSON.stringify(path));
         assert.ok(origin);
         assert.equal(draft.slice(origin.span.start, origin.span.end), 'b.name');
@@ -97,16 +110,25 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                 assert.equal(error.stage,'model');
                 assert.match(error.expression??'',/into_(one|opt)/);
             }
-            check(program(aggregate),{...bridge.model,check_type(intent,input){
-                const base=JSON.parse(input.json);
-                assert.throws(()=>transform([...base.steps,{...terminal,kind:'into_scalar'}],base),/exact count column/);
-                return bridge.model.check_type(intent,input);
-            }});
-            for(const missing of ['receipt','kind'])assert.throws(()=>check(program(top+' |> into_opt()'),{...bridge.model,check_type(intent,input){
-                const result=bridge.model.check_type(intent,input);
-                if(missing==='kind')return {...result,resultKind:undefined};
-                return {...result,receipt:{...result.receipt,consumedStepIds:result.receipt.consumedStepIds.slice(0,-1)}};
-            }}),/complete intent|result conversion/);
+            bridge.startProofs();
+            check(program(aggregate),bridge.model);
+            const base=JSON.parse(JSON.stringify(bridge.proofs().resolutions.at(-1)?.[1])).intent;
+            assert.throws(()=>transform([...base.steps,{...terminal,kind:'into_scalar'}],base),/exact count column/);
+            bridge.startProofs();
+            const converted=program(top+' |> into_opt()');
+            check(converted,bridge.model);
+            for(const missing of ['receipt','kind']){
+                const snapshot=JSON.parse(JSON.stringify(bridge.proofs()));
+                const result=snapshot.resolutions.at(-1)[1];
+                for(const part of [result.type,result.plan]){
+                    if(missing==='kind')delete part.result_kind;
+                    else part.receipt.consumedStepIds.pop();
+                }
+                const altered=await replayModel(snapshot);
+                try {assert.throws(()=>check(converted,altered.model),/complete intent|result conversion/);}
+                finally {await altered.close();}
+            }
+            bridge.resetProofs();
         }
         const devices='data devices=query! {from_union!(ic::AbstractDevice + ic::IsManaged, ic::ALL_DEVICES as d) |> project({id:d.device_id})};';
         const dotNavigation=query(`from(ic::PON_OLT as o) |> connect(deny_none(o.tenant) as t)
@@ -159,8 +181,9 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         const matchedSlot = nullableSlot.replace('group_by(allow_none(slot))','group_by(deny_none(slot))');
         const namedDevice = grouped('from(ic::NETWORK_DEVICE as d)', '{device:d}', '$.device.name');
         for (const source of [siteName, matchedSlot, deviceName, namedDevice]) {
-            check(source, {...bridge.model, check_type(intent, input) {
-                const request = JSON.parse(input.json);
+            check(source, {...bridge.model, compileSurface(...args) {
+                const {response,intent}=inspected(...args);
+                const request = intent;
                 const [group, project] = request.steps;
                 assert.equal(group.kind, 'group_by');
                 assert.equal(group.body.fields.length, 1);
@@ -169,7 +192,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                 assert.equal(key.node, source === matchedSlot ? 'node_1' : 'node_0');
                 assert.equal(request.source.inputs[0].steps.at(-1).body.fields.length, 1);
                 assert.equal(project.body.fields[0].value.name, 'group_input_0');
-                const result = bridge.model.check_type(intent, input);
+                const result=response.shape;
                 const {sql} = bridge.bind(result.plan, []);
                 assert.match(sql, /GROUP BY [^)]*identity_input_1[^)]*group_input_0/);
                 if (source === matchedSlot) {
@@ -188,7 +211,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                     key.policy = 'allow_none';
                     assert.throws(() => bridge.checkWire(JSON.stringify(request)), /Grouped projection requires/);
                 }
-                return result;
+                return response;
             }});
         }
         assert.throws(() => check(nullableSlot,bridge.model), (error: Error) => {
@@ -215,21 +238,23 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             |> filter(exists(d->main_alarms as a, a.cleared == ic::AlarmCleared::Uncleared
                 && (a.severity == ic::AlarmSeverity::Major || a.severity == ic::AlarmSeverity::Critical)))
             |> project({ip:d.ip_address}) |> distinct() |> order_by(asc($.ip)) |> fit_to_view()`);
-        check(fanAlarm, {...bridge.model, check_type(intent, input) {
-            const result = bridge.model.check_type(intent, input);
+        check(fanAlarm, {...bridge.model, compileSurface(...args) {
+            const {response}=inspected(...args);
+            const result=response.shape;
             const {sql} = bridge.bind(result.plan, []);
             assert.equal(sql.match(/\bEXISTS\b/g)?.length, 6);
             assert.equal(sql.match(/T_CURRENT_ALARM/g)?.length, 3);
             assert.doesNotMatch(sql, /EntPonElement|EntCollaborationElement|COUNT\(/);
             if (dialect === 'Uql') assert.equal(sql.match(/AND 1 = 1/g)?.length, 3);
-            return result;
+            return response;
         }});
         if (dialect === 'Uql') {
-            check(fanAlarm.replace('as f, True', 'as f, False'), {...bridge.model, check_type(intent, input) {
-                const result = bridge.model.check_type(intent, input);
+            check(fanAlarm.replace('as f, True', 'as f, False'), {...bridge.model, compileSurface(...args) {
+                const {response}=inspected(...args);
+                const result=response.shape;
                 const {sql} = bridge.bind(result.plan, []);
                 assert.equal(sql.match(/AND 1 = 0/g)?.length, 3);
-                return result;
+                return response;
             }});
         }
         check(query(`${fanDevices} |> connect(deny_none(d->fans) as f)
@@ -290,14 +315,15 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             |> project({x:rx.device_id,y:ry.device_id,z:rz.device_id})
             |> order_by(asc($.x)) |> top(3)
         `, xyzDecls);
-        check(bridgeJoin,{...bridge.model,check_type(intent,input) {
+        check(bridgeJoin,{...bridge.model,compileSurface(...args) {
+            const {response,intent}=inspected(...args);
             assert.equal(intent.source.kind,'scan');
-            assert.equal(intent.source.nodes.filter(n=>n.union).length,3);
-            const result = bridge.model.check_type(intent,input);
+            assert.equal(intent.source.nodes.filter((n:{union?:unknown})=>n.union).length,3);
+            const result=response.shape;
             const sql = bridge.bind(result.plan,[]).sql;
             assert.ok(sql.includes('UNION ALL'));
             assert.ok(sql.includes('JOIN'));
-            return result;
+            return response;
         }});
         const avgRxDecl = `data avg_rx = query! {
             from(ic::PON_ONU_KPI as k)
@@ -339,10 +365,11 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
 
         function statementFor(source:string,parameters:unknown[]=[]) {
             let checked:unknown;
-            check(source,{...bridge.model,check_type(intent,input) {
-                const result=bridge.model.check_type(intent,input);
+            check(source,{...bridge.model,compileSurface(...args) {
+                const {response}=inspected(...args);
+                const result=response.shape;
                 checked=result.plan;
-                return result;
+                return response;
             }});
             return bridge.bind(checked,parameters);
         }
@@ -513,8 +540,9 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         const projectedFans = query(`${fanDevices} |> project({key:d.device_id})
             |> connect(allow_none($->fans) as f) |> project({dev:$.key,detail:f.component_name})
             |> order_by(asc($.dev),asc($.detail)) |> top(5)`);
-        check(projectedFans,{...bridge.model,check_type(intent,input) {
-            const wire = JSON.parse(input.json);
+        check(projectedFans,{...bridge.model,compileSurface(...args) {
+            const {response,intent}=inspected(...args);
+            const wire = intent;
             assert.equal(wire.steps[0].body.relation,'ic::WithFan::fans');
             assert.equal(wire.steps[0].body.mode,'connect');
             assert.equal(wire.steps[0].body.policy,'allow_none');
@@ -527,7 +555,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /WithFan|published.*relation/);
             node.union.optional_traits = ['ic::UnknownTrait'];
             assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /未发布能力/);
-            return bridge.model.check_type(intent,input);
+            return response;
         }});
         assert.throws(()=>check(projectedFans.replace(' + ic::WithFan',''),bridge.model), /requires ic::WithFan/);
         const conflict=query(`from(ic::NETWORK_DEVICE as d) |> project({id:d.id,label:d.name})
@@ -540,10 +568,9 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         assert.throws(()=>check(projectedExists.replace(' + ic::WithFan',''),bridge.model),/WithFan|published.*relation/);
         const assertModelRejects = (src:string, pattern:RegExp, expression:string) => {
             let submitted=false;
-            assert.throws(()=>check(src,{...bridge.model,check_type(intent,input){
+            assert.throws(()=>check(src,{...bridge.model,compileSurface(...args){
                 submitted=true;
-                assert.throws(()=>bridge.checkWire(input.json),pattern);
-                return bridge.model.check_type(intent,input);
+                return bridge.model.compileSurface!(...args);
             }}),(error:Error)=>{
                 assert.match(error.message,pattern);
                 assert.ok(error.message.includes('表达式：'+expression),error.message);
@@ -625,17 +652,25 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         for (const rank of ['',slotRank]) {
             let submitted = false;
             const optional = alignSlot(rank,'allow_none');
-            assert.throws(() => check(optional,{...bridge.model,check_type(intent,input) {
+            assert.throws(() => check(optional,{...bridge.model,compileSurface(...args) {
                 submitted = true;
-                const wire = JSON.parse(input.json);
+                return bridge.model.compileSurface!(...args);
+            }}), /Union alignment requires a matched endpoint/);
+            assert.equal(submitted,true);
+            // Recover the accepted intent and forge optionality at the proof boundary.
+            check(alignSlot(rank,'deny_none'),{...bridge.model,compileSurface(...args){
+                const {response,intent:wire}=inspected(...args);
                 const branch = wire.source.inputs[0];
                 const scan = rank ? branch.source.inputs[0] : branch;
                 assert.deepEqual(scan.steps.map((s:{kind:string}) => s.kind),
                     [...(rank ? ['rank_input','top_per'] : []),'connect','cast_as','project']);
                 const edge = scan.steps.at(-3).body.edge;
+                assert.equal(edge.required,true);
+                delete edge.required;
+                edge.allow_missing=true;
                 assert.equal(edge.allow_missing,true);
                 assert.equal(edge.required,undefined);
-                assert.throws(() => bridge.checkWire(input.json), /Union alignment requires a matched endpoint/);
+                assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /Union alignment requires a matched endpoint/);
                 delete edge.allow_missing;
                 edge.required = true;
                 bridge.checkWire(JSON.stringify(wire));
@@ -660,9 +695,8 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                     body.mode = 'expand_optional';
                     assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /Union alignment requires a matched endpoint/);
                 }
-                return bridge.model.check_type(intent,input);
-            }}), /Union alignment requires a matched endpoint/);
-            assert.equal(submitted,true);
+                return response;
+            }});
             const aligned = statementFor(alignSlot(rank,'deny_none'));
             assert.match(aligned.sql,/INNER JOIN/i);
             if (rank) assert.match(aligned.sql,/ROW_NUMBER/i);
@@ -679,14 +713,15 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         const repeatedScope = statementFor(successive);
         assert.equal(repeatedRank.sql.match(/ROW_NUMBER/gi)?.length,2);
         assert.match(rankGroup.sql,/GROUP BY/i);
-        check(rankedSlots.replace('allow_none(d->slots)','d->slots'),{...bridge.model,check_type(intent,input){
-            const wire=JSON.parse(input.json);
+        check(rankedSlots.replace('allow_none(d->slots)','d->slots'),{...bridge.model,compileSurface(...args) {
+            const {response,intent}=inspected(...args);
+            const wire=intent;
             const edge=wire.source.inputs[0].source.inputs[0].steps.find((s:{kind:string})=>s.kind==='connect_default');
             assert.ok(edge);
             assert.equal(edge.body.edge.required,undefined);
             edge.body.edge.allow_missing=true;
             assert.throws(()=>bridge.checkWire(JSON.stringify(wire)),/conflicting implicit/);
-            return bridge.model.check_type(intent,input);
+            return response;
         }});
         const slotRows = statementFor(rankedSlots);
         assert.match(slotRows.sql,/LEFT JOIN/i);
@@ -729,10 +764,11 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         `);
         function filterSql(condition:string) {
             let filtered:unknown;
-            check(relative(condition),{...bridge.model,check_type(intent,input) {
-                const result=bridge.model.check_type(intent,input);
+            check(relative(condition),{...bridge.model,compileSurface(...args) {
+                const {response}=inspected(...args);
+                const result=response.shape;
                 filtered=result.plan;
-                return result;
+                return response;
             }});
             return bridge.bind(filtered,[]).sql;
         }
@@ -774,8 +810,8 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             check(union,bridge.model);
             const proofs=JSON.parse(JSON.stringify(bridge.proofs()));
             bridge.resetProofs();
-            assert.equal(proofs.templates.length,1);
-            const tpl = proofs.templates[0][1];
+            assert.ok(!('templates' in proofs));
+            const tpl = proofs.resolutions.at(-1)[1].plan;
             const fullSql = [...(tpl.prefix ?? []), tpl].map(part=>part.sql).join('\n');
             assert.equal((fullSql.match(/UNION ALL/g) ?? []).length,1);
             const replay=await replayModel(proofs);
@@ -806,10 +842,11 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             // (all proof & nullability validation lives in lab-ontology)
             const checkAndBind = (src: string) => {
                 let checkedPlan: unknown;
-                check(src, {...bridge.model, check_type(intent, input) {
-                    const result = bridge.model.check_type(intent, input);
+                check(src, {...bridge.model, compileSurface(...args) {
+                    const {response}=inspected(...args);
+                    const result=response.shape;
                     checkedPlan = result.plan;
-                    return result;
+                    return response;
                 }});
                 return bridge.bind(checkedPlan, []).sql;
             };
@@ -872,10 +909,11 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         if (dialect === 'Uql') {
             const bindQuery = (src: string) => {
                 let checkedPlan: unknown;
-                check(src, {...bridge.model, check_type(intent, input) {
-                    const result = bridge.model.check_type(intent, input);
+                check(src, {...bridge.model, compileSurface(...args) {
+                    const {response}=inspected(...args);
+                    const result=response.shape;
                     checkedPlan = result.plan;
-                    return result;
+                    return response;
                 }});
                 const bound = bridge.bind(checkedPlan, []);
                 return {sql: bound.sql, bindings: bound.bindings};
