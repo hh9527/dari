@@ -432,6 +432,8 @@ try {
     }
   }
   let axisColumns: string[] = [];
+  let expectPackedNullability = false;
+  let uqlRowTransform: ((rows: Record<string, unknown>[]) => Record<string, unknown>[]) | undefined;
   const uql = await createIntegration({
     model: wasmPath,
     dialect: 'Uql',
@@ -444,9 +446,17 @@ try {
         for (const name of axisColumns) {
           assert.equal(page.columns?.find(column => column.name === name)?.type, 'DateTimeUtc');
         }
-        const rows = statement.all(...page.bindings as Parameters<typeof statement.all>);
+        if (expectPackedNullability) {
+          for (const name of ['bucket', 'bucket_count', 'first_pos', 'last_pos', 'first_index', 'last_index', 'series_count']) {
+            assert.equal(page.columns?.find(column => column.name === name)?.nullable, true, `expected ${name} nullable on packed UQL overview`);
+          }
+          for (const name of ['column_count', 'null_axes', 'duplicate_coordinates']) {
+            assert.equal(page.columns?.find(column => column.name === name)?.nullable, false, `expected ${name} non-nullable on packed UQL overview`);
+          }
+        }
+        const rows = statement.all(...page.bindings as Parameters<typeof statement.all>) as Record<string, unknown>[];
         assert.ok(rows.length <= page.max_rows);
-        return { rows };
+        return { rows: uqlRowTransform ? uqlRowTransform(rows) : rows };
       },
       async close() { uqlDb.close(); },
     },
@@ -482,6 +492,7 @@ try {
     assert.equal(ordinary.overview?.[79].last_pos, 179);
 
     axisColumns = ['first_index', 'last_index'];
+    expectPackedNullability = true;
     const pivotSteps = `
       |> group_by({ ts: k.ts, dev: k.res_id })
       |> project({ ts: $.ts, dev: $.dev, cpu: avg(k.cpu_usage) })
@@ -495,6 +506,17 @@ try {
     assert.deepEqual(packed.overview?.[0].series?.['s-9'], { min: 29, avg: 29.5, max: 30, count: 2 });
     assert.equal(packed.overview?.[1].series?.['s-9'], undefined);
     assert.deepEqual((await runOverview(pivotSteps, 180)).overview, []);
+    uqlRowTransform = () => [];
+    await assert.rejects(runOverview(pivotSteps), /Pivot overview is missing required axes validation metadata/);
+    for (const omitted of ['null_axes', 'duplicate_coordinates', 'column_count'] as const) {
+      uqlRowTransform = (rows) => rows.map(row => {
+        const copy = { ...row };
+        delete copy[omitted];
+        return copy;
+      });
+      await assert.rejects(runOverview(pivotSteps), new RegExp(`missing required axes validation metadata: ${omitted}`));
+    }
+    uqlRowTransform = undefined;
     insert.run(100, 's-overflow', new Date(baseMs + 20 * 300_000).toISOString());
     await assert.rejects(runOverview(pivotSteps), /Pivot overview columns exceed max_columns \(10\)/);
   } finally {

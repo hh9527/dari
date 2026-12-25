@@ -42,18 +42,19 @@ export async function createIntegration(options:{model?:string;database?:string;
    if(!result)throw Error('Overview references an unchecked column: '+name);
    return result;
   };
-  const integer=(name:string):UqlResultColumn=>({name,type:'Int',nullable:false});
+  const integer=(name:string,nullable=false):UqlResultColumn=>({name,type:'Int',nullable});
   const metrics=(value:UqlResultColumn,min:string,avg:string,max:string,count:string,nullableCount=false):UqlResultColumn[]=>[
    {...value,name:min,nullable:true}, {name:avg,type:'Float',nullable:true}, {...value,name:max,nullable:true}, {...integer(count),nullable:nullableCount},
   ];
-  const columns=['bucket','bucket_count','first_pos','last_pos'].map(integer);
+  const packedNullable=Boolean(query.overviewPivotPacked);
+  const columns=['bucket','bucket_count','first_pos','last_pos'].map(name=>integer(name,packedNullable));
   let maxRows=query.overviewBuckets;
   if(query.pivot){
    const {index,columns:series,values,max_columns}=query.pivot;
    const axis=column(index),key=column(series),value=column(values);
-   columns.push({...axis,name:'first_index'},{...axis,name:'last_index'});
+   columns.push({...axis,name:'first_index',nullable:packedNullable||axis.nullable},{...axis,name:'last_index',nullable:packedNullable||axis.nullable});
    if(query.overviewPivotPacked){
-    columns.push(integer('series_count'),integer('column_count'),integer('null_axes'),integer('duplicate_coordinates'));
+    columns.push(integer('series_count',true),integer('column_count'),integer('null_axes'),integer('duplicate_coordinates'));
     if(query.pivot.rank_columns)columns.push(integer('candidate_count'));
     for(let slot=0;slot<max_columns;slot++){
      columns.push({...key,name:'k'+slot,nullable:true},...metrics(value,'min'+slot,'avg'+slot,'max'+slot,'cnt'+slot,true));
@@ -78,20 +79,29 @@ export async function createIntegration(options:{model?:string;database?:string;
   const n=Number(v);
   return Number.isFinite(n)?n:null;
  }
+ function requireAxisCount(row:SqlRow,name:string):number{
+  const raw=row[name];
+  if(raw===undefined||raw===null||raw===''||typeof raw==='boolean')throw Error('Pivot overview is missing required axes validation metadata: '+name);
+  const n=Number(raw);
+  if(!Number.isSafeInteger(n)||n<0)throw Error('Pivot overview has invalid axes validation metadata: '+name);
+  return n;
+ }
  function decodeOverviewRows(rawRows:SqlRow[],query:PreparedQuery):OverviewBucket[]{
   if(query.isPivotOverview){
    const byBucket=new Map<number,OverviewBucket>();
    const maxColumns=query.pivot!.max_columns;
-   if(rawRows.length>0){
+   if(query.overviewPivotPacked){
+    if(rawRows.length===0)throw Error('Pivot overview is missing required axes validation metadata');
     const first=rawRows[0];
-    if(Number(first.null_axes??0)>0)throw Error('Pivot overview contains null axis values');
-    if(Number(first.duplicate_coordinates??0)>0)throw Error('Pivot overview contains duplicate coordinates');
-    if(first.column_count!==undefined&&first.column_count!==null&&Number(first.column_count)>maxColumns){
-     throw Error('Pivot overview columns exceed max_columns ('+maxColumns+')');
-    }
+    const nullAxes=requireAxisCount(first,'null_axes');
+    const dupCoords=requireAxisCount(first,'duplicate_coordinates');
+    const colCount=requireAxisCount(first,'column_count');
+    if(nullAxes>0)throw Error('Pivot overview contains null axis values');
+    if(dupCoords>0)throw Error('Pivot overview contains duplicate coordinates');
+    if(colCount>maxColumns)throw Error('Pivot overview columns exceed max_columns ('+maxColumns+')');
    }
    for(const row of rawRows){
-    if(row.bucket===null||row.bucket===undefined)continue;
+    if(query.overviewPivotPacked&&(row.bucket===null||row.bucket===undefined))continue;
     const bucket=Number(row.bucket);
     let entry=byBucket.get(bucket);
     if(!entry){
