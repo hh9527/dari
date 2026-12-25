@@ -287,6 +287,33 @@ function makePort(extraDatasets:Record<string,any>={},extraRelations:Record<stri
   |> project({id: peer.id}) |> order_by(asc($.id)) |> top(5)}; answer tree! { Answer [] };`,model);
 }
 
+// Regrouping by a model identity preserves projected measures of a derived peer.
+{
+ const model=makePort();
+ const source=`
+ data peer = query! {
+  from(demo::Sample as sample) |> group_by({id: sample.sample_id})
+  |> project({id: $.id, average: avg(sample.val)})
+ };
+ data grouped = query! {
+  from(demo::Sample as sample) |> connect(deny_none(peer) as p)
+  |> group_by(sample) |> project({id: sample.sample_id, average: avg(p.average)})
+ };
+ data displayed = query! { from(grouped) |> order_by(asc($.id)) |> top(5) };
+ data second = query! { from(grouped) |> order_by(desc($.id)) |> top(5) };
+ answer tree! { Answer [Table(data = displayed)] };
+ `;
+ const program=check(source,model);
+ assert.ok(program.bindings.has('displayed'));
+ const bad=source.replace('avg(p.average)','avg(p.missing)');
+ const {diagnostics}=analyze(bad,model);
+ assert.equal(diagnostics.length,1);
+ assert.equal(diagnostics[0].asset,'grouped');
+ assert.equal(diagnostics[0].code,'unknown-projected-column');
+ assert.equal(diagnostics[0].at,bad.indexOf('p.missing'));
+ assert.match(diagnostics[0].reason??'',/average/);
+}
+
 // 7. Optional end-to-end verification against rebuilt ontology_ic.wasm + SQLite when available
 const wasmUrl=new URL('../../lab-ontology/dist/ontology_ic.wasm',import.meta.url);
 if(existsSync(wasmUrl)){
