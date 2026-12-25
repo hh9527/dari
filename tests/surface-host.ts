@@ -36,9 +36,9 @@ async function execute(host:Integration){
 
 const live=await createIntegration({model,sqlite});
 try{
- db.exec('CREATE TABLE EntNetworkElementView(id INTEGER PRIMARY KEY,name TEXT NOT NULL)');
- const insert=db.prepare('INSERT INTO EntNetworkElementView(name) VALUES (?)');
- for(const name of ['A','B','C','中文📡','B','C','A','C','A','C'])insert.run(name);
+ db.exec('CREATE TABLE EntNetworkElementView(id TEXT PRIMARY KEY,name TEXT NOT NULL)');
+ const insert=db.prepare('INSERT INTO EntNetworkElementView(id,name) VALUES (?,?)');
+ for(const [index,name] of ['A','B','C','中文📡','B','C','A','C','A','C'].entries())insert.run('dev-'+index,name);
  live.bridge.startProofs();
  await execute(live);
  const proofs=JSON.parse(JSON.stringify(live.bridge.proofs()));
@@ -111,6 +111,48 @@ try{
   const result=await resolve(plan,{}, {model:live.executor,contextContractId:live.options.contextContractId});
   assert.equal(result.values.matches,expected);
  }
+ const common=`data base=query! {from(ic::NETWORK_DEVICE as d) |> project({id:d.id,label:d.name})};
+ data selected=query! {from(base as b) |> filter(b.label=="B") |> project({key:b.id})};`;
+ const finish=`answer tree! {Answer [UseValue(ref=total)]};`;
+ const countRows=(body:string)=>`${common}\n data total=query! {${body} |> count()}; ${finish}`;
+ const byName=`from(ic::NETWORK_DEVICE as d) |> filter(exists(d.id, selected.key))
+  |> group_by(d) |> project({label:d.name, n:count()})`;
+ const byId=`from(base as b) |> filter(exists(b.id, selected.key))
+  |> group_by({key:b.id}) |> project({id:$.key, n:count_distinct(b.id)})`;
+ const optionalId=`${common}
+ data first=query! {selected |> order_by(asc($.key)) |> top(1) |> into_opt()};
+ data picked=map_opt(first,$.key);
+ data total=query! {from(base as b) |> filter(deny_none(b.id == picked)) |> count()}; ${finish}`;
+ for(const [src,want] of [
+  [countRows(byName),2], [countRows(byName.replace('exists(', '!exists(')),8],
+  [countRows(byId),2], [countRows(byId.replace('from(base as b)','base').replaceAll('b.id','$.id')),2],
+  [countRows(byName.replace('group_by(d)','filter(exists(d.id, selected.key)) |> group_by(d)')),2],
+  [optionalId,1],[optionalId.replace('"B"','"absent"'),0]
+ ] as const){
+  const before=live.bridge.stats.requests;
+  const plan=check(src,live.checker,live.options);
+  assert.equal(live.bridge.stats.requests-before,1);
+  const result=await resolve(plan,{}, {model:live.executor,contextContractId:live.options.contextContractId});
+  assert.equal(result.values.total,want,src);
+ }
+ const repeated=countRows('base |> filter(exists($.id, selected.key)) |> group_by({key:$.id,key:$.label}) |> project({id:$.key})');
+ const duplicate=analyze(repeated,live.checker,live.options).diagnostics;
+ assert.equal(duplicate.length,1,JSON.stringify(duplicate));
+ assert.match(duplicate[0].message,/duplicate group key/i);
+ assert.equal(duplicate[0].at,repeated.indexOf('key:$.label'));
+ assert.throws(()=>check(countRows(byId.replace('b.id, selected','b.label, selected')),live.checker,live.options));
+ const grouped=`data rows=query! {from(ic::CURRENT_ALARM as a)
+  |> connect(deny_none(a->main_device) as d)
+  |> connect(allow_none(d->site) as s)
+  |> project({key:s.id,label:s.site_name,alarm:a.alarm_sequence_number})};
+ data total=query! {rows |> group_by({id:deny_none($.key)})
+  |> project({name:$.label,n:count_distinct($.alarm)}) |> count()}; ${finish}`;
+ check(grouped,live.checker,live.options);
+ for(const invalid of [grouped.replace('deny_none($.key)','$.key'),
+  grouped.replace('name:$.label','name:$.alarm')]){
+  assert.ok(analyze(invalid,live.checker,live.options).diagnostics.some(d=>d.code==='model-grouping'));
+ }
+ assert.throws(()=>check(countRows(byName.replace('group_by(d)','group_by(selected)')),live.checker,live.options));
  const forged=structuredClone(proofs);
  forged.resolutions[0][1].queries[1].exports[0].name='target';
  const forgedHost=await createIntegration({proofs:forged,sqlite});
