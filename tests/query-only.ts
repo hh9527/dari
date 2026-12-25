@@ -54,8 +54,10 @@ await test('Host and standalone queries use only the published query compiler',a
       case 'success':{
        assert.equal(compile().evidence?.maxRows,3);
        const proofs=bridge.proofs();
-       assert.deepEqual(proofs.resolutions.map(([key])=>JSON.parse(key)[0]),['compile_query']);
-       assert.equal(surfaceCalls,1);
+       const calls=proofs.resolutions.map(([key])=>JSON.parse(key));
+       assert.deepEqual(calls.map(([method,input])=>[method,input.display?.component]),entry==='host'?
+        [['compile_query',undefined],['compile_query','Table']]:[['compile_query',undefined]]);
+       assert.equal(surfaceCalls,calls.length);
        break;
       }
       case 'missing capability':

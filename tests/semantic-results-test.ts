@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {analyze,check,type ModelPort} from '../packages/dari-core/src/index.ts';
+import {analyze,check,ModelCheckFailure,type ModelPort} from '../packages/dari-core/src/index.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
 import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 
@@ -94,11 +94,16 @@ const pivotSource=`data rows=query! {from(demo::DeviceKpi as a) |> filter(a.name
  |> pivot({index:$.id,columns:$.name,values:$.cpu,max_columns:2})}; answer tree! {Answer [Table(data=rows)]};`;
 let bound:number|undefined=3;
 let indexBound:number|undefined=1;
-const pivotModel:ModelPort={...model,compileSurface(ast){
+const pivotModel:ModelPort={...model,compileSurface(ast,_env,_origins,display){
  const pivot=ast.steps.at(-1);
  assert.equal(pivot.name,'pivot');
  const options=Object.fromEntries(pivot.args[0].fields.map((f:Ast)=>[f.name,f.value.path?.[0]??f.value.value]));
  assert.deepEqual(options,{index:'id',columns:'name',values:'cpu',max_columns:2});
+ if(display){
+  assert.deepEqual(display,{component:'Table',kind:'pivot',rows:100,columns:14});
+  if(bound===undefined||bound>options.max_columns)throw new ModelCheckFailure([{code:'pivot-column-bound',message:'Fixture cannot prove columns'}]);
+  if(indexBound===undefined)throw new ModelCheckFailure([{code:'pivot-index-bound',message:'Fixture cannot prove index'}]);
+ }
  const {device_id,name,cpu_usage}=dataset.members;
  return reply(ast,{container:'table',element:{kind:'schema',fields:{id:device_id.type,name:name.type,cpu:cpu_usage.type}},
   pivot:{index:options.index,columns:options.columns,values:options.values,max_columns:options.max_columns},
@@ -109,6 +114,18 @@ bound=NaN;
 assert.throws(()=>check(pivotSource,pivotModel,{host:dariHost}),/Invalid model pivot bound/);
 bound=1;
 check(pivotSource,pivotModel,{host:dariHost});
+// A display receipt cannot change the query or substitute a different axis.
+for(const mismatch of ['digest','axis']){
+ const inconsistent:ModelPort={...pivotModel,compileSurface(...args){
+  const result=pivotModel.compileSurface!(...args);
+  if(!args[3])return result;
+  const {shape}=result;
+  return {...result,shape:mismatch==='digest'
+   ?{...shape,receipt:{...shape.receipt,inputDigest:'different'}}
+   :{...shape,pivot:{...shape.pivot!,columns:'cpu'}}};
+ }};
+ assert.equal(analyze(pivotSource,inconsistent,{host:dariHost}).diagnostics[0]?.code,'model-protocol');
+}
 // A locally visible equality cannot replace the proof of the full axis.
 bound=undefined;
 assert.equal(analyze(pivotSource,pivotModel,{host:dariHost}).diagnostics[0]?.code,'pivot-column-bound');

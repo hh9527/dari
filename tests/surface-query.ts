@@ -35,6 +35,19 @@ try{
  assert.deepEqual(plain.dependencies,[]);
  assert.deepEqual(run(plain),['A',target,'Z']);
 
+ const display=(kind:string,rows:number,columns:number,series?:string,view=false)=>{
+  const node=view?parseQuery(`query! {from(ic::NETWORK_DEVICE as d) |> project({label:d.name})
+    |> order_by(asc($.label)) |> fit_to_view()}`,0).node:ast();
+  return bridge.compileQueryAst(node,[],1,[],{kind,component:series?'LineChart':'Table',rows,columns,series});
+ };
+ assert.deepEqual(display('data',3,3,'label').type.ordering,[{key:'label',direction:'asc'}]);
+ assert.throws(()=>display('data',3,2,'label'),/proven series bound/);
+ assert.throws(()=>display('data',3,3,'missing'),/Unknown series column/);
+ assert.throws(()=>display('data',3,3,'label',true),/long-table series/);
+ assert.throws(()=>display('labels',100,10,undefined,true),/bounded Table/);
+ assert.throws(()=>display('nodes',2,10),/proven bound/);
+ assert.equal(display('labels',3,10).plan.receipt.inputDigest,plain.plan.receipt.inputDigest);
+
  const filtered=ast(' |> filter(d.name == target)');
  const selected=bridge.compileQueryAst(filtered,[external('unused','Z'),external('target',target)]);
  assert.deepEqual(selected.dependencies,['target']);

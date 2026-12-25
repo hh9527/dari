@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 import {openModel} from '../packages/dari-model/src/telora-model.ts';
 import {reply,type Ast} from './surface-fixture.ts';
-import {analyze, check, resolve, instantWireCodec, sharedTypes, type ModelPort} from '../packages/dari-core/src/index.ts';
+import {ModelCheckFailure, analyze, check, resolve, instantWireCodec, sharedTypes, type ModelPort} from '../packages/dari-core/src/index.ts';
 import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 
 const type = {kind:'scalar',name:'Int'};
@@ -11,12 +11,19 @@ const fields = {hour:type, device:key, rate:type};
 const id = 'sample';
 let payload:{index:number;cells:[string,number][]}[] = [];
 let calls = 0;
+function checkDeviceCount(display:import('../packages/dari-core/src/model.ts').Display,max:number,size?:number){
+ assert.equal(display.kind,'pivot');
+ assert.equal(display.rows,100);
+ assert.equal(display.columns,display.component==='Table'?14:10);
+ const limit=Math.min(max,display.columns);
+ if(size===undefined||size>limit)throw new ModelCheckFailure([{code:'pivot-column-bound',message:`Sample exceeds max_columns (${limit})`}]);
+}
 const model:ModelPort = {
  contractId:id, implementationId:id,
  datasets:{Sample:{id,symbol:'Sample',kind:'dataset',members:Object.fromEntries(
   Object.entries(fields).map(([name,type])=>[name,{id:name,symbol:name,owner:id,type,kind:name==='rate'?'measure':'dimension'}])
  )}},
- compileSurface(ast){
+ compileSurface(ast,_env,_origins,display){
   const step=ast.steps.at(-1);
   assert.equal(step.name,'pivot');
   const options=Object.fromEntries(step.args[0].fields.map((f:Ast)=>[f.name,f.value]));
@@ -35,6 +42,7 @@ const model:ModelPort = {
    devices.add(n.right.value);
   }
   if(filter)collect(filter.args[0]);
+  if(display)checkDeviceCount(display,pivot.max_columns,filter?devices.size:undefined);
   return reply(id,ast,{container:'table',element:{kind:'schema',fields},maxRows:pivot.max_rows,
    pivotIndexBound:100,pivotColumnBound:filter?devices.size:undefined,pivot,plan:pivot});
  },
@@ -117,7 +125,9 @@ function closedDeviceModel(size:number):ModelPort {
   ...model,
   datasets:{Sample:{...dataset,members:{...dataset.members,device:{...dataset.members.device,type:device}}}},
   compileSurface(...args){
-   const result=model.compileSurface!(...args);
+   const [ast,env,origins,display]=args;
+   const result=model.compileSurface!(ast,env,origins);
+   if(display)checkDeviceCount(display,result.shape.pivot!.max_columns,size);
    return {...result,shape:{...result.shape,pivotColumnBound:size,element:{kind:'schema',fields:{...fields,device}}}};
   }
  };

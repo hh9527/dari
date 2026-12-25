@@ -10,10 +10,10 @@ const {model,stats}=createFixtureModel(sqlite(db));
 const {execute,...checker}=model;
 const executor={contractId:model.contractId,implementationId:model.implementationId,execute};
 const source='data rows=query! {from(demo::DeviceKpi as d) |> project({name:d.name,cpu:d.cpu_usage}) |> order_by(desc($.cpu)) |> top(2)};answer tree! {Answer [Table(data=rows)]};';
-const p=check(source,checker);assert.equal(stats.checks,1);assert.equal(stats.executions,0);assert(!('execute'in checker));
+const p=check(source,checker);assert.equal(stats.checks,2);assert.equal(stats.executions,0);assert(!('execute'in checker));
 try{
  db.exec("CREATE TABLE devices(id TEXT,name TEXT,cpu REAL,tenant TEXT);INSERT INTO devices VALUES('a','A',10,'x'),('b','B',50,'x')");
- const result=await resolve(p,{},{model:executor});assert.equal(stats.checks,1);assert.equal(stats.executions,1);assert.match(result.answer,/B/);
+ const result=await resolve(p,{},{model:executor});assert.equal(stats.checks,2);assert.equal(stats.executions,1);assert.match(result.answer,/B/);
  await assert.rejects(()=>resolve(p),/Model contract changed/);
  await assert.rejects(()=>resolve(p,{},{model:{...executor,implementationId:'changed'}}),/Model contract changed/);
  const local=check('data x=Ratio(0.12);answer tree! {Answer [UseValue(ref=x)]};');

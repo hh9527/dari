@@ -22,10 +22,11 @@ type WireMember={id:string;symbol:string;kind:'dimension'|'measure';logical:stri
 type WireDataset={id:string;symbol:string;row_type?:string|null;identity_keys?:string[]|null;grain_keys?:string[]|null;identity_attributes?:string[]|null;identity_targets?:IdentityTarget[];identity_lifts?:IdentityLift[];dimensions?:GroupingDimension[];members:WireMember[]};
 type Fragment={sql:string;bindings?:any[]|null};
 type Statement=Fragment&{prefix?:Fragment[]|null};
-type WireTemplate=Statement&{result_evidence?:import('../../dari-core/src/model.ts').ColumnEvidence[];result_kind?:import('../../dari-core/src/model.ts').ResultKind;pivot_column_bound?:number|null;pivot_index_bound?:number|null;pivot_rank?:Statement|null;pivot_packed?:boolean|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;viewport?:import('../../dari-core/src/model.ts').ViewportContract|null;overview_prefix?:Fragment[]|null;overview_sql?:string|null;overview_pivot_packed?:boolean|null;overview_numeric_cols?:string[]|null;overview_axis_cols?:string[]|null;boundary_tie?:{limit:number;keys:string[];display_keys:string[]}|null;container:'table'|'option'|'viewport';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(UqlResultColumn&{logical:string;measure?:WireMeasure|null})[];min_rows?:number|null;max_rows:number|null;key_columns?:string[]|null};
+type WireTemplate=Statement&{ordering?:{key:string;direction:'asc'|'desc'}[];result_evidence?:import('../../dari-core/src/model.ts').ColumnEvidence[];result_kind?:import('../../dari-core/src/model.ts').ResultKind;pivot_column_bound?:number|null;pivot_index_bound?:number|null;pivot_rank?:Statement|null;pivot_packed?:boolean|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;viewport?:import('../../dari-core/src/model.ts').ViewportContract|null;overview_prefix?:Fragment[]|null;overview_sql?:string|null;overview_pivot_packed?:boolean|null;overview_numeric_cols?:string[]|null;overview_axis_cols?:string[]|null;boundary_tie?:{limit:number;keys:string[];display_keys:string[]}|null;container:'table'|'option'|'viewport';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(UqlResultColumn&{logical:string;measure?:WireMeasure|null})[];min_rows?:number|null;max_rows:number|null;key_columns?:string[]|null};
+type SurfaceDisplay=import('../../dari-core/src/model.ts').SurfaceDisplay;
 type QueryExternal={name:string;logical:string;nullable:boolean;value?:unknown};
 type CompiledQuery={
-    type:Pick<WireTemplate,'columns'|'min_rows'|'max_rows'|'key_columns'|'result_evidence'|'container'|'receipt'|'result_kind'|'viewport'>;
+    type:Pick<WireTemplate,'ordering'|'boundary_tie'|'columns'|'min_rows'|'max_rows'|'key_columns'|'result_evidence'|'container'|'receipt'|'result_kind'|'viewport'|'pivot'|'pivot_index_bound'|'pivot_column_bound'>;
     plan:WireTemplate;
     intent:{steps:{id:string}[]};
     dependencies:string[];
@@ -374,7 +375,7 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             return c.name!==field.name||c.nullable!==field.nullable||
                 c.cardinality!=null&&(!Number.isSafeInteger(c.cardinality)||c.cardinality<0);
         })))throw Error('Invalid model column evidence');
-        return {columns,sqlTemplate:{sql:checked.sql,bindings:checked.bindings??[]},element:{kind:'schema',fields},container:checked.container,resultKind:checked.result_kind,receipt:checked.receipt,hasTotal:typeof checked.total_sql==='string'&&(checked.container==='table'||checked.container==='viewport'),minRows:typeof checked.min_rows==='number'?checked.min_rows:0,maxRows:checked.pivot?.max_rows??checked.max_rows??undefined,keyColumns,pivot:checked.pivot??undefined,viewport:checked.viewport??undefined,boundaryTie:checked.boundary_tie?{limit:checked.boundary_tie.limit,keys:checked.boundary_tie.keys,displayKeys:checked.boundary_tie.display_keys}:undefined,pivotIndexBound:checked.pivot_index_bound??undefined,pivotColumnBound:checked.pivot_column_bound??undefined,plan:{checked,constants:encoded.constants,parameterTypes:encoded.parameterTypes}};
+        return {ordering:checked.ordering,columns,sqlTemplate:{sql:checked.sql,bindings:checked.bindings??[]},element:{kind:'schema',fields},container:checked.container,resultKind:checked.result_kind,receipt:checked.receipt,hasTotal:typeof checked.total_sql==='string'&&(checked.container==='table'||checked.container==='viewport'),minRows:typeof checked.min_rows==='number'?checked.min_rows:0,maxRows:checked.pivot?.max_rows??checked.max_rows??undefined,keyColumns,pivot:checked.pivot??undefined,viewport:checked.viewport??undefined,boundaryTie:checked.boundary_tie?{limit:checked.boundary_tie.limit,keys:checked.boundary_tie.keys,displayKeys:checked.boundary_tie.display_keys}:undefined,pivotIndexBound:checked.pivot_index_bound??undefined,pivotColumnBound:checked.pivot_column_bound??undefined,plan:{checked,constants:encoded.constants,parameterTypes:encoded.parameterTypes}};
     }
     function resolve(method:string,input:unknown,origins:InputOrigin[]=[]){
         const result=request('ontology/model',{method,input},origins);
@@ -394,11 +395,11 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
         });
         return {fields:new Map<string,boolean|null>(columns),groupKeys,attributes};
     };
-    function compileQueryAst(ast:Node,environment:readonly QueryExternal[]=[],version=1,origins:InputOrigin[]=[]){
-        const input={version,ast,environment,dialect,
+    function compileQueryAst(ast:Node,environment:readonly QueryExternal[]=[],version=1,origins:InputOrigin[]=[],display?:SurfaceDisplay){
+        const input={version,ast,environment,dialect,...(display?{display}:{}),
             ...(contract.default_max_rows!==undefined?{max_rows:contract.default_max_rows}:{})};
         const {type,plan,intent,dependencies,parameters,constants:literals,references,warnings=[]}:CompiledQuery=resolve('compile_query',input,origins);
-        for(const key of ['columns','container','receipt','result_kind','min_rows','max_rows','result_evidence','key_columns','viewport'] as const){
+        for(const key of ['ordering','boundary_tie','columns','container','receipt','result_kind','min_rows','max_rows','result_evidence','key_columns','viewport','pivot','pivot_index_bound','pivot_column_bound'] as const){
             if(JSON.stringify(type[key])!==JSON.stringify(plan[key]))throw Error('Inconsistent query result type for '+key);
         }
         if(plan.receipt?.contractId!==model.contractId||!plan.receipt.inputDigest||!Array.isArray(plan.receipt.consumedStepIds))throw Error('Missing query proof receipt');
@@ -549,9 +550,9 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             const rankSql=checked.pivot_rank?statement(checked.pivot_rank):undefined;
             return {sql,rankSql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined,pivotPacked:checked.pivot_packed===true,isViewportPivot:Boolean(checked.viewport&&checked.pivot),isOverview,isPivotOverview:Boolean(isOverview&&checked.pivot),overviewPivotPacked:isOverview&&checked.overview_pivot_packed===true,overviewBuckets:ovBuckets,overviewNumericCols:checked.overview_numeric_cols??[],overviewAxisCols:checked.overview_axis_cols??[],boundary_tie:total?undefined:(checked.boundary_tie??undefined)};
     }
-    const compileSurface:ModelCheckPort['compileSurface']=contract.query_ast_version===1?(ast,environment,origins)=>{
+    const compileSurface:ModelCheckPort['compileSurface']=contract.query_ast_version===1?(ast,environment,origins,display)=>{
         const start=performance.now();
-        const {type,plan,dependencies,parameters,references,warnings}=compileQueryAst(ast,environment,1,origins);
+        const {type,plan,dependencies,parameters,references,warnings}=compileQueryAst(ast,environment,1,origins,display);
         stats.checkMs.push(performance.now()-start);
         const {constants,parameterTypes,...checked}=plan;
         const notices=warnings.map(({at,end,...diagnostic})=>{

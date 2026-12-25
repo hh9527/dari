@@ -262,11 +262,13 @@ try {
       integration.bridge.startProofs();
       try {
         const program=check(source,integration.checker,integration.options);
-        const proofs=integration.bridge.proofs().resolutions.map(([key,result])=>{
+        const requests=integration.bridge.proofs().resolutions;
+        const displays=requests.flatMap(([key])=>JSON.parse(key)[1].display?.component??[]);
+        const proofs=requests.filter(([key])=>!JSON.parse(key)[1].display).map(([key,result])=>{
           assert.equal(JSON.parse(key)[0],'compile_query');
           return result as {intent:any,parameters:{name:string,field:string,logical:string}[],constants:{logical:string,value:number,factor:number|null}[]};
         });
-        return {program,proofs};
+        return {program,proofs,displays};
       } finally {integration.bridge.resetProofs();}
     }
     const run=(program:ReturnType<typeof check>)=>resolve(program,{}, {model:integration.executor,
@@ -296,6 +298,7 @@ try {
       answer tree! {Answer [Table(data=bad)]};`),/requires an Instant/);
     const time=compile(timeSource);
     assert.equal(time.proofs.length,3);
+    assert.deepEqual(time.displays,['LineChart','Table','Table']);
     const [epoch,utc,projected]=time.proofs;
     for(const [proof,name,logical] of [[epoch,'win','EpochMillis'],[utc,'complete','DateTimeUtc']] as const){
       assert.deepEqual(proof.parameters,['start','end'].map(field=>({name,field,logical})));

@@ -201,7 +201,9 @@ try {
   const overflow = check(unranked, {
     ...integration.checker,
     compileSurface(...args) {
-      const result = integration.checker.compileSurface!(...args);
+      // Simulate a faulty model certifying two columns even for the display request.
+      const [ast,env,origins]=args;
+      const result = integration.checker.compileSurface!(ast,env,origins);
       return { ...result, shape: { ...result.shape, pivotColumnBound: 2 } };
     },
   }, integration.options);

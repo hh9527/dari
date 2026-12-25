@@ -35,7 +35,7 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
         return operator;
     }
     type Filter={sql:string;measure:boolean};
-    type Order={member:MemberSymbol;direction:'Asc'|'Desc'};
+    type Order={key:string;member:MemberSymbol;direction:'Asc'|'Desc'};
     function prepare(output:Record<string,MemberSymbol>,filter:Filter|undefined,order:Order[],take:number|undefined,
         slots:Slot[],resultKind:'into_opt'|'into_one'|undefined,receipt:ProofReceipt,viewport=false):CheckedIntent{
         const members=Object.values(output);
@@ -131,7 +131,7 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
                 for(const term of step.args){
                     const ref=term.args?.[0];
                     if(!['asc','desc'].includes(term.name)||term.args?.length!==1||ref.k!=='projection'||ref.path.length!==1)fail('Expected projected ordering');
-                    order.push({member:output[ref.path[0]]??fail('Unknown projected model field '+ref.path[0]),direction:term.name==='asc'?'Asc':'Desc'});
+                    order.push({key:ref.path[0],member:output[ref.path[0]]??fail('Unknown projected model field '+ref.path[0]),direction:term.name==='asc'?'Asc':'Desc'});
                 }
             }else if(step.name==='top'){
                 if(step.args.length!==1||arg.k!=='literal'||arg.literal!=='Int'||!Number.isInteger(arg.value)||arg.value<1||arg.value>MAX_RESULT_ROWS)
@@ -148,7 +148,7 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
             consumedStepIds:steps.map((step,i)=>`${i}:${step.name}`)};
         const shape=prepare(output,filter,order,take,slots,resultKind,receipt,viewport);
         stats.checks++;
-        return {shape,parameters,dependencies:parameters.map(p=>p.name),references};
+        return {shape:{...shape,ordering:order.map(({key,direction})=>({key,direction:direction==='Asc'?'asc' as const:'desc' as const}))},parameters,dependencies:parameters.map(p=>p.name),references};
     };
     const model:ModelPort={
         contractId:'dari-fixture-v2',

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {analyze,check,type CheckedIntent,type ModelCheckPort} from '@local/dari-core';
+import {parseQuery} from '../../lab-ontology/query/src/parser.ts';
 import {openModel} from '../packages/dari-model/src/telora-model.ts';
 
 const artifact=process.argv[2];
@@ -73,5 +74,29 @@ try{
   |> pivot({index:$.cls,columns:$.st,values:$.n,max_columns:5})};answer tree! {Answer []};`);
  assert.equal(enums.pivotIndexBound,enums.element.fields!.cls.codec!.variants!.length);
  assert.equal(enums.pivotColumnBound,enums.element.fields!.st.codec!.variants!.length);
+ // The same authored viewport must produce distinct, independently receipted plans.
+ const ast=parseQuery(`query! {from(ic::NETWORK_DEVICE as d)
+  |> group_by({cls:deny_none(d.device_class),st:deny_none(d.unified_status)})
+  |> project({cls:$.cls,st:$.st,n:count()})
+  |> pivot({index:$.cls,columns:$.st,values:$.n,max_columns:14}) |> fit_to_view()}`,0).node;
+ const display=(component:string,rows:number,columns:number)=>bridge.compileQueryAst(ast,[],1,[],{component,rows,columns,kind:'pivot'});
+ const rows=enums.pivotIndexBound!,columns=enums.pivotColumnBound!;
+ assert.ok(rows>1&&columns>1);
+ const chart=display('LineChart',1,columns);
+ const table=display('Table',rows,columns);
+ assert.equal(chart.plan.container,'viewport');
+ assert.equal(table.plan.container,'table');
+ assert.equal(table.plan.pivot?.max_columns,14);
+ assert.deepEqual(table.type.pivot,table.plan.pivot);
+ assert.equal(table.type.pivot_index_bound,rows);
+ assert.equal(table.type.pivot_column_bound,columns);
+ assert.equal(table.plan.pivot_index_bound,rows);
+ assert.equal(table.plan.pivot_column_bound,columns);
+ assert.deepEqual(chart.intent.steps.slice(0,-1),table.intent.steps);
+ assert.notEqual(chart.plan.receipt.inputDigest,table.plan.receipt.inputDigest);
+ assert.equal(ast.steps.at(-1).name,'fit_to_view');
+ assert.throws(()=>display('Table',rows-1,columns),/proven index bound/);
+ assert.throws(()=>display('Table',rows,columns-1),/proven column bound/);
+ assert.throws(()=>display('LineChart',1,columns-1),/proven column bound/);
  console.log('IC pivot ranking and full axis bounds passed');
 }finally{await bridge.close();}

@@ -27,6 +27,7 @@ answer tree! {Answer [Table(data=rows),UseValue(ref=total),Table(data=groups)]};
 type Integration=Awaited<ReturnType<typeof createIntegration>>;
 async function execute(host:Integration){
  const program=check(source,host.checker,host.options);
+ assert.deepEqual(program.bindings.get('groups')!.type.evidence?.ordering,[{key:'n',direction:'desc'}]);
  const {values}=await resolve(program,{}, {model:host.executor,contextContractId:host.options.contextContractId});
  assert.deepEqual(values.rows.map((r:{label:string})=>r.label),['中文📡']);
  assert.equal(values.total,10);
@@ -46,10 +47,10 @@ try{
   const [method,input]=JSON.parse(key);
   assert.equal(method,'compile_query');
   assert.equal(input.version,1);
-  return input.ast.steps.map((step:{name:string})=>step.name).join('/');
+  return (input.display?input.display.component+':':'')+input.ast.steps.map((step:{name:string})=>step.name).join('/');
  });
  assert.deepEqual(operations.sort(),[
-  'filter/project/order_by/top','filter/project/order_by/top/into_opt','count','group_by/project/order_by/top'
+  'filter/project/order_by/top','filter/project/order_by/top/into_opt','count','group_by/project/order_by/top','Table:filter/project/order_by/top','Table:group_by/project/order_by/top'
  ].sort());
  const replay=await createIntegration({proofs,sqlite});
  try{await execute(replay);}finally{await replay.close();}

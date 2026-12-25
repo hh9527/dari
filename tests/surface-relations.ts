@@ -23,7 +23,8 @@ try{
  assert.ok(!program.bindings.has('sites'));
  const proofs=host.bridge.proofs();
  assert.ok(!('templates' in proofs));
- assert.equal(proofs.resolutions.length,4);
+ assert.equal(proofs.resolutions.length,5);
+ assert.equal(proofs.resolutions.filter(([key])=>JSON.parse(key)[1].display?.component==='Table').length,1);
  for(const [key] of proofs.resolutions){
   const [method,input]=JSON.parse(key);
   if(method==='query_inputs') {assert.deepEqual(input.candidates,[{name:'sites',terminal:'distinct'}]);continue;}
@@ -48,7 +49,7 @@ try{
  answer tree! {Answer [Table(data=rows),UseValue(ref=n)]};`;
  host.bridge.startProofs();
  check(shared,host.checker,host.options);
- assert.equal(host.bridge.proofs().resolutions.filter(([k])=>JSON.parse(k)[0]==='compile_query').length,2);
+ assert.equal(host.bridge.proofs().resolutions.filter(([k])=>JSON.parse(k)[0]==='compile_query').length,3);
  assert.ok(!('templates' in host.bridge.proofs()));
  const shadow=shared.replace('answer tree!',`data independent=query! {
   from(ic::NETWORK_DEVICE as base) |> project({label:base.name}) |> order_by(asc($.label)) |> top(3)

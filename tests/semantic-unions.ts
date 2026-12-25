@@ -20,8 +20,9 @@ try {
   const unions=new Map(model.abstractDatasetUnions);
   unions.set(id,{...union,relations});
   const sql:string[]=[];
-  const port:ModelCheckPort={...model,abstractDatasetUnions:unions,compileSurface(ast,environment,origins){
-   const result=model.compileSurface!(ast,environment,origins);
+  const port:ModelCheckPort={...model,abstractDatasetUnions:unions,compileSurface(ast,environment,origins,display){
+   const result=model.compileSurface!(ast,environment,origins,display);
+   if(display)return result;
    const statement=bridge.bind(result.shape.plan,[]);
    execute?.(statement);
    sql.push(statement.sql);
@@ -31,7 +32,8 @@ try {
   try {
    check(text,port);
    for(const [key,response] of bridge.proofs().resolutions){
-    if(JSON.parse(key)[0]!=='compile_query')continue;
+    const [method,input]=JSON.parse(key);
+    if(method!=="compile_query"||input.display)continue;
     const {intent}=response as {intent:unknown};
     JSON.stringify(intent,(key,value)=>{
      if(key==='union'&&value?.id===id&&value.datasets)selections.push(value.datasets);

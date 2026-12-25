@@ -133,18 +133,14 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     const table=input.k==='ref'&&input.path.length===1?p.bindings.get(input.path[0]):undefined;
     if(table?.type.kind==='unknown')continue;
     const isSelfData=input.k==='ref'&&input.path.length===1&&ownerDataName!==undefined&&input.path[0]===ownerDataName;
-    if(table?.type.kind==='viewport'&&!isSelfData){
-     err(input,'Display label table '+input.path[0]+' must be a bounded Table (use top(N)), not a Viewport (fit_to_view())',{
-      code:'label-table-viewport',
-      suggestion:'外部标签表须为有界 Table；若展示标签列已在当前组件数据中，直接引用组件自身 data 表（例如 $.id.lookup!('+ownerDataName+', ["name"])）。'
-     });
-     continue;
-    }
-    if(table?.type.kind==='table'||(table?.type.kind==='viewport'&&isSelfData)){
-     const maxRows=table.type.evidence?.maxRows??table.result?.maxRows;
-     if(!isSelfData&&(maxRows===undefined||maxRows>MAX_RESULT_ROWS))
-      err(input,'Display label table '+input.path[0]+' requires a proven bound <= '+MAX_RESULT_ROWS+
-       (maxRows===undefined?', but has no proven bound':', but has a bound of '+maxRows),{code:'presentation-bound'});
+    if(table?.type.kind==='table'||table?.type.kind==='viewport'){
+     if(!isSelfData&&!queries.requireDisplay(input,{component:owner.name,kind:'labels',rows:MAX_RESULT_ROWS,columns:MAX_PIVOT_COLUMNS})){
+      if(table.modelPlan!==undefined)err(input,'Missing query evidence for external labels');
+      if(table.type.kind==='viewport')err(input,'External labels require a complete Table',{code:'label-table-viewport'});
+      const maxRows=table.result?.maxRows;
+      if(maxRows===undefined||maxRows>MAX_RESULT_ROWS)
+       err(input,'Display label table '+input.path[0]+' requires a proven bound <= '+MAX_RESULT_ROWS,{code:'presentation-bound'});
+     }
      const columns=table.type.inner?.fields;
      const selection=lookup.args[2];
      const labelColumns:unknown=selection?constant(selection):['label'];
@@ -245,12 +241,16 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
    const isBar=(n.name==='BarChart'||n.name==='GroupedBarChart')&&data.viewport.has_overview;
    return {limit:Math.min(data.viewport.max_limit,n.name==='Table'?10:(isBar?20:100)),offset:0};
   }
-  function presentationBound(key:string,binding:Binding):Fault|undefined {
+  function presentationBound(key:string,binding:Binding,series?:string):Fault|undefined {
+   if(binding.pivot)return;
+   const limit=presentationLimit(n.name,false);
+   const ref=attrs[key];
+   if(queries.requireDisplay(ref,{component:n.name,kind:key,rows:limit,columns:MAX_PIVOT_COLUMNS,series}))return;
+   if(binding.modelPlan!==undefined)return new Fault('Missing query evidence for display',ref.at,{code:'model-protocol'});
    if(key==='data'&&binding.viewport)return;
-   const limit=presentationLimit(n.name,!!binding.pivot);
    const maxRows=binding.type.evidence?.maxRows??binding.result?.maxRows;
    if(maxRows!==undefined&&maxRows<=limit)return;
-   const ref=attrs[key],name=ref.path[0];
+   const name=ref.path[0];
    const current=maxRows===undefined?'尚未证明行数上界':'已证明至多 '+maxRows+' 行';
    return new Fault(n.name+' input '+key+' ('+name+') requires a proven bound <= '+limit,ref.at,{
     code:'presentation-bound',
@@ -318,27 +318,17 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
     if(!allowed.includes(attribute.name))
      err(attribute,'Unknown figure attribute '+attribute.name+' on '+n.name+'; chart configuration belongs in spec = {...}',pivotAxes?.details);
    });
-   const dataBound=presentationBound('data',data);
-   if(dataBound)finding(dataBound);
    if(nodes){const nodesBound=presentationBound('nodes',nodes);if(nodesBound)finding(nodesBound);}
    const specification=attrs.spec??{k:'object',at:n.at,fields:Object.entries(attrs).filter(([key])=>!['data','nodes'].includes(key)).map(([name,value])=>({k:'field',name,value,at:value.at}))};
    const spec=figureSpec(specification,fields,n,env,pivotAxes);
    const viewport=extractViewportSlice(spec,data,attrs.spec??n);
-   if((n.name==='LineChart'||n.name==='AreaChart')&&data.viewport&&!data.pivot&&typeof spec.series==='string'){
-    finding(new Fault(
-     n.name+' with fit_to_view() does not support long-table series ('+spec.series+'); use pivot(...) |> fit_to_view() for multi-series windowed trends',
-     attrs.spec?.at??n.at,
-     {
-      code:'viewport-long-table-series',
-      reason:'长表多序列按平坦行号切分视口或分桶时，会混叠不同系列并截断后续系列',
-      suggestion:'多序列长时序请改用 group_by({ts, series}) |> project(...) |> pivot({ index: ..., columns: ..., values: ... }) |> fit_to_view()，若序列无界，需在 fit_to_view 中提供 columns 选线依据，再传入 LineChart（省略 spec.x/series/value）',
-     },
-    ));
-   }
-   if(n.name==='LineChart'&&!data.viewport&&!data.pivot&&typeof spec.series==='string'){
+   const series=(n.name==='LineChart'||n.name==='AreaChart')&&typeof spec.series==='string'?spec.series:undefined;
+   const dataBound=presentationBound('data',data,series);
+   if(dataBound)finding(dataBound);
+   if(data.modelPlan===undefined&&n.name==='LineChart'&&!data.viewport&&!data.pivot&&typeof spec.series==='string'){
     const domain=fields[spec.series]?.codec?.variants?.length;
     const bound=Math.min(data.type.evidence?.maxRows??data.result?.maxRows??Infinity,domain??Infinity,
-     queries.keyBound(data.type,spec.series),literalKeyBound(data,spec.series));
+     literalKeyBound(data,spec.series));
     if(bound>MAX_PIVOT_COLUMNS)err(attrs.data,'LineChart requires a proven series bound <= '+MAX_PIVOT_COLUMNS,{
      code:'line-series-bound',reason:'长表序列键 $.'+spec.series+' 缺少满足图表容量的上界证明。',
      suggestion:'显式限制序列键，或按时间和序列聚合后使用 pivot 和 fit_to_view({columns: ...})。'
