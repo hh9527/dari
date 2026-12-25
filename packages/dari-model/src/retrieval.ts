@@ -84,6 +84,28 @@ export async function buildRetrievalIndex(entry: IndexWorkspace, sha: string, lo
   return index;
 }
 
+/** 只展示模型明确发布的能力与关系，避免从命名猜测关联。 */
+export function renderVocabularyHints(index: RetrievalIndex): string {
+  const unions = index.knowledge.abstractDatasetUnions;
+  const hints = new Set<string>();
+  for (const union of unions?.values() ?? []) {
+    const owner = union.all?.split('::').at(-1);
+    if (!owner) continue;
+    for (const {symbol, member} of unionTraits(union)) {
+      const trait = symbol.split('::').at(-1);
+      if (!trait || symbol.includes('@') || trait.startsWith('source_')) continue;
+      for (const relation of union.relations ?? []) {
+        if (relation.fromRole !== member) continue;
+        const target = unions?.get(relation.peer)?.id ?? index.knowledge.datasets[relation.peer]?.symbol;
+        if (typeof target !== 'string' || target.includes('@')) continue;
+        const peer = target.split('::').at(-1);
+        if (peer && !peer.startsWith('source_')) hints.add(`- ${owner} → ${peer}：${trait}`);
+      }
+    }
+  }
+  return hints.size ? ['### 主体集合 → 关联集合及能力名', ...hints].join('\n') : '';
+}
+
 /** VA 词表保留集合的全大写公开名和 Trait 的原始短名，其余名称和别名拆词去重。 */
 export function renderWholeVocabulary(index: RetrievalIndex): string {
   const kinds = new Set(['Dimension','Measure','Dataset','Entity','Ty','Type','Value','Relation']);

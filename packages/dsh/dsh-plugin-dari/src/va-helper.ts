@@ -1,6 +1,6 @@
 import { VA_SETTINGS } from './va.ts';
 import { randomUUID } from 'node:crypto';
-import { renderWholeVocabulary } from '@local/dari-model';
+import { renderVocabularyHints, renderWholeVocabulary } from '@local/dari-model';
 import type { Knowledge } from '@local/dari-model';
 import type { LogFn, PluginContext, SessionLike } from '@local/dari-model';
 import type { PluginConfig } from '@local/dari-model';
@@ -92,7 +92,7 @@ export function installVocabularyHelper({ ctx, knowledge, log, config }: {
     const entry = knowledge.ensureWorkspace({ agent }, VA_SETTINGS.get(agent.session.id!));
     const index = await knowledge.ensureIndex(entry);
     context.signal?.throwIfAborted();
-    const feed = template.replace(MARKER, () => renderWholeVocabulary(index));
+    const feed = template.replace(MARKER, () => [renderWholeVocabulary(index), renderVocabularyHints(index)].filter(Boolean).join('\n\n'));
     const assembled = await next();
     log(`[dari] vocabulary system prompt · ${index.terms.length} 条`);
     // 宿主在 assemble hook 前已收集 schema；同步裁剪本次请求，执行限制由 Agent scope 保证。

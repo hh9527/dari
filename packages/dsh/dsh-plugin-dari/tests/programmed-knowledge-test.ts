@@ -8,6 +8,7 @@ import {
   discoverConcepts,
   knowledgePoints,
   renderWholeVocabulary,
+  renderVocabularyHints,
   buildRetrievalIndex,
 } from '@local/dari-model';
 
@@ -139,18 +140,21 @@ const term = (key: string, name: string, kind = 'Dimension', aliases: string[] =
   doc,
 });
 assert.deepEqual(words(render([term('datasets/device', '设备', 'Dataset', ['终端', 'NE'], '设备清单')])).sort(), ['device', 'ne'].sort());
-const collections = renderWholeVocabulary({
+const collectionIndex = {
   terms: [term('datasets/fc_switch_device', 'FC_SWITCH', 'Dataset', ['ic::FC_SWITCH', 'FC_SWITCH'])],
   knowledge: { ...baseGraph, datasets: { fc_switch_device: { symbol: 'ic::FC_SWITCH' } },
     abstractDatasetUnions: new Map([['ic::ALL_DEVICES', {
       id: 'ic::ALL_DEVICES', all: 'ic::ALL_DEVICES', names: ['device'],
+      relations: [{fromRole: 'disks', peer: 'ic::DISKS'}],
       members: [
         {dataset: 'server', traits: [['ic::WithDisk', 'disks'], ['ic::IsManaged', 'main_alarms']]},
         {dataset: 'storage', traits: [['ic::WithDisk', 'disks'], ['ic::source_hidden', 'hidden']]},
       ],
-    }]]) },
-} as any);
-assert.deepEqual(words(collections), ['ALL_DEVICES', 'device', 'FC_SWITCH', 'IsManaged', 'WithDisk']);
+    }], ['ic::DISKS', {id: 'ic::DISKS', names: []}]]) },
+} as any;
+const collections = renderWholeVocabulary(collectionIndex);
+assert.deepEqual(renderVocabularyHints(collectionIndex).split('\n').slice(1), ['- ALL_DEVICES → DISKS：WithDisk']);
+assert.deepEqual(words(collections), ['ALL_DEVICES', 'device', 'DISKS', 'FC_SWITCH', 'IsManaged', 'WithDisk']);
 const dictionary = render([
   term('datasets/a#fields/raw_secret', 'raw_secret', 'Field'),
   term('datasets/a#dimensions/x', 'CPU'),
