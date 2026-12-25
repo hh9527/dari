@@ -29,7 +29,7 @@ type CompiledQuery={
     plan:WireTemplate;
     dependencies:string[];
     parameters:{name:string;field?:'start'|'end'|null;logical:string}[];
-    constants:{index:number;logical:string;value:unknown}[];
+    constants:{index:number;logical:string;value:unknown;factor?:number|null}[];
     references:{at:number;alias:string;dataset:string;member?:string|null}[];
 };
 export class ModelAbiTimeout extends Error {
@@ -432,9 +432,10 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             parameterTypes.set(index,nullable?{kind:'option',inner:scalar}:scalar);
             if(value!==undefined)constants.set(index,value);
         }
-        for(const {index,logical,value} of literals){
+        for(const {index,logical,value,factor} of literals){
             if(!Number.isSafeInteger(index)||index<parameters.length||constants.has(index))throw Error('Invalid literal binding');
-            constants.set(index,value);
+            if(factor!=null&&(typeof value!=='number'||!Number.isFinite(value*factor)))throw Error('Invalid quantity conversion');
+            constants.set(index,factor==null?value:Number(value)*factor);
             parameterTypes.set(index,model.quantityTypes?.[logical]??parsed.business(logical,logical));
         }
         return {type,plan:{...plan,constants,parameterTypes},dependencies,parameters,references};

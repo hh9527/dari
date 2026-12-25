@@ -54,6 +54,12 @@ try{
  const replay=await createIntegration({proofs,sqlite});
  try{await execute(replay);}finally{await replay.close();}
 
+ const altered=structuredClone(proofs);
+ altered.resolutions[0][1].type.max_rows=42;
+ const mismatched=await createIntegration({proofs:altered,sqlite});
+ try{
+  assert.throws(()=>check(source,mismatched.checker,mismatched.options),/Inconsistent query result type for max_rows/);
+ }finally{await mismatched.close();}
  live.bridge.resetProofs();
  const simple=lookup+'\nanswer tree! {Answer [Table(data=rows)]};';
  const bad=simple.replace('d.name == target','z.name == target');
