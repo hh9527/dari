@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import {check} from '../packages/dari-core/src/compiler.ts';
-import {DiagnosticFailure,modelErrorText} from '../packages/dari-core/src/diagnostics.ts';
+import {DiagnosticCollector,DiagnosticFailure,modelErrorText} from '../packages/dari-core/src/diagnostics.ts';
 function failure(source:string){try{check(source);assert.fail('Expected diagnostics');}catch(error){assert(error instanceof DiagnosticFailure);return error;}}
+const collector=new DiagnosticCollector();
+const issue={at:10,end:14,stage:'type' as const,message:'Invalid comparison',asset:'first'};
+collector.report(issue);
+const checkpoint=collector.checkpoint();
+collector.report({...issue,asset:'second'});
+assert.ok(collector.hasErrors(checkpoint));
+collector.report({...issue,at:20,end:24});
+collector.report({...issue,suggestion:'Different repair'});
+assert.deepEqual(collector.list().map(d=>[d.at,d.asset]),[[10,'first, second'],[10,'first'],[20,'first']]);
 const syntax=failure(`answer tree! { Answer [
  UseValue(value: concat("x)","y")),
  UseValue(value: 2),

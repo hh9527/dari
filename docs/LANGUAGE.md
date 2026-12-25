@@ -49,6 +49,8 @@ data topname = query! {
 
 ## 计算与展现
 
+按节点身份分组时，模型检查每个非聚合属性能否由分组键唯一确定。例如 `group_by({device:d}) |> project({name:$.device.name,n:count()})` 按设备身份统计行数，同名设备仍各自成组。对于可选关联，`group_by(allow_none(slot))` 将未匹配行归入同一个空组，无法从空槽位推断设备名。`group_by(deny_none(slot))` 在分组前排除未匹配行。若每个槽位至多关联一台设备，模型可据此允许投影设备名。
+
 抽象集合发布完整行身份时，`group_by(node)` 按其全部身份列归并，附加 Trait 保留该身份。跨多值关联统计根记录数可对完整单列根键使用 `count_distinct`。已证明至多一行的表可在表达式中使用 `map_opt(rows |> into_opt(), $.field)`。
 
 `from_union!(Type + TraitA + ?TraitB, [A, B])` 从候选数据集中选择实现全部必选能力的成员。命名清单与展开后的列表等价。若没有成员满足要求，检查失败。`union_all!(Type + TraitA, [a, b])` 逐分支检查，任何分支缺少必选能力都会报错。
@@ -65,7 +67,7 @@ data topname = query! {
 
 远端比较参数应使用成员的业务类型。具名包装类型用 `Type(value)` 构造，枚举用 `Type::Variant`，也可引用已具有相应类型的绑定。远端筛选可写 `filter(row.status in [ModelStatus::Fault, ModelStatus::Offline])`。候选列表不能为空，每个值必须与维度的业务类型相同，维度须支持等值筛选。可空维度沿用等值比较的空值规则，例如用 `(row.status in [...]) |> unwrap_or(False)` 表达空值不匹配。
 
-有限算术、lookup、unwrap_or、round、concat、case_when、is_some/is_none 和记录映射放在前序表达式。语言不开放手写函数、递归、循环和任意代码执行。tree! 组织组件、文本、引用和展示条件，UseValue 只接受 a.b.c 形式的直接标量引用。
+有限算术、lookup、unwrap_or、round、concat、case_when、is_some/is_none 和记录映射放在前序表达式。语言不开放手写函数、递归、循环和任意代码执行。tree! 组织组件、文本、引用和展示条件，UseValue 接受标量或可选标量的直接引用，例如 row.total。空值显示“无数据”，需要默认值时在 data 中处理。
 
 远端按封闭枚举分类统计，并按数量降序展示完整分组。枚举能证明结果符合展示上界时，可省略 `take`。需要取前 N 且数量可能并列时，追加模型发布的稳定排序键。饼图直接使用查询结果。分类标签在图表的 `spec.value_labels` 中映射。
 
@@ -124,7 +126,9 @@ UseValue 的 ref 只接受直接引用，不接受字面量、调用或算术；
 
 ## 行与空值
 
-query! 的 top(n) 产生 Table(S)，fit_to_view() 产生 Viewport(S)。into_opt() 将检查期已证明至多一行的表转换为 Option(S)，零行得到 None，一行得到 Some(row)。按业务排序取首行用 order_by(...) |> top(1) |> into_opt()。远端检查沿用原查询的行数证明，执行边界封装可选行。
+query! 的 top(n) 产生 Table(S)，fit_to_view() 产生 Viewport(S)。into_opt() 将检查期已证明至多一行的表转换为 Option(S)，零行得到 None，一行得到 Some(row)。按业务排序取首行用 order_by(...) |> top(1) |> into_opt()。into_one() 要求模型证明恰好一行，返回 S。空键聚合可满足这个条件，聚合后增加筛选则可能返回零行。
+
+远端查询末尾的转换和对已绑定表的转换都交给 ontology 检查。对已绑定表转换时，检查器把原查询和转换一起提交，执行时复用原表。count() 和 count_distinct(...) 的单值计数也由模型确认。离线构造的 table([...]) 按数组实际长度检查。
 
 关系端点由同一源节点的完整身份键决定。分组键、直接投影、列改名与排名保留键来源，计算列即使与键同名也不能充当该身份。拥有身份允许沿发布的关系继续查询，行唯一性由粒度单独证明。
 
@@ -279,6 +283,7 @@ answer tree! { Answer [
 | top(n[, ...tie_breakers]) | 已有排序或至多一行，n 为 1..500 | Table(S)，上界为原上界与 n 的较小值，探测第 n + 1 行边界并列并提供 has_boundary_tie |
 | fit_to_view() | 已有排序或至多一行 | Viewport(S)，交给展示组件自动适配（Table 在 Answer 前 10 条、在 Report 前 20 条，图表前 100 条），附精确 total_count |
 | into_opt() | 已证明至多一行 | Option(S)，至多一行 |
+| into_one() | 已证明恰好一行 | S，单行记录 |
 | map_opt | Option(S)，有效的 $.field | Option(T)，嵌套可空性归一化 |
 
 filter 中的 is_some 只产生谓词，不隐式改变字段类型。需要非空字段时在 project 中使用 deny_none，确保类型收窄对应明确的行过滤。时间转换保留可空性；业务 newtype 的计算规则独立于物理存储类型。排序和上界可随 data 结果继续传递，节点结果按需求值并在一次 resolve 内缓存。

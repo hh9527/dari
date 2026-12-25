@@ -21,7 +21,20 @@ export class DiagnosticCollector {
  report(d:Diagnostic){this.entries.push(d);}
  checkpoint(){return this.entries.length;}
  hasErrors(since=0){return this.entries.slice(since).some(d=>d.severity!=='warning');}
- list(){return [...new Map(this.entries.map(d=>[JSON.stringify([d.at,d.message,d.stage,d.asset,d.severity??'error']),d])).values()].sort((a,b)=>a.at-b.at||a.message.localeCompare(b.message));}
+ list(){
+  // An inlined expression may fail once per consumer. Keep checkpoint counts
+  // intact and merge only identical findings at the same source span.
+  const groups=new Map<string,{entry:Diagnostic;assets:Set<string>}>();
+  for(const d of this.entries){
+   const {asset,severity='error',...details}=d;
+   const key=JSON.stringify([severity,details]);
+   let group=groups.get(key);
+   if(!group){group={entry:d,assets:new Set()};groups.set(key,group);}
+   if(asset)group.assets.add(asset);
+  }
+  return [...groups.values()].map(({entry,assets})=>assets.size>1?{...entry,asset:[...assets].join(', ')}:entry)
+   .sort((a,b)=>a.at-b.at||a.message.localeCompare(b.message));
+ }
 }
 export class UpstreamTypeUnavailable extends Error {}
 export function repairSuggestion(message:string):string|undefined {

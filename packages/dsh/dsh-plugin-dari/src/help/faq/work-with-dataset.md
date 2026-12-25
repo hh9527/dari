@@ -46,10 +46,10 @@ union_all!(demo::Base, [
 ```dari
 from(demo::ALL_BASES as rows)
 |> connect(allow_none(rows->site) as site)
-|> project({id: rows.id, site_name: site.name})
+|> project({id: rows.id, site_id: site.id})
 ```
 
-`connect` 沿关系导航 `rows->site` 切换到关联的站点，并通过 `as site` 命名对端节点，从这里起就能用 `site.name` 读取站点名称。同一管道内可随时从先前任意节点继续导航（例如 `rows->alarms as al`）。投影时按字段所属节点取值，`project` 之后一律用 `$.列名`。更多示例见 `syntax::as`。
+`connect` 沿关系导航 `rows->site` 切换到关联的站点，并通过 `as site` 命名对端节点，从这里起就能用 `site.id` 读取站点身份。要取名称，先从对端数据集卡片核对名称字段。同一管道内可随时从先前任意节点继续导航（例如 `rows->alarms as al`）。投影时按字段所属节点取值，`project` 之后一律用 `$.列名`。更多示例见 `syntax::as`。
 
 - 联合后使用公共关系前，先核对各成员的关系覆盖。
 - `allow_none` 保留未匹配行，对端字段可空。只取匹配行用 `deny_none`。方向和输入保证匹配时可直接写 `connect(demo::relations::BELONGS_TO_SITE)`。

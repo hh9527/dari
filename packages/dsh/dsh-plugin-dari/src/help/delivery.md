@@ -4,7 +4,9 @@
 
 固定文案直接写字符串，查询结果用 `UseValue` 引用，例如 `p ["最近 7 天共 ", UseValue(ref = total), " 条"]`。
 
-UseValue(ref = a.b.c) 只接受直接标量引用，字面量、调用、算术和空值默认值处理提前放在 data 中。先用 data highest_value = map_opt(highest,$.value); 准备可选标量，再用 UseValue(ref = highest_value) 展示。记录字段可先在 `data` 或 `do` 中绑定。条件写 `if condition [...] else [...]`；可选行写 `if let Some(row) = highest [...] else [...]`，行存在不代表其中字段非空，可继续解构。各分支均检查类型，执行时只渲染选中分支。
+`UseValue` 接受标量和 `Option(标量)` 的直接引用。空值显示“无数据”。`into_one()` 保证恰好一行，行内的 `sum` 等字段仍可为空。可直接写 `UseValue(ref = row.total)`。`deny_none` 会删掉空值所在行，可能使 `into_one()` 失去恰好一行的保证。若业务要求空值显示为零，在 `data` 中用 `unwrap_or` 提供同类型默认值。
+
+字面量、调用和算术提前放在 `data` 中。先用 data highest_value = map_opt(highest,$.value); 准备可选标量，再用 UseValue(ref = highest_value) 展示。记录字段可先在 `data` 或 `do` 中绑定。条件写 `if condition [...] else [...]`；可选行写 `if let Some(row) = highest [...] else [...]`，行存在不代表其中字段非空，可继续解构。各分支均检查类型，执行时只渲染选中分支。
 
 图表和 Table 可直接内联在 Answer 或 Report 中，如 `BarChart(data = rows, spec = {...})`。组件配置见 `syntax::spec`。
 

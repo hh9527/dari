@@ -19,6 +19,8 @@ try{
  assert.equal(show(check(shortSource,undefined,{host:nullableLeafHost}).bindings.get('selected')!.type),'Option(Int)');
  assert.equal((await resolve(check(shortSource,undefined,{host:nullableLeafHost}),{request:{item:{nested:{value:null}}}})).values.selected,null);
  const p=check(source,undefined,{host});
+ assert.match((await resolve(p,{request:{item:{nested:{value:null}}}})).answer,/无数据/);
+ assert.match((await resolve(p,{request:{item:{nested:{value:0}}}})).answer,/0/);
  assert.equal(show(p.bindings.get('selected')!.type),'Option(Int)');
  for(const [item,value]of [[{nested:{value:42}},42],[{nested:{value:null}},null],[null,null]])assert.equal((await resolve(p,{request:{item}})).values.selected,value);
  assert.throws(()=>check(source.replace('$.nested.value','$.nested.missing'),undefined,{host}),/Unknown field missing/);

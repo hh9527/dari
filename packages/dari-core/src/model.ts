@@ -32,9 +32,12 @@ export type MemberSymbol = {
 };
 export type RelationSymbol={fromIdentityDeterminesJoin?:boolean;toIdentityDeterminesJoin?:boolean;paths?:readonly (readonly [string,string])[];fromRole?:string;toRole?:string;kind:'relation';id:string;symbol:string;wireSymbol?:string;inherited_from?:string|null;from:string;to:string;fromCardinality:'One'|'Optional'|'Many0'|'Many1';toCardinality:'One'|'Optional'|'Many0'|'Many1'};
 export type UnionBranchFilterSpec = {dataset:string;predicates:QueryExprType[]};
-export type UnionNodeSpec = {id:string;datasets?:string[];traits?:string[];optionalTraits?:string[];branchFilters?:UnionBranchFilterSpec[]};
+export type UnionNodeSpec = {id:string;requireAll?:boolean;datasets?:string[];traits?:string[];optionalTraits?:string[];branchFilters?:UnionBranchFilterSpec[]};
 export type NodeType = {kind:'node';index:number;id:string;dataset:DatasetSymbol;union?:UnionNodeSpec};
 export type QueryExprType =
+    {kind:'identity_members';node:number;purpose?:'match'|'row'} |
+    {kind:'projected_identity';columns:string[];policy:'allow_none'|'deny_none'|'default'} |
+    {kind:'identity';node:string;policy:'allow_none'|'deny_none'|'default'} |
     {kind:'exists_ref';index:number} |
     {kind:'literal';value:null|boolean|number|string;type:Type} |
     {kind:'parameter';index:number;type:Type;literalFalse?:true;literalTrue?:true} |
@@ -73,15 +76,16 @@ export type BoundaryTieContract = {limit:number;keys:string[];displayKeys:string
 export type BoundaryTieResult = {tied:boolean;rank:number;keys:string[]};
 export type QueryOperation =
     {kind:'include_empty'} |
-    {kind:'cast_as';target:string;node?:number;traits?:string[];optionalTraits?:string[];keepKeys?:{name:string;value:QueryExprType}[]} |
+    {kind:'cast_as';target:string;preferRoot?:boolean;node?:number;traits?:string[];optionalTraits?:string[];keepKeys?:{name:string;value:QueryExprType}[]} |
     {kind:'pivot';options:PivotOptions} |
     {kind:'viewport'} |
-    {kind:'identity_join';minCount?:number;relation?:string;marker?:string;keys:{left:string;right:string}[];mode:'semi_join'|'anti_join'|'inner_join'|'left_join'|'expand'|'expand_optional';stripPeers?:boolean} |
+    {kind:'identity_join';minCount?:number;relation?:string;marker?:string;keys:{left:string;right:string}[];mode:'connect'|'exists'|'not_exists';policy?:'default'|'allow_none'|'deny_none';stripPeers?:boolean} |
     {kind:'exists';parent?:number;embedded?:true;relation:RelationSymbol;from:number;to:number;predicate:QueryExprType;minCount?:number} |
-    {kind:'connect';relation:RelationSymbol;from:number;to:number;required?:boolean;allowMissing?:boolean} |
+    {kind:'connect';relation:RelationSymbol;from:number;to:number;required?:boolean;allowMissing?:boolean;implicit?:boolean} |
     {kind:'group_by';value:QueryExprType} |
     {kind:'group_by_identity';node:number} |
     {kind:'filter';predicate:QueryExprType} |
+    {kind:'rank_input';value:QueryExprType;node?:number} |
     {kind:'project';value:QueryExprType} |
     {kind:'top_per'|'wide_per';countRows?:boolean;byIdentity?:boolean;keys:string[];terms:{direction:'Asc'|'Desc';column:string}[];tieBreak?:{direction:'Asc'|'Desc';column:string}[];count:number} |
     {kind:'lookup_identity';identity:string;domain:string;label:string} |
@@ -89,7 +93,9 @@ export type QueryOperation =
     {kind:'take';count:number;checkTie?:boolean;tieBreak?:{direction:'Asc'|'Desc';value:QueryExprType}[]} |
     {kind:'nth';count:number} |
     {kind:'count_distinct';column:string} |
+    {kind:ResultKind} |
     {kind:'distinct'};
+export type ResultKind='into_one'|'into_opt'|'into_scalar';
 // This is the dependent query type passed to the model's semantic checker.
 export type ScanSource = {kind:'scan';nodes:NodeType[];root:number;pair?:{left:number;right:number}};
 export type InputSource =
@@ -99,7 +105,7 @@ export type InputSource =
 export type IntentType = {source:ScanSource|InputSource;steps:(QueryOperation&{id:string})[]};
 export type ProofReceipt={contractId:string;inputDigest:string;consumedStepIds:string[]};
 export type ModelShape = {element:Type;container:'table'|'option'|'viewport';minRows?:number;maxRows?:number;keyColumns?:readonly string[];pivot?:PivotOptions;pivotColumnBound?:number;pivotIndexBound?:number;viewport?:ViewportContract;boundaryTie?:BoundaryTieContract};
-export type CheckedIntent = ModelShape & {plan:unknown;receipt:ProofReceipt;hasTotal?:boolean};
+export type CheckedIntent = ModelShape & {resultKind?:ResultKind;plan:unknown;receipt:ProofReceipt;hasTotal?:boolean};
 export type ResultColumn = {name:string;type:string;nullable:boolean};
 export type Subset = {
     dataset:string;
@@ -130,6 +136,7 @@ export type PublishedQuantityUnit = {
     operations:readonly string[];
 };
 export type ModelCheckPort = {
+    unionFields?(spec:UnionNodeSpec):{fields:ReadonlyMap<string,boolean|null>;groupKeys:readonly string[];attributes:readonly string[]};
     contractId:string;
     implementationId:string;
     types?:Record<string,Type>;
@@ -189,6 +196,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'exists':
                 case 'filter': scan(step.predicate); break;
                 case 'group_by':
+                case 'rank_input':
                 case 'project': scan(step.value); break;
                 case 'order_by': step.terms.forEach(term=>scan(term.value)); break;
                 case 'take': step.tieBreak?.forEach(term=>scan(term.value)); break;
@@ -202,7 +210,9 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
         function expression(e:QueryExprType):unknown{return mark(expressionValue(e) as object,e);}
         function expressionValue(e:QueryExprType):unknown{
             switch(e.kind){
+                case 'identity':case 'projected_identity':return {...e};
                 case 'exists_ref':return {kind:e.kind,index:e.index};
+                case 'identity_members':return {kind:e.kind,node:nodes[e.node].id,...(e.purpose?{purpose:e.purpose}:{})};
                 case 'member':return {kind:e.kind,node:nodes[e.node].id,member:e.member.symbol};
                 case 'collection_count':return {kind:e.kind,member:e.member};
                 case 'cast_null':return {kind:e.kind,dataset:e.dataset,member:e.member};
@@ -248,6 +258,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 dataset:n.dataset.symbol,
                 ...(n.union?{union:{
                  id:n.union.id,
+                 ...(n.union.requireAll?{require_all:true}:{}),
                  ...(n.union.datasets?.length?{datasets:n.union.datasets}:{}),
                  ...(n.union.traits?.length?{traits:n.union.traits}:{}),
                  ...(n.union.optionalTraits?.length?{optional_traits:n.union.optionalTraits}:{}),
@@ -258,15 +269,16 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
         return mark({source:mark(source,intent),steps:intent.steps.map(step=>{
             let body:unknown;
             switch(step.kind){
-                case 'identity_join':body={keys:step.keys,...(step.minCount===undefined?{}:{min_count:step.minCount}),mode:step.mode,...(step.marker?{marker:step.marker}:{}),...(step.relation?{relation:step.relation}:{}),...(step.stripPeers?{strip_peers:true}:{})};break;
+                case 'identity_join':body={keys:step.keys,...(step.minCount===undefined?{}:{min_count:step.minCount}),mode:step.mode,...(step.policy?{policy:step.policy}:{}),...(step.marker?{marker:step.marker}:{}),...(step.relation?{relation:step.relation}:{}),...(step.stripPeers?{strip_peers:true}:{})};break;
                 case 'exists':body={...(step.parent===undefined?{}:{parent:nodes[step.parent].id}),...(step.embedded?{embedded:true}:{}),relation:step.relation.wireSymbol??step.relation.symbol,from:nodes[step.from].id,to:nodes[step.to].id,predicate:expression(step.predicate),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;
                 case 'connect':body={relation:step.relation.wireSymbol??step.relation.symbol,from:nodes[step.from].id,to:nodes[step.to].id,...(step.required?{required:true}:step.allowMissing?{allow_missing:true}:{})};break;
                 case 'filter':body=expression(step.predicate);break;
+                case 'rank_input':body={projection:expression(step.value),...(step.node===undefined?{}:{node:nodes[step.node].id})};break;
                 case 'group_by':
                 case 'project':body=expression(step.value);break;
                 case 'wide_per':case 'top_per':body={keys:step.keys,...(step.byIdentity?{by_identity:true}:{}),terms:step.terms,...(step.tieBreak?.length?{tie_break:step.tieBreak}:{}),count:step.count,...(step.countRows?{count_rows:true}:{})};break;
                 case 'order_by':body={terms:step.terms.map(t=>({direction:t.direction,value:expression(t.value)}))};break;
-                case 'cast_as':body={target:step.target,...(step.traits?.length?{traits:step.traits}:{}),
+                case 'cast_as':body={target:step.target,...(step.preferRoot?{prefer_root:true}:{}),...(step.traits?.length?{traits:step.traits}:{}),
                     ...(step.optionalTraits?.length?{optional_traits:step.optionalTraits}:{}),...(step.node===undefined?{}:{node:nodes[step.node].id}),
                     ...(step.keepKeys?.length?{keep_keys:step.keepKeys.map(entry=>({name:entry.name,value:expression(entry.value)}))}:{})};break;
                 case 'group_by_identity':body={node:nodes[step.node].id};break;
@@ -274,7 +286,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'take':body={count:step.count,...(step.checkTie?{check_tie:true}:{}),...(step.tieBreak?.length?{tie_break:step.tieBreak.map(t=>({direction:t.direction,value:expression(t.value)}))}:{})};break;
                 case 'count_distinct':body={column:step.column};break;
                 case 'lookup_identity':body={identity:step.identity,domain:step.domain,label:step.label};break;
-                case 'distinct':case 'include_empty':case 'viewport':body={};break;
+                case 'into_one':case 'into_opt':case 'into_scalar':case 'distinct':case 'include_empty':case 'viewport':body={};break;
                 case 'pivot':{
                     const {max_rows,...rest}=step.options;
                     body=mark({...rest,...(max_rows===undefined?{}:{max_rows})},step.options);
@@ -283,7 +295,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 default:throw Error('Unsupported model operation '+(step as {kind:string}).kind);
             }
             if(body&&typeof body==='object'&&!evidence.has(body))mark(body,step);
-            return mark({id:step.id,kind:step.kind,body},step);
+            return mark({id:step.id,kind:step.kind==='connect'&&step.implicit?'connect_default':step.kind,body},step);
         })},intent);
     }
     const wire=encode(intent);
@@ -313,16 +325,13 @@ const MODEL_DIAG_MARKER='\n@model-diag ';
 export function renderModelDiagnosticSuggestion(code:string|undefined,params:Record<string,unknown>|undefined,fallback?:string):string|undefined {
  if(fallback)return fallback;
  if(code==='remote-row-bound'){
-  return `在远端阶段结束前把结果收口到有限视界：展示有序清单或图表滑窗用 order_by(...) |> fit_to_view()；业务排名用 order_by(...) |> top(n)（n <= ${MAX_TOP_ROWS}）；统计汇总用 group_by(...) / count()；多线趋势用 pivot（线数 <= ${MAX_PIVOT_COLUMNS}、点数 <= ${MAX_RESULT_ROWS}）`;
+  return `在同一个 query! 内把结果收口到有限视界。top_per 只限制组内行数，展示有序清单或图表滑窗用 order_by(...) |> fit_to_view()；业务排名用 order_by(...) |> top(n)（n <= ${MAX_TOP_ROWS}）；统计汇总用 group_by(...) / count()；多线趋势用 pivot（线数 <= ${MAX_PIVOT_COLUMNS}、点数 <= ${MAX_RESULT_ROWS}）`;
  }
  if(code==='multipath-connect-usage'){
   return '若仅需按目标条件筛选来源行，请改用 filter(exists(...))；若需按目标分组计数，请用 connect(deny_none(...)) 后按目标 group_by 并对来源完整键 count_distinct。';
  }
  if(code==='viewport-ordering'){
   return '在 fit_to_view() 前补充 order_by(...)，例如 order_by(asc($.name))';
- }
- if(code==='abstract-union'){
-  return '请改用 connect(deny_none(...)) 只保留可匹配行；若要统计未归属/未匹配数量，可分别计算主表总数与可归属（deny_none）数量再做差，或用 filter(!exists(...)) 筛选未匹配行。';
  }
  return undefined;
 }

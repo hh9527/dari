@@ -60,6 +60,7 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
             }
             for(const step of intent.steps){
                 if(!step.id||consumed.has(step.id))fail('step identity must be nonempty and unique');
+                if(step.kind==='into_opt'&&step===intent.steps.at(-1)){consumed.add(step.id);continue;}
                 if(take!==undefined)fail('take is terminal in a model query');
                 if(step.kind==='filter'){
                     if(filter||projected)fail('Fixture supports one filter before project');
@@ -112,11 +113,13 @@ export function createFixtureModel(database?:Pick<DatabasePort,'query'>){
             if(order.length)text+=' ORDER BY '+order.map(term=>sql(term.value)+' '+term.direction.toUpperCase()).join(', ');
             if(take!==undefined)text+=' LIMIT '+take;
             const maxRows=aggregate&&!dimensions.length?1:take;
+            const resultKind=intent.steps.at(-1)?.kind==='into_opt'?'into_opt' as const:undefined;
+            if(resultKind&&maxRows!==1)fail('into_opt requires a proven result bound <= 1');
             if(aggregate&&!dimensions.length)for(const [name,e]of Object.entries(output)) {
                 if(member(e).kind==='measure')fields[name]=optional(fields[name]);
             }
             const columns=Object.entries(fields).map(([name,t])=>({name,...storage(t)}));
-            return {element:{kind:'schema',fields},container:'table',receipt:proofTarget(intent,model.contractId,encoded),maxRows,plan:{sql:text,slots,columns,max_rows:maxRows} satisfies Prepared};
+            return {resultKind,element:{kind:'schema',fields},container:'table',receipt:proofTarget(intent,model.contractId,encoded),maxRows,plan:{sql:text,slots,columns,max_rows:maxRows} satisfies Prepared};
         },
         execute(plan:unknown,parameters:unknown[]){
             stats.executions++;

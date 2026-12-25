@@ -22,7 +22,7 @@ type WireMember={id:string;symbol:string;kind:'dimension'|'measure';logical:stri
 type WireDataset={id:string;symbol:string;row_type?:string|null;identity_keys?:string[]|null;grain_keys?:string[]|null;identity_attributes?:string[]|null;identity_targets?:IdentityTarget[];identity_lifts?:IdentityLift[];dimensions?:GroupingDimension[];members:WireMember[]};
 type Fragment={sql:string;bindings?:any[]|null};
 type Statement=Fragment&{prefix?:Fragment[]|null};
-type WireTemplate=Statement&{pivot_column_bound?:number|null;pivot_index_bound?:number|null;pivot_rank?:Statement|null;pivot_packed?:boolean|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;viewport?:import('../../dari-core/src/model.ts').ViewportContract|null;overview_prefix?:Fragment[]|null;overview_sql?:string|null;overview_pivot_packed?:boolean|null;overview_numeric_cols?:string[]|null;overview_axis_cols?:string[]|null;boundary_tie?:{limit:number;keys:string[];display_keys:string[]}|null;container:'table'|'option'|'viewport';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(UqlResultColumn&{logical:string;measure?:WireMeasure|null})[];min_rows?:number|null;max_rows:number|null;key_columns?:string[]|null};
+type WireTemplate=Statement&{result_kind?:import('../../dari-core/src/model.ts').ResultKind;pivot_column_bound?:number|null;pivot_index_bound?:number|null;pivot_rank?:Statement|null;pivot_packed?:boolean|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;viewport?:import('../../dari-core/src/model.ts').ViewportContract|null;overview_prefix?:Fragment[]|null;overview_sql?:string|null;overview_pivot_packed?:boolean|null;overview_numeric_cols?:string[]|null;overview_axis_cols?:string[]|null;boundary_tie?:{limit:number;keys:string[];display_keys:string[]}|null;container:'table'|'option'|'viewport';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(UqlResultColumn&{logical:string;measure?:WireMeasure|null})[];min_rows?:number|null;max_rows:number|null;key_columns?:string[]|null};
 export class ModelAbiTimeout extends Error {
     readonly modelAbiOperation: string;
     constructor(operation: string) {
@@ -231,6 +231,27 @@ async function parseContractModel(
         inheritedRelations:relations.filter(r=>r.inherited_from),
         check_type,
     };
+    // Casts describe storage. Publish a unit only when every implementation
+    // maps the field directly to the same measured business quantity.
+    const byId=new Map(Object.values(datasets).map(d=>[d.id,d]));
+    for(const [target,cast] of castTargets){
+        const branches=[...model.abstractDatasetUnions?.values()??[]]
+            .filter(u=>u.rowType===target&&u.all).flatMap(u=>u.members??[]);
+        if(!branches.length||!cast.sources.every(source=>branches.some(b=>byId.get(b.dataset)?.symbol===source)))continue;
+        for(const dim of cast.dimensions){
+            if(!/^(Float|Int|Option\((Float|Int)\))$/.test(dim.type_name))continue;
+            const measures=branches.map(branch=>{
+                if(branch.variants?.some(([key])=>key===dim.name)||branch.constants?.some(([key])=>key===dim.name))return;
+                const key=branch.fields.find(([name])=>name===dim.name)?.[1];
+                const type=key?byId.get(branch.dataset)?.members[key]?.type:undefined;
+                return (type?.kind==='option'?type.inner:type)?.measure;
+            });
+            const unit=measures[0];
+            if(unit&&measures.every(m=>m?.metric===unit.metric&&m.quant===unit.quant)){
+                dim.type_name=dim.type_name.startsWith('Option(')?`Option(${unit.quant})`:unit.quant;
+            }
+        }
+    }
     if(resolvedRelationPaths!==undefined){
         for(const path of readRelationPaths(resolvedRelationPaths)){
             const {from,to,symbol,paths}=path;
@@ -318,6 +339,7 @@ export type ModelProofs = ReturnType<Awaited<ReturnType<typeof buildModelBridge>
 async function buildModelBridge(request:RequestModel,implementationId:string,dialect:ModelDialect,
     stats:ModelStats={requests:0,checkMs:[],contractMs:0},close=async()=>{},virtualSubDatasets?:unknown,abstractDatasetUnions?:unknown,relationPaths?:unknown){
     let templates:Map<string,WireTemplate>|undefined;
+    const resolutions=new Map<string,unknown>();
     const started=performance.now();
     let contract:ModelContractPayload;
     let parsed:Awaited<ReturnType<typeof parseContractModel>>;
@@ -335,13 +357,24 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
                 for(const c of checked.columns){const t=parsed.withMeasure(parsed.business(c.logical,c.type),c.measure);fields[c.name]=c.nullable?{kind:'option',inner:t}:t;}
                 const keyColumns=checked.key_columns??undefined;
                 if(keyColumns&&(new Set(keyColumns).size!==keyColumns.length||keyColumns.some(name=>!Object.hasOwn(fields,name))))throw Error('Invalid model result key');
-                return {element:{kind:'schema',fields},container:checked.container,receipt:checked.receipt,hasTotal:typeof checked.total_sql==='string'&&(checked.container==='table'||checked.container==='viewport'),minRows:typeof checked.min_rows==='number'?checked.min_rows:0,maxRows:checked.pivot?.max_rows??checked.max_rows??undefined,keyColumns,pivot:checked.pivot??undefined,viewport:checked.viewport??undefined,boundaryTie:checked.boundary_tie?{limit:checked.boundary_tie.limit,keys:checked.boundary_tie.keys,displayKeys:checked.boundary_tie.display_keys}:undefined,pivotIndexBound:checked.pivot_index_bound??undefined,pivotColumnBound:checked.pivot_column_bound??undefined,plan:{checked,constants:encoded.constants,parameterTypes:encoded.parameterTypes}};
+                return {element:{kind:'schema',fields},container:checked.container,resultKind:checked.result_kind,receipt:checked.receipt,hasTotal:typeof checked.total_sql==='string'&&(checked.container==='table'||checked.container==='viewport'),minRows:typeof checked.min_rows==='number'?checked.min_rows:0,maxRows:checked.pivot?.max_rows??checked.max_rows??undefined,keyColumns,pivot:checked.pivot??undefined,viewport:checked.viewport??undefined,boundaryTie:checked.boundary_tie?{limit:checked.boundary_tie.limit,keys:checked.boundary_tie.keys,displayKeys:checked.boundary_tie.display_keys}:undefined,pivotIndexBound:checked.pivot_index_bound??undefined,pivotColumnBound:checked.pivot_column_bound??undefined,plan:{checked,constants:encoded.constants,parameterTypes:encoded.parameterTypes}};
             },
             {virtualSubDatasets,abstractDatasetUnions,relationPaths},
         );
     }catch(e){await close();throw e;}
     stats.contractMs=performance.now()-started;
     const {model,codecs,resolvedVirtualSubDatasets,resolvedAbstractDatasetUnions,resolvedRelationPaths}=parsed;
+    function resolve(method:string,input:unknown){
+        const result=request('ontology/model',{method,input});
+        if(templates)resolutions.set(JSON.stringify([method,input]),result);
+        return result;
+    }
+    model.unionFields=spec=>{
+        const [columns,groupKeys,attributes]=resolve('union_fields',{
+            id:spec.id,require_all:spec.requireAll,datasets:spec.datasets,traits:spec.traits,optional_traits:spec.optionalTraits
+        });
+        return {fields:new Map<string,boolean|null>(columns),groupKeys,attributes};
+    };
     function bind(plan:unknown,parameters:unknown[],total=false,bindingTypes?:string[],viewport?:import('../../dari-core/src/model.ts').ViewportSlice){
             const {checked,constants,parameterTypes}=plan as {checked:WireTemplate;constants:Map<number,unknown>;parameterTypes:Map<number,Type>};
             const bindings:any[]=[];
@@ -455,9 +488,9 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             return {sql,rankSql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined,pivotPacked:checked.pivot_packed===true,isViewportPivot:Boolean(checked.viewport&&checked.pivot),isOverview,isPivotOverview:Boolean(isOverview&&checked.pivot),overviewPivotPacked:isOverview&&checked.overview_pivot_packed===true,overviewBuckets:ovBuckets,overviewNumericCols:checked.overview_numeric_cols??[],overviewAxisCols:checked.overview_axis_cols??[],boundary_tie:total?undefined:(checked.boundary_tie??undefined)};
     }
     return {model,bind,stats,contract,codecs,
-        proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,templates:[...(templates??[])]};},
-        startProofs(){templates=new Map();},
-        resetProofs(){templates=undefined;},
+        proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,resolutions:[...resolutions],templates:[...(templates??[])]};},
+        startProofs(){resolutions.clear();templates=new Map();},
+        resetProofs(){resolutions.clear();templates=undefined;},
         checkWire(intentJson:string):WireTemplate{return request('ontology/model',{method:'transform',input:{intent:JSON.parse(intentJson),dialect,...(contract.default_max_rows!==undefined?{max_rows:contract.default_max_rows}:{})}});},
         close};
 }
@@ -465,8 +498,14 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
 
 export function replayModel(proofs:ModelProofs){
     const templates=new Map(proofs.templates);
+    const resolutions=new Map(proofs.resolutions);
     return buildModelBridge((_method,input:any,_origins,digest)=>{
         if(input.method==='contract')return proofs.contract;
+        if(input.method!=='transform'){
+            const key=JSON.stringify([input.method,input.input]);
+            if(!resolutions.has(key))throw Error('Missing model resolution for '+input.method);
+            return resolutions.get(key);
+        }
         const template=digest===undefined?undefined:templates.get(digest);
         if(!template)throw Error('Missing checked model template for this intent');
         return template;

@@ -112,7 +112,6 @@ for(const projected of [false,true])for(const unit of ['Hour','Day','Month'])for
  assert.match(analyze(source,checker).diagnostics[0].message,new RegExp(stop));
 }
 const identityAggregate='data result=query! {from(demo::DeviceKpi as a) |> group_by(a) |> project({n:count(),peak:max(a.device_id)}) |> order_by(desc($.n)) |> top(5)};answer tree! {Answer []};';
-assert.equal(analyze(identityAggregate,model).diagnostics[0].code,'identity-aggregate-key');
 let checkedIdentity=false;
 const identityModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
  ...dataset,identityKeys:['tenant_id','device_id'],
@@ -124,10 +123,10 @@ const identityModel={...model,datasets:{...model.datasets,[dataset.symbol]:{
  const keys=intent.steps[0];
  const input=source.steps[0];
  assert(keys.kind==='group_by'&&keys.value.kind==='record');
- assert.equal(Object.keys(keys.value.fields).length,2);
+ assert.deepEqual(Object.values(keys.value.fields),[{kind:'identity',node:'node_0',policy:'default'}]);
  assert(input.kind==='project'&&input.value.kind==='record');
- assert.deepEqual(Object.values(input.value.fields).slice(0,2).map(value=>
-  value.kind==='member'?value.member.symbol:undefined),['tenant_id','device_id']);
+ assert.deepEqual(Object.values(input.value.fields).map(value=>
+  value.kind==='member'?value.member.symbol:undefined),['device_id']);
  checkedIdentity=true;
  throw new Error('test stops after checking the translated plan');
 }};
@@ -203,7 +202,7 @@ const partitionModel={...model,check_type(intent,encoded){
  const integer={kind:'scalar',name:'Int'} as const;
  const fields={
   device:key,
-  ...(join.mode==='left_join'?{ranked_device:{kind:'option' as const,inner:key}}:{}),
+  ...(join.policy==='allow_none'?{ranked_device:{kind:'option' as const,inner:key}}:{}),
   partition_total_count:integer,
   partition_fetched_count:integer
  };

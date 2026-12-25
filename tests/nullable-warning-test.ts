@@ -160,7 +160,7 @@ assert.equal(optConnect.warnings[0].code, 'optional-connect');
 const findStep = (node: IntentType, kind: string): any =>
  node.steps.find(s => s.kind === kind) ?? (node.source.kind !== 'scan' ? node.source.inputs.map(i => findStep(i, kind)).find(Boolean) : undefined);
 const connectStep = findStep(capturedIntents[0], 'connect');
-assert(connectStep?.kind === 'connect' && connectStep.required === true);
+assert(connectStep?.kind === 'connect' && connectStep.implicit === true && connectStep.required === undefined);
 
 // Explicit deny_none / allow_none on OptPeer silences optional-connect; One/One relation emits 0 warnings.
 for (const edge of ['deny_none(a->opt_peer) as b', 'allow_none(a->opt_peer) as b', 'a->req_peer as b']) {

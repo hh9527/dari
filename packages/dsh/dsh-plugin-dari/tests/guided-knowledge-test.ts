@@ -40,6 +40,10 @@ const unions = readUnionSets([
  {id:'demo::Other', names:['other'], datasets:['d']}
 ], id => id === 'd');
 Object.assign(graph, {abstractDatasetUnions:unions});
+const missingGuide=await boundInfo.execute({ids:['help::demo::METRICS']} as never,{});
+const missingText=boundInfo.output.render({} as never,missingGuide as never).map(b=>b.text).join('\n');
+assert.match(missingText,/help::demo::DATASETS.*help::demo::TYPES.*dari_kg_discover/);
+assert.doesNotMatch(missingText,/DOMAIN_DEFAULTS/);
 const catalog=await boundInfo.execute({ids:['help::demo::DATASETS']} as never,{});
 assert.deepEqual(structuredClone(catalog),JSON.parse(JSON.stringify(catalog)));
 const catalogText=boundInfo.output.render({} as never,catalog as never).map(block=>block.text).join('\n');

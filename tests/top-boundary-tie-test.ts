@@ -53,6 +53,7 @@ function makeFixtureModel(rows: { id: string; grp: string; a: number; b: number 
       const hasTieContract = !!take?.checkTie && orderKeys.length > 0 && !orderKeys.includes('id');
       return {
         element: { kind: 'schema', fields }, container: 'table',
+        resultKind:intent.steps.at(-1)?.kind==='into_opt'?'into_opt':undefined,
         maxRows: take?.count ?? (hasFilter ? 1 : rows.length), minRows: 0,
         ...(hasTieContract ? { boundaryTie: { limit: take!.count, keys: orderKeys, displayKeys: orderKeys } } : {}),
         receipt: proofTarget(intent, 'tie-fixture-v1', encoded),
