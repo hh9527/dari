@@ -743,9 +743,11 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   // reference must still be a key or an identity-determined attribute.
   const aggregateInput=(v:Node,inside=false):Node=>{
    if(inside&&v.k==='ref'&&v.path[0]==='out'){
+    // Implicit grouping can aggregate a projected input from a derived join.
+    // Its flat column has already been bound by lowerPlanBindings.
+    if(query.implicitGroup&&v.path.length===2&&!names.has(v.path[1]))return v;
     const source=groupSources.get(v.path.length===3?v.path[1]:'');
     if(source&&[2,3].includes(v.path.length))return {...v,path:[source,v.path.at(-1)]};
-    if(query.implicitGroup&&v.path.length===2&&!names.has(v.path[1]))return v;
     return err(v,'Aggregate input requires an unambiguous source member',{
      code:'aggregate-source',end:v.end,reason:'该分组引用无法确定聚合前的来源列。',
      suggestion:'在聚合参数中用分组前的节点名引用成员。'

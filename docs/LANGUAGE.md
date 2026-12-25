@@ -171,6 +171,8 @@ if let Some(name) = value 在 tree! 分支中收窄 Option(T) 为 T。name 只�
 
 先前用 `data selected = query! { ... };` 定义的普通远端表可直接在后续 `query!` 内作为管道输入或关联对象。只供远端组合时，计划保留完整结果与身份。显式的排序和限行仍然生效。交给表格或取值时另行检查返回上界。
 
+使用 `connect(deny_none(right) as peer)` 引入派生结果后，使用 `peer.列名` 访问右侧投影列。按左侧绑定的设备身份分组时，可在 `project` 中写 `avg(peer.列名)` 聚合右侧已投影的度量。
+
 let 和后置 .as! 声明关系绑定。模型节点和派生结果可按完整身份匹配。左侧允许使用模型发布的可空所属对象引用。连接的空值策略决定未匹配行的保留与排除。完整键逐项相等才匹配，任一分量为空时 `exists` 为假，`!exists` 为真。用 `connect(deny_none(right))` 取右列，用 `filter(exists(right))` 或 `filter(!exists(right))` 按完整身份筛选。跨端点用 `connect(deny_none(Relation), right)` 或 `filter(exists(Relation, right))`。合并分支使用 union_all!(Type, [a, b])。
 
 分组后的行数上界由模型证明。有限键域可为分组数提供上界。

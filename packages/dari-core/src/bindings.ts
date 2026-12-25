@@ -244,6 +244,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
  const block=declaration.value,locals=new Map<string,Local>(),definitions:Node[]=[];
  const displayOf=new Map<string,string>(block.bindings.filter((b:Node)=>b.displayName).map((b:Node)=>[b.name,b.displayName]));
  let aliasIndex=0;const captures=new Map<string,string>();
+ let planOwner:string|undefined;
  const alias=(at:number)=>ref('r'+aliasIndex++,at);
  function emit(value:Node,label:string):string{
   const name=fresh();definitions.push({k:'internal_plan',name,value,at:value.at,internal:true,owner:declaration.owner??declaration.name,label});return name;
@@ -295,8 +296,16 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
     const name=replacement.explicit?.has(member)?member:selectMember(replacement.selection,n);
     return {...n,path:['out',name],displayPath:n.displayPath??n.path};
    }
-   if(replacement?.columns&&!replacement.peerPrefix&&n.path.length>1&&!replacement.columns.has(n.path[1]))
-    fail(n,'Expected a column projected by '+displayBinding(n),{end:n.end});
+   if(replacement?.columns&&!replacement.peerPrefix&&n.path.length>1&&!replacement.columns.has(n.path[1])){
+    const alias=displayBinding(n);
+    const member=n.path[1];
+    const columns=[...replacement.columns].sort().slice(0,12).join('、');
+    fail(n,'Expected a column projected by '+alias,{
+     code:'unknown-projected-column',end:n.end,asset:planOwner,
+     reason:'派生查询绑定 '+alias+' 未投影 '+member+'。'+(columns?'可引用的结果列：'+columns+'。':''),
+     suggestion:'使用 '+alias+' 已投影的列，或在该绑定对应的顶层 data 的 project 中先输出所需列。',
+    });
+   }
    if(replacement?.columns&&n.path.length===1)
     return {...n,path:replacement.path,identityScope:[...replacement.columns],displayPath:n.displayPath??n.path};
    if(replacement?.peerPrefix&&n.path.length===2)
@@ -491,7 +500,9 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
       :(column.alias??column.path[1]),
    right
   }))??[];
-  const step={...op,name:'identity_join',keys,mode:connecting&&keys.length?(leftOuter?'expand_optional':'expand'):mode,edge,args:[],peerRow:right.row};
+  const peerRow=right.row.selection||right.row.columns||!right.dataset.columns
+   ?right.row:{...right.row,columns:right.dataset.columns};
+  const step={...op,name:'identity_join',keys,mode:connecting&&keys.length?(leftOuter?'expand_optional':'expand'):mode,edge,args:[],peerRow};
   // A derived join publishes one flat row. Preserve qualified references
   // only for columns actually projected by that side of the join.
   const scope=new Map(left.scope);
@@ -1016,6 +1027,7 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
   return relation;
  }
  const result=checkBindings(block,definition=>{
+  planOwner=definition.planOwner;
   try{
    const {value,needsRow}=normalizeRows(definition.value);
    const binding:Node={...definition,value};
@@ -1033,6 +1045,8 @@ export function lowerPlanBindings(declaration:Node,fresh:()=>string,globals:Read
    if(error instanceof Fault&&definition.planOwner&&!error.details.asset)
     throw new Fault(error.message,error.at,{...error.details,asset:definition.planOwner});
    throw error;
+  }finally{
+   planOwner=undefined;
   }
  },report,()=>expression(normalizeRows({k:'pipeline',start:block.start,steps:block.steps,at:block.at}).value));
  if(result.dataset.schema==='members'||result.row.selection)fail(block,'Return a projected relation with named output fields');
