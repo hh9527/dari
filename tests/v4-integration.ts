@@ -71,6 +71,11 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             |> filter(exists(s.device_id, devices.id)) ${selectMemory} ${pageMemory}`,devices);
         const projectedMemory=query(`${latest} ${selectMemory}
             |> filter($.usage > Percent(80)) |> filter(exists($.id, devices.id)) ${pageMemory}`,devices);
+        const derivedRelation=query(`samples |> connect(deny_none($->fans) as f)
+            |> project({name:f.component_name}) |> order_by(asc($.name)) |> top(5)`,
+            `${devices} data samples=query! {${latest} ${selectMemory} |> filter(exists($.id, devices.id))};`);
+        assert.equal(analyze(derivedRelation,bridge.model).diagnostics[0].code,'union-relation-trait');
+        check(derivedRelation.replace(' + ic::IsManaged',' + ic::IsManaged + ic::WithFan'),bridge.model);
         const invalid=`data rows=query! {${latest} |> filter(s.memory_usage > 80) ${selectMemory}};
             data first=query! {rows |> count()}; data second=query! {rows |> count()}; answer tree! {Answer []};`;
         const errors=analyze(invalid,bridge.model).diagnostics.filter(d=>d.severity!=='warning');
