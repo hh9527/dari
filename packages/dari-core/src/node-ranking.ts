@@ -1,10 +1,8 @@
-import {datasetKeys} from './dataset.ts';
 import {Fault,type Node} from './syntax.ts';
-import {findDataset,type ModelCheckPort} from './model.ts';
 
 // Bind rank operands and later reads to named columns in their lexical scope.
 // The model resolves partition identities and reconnects ranked rows.
-export function bindNodeRanking(query:Node,model:ModelCheckPort):Node {
+export function bindNodeRanking(query:Node):Node {
  if(query.rankedScope||query.input||query.start.k!=='ref')return query;
  const steps:Node[]=query.steps;
  const index=steps.findIndex(s=>['top_per','truncate_per','project','group_by'].includes(s.name));
@@ -12,19 +10,26 @@ export function bindNodeRanking(query:Node,model:ModelCheckPort):Node {
  if(!rank||!['top_per','truncate_per'].includes(rank.name))return query;
  const counted=rank.name==='truncate_per';
  const prefix=steps.slice(0,index);
- const bindings=new Map<string,Node>(query.bindings.map((b:Node)=>[b.name,b]));
  const active=new Set<string>([query.start.path[0]]);
  for(const step of prefix)if(step.name==='connect'||step.name==='exists')
   for(const ref of step.args.slice(1,3))active.add(ref.path[0]);
  const project=(fields:Node[]):Node=>({...rank,name:'project',args:[{k:'object',at:rank.at,fields}]});
  const output=(v:Node,key:string):Node=>({...v,k:'ref',path:['out',key]});
+ const scopes=new Map<string,string>();
+ for(const step of steps.slice(index+1)){
+  if(step.name==='project')break;
+  const key=step.args[0];
+  if(['group_by','top_per','wide_per','truncate_per'].includes(step.name)&&key?.k==='ref'&&key.path.length===1&&!scopes.has(key.path[0]))
+   scopes.set(key.path[0],'rank_scope_'+scopes.size+'_');
+ }
  const columnSet=(tag:string)=>{
   const fields=new Map<string,Node>();
   function add(v:Node):Node{
    const id=v.path.join('.');
    let field=fields.get(id);
    if(!field){
-    field={k:'field',name:tag+fields.size,value:v,at:v.at,end:v.end};
+    const scope=scopes.get(v.path[0]);
+    field={k:'field',name:scope?scope+v.path[1]:tag+fields.size,value:v,at:v.at,end:v.end};
     fields.set(id,field);
     projection.args[0].fields.push(field);
    }
@@ -82,17 +87,25 @@ export function bindNodeRanking(query:Node,model:ModelCheckPort):Node {
    scope.steps.push(right.projection);
    continue;
   }
-  if(step.unionAlignment)throw new Fault('union_all! requires a proven aligned row after ranking',step.at);
+  if(step.unionAlignment){
+   const projection=steps[i+1];
+   if(projection?.name!=='project')throw new Fault('Expected aligned output fields',step.at);
+   scope.steps.push(...plan.steps,step,projection);
+   plan.steps=[{...projection,args:[{...projection.args[0],fields:projection.args[0].fields.map((f:Node)=>({...f,value:output(f.value,f.name)}))}]}];
+   projected=true;
+   i++;
+   continue;
+  }
   const next=rewrite(step);
   const key=step.args[0];
   if(step.name==='group_by')groupedSource=undefined;
   if(['group_by','top_per','wide_per','truncate_per'].includes(step.name)&&key?.k==='ref'&&key.path.length===1&&sources.has(key.path[0])){
    const name=key.path[0];
    if(step.name==='group_by')groupedSource=name;
-   const symbol=bindings.get(name)?.value.args[0].path[0];
-   const keys=datasetKeys(model.abstractDatasetUnions?.get(symbol))??findDataset(model,symbol)?.identityKeys;
-   if(!keys?.length)throw new Fault(step.name+' requires a published subject or identity. Specify key columns explicitly',key.at);
-   next.args[0]={...key,path:['out'],identityScope:keys.map(column=>sources.get(name)!.add({...key,path:[name,column]}).path[1])};
+   const fields=sources.get(name)!.projection.args[0].fields;
+   const prefix=scopes.get(name)!;
+   if(!fields.some((f:Node)=>f.name===prefix))fields.push({k:'field',name:prefix,at:key.at,value:{k:'ref',path:[name],identityMembers:true,at:key.at}});
+   next.args[0]={...key,path:['out'],identityScope:['@'+prefix]};
   }
   if(step.name==='project'){
    projected=true;

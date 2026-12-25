@@ -121,7 +121,11 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
   const members=f.model.abstractDatasetUnions.get('demo::ALL')!.members!;
   members[0].traits=[['demo::WithParts','parts']];
   members[1].traits=[['demo::WithSensors','sensors']];
-  assert.throws(()=>check(source(all,target+' + ?demo::Typo'),f.model),/未发布能力 demo::Typo/);
+  check(source(all,target+' + ?demo::Typo'),{...f.model,check_type(intent,encoded){
+   assert(intent.source.kind==='scan');
+   assert.deepEqual(intent.source.nodes[0].union?.optionalTraits,['demo::Typo']);
+   return f.model.check_type(intent,encoded);
+  }});
   assert.throws(()=>check(source(all,target+' + demo::WithParts + ?demo::WithParts'),f.model),/Duplicate union constraint/);
   const checkUnion=f.model.check_type;
   f.model.check_type=(intent,encoded)=>{
@@ -158,7 +162,7 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
   assert.throws(()=>check(`data rows=query! {from(demo::Device as a) |> filter(a.id == "A") |> union_all(from(demo::Second)) |> project({id:$.id})};`+answer('Table(data=rows)'),f.model),/Remote union_all requires an explicit row type|union_all/);
   assert.throws(()=>check(`data rows=query! {from(demo::Device as a) |> filter(a.id == "A") |> cast_as!(demo::DeviceBase)};`+answer('Table(data=rows)'),f.model),/Unknown macro cast_as/);
   f.model.castTargets.get(target)!.sources=[dataset.symbol];
-  assert.throws(()=>check(filtered,f.model),/Dataset demo::Second cannot align to demo::DeviceBase/);
+  check(filtered,f.model); // The model sees both requested branches despite stale editor metadata.
   f.model.check_type=checkUnion;
 }
 

@@ -404,6 +404,87 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
         check(query(`from(ic::NETWORK_DEVICE_KPI as a)
             |> group_by({}) |> project({n:count()}) |> nth(1)`),bridge.model);
 
+        const projectedFans = query(`${fanDevices} |> project({key:d.device_id})
+            |> connect(allow_none($->fans) as f) |> project({dev:$.key,detail:f.component_name})
+            |> order_by(asc($.dev),asc($.detail)) |> top(5)`);
+        check(projectedFans,{...bridge.model,check_type(intent,input) {
+            const wire = JSON.parse(input.json);
+            assert.equal(wire.steps[0].body.relation,'ic::WithFan::fans');
+            assert.equal(wire.steps[0].body.mode,'connect');
+            assert.equal(wire.steps[0].body.policy,'allow_none');
+            const overridden=structuredClone(wire);
+            overridden.steps[0].body.keys=[{left:'key',right:'peer_0_component_name'}];
+            assert.throws(()=>bridge.checkWire(JSON.stringify(overridden)),/cannot override inferred keys/);
+            assert.deepEqual(wire.steps[0].body.keys,[]);
+            const node = wire.source.inputs[0].source.nodes[0];
+            node.union.traits = ['ic::IsManaged'];
+            assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /WithFan|published.*relation/);
+            node.union.optional_traits = ['ic::UnknownTrait'];
+            assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /未发布能力/);
+            return bridge.model.check_type(intent,input);
+        }});
+        assert.throws(()=>check(projectedFans.replace(' + ic::WithFan',''),bridge.model), /WithFan|published.*relation/);
+        const projectedExists = query(`${fanDevices} |> project({key:d.device_id})
+            |> filter(exists($->fans)) |> project({dev:$.key}) |> order_by(asc($.dev)) |> top(5)`);
+        check(projectedExists,bridge.model);
+        assert.throws(()=>check(projectedExists.replace(' + ic::WithFan',''),bridge.model),/WithFan|published.*relation/);
+        const assertModelRejects = (src:string, pattern:RegExp, expression:string) => {
+            let submitted=false;
+            assert.throws(()=>check(src,{...bridge.model,check_type(intent,input){
+                submitted=true;
+                assert.throws(()=>bridge.checkWire(input.json),pattern);
+                return bridge.model.check_type(intent,input);
+            }}),(error:Error)=>{
+                assert.match(error.message,pattern);
+                assert.ok(error.message.includes('表达式：'+expression),error.message);
+                return true;
+            });
+            assert.equal(submitted,true);
+        };
+        assertModelRejects(nullableSlot.replace('group_by(allow_none(slot))','group_by(slot)'),/Optional identity/,'slot');
+        assertModelRejects(query('from(ic::NETWORK_DEVICE as d) |> project({dev:deny_none(d.id)}) |> order_by(asc($.dev)) |> top(5)'),/already nonnullable/,'deny_none(d.id)');
+        assertModelRejects(query(`from(ic::NETWORK_DEVICE as d)
+            |> group_by({cls:d.device_class}) |> project({cls:$.cls,n:count()})
+            |> connect(deny_none($->site) as st) |> project({cls:$.cls,sid:st.id,n:$.n})
+            |> order_by(asc($.cls)) |> top(5)`), /端点完整身份/,'connect(deny_none($->site) as st)');
+        const directRank = query(`union_all!(ic::AbstractDevice,[from(ic::NETWORK_DEVICE as d)
+            |> top_per(d,asc(d.id),1),from(ic::SERVER_DEVICE)])
+            |> project({name:$.name}) |> order_by(asc($.name)) |> top(5)`);
+        assert.match(statementFor(directRank).sql,/ROW_NUMBER/i);
+        const navigationCases = [
+            ['from(ic::NETWORK_DEVICE as d)','d','id','slots','id'],
+            [fanDevices,'d','device_id','fans','component_name'],
+            ['from(ic::CURRENT_ALARM as a)','a','alarm_sequence_number','main_device','device_id']
+        ];
+        const snapshot = dialect==='Sqlite' && process.env.IC_TEST_SQLITE
+            ? new DatabaseSync(process.env.IC_TEST_SQLITE,{readOnly:true}) : undefined;
+        try {
+            for(const [source,alias,key,role,item] of navigationCases)for(const policy of ['deny_none','allow_none']){
+                const build = (projected:boolean) => statementFor(query(`${source}
+                    ${projected?`|> project({key:${alias}.${key}})`:''}
+                    |> connect(${policy}(${projected?'$':alias}->${role}) as x)
+                    |> project({dev:${projected?'$.key':alias+'.'+key},detail:x.${item}})
+                    |> order_by(asc($.dev),asc($.detail)) |> top(5)`));
+                const before=build(false), after=build(true);
+                const ranked=statementFor(query(`${source} |> top_per(${alias},asc(${alias}.${key}),1)
+                    |> connect(${policy}(${alias}->${role}) as x)
+                    |> project({dev:${alias}.${key},detail:x.${item}})
+                    |> order_by(asc($.dev),asc($.detail)) |> top(5)`));
+                assert.match(ranked.sql,/ROW_NUMBER/i);
+                if(role==='slots')assert.doesNotMatch(after.sql,/nativeId|tenantId|frameId|projectId/i);
+                if(snapshot){
+                    // Remove only the outer page bound to compare the entire ordered multiset.
+                    const rows = (statement:typeof before) => {
+                        assert.match(statement.sql,/ LIMIT [56]$/);
+                        return snapshot.prepare(statement.sql.replace(/ LIMIT [56]$/,'')).all(...statement.bindings);
+                    };
+                    const expected=rows(before), actual=rows(after);
+                    assert.deepEqual(actual,expected,`${role} ${policy}`);
+                    assert.deepEqual(rows(ranked),expected,`${role} ${policy} after rank`);
+                    console.log(`${role} ${policy} matched across direct, projected and ranked navigation`);
+                }
+            }
+        } finally {snapshot?.close();}
         const alignSlot = (rank:string,policy:string) => query(`
             union_all!(ic::AbstractDevice,[
                 from(ic::NETWORK_SLOT as s) ${rank} |> connect(${policy}(s->device) as d),
@@ -459,6 +540,23 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             |> top_per({key:d.name},asc(d.id),1)
             |> connect(allow_none(d->slots) as s)
             |> project({device:d.id,slot:s.id}) |> order_by(asc($.device)) |> top(5)`);
+        const twice = rankedSlots.replace('allow_none','deny_none').replace('|> project','|> top_per(s,asc(s.id),1) |> project');
+        const regrouped = rankedSlots.replace('allow_none','deny_none').replace('project({device:d.id,slot:s.id})','group_by(d) |> project({device:d.id,slot:count()})');
+        const repeatedRank = statementFor(twice), rankGroup = statementFor(regrouped);
+        const successive = twice.replace('top_per(s,asc(s.id),1)',
+            'top_per(d,asc(s.id),1) |> top_per(d,asc(s.id),1) |> top_per(s,asc(s.id),1)');
+        const repeatedScope = statementFor(successive);
+        assert.equal(repeatedRank.sql.match(/ROW_NUMBER/gi)?.length,2);
+        assert.match(rankGroup.sql,/GROUP BY/i);
+        check(rankedSlots.replace('allow_none(d->slots)','d->slots'),{...bridge.model,check_type(intent,input){
+            const wire=JSON.parse(input.json);
+            const edge=wire.source.inputs[0].source.inputs[0].steps.find((s:{kind:string})=>s.kind==='connect_default');
+            assert.ok(edge);
+            assert.equal(edge.body.required,undefined);
+            edge.body.allow_missing=true;
+            assert.throws(()=>bridge.checkWire(JSON.stringify(wire)),/conflicting implicit/);
+            return bridge.model.check_type(intent,input);
+        }});
         const slotRows = statementFor(rankedSlots);
         assert.match(slotRows.sql,/LEFT JOIN/i);
         assert.throws(() => check(rankedSlots.replace('top_per','truncate_per'),bridge.model), /top_per/);
@@ -473,6 +571,9 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                     INSERT INTO EnterpriseSlot VALUES (11,1),(12,1),(21,2);`);
                 const rows = (stmt:typeof slotRows) => db.prepare(stmt.sql).all(...stmt.bindings).map(r => [r.device,r.slot]);
                 assert.deepEqual(rows(slotRows),[[1,11],[1,12],[3,null]]);
+                assert.deepEqual(rows(repeatedRank),[[1,11],[1,12]]);
+                assert.deepEqual(rows(repeatedScope),[[1,11]]);
+                assert.deepEqual(rows(rankGroup),[[1,2]]);
                 assert.deepEqual(rows(chained),[[1,11],[1,12]]);
             } finally { db.close(); }
         }
@@ -550,11 +651,11 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             try { check(union,replay.model); } finally { await replay.close(); }
 
             bridge.startProofs();
-            for(const source of [siteName,matchedSlot,deviceName,namedDevice,rankedSlots,alignSlot(slotRank,'deny_none')])check(source,bridge.model);
+            for(const source of [siteName,matchedSlot,deviceName,namedDevice,rankedSlots,twice,regrouped,directRank,projectedFans,projectedExists,alignSlot(slotRank,'deny_none')])check(source,bridge.model);
             const groupedReplay=await replayModel(JSON.parse(JSON.stringify(bridge.proofs())));
             bridge.resetProofs();
             try {
-                for(const source of [siteName,matchedSlot,deviceName,namedDevice,rankedSlots,alignSlot(slotRank,'deny_none')])check(source,groupedReplay.model);
+                for(const source of [siteName,matchedSlot,deviceName,namedDevice,rankedSlots,twice,regrouped,directRank,projectedFans,projectedExists,alignSlot(slotRank,'deny_none')])check(source,groupedReplay.model);
             } finally { await groupedReplay.close(); }
 
             const reject = (bad: unknown) => assert.throws(() => bridge.checkWire(JSON.stringify(bad)), ModelCheckFailure);

@@ -1,4 +1,4 @@
-import {evidenceMembers,resolveIdentityTargetDatasets} from './dataset.ts';
+import {resolveIdentityTargetDatasets} from './dataset.ts';
 import type {DatasetSymbol,ModelCheckPort} from './model.ts';
 import type {Node} from './syntax.ts';
 
@@ -13,8 +13,6 @@ export type RowLineage = {
 export type RowEndpoint = {
  dataset:DatasetSymbol;
  name:string;
- keys:Map<string,string>;
- rank:0|1|2;
 };
 
 export function rowLineage(datasets:ReadonlyMap<string,DatasetSymbol>,sources:ReadonlyMap<string,string>,model?:ModelCheckPort){
@@ -54,24 +52,16 @@ export function rowLineage(datasets:ReadonlyMap<string,DatasetSymbol>,sources:Re
 
  function sourceRow(source:string):RowLineage {
   const columns:Columns=new Map();
-  for(const member of evidenceMembers(datasets.get(source)))columns.set(member,{source,member});
-  return {columns,peers:[]};
+  const ds=datasets.get(source);
+  if(ds){
+   const union=model?.abstractDatasetUnions?.get(ds.id);
+   for(const member of union?.names??Object.keys(ds.members))columns.set(member,{source,member});
+  }
+  return {columns,peers:[source]};
  }
 
- function join(left:RowLineage,right:RowLineage,identityMatch:boolean):RowLineage {
-  const columns=new Map([...right.columns,...left.columns]);
-  // Only an inner identity match with a single role on each side identifies
-  // both occurrences. Outer joins and named edges keep independent roles.
-  if(identityMatch){
-   const a=endpoints(left),b=endpoints(right);
-   if(a.length===1&&b.length===1&&a[0].dataset.id===b[0].dataset.id){
-    for(const [alias,column] of columns){
-     if(column?.source===b[0].name)columns.set(alias,{...column,source:a[0].name});
-    }
-   }
-  }
-  // A shared join key is emitted once, using the left column's provenance.
-  return {columns,peers:[...left.peers,...right.peers]};
+ function join(left:RowLineage,right:RowLineage):RowLineage {
+  return {columns:new Map([...right.columns,...left.columns]),peers:[...left.peers,...right.peers]};
  }
 
  function grouping(arg:Node,current?:string,projected?:RowLineage,parentGroup?:Columns):Columns {
@@ -118,65 +108,30 @@ export function rowLineage(datasets:ReadonlyMap<string,DatasetSymbol>,sources:Re
   return {columns,peers:[]};
  }
 
- // Candidates only. All proof and validation (nullability, key provenance,
- // compatibility, and multiplicity) live in lab-ontology.
+ // Bind role names from lexical origins. Only a checked plan can establish
+ // whether the projected columns still identify one occurrence of a role.
  function endpoints(row:RowLineage):RowEndpoint[]{
-  const bySource=new Map<string,Map<string,string>>();
-  for(const [alias,column] of row.columns){
+  const candidates=new Map<string,RowEndpoint>();
+  function add(name:string,dataset?:DatasetSymbol){
+   if(dataset)candidates.set(name+'\0'+dataset.id,{name,dataset});
+  }
+  for(const name of row.peers)add(name,datasets.get(name));
+  for(const column of row.columns.values()){
    if(!column)continue;
-   const keys=bySource.get(column.source)??new Map<string,string>();
-   if(!keys.has(column.member))keys.set(column.member,alias);
-   bySource.set(column.source,keys);
-  }
-  const result:RowEndpoint[]=row.peers
-   .filter(peer=>datasets.has(peer))
-   .map(peer=>({dataset:datasets.get(peer)!,name:peer,keys:new Map<string,string>(),rank:0}));
-  const primarySeen=new Set<string>();
-  for(const [name,keys] of bySource){
-   const dataset=datasets.get(name);
-   if(!dataset)continue;
-   if(dataset.identityKeys?.length&&dataset.identityKeys.every(key=>keys.has(key))){
-    primarySeen.add(name+'\0'+dataset.id);
-    result.push({dataset,name,keys,rank:0});
+   const {source,member}=column;
+   const dataset=datasets.get(source);
+   add(source,dataset);
+   if(!model||!dataset)continue;
+   for(const {target,targets} of resolveIdentityTargetDatasets(dataset,model)){
+    if(target.member===member)for(const peer of targets)add(source,peer);
    }
+   const union=model.abstractDatasetUnions?.get(dataset.id);
+   if(!union?.referenceTarget||!union.referenceKeys?.includes(member))continue;
+   const target=model.abstractDatasetUnions?.get(union.referenceTarget)??
+    [...model.abstractDatasetUnions?.values()??[]].find(u=>u.rowType===union.referenceTarget&&u.all);
+   if(target)add(source,{id:target.id,symbol:target.id,kind:'dataset',members:{}});
   }
-  if(model){
-   for(const [alias,column] of row.columns){
-    if(!column)continue;
-    const sourceDs=datasets.get(column.source);
-    for(const {target,targets} of resolveIdentityTargetDatasets(sourceDs,model)){
-     if(target.member!==column.member)continue;
-     for(const targetDs of targets){
-      const targetKey=targetDs.identityKeys![0];
-      if(primarySeen.has(column.source+'\0'+targetDs.id))continue;
-      result.push({
-       dataset:targetDs,
-       name:column.source,
-       keys:new Map([[targetKey,alias]]),
-       rank:target.role==='subject'?1:2,
-      });
-     }
-    }
-   }
-   for(const [name,keys] of bySource){
-    const sourceDs=datasets.get(name);
-    if(!sourceDs)continue;
-    const union=model.abstractDatasetUnions?.get(sourceDs.id);
-    if(!union?.referenceKeys?.length||!union.referenceTarget)continue;
-    if(!union.referenceKeys.every(key=>keys.has(key)))continue;
-    const targetUnion=model.abstractDatasetUnions?.get(union.referenceTarget)??
-     [...model.abstractDatasetUnions?.values()??[]].find(u=>u.rowType===union.referenceTarget&&u.all);
-    if(!targetUnion?.identityKeys?.length||targetUnion.identityKeys.length!==union.referenceKeys.length)continue;
-    const targetKeys=new Map(targetUnion.identityKeys.map((k,i)=>[k,keys.get(union.referenceKeys![i])!]));
-    result.push({
-     dataset:{id:targetUnion.id,symbol:targetUnion.id,kind:'dataset',identityKeys:targetUnion.identityKeys,members:{}},
-     name,
-     keys:targetKeys,
-     rank:union.subjectKeys?.length?1:2,
-    });
-   }
-  }
-  return result;
+  return [...candidates.values()];
  }
  return {rows,groups,grouping,project,endpoints,peerOrigin,join,sourceRow};
 }

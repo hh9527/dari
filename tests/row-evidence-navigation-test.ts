@@ -184,10 +184,10 @@ const compile = (body: string, decls = '') => {
    |> top(5)
  `);
  assert.equal(captured[0].source.kind, 'identity_join');
- assert.equal(captured[0].steps.some(s => s.kind === 'identity_join' && s.mode === 'semi_join'), true);
+ assert.equal(captured[0].steps.some(s => s.kind === 'identity_join' && s.mode === 'exists'), true);
 }
 
-// 2. Composite identity key renamed: both kept lowers; dropping one fails candidate lookup
+// 2. Composite identity key renamed: even incomplete keys are submitted for model validation
 {
  assert.throws(() => compile(`
   from(demo::Hub as h)
@@ -218,16 +218,19 @@ const compile = (body: string, decls = '') => {
  `);
  assert.equal(captured[0].source.kind, 'identity_join');
 
- assert.throws(() => compile(`
+ compile(`
   from(demo::Pair as p)
    |> project({ka: p.a_id})
    |> connect(deny_none($->site) as st)
    |> project({ka: $.ka, sname: st.name})
    |> top(5)
- `), /无法从投影列确定关系端点/);
+ `);
+ const operation=captured[0].steps[0];
+ assert(operation.kind==='identity_join' && operation.relation?.endsWith('_SITE'));
+ assert.deepEqual(operation.keys,[]);
 }
 
-// 3. group_by entity key lowers; group_by category fails
+// 3. the model validates the grain of both grouped inputs
 {
  compile(`
   from(demo::Hub as h)
@@ -239,14 +242,17 @@ const compile = (body: string, decls = '') => {
  `);
  assert.equal(captured[0].source.kind, 'identity_join');
 
- assert.throws(() => compile(`
+ compile(`
   from(demo::Hub as h)
    |> group_by({cls: h.category})
    |> project({cls: $.cls, n: count()})
    |> connect(deny_none($->site) as st)
    |> project({cls: $.cls, sname: st.name, n: $.n})
    |> top(5)
- `), /无法从投影列确定关系端点/);
+ `);
+ const operation=captured[0].steps[0];
+ assert(operation.kind==='identity_join' && operation.relation?.endsWith('_SITE'));
+ assert.deepEqual(operation.keys,[]);
 }
 
 // 4. Reference/subject priority, ambiguity, and union referenceTarget
@@ -281,14 +287,17 @@ const compile = (body: string, decls = '') => {
  `);
  assert.equal(captured[0].source.kind, 'identity_join');
 
- // Two distinct rank-2 references cause syntactic ambiguity
- assert.throws(() => compile(`
+ // Multiple references bind the same role. The model diagnoses ambiguity.
+ compile(`
   from(demo::Port as p)
    |> project({r1: p.ref_hub, r2: p.alt_hub})
    |> connect(deny_none($->site) as st)
    |> project({r1: $.r1, sname: st.name})
    |> top(5)
- `), /投影结果保留了多个可用的关系端点/);
+ `);
+ const operation=captured[0].steps[0];
+ assert(operation.kind==='identity_join' && operation.relation?.endsWith('_SITE'));
+ assert.deepEqual(operation.keys,[]);
 
  // Union referenceTarget lowers
  compile(`
@@ -325,7 +334,7 @@ const compile = (body: string, decls = '') => {
  assert.equal(captured[0].source.kind, 'scan');
 }
 
-// 7. wide_per preserves partition-key lineage and drops non-key lineage
+// 7. wide_per forwards partition columns for identity validation
 {
  compile(`
   from(demo::Hub as h)
@@ -337,14 +346,17 @@ const compile = (body: string, decls = '') => {
  `);
  assert.equal(captured[0].source.kind, 'identity_join');
 
- assert.throws(() => compile(`
+ compile(`
   from(demo::Hub as h)
    |> project({hid: h.hub_id, cat: h.category})
    |> wide_per({cat: $.cat}, asc($.cat), 1)
    |> connect(deny_none($->site) as st)
    |> project({cat: $.cat, sname: st.name})
    |> top(5)
- `), /无法从投影列确定关系端点/);
+ `);
+ const operation=captured[0].steps[0];
+ assert(operation.kind==='identity_join' && operation.relation?.endsWith('_SITE'));
+ assert.deepEqual(operation.keys,[]);
 }
 
 // 8. Boundary test: dari-core does NOT reject nullable outer-joined peer or nullable FK itself.

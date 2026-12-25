@@ -35,8 +35,9 @@ export type UnionBranchFilterSpec = {dataset:string;predicates:QueryExprType[]};
 export type UnionNodeSpec = {id:string;requireAll?:boolean;datasets?:string[];traits?:string[];optionalTraits?:string[];branchFilters?:UnionBranchFilterSpec[]};
 export type NodeType = {kind:'node';index:number;id:string;dataset:DatasetSymbol;union?:UnionNodeSpec};
 export type QueryExprType =
-    {kind:'projected_identity';columns:string[];policy:'allow_none'|'deny_none'} |
-    {kind:'identity';node:string;policy:'allow_none'|'deny_none'} |
+    {kind:'identity_members';node:number;purpose?:'match'|'row'} |
+    {kind:'projected_identity';columns:string[];policy:'allow_none'|'deny_none'|'default'} |
+    {kind:'identity';node:string;policy:'allow_none'|'deny_none'|'default'} |
     {kind:'exists_ref';index:number} |
     {kind:'literal';value:null|boolean|number|string;type:Type} |
     {kind:'parameter';index:number;type:Type;literalFalse?:true;literalTrue?:true} |
@@ -75,12 +76,12 @@ export type BoundaryTieContract = {limit:number;keys:string[];displayKeys:string
 export type BoundaryTieResult = {tied:boolean;rank:number;keys:string[]};
 export type QueryOperation =
     {kind:'include_empty'} |
-    {kind:'cast_as';target:string;node?:number;traits?:string[];optionalTraits?:string[];keepKeys?:{name:string;value:QueryExprType}[]} |
+    {kind:'cast_as';target:string;preferRoot?:boolean;node?:number;traits?:string[];optionalTraits?:string[];keepKeys?:{name:string;value:QueryExprType}[]} |
     {kind:'pivot';options:PivotOptions} |
     {kind:'viewport'} |
-    {kind:'identity_join';minCount?:number;relation?:string;marker?:string;keys:{left:string;right:string}[];mode:'semi_join'|'anti_join'|'inner_join'|'left_join'|'expand'|'expand_optional';stripPeers?:boolean} |
+    {kind:'identity_join';minCount?:number;relation?:string;marker?:string;keys:{left:string;right:string}[];mode:'connect'|'exists'|'not_exists';policy?:'default'|'allow_none'|'deny_none';stripPeers?:boolean} |
     {kind:'exists';parent?:number;embedded?:true;relation:RelationSymbol;from:number;to:number;predicate:QueryExprType;minCount?:number} |
-    {kind:'connect';relation:RelationSymbol;from:number;to:number;required?:boolean;allowMissing?:boolean} |
+    {kind:'connect';relation:RelationSymbol;from:number;to:number;required?:boolean;allowMissing?:boolean;implicit?:boolean} |
     {kind:'group_by';value:QueryExprType} |
     {kind:'group_by_identity';node:number} |
     {kind:'filter';predicate:QueryExprType} |
@@ -209,6 +210,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
             switch(e.kind){
                 case 'identity':case 'projected_identity':return {...e};
                 case 'exists_ref':return {kind:e.kind,index:e.index};
+                case 'identity_members':return {kind:e.kind,node:nodes[e.node].id,...(e.purpose?{purpose:e.purpose}:{})};
                 case 'member':return {kind:e.kind,node:nodes[e.node].id,member:e.member.symbol};
                 case 'collection_count':return {kind:e.kind,member:e.member};
                 case 'cast_null':return {kind:e.kind,dataset:e.dataset,member:e.member};
@@ -265,7 +267,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
         return mark({source:mark(source,intent),steps:intent.steps.map(step=>{
             let body:unknown;
             switch(step.kind){
-                case 'identity_join':body={keys:step.keys,...(step.minCount===undefined?{}:{min_count:step.minCount}),mode:step.mode,...(step.marker?{marker:step.marker}:{}),...(step.relation?{relation:step.relation}:{}),...(step.stripPeers?{strip_peers:true}:{})};break;
+                case 'identity_join':body={keys:step.keys,...(step.minCount===undefined?{}:{min_count:step.minCount}),mode:step.mode,...(step.policy?{policy:step.policy}:{}),...(step.marker?{marker:step.marker}:{}),...(step.relation?{relation:step.relation}:{}),...(step.stripPeers?{strip_peers:true}:{})};break;
                 case 'exists':body={...(step.parent===undefined?{}:{parent:nodes[step.parent].id}),...(step.embedded?{embedded:true}:{}),relation:step.relation.wireSymbol??step.relation.symbol,from:nodes[step.from].id,to:nodes[step.to].id,predicate:expression(step.predicate),...(step.minCount===undefined?{}:{min_count:step.minCount})};break;
                 case 'connect':body={relation:step.relation.wireSymbol??step.relation.symbol,from:nodes[step.from].id,to:nodes[step.to].id,...(step.required?{required:true}:step.allowMissing?{allow_missing:true}:{})};break;
                 case 'filter':body=expression(step.predicate);break;
@@ -274,7 +276,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 case 'project':body=expression(step.value);break;
                 case 'wide_per':case 'top_per':body={keys:step.keys,...(step.byIdentity?{by_identity:true}:{}),terms:step.terms,...(step.tieBreak?.length?{tie_break:step.tieBreak}:{}),count:step.count,...(step.countRows?{count_rows:true}:{})};break;
                 case 'order_by':body={terms:step.terms.map(t=>({direction:t.direction,value:expression(t.value)}))};break;
-                case 'cast_as':body={target:step.target,...(step.traits?.length?{traits:step.traits}:{}),
+                case 'cast_as':body={target:step.target,...(step.preferRoot?{prefer_root:true}:{}),...(step.traits?.length?{traits:step.traits}:{}),
                     ...(step.optionalTraits?.length?{optional_traits:step.optionalTraits}:{}),...(step.node===undefined?{}:{node:nodes[step.node].id}),
                     ...(step.keepKeys?.length?{keep_keys:step.keepKeys.map(entry=>({name:entry.name,value:expression(entry.value)}))}:{})};break;
                 case 'group_by_identity':body={node:nodes[step.node].id};break;
@@ -291,7 +293,7 @@ export function encodeIntent(intent:IntentType,sourceOf:(value:object)=>SourceEv
                 default:throw Error('Unsupported model operation '+(step as {kind:string}).kind);
             }
             if(body&&typeof body==='object'&&!evidence.has(body))mark(body,step);
-            return mark({id:step.id,kind:step.kind,body},step);
+            return mark({id:step.id,kind:step.kind==='connect'&&step.implicit?'connect_default':step.kind,body},step);
         })},intent);
     }
     const wire=encode(intent);

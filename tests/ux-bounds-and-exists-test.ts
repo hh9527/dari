@@ -234,7 +234,7 @@ try {
     const plan = prog.bindings.get('rows')!.modelPlan as any;
     const sqlText = (plan.checked?.prefix ?? []).map((p: any) => p.sql ?? '').join(' ') + ' ' + (plan.checked?.sql ?? '');
     assert.match(sqlText, expr.startsWith('!') ? /NOT (?:IN|EXISTS)\b/i : /\b(?:IN|EXISTS)\b/i, `${label}: expected semi/anti join predicate in SQL`);
-    assert.match(sqlText, /l\."input_id".*r\."id"/i, `${label}: expected match strictly on device id`);
+    assert.match(sqlText, /l\."evidence_\d+_id".*r\."id"/i, `${label}: expected match strictly on device id`);
     assert.doesNotMatch(sqlText, /site_id/i.test(sqlText) ? /l\."[^"]*site_id[^"]*"/i : /$^/, `${label}: site_id must not be matched in identity join`);
   }
 
