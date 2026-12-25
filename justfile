@@ -38,6 +38,8 @@ test-query model:
     node tests/query-syntax-boundary-test.ts
     node tests/query-compiler-boundary-test.ts
     node tests/semantic-results-test.ts
+    node tests/surface-query.ts "$1"
+    node tests/surface-host.ts "$1"
     node tests/semantic-optional-groups.ts "$1"
     node tests/semantic-scan-roles.ts "$1"
     node tests/semantic-unions.ts "$1"

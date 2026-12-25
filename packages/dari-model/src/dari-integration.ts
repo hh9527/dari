@@ -20,7 +20,7 @@ export async function createIntegration(options:{model?:string;database?:string;
  const bridge=await (options.proofs?replayModel(options.proofs):openModel(options.model!,dialect));
  const ownedPostgres=!options.postgresExecutor&&connectionString&&!options.checkOnly?openPostgres(connectionString):undefined;
  const postgres=options.postgresExecutor??ownedPostgres;
- const checker:ModelCheckPort=bridge.model;
+ const checker:ModelCheckPort=bridge.compileSurface?{...bridge.model,compileSurface:bridge.compileSurface}:bridge.model;
  let ownedSqlite:SqliteExecutor|undefined;
  const getSqlite=()=>{
   if(options.sqlite)return options.sqlite;

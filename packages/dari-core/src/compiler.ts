@@ -426,7 +426,7 @@ function checkProgram(source:string,model?:ModelPort,options:CheckOptions={},dia
   }
   throw error;
  }
- const declarations=composeRemotePlans(parsedDeclarations,(asset,d)=>d.severity==='error'?diagnostics.report({...d,asset}):p.warnings.push({...d,asset,severity:'warning'}));
+ const declarations=composeRemotePlans(parsedDeclarations,(asset,d)=>d.severity==='error'?diagnostics.report({...d,asset}):p.warnings.push({...d,asset,severity:'warning'}),!!model?.compileSurface);
  for(const e of syntaxFindings)diagnostics.report(faultDiagnostic(e,'syntax'));
  for(const d of declarations){
   asset=d.owner?d.owner+(d.label?' / '+d.label:''):d.name;
