@@ -67,7 +67,7 @@ data topname = query! {
 
 远端比较参数应使用成员的业务类型。具名包装类型用 `Type(value)` 构造，枚举用 `Type::Variant`，也可引用已具有相应类型的绑定。远端筛选可写 `filter(row.status in [ModelStatus::Fault, ModelStatus::Offline])`。候选列表不能为空，每个值必须与维度的业务类型相同，维度须支持等值筛选。可空维度沿用等值比较的空值规则，例如用 `(row.status in [...]) |> unwrap_or(False)` 表达空值不匹配。
 
-有限算术、lookup、unwrap_or、round、concat、case_when、is_some/is_none 和记录映射放在前序表达式。语言不开放手写函数、递归、循环和任意代码执行。tree! 组织组件、文本、引用和展示条件，UseValue 只接受 a.b.c 形式的直接标量引用。
+有限算术、lookup、unwrap_or、round、concat、case_when、is_some/is_none 和记录映射放在前序表达式。语言不开放手写函数、递归、循环和任意代码执行。tree! 组织组件、文本、引用和展示条件，UseValue 接受标量或可选标量的直接引用，例如 row.total。空值显示“无数据”，需要默认值时在 data 中处理。
 
 远端按封闭枚举分类统计，并按数量降序展示完整分组。枚举能证明结果符合展示上界时，可省略 `take`。需要取前 N 且数量可能并列时，追加模型发布的稳定排序键。饼图直接使用查询结果。分类标签在图表的 `spec.value_labels` 中映射。
 

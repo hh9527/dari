@@ -63,6 +63,8 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
 
         const query = (body: string, decls = '') => `${decls}\ndata rows=query! {${body}}; answer tree! {Answer [Table(data=rows)]};`;
         const devices='data devices=query! {from_union!(ic::AbstractDevice + ic::IsManaged, ic::ALL_DEVICES as d) |> project({id:d.device_id})};';
+        const crossDomain=query(`from(ic::NETWORK_DEVICE as n) |> filter(exists(n.id, devices.id)) |> project({id:n.id}) |> order_by(asc($.id)) |> top(5)`,devices);
+        check(crossDomain,bridge.model);
         const latest=`from(ic::DEVICE_MEMORY_SAMPLES as s)
             |> top_per({device:s.device_id},desc(s.ts),1)`;
         const selectMemory='|> project({id:s.device_id,usage:s.memory_usage})';
@@ -512,6 +514,12 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                     assert.match(stmt.sql,/ LIMIT [56]$/);
                     return snapshot.prepare(stmt.sql.replace(/ LIMIT [56]$/,'')).all(...stmt.bindings);
                 };
+                const networkOnly=crossDomain.replace(devices,'').replace(' |> filter(exists(n.id, devices.id))','');
+                const networkRows=allRows(statementFor(networkOnly));
+                assert.ok(networkRows.length>0);
+                assert.deepEqual(allRows(statementFor(crossDomain)),networkRows);
+                const excluded=crossDomain.replace(' |> project({id:d.device_id})',' |> filter(d.device_id != d.device_id) |> project({id:d.device_id})');
+                assert.deepEqual(allRows(statementFor(excluded)),[]);
                 const expected=allRows(projected);
                 assert.ok(expected.length>0);
                 assert.deepEqual(allRows(rankedMemory),expected);
