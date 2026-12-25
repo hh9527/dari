@@ -153,6 +153,13 @@ try{
   assert.ok(analyze(invalid,live.checker,live.options).diagnostics.some(d=>d.code==='model-grouping'));
  }
  assert.throws(()=>check(countRows(byName.replace('group_by(d)','group_by(selected)')),live.checker,live.options));
+ const fans=`data rows=query! {
+  from_union!(ic::AbstractDevice + ic::WithFan, ic::ALL_DEVICES as d)
+  |> connect(deny_none(d->fans) as f)
+  |> project({device:d.device_id,fan:f.component_name,health:f.unified_health_status})
+  |> order_by(asc($.device),asc($.fan)) |> fit_to_view()};
+ answer tree! {Answer [Table(data=rows)]};`;
+ check(fans,live.checker,live.options);
  const converted=`data rows=query! {from(ic::NETWORK_INTERFACE_KPI as k)
   |> group_by({}) |> project({rate:convert!(avg(k.inbound_byte_rate), MegabytesPerSecond)}) |> into_one()};
  answer tree! {Answer [UseValue(ref=rows.rate)]};`;
