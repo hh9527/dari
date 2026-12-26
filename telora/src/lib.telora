@@ -1,3 +1,5 @@
+pub mod binding;
+use crate::binding::{bind, Declaration};
 use crate::syntax::{grammar};
 use ontology::publication as publication;
 use std::array as array;
@@ -9,6 +11,7 @@ pub type Parsed = struct {
     contract_id: String,
     text: String,
     errors: Array(Finding),
+    bindings: Array(Declaration),
     declarations: Array((Int, Int)),
 };
 
@@ -35,6 +38,7 @@ pub def parse: Fn(publication::PublishedModel, String) -> Parsed = fn(model, sou
         contract_id: model.contract_id,
         text: par::node_text(tree, tree.root),
         errors,
+        bindings: bind(tree),
         declarations: array::map(par::child_nodes(tree.root), fn(n) { par::node_trimmed_span(tree, n) }),
     }.ty!(Parsed)
 };

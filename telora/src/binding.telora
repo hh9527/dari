@@ -1,0 +1,135 @@
+use crate::syntax::{grammar};
+use std::array as array;
+use std::parser as par;
+use std::parser::{CstNode, CstTree};
+use std::string as string;
+use std::json as json;
+
+# Byte offsets identify declarations within a single source snapshot.
+pub type Symbol = struct { name: String, at: Int, kind: String };
+pub type Reference = struct { name: String, at: Int, target: Option(Int), external_candidate: Option(Int), query: Bool, type_name: Bool };
+pub type Problem = struct { code: String, name: String, at: Int };
+pub type Declaration = struct {
+    symbol: Symbol, locals: Array(Symbol), references: Array(Reference), problems: Array(Problem),
+};
+type Scope = struct { visible: Array(Symbol), current: Array(Symbol), query: Bool };
+type State = struct { scope: Scope, declaration: Declaration };
+
+def kind: Fn(CstNode) -> String = fn(node) { par::node_kind_name(grammar, node) };
+def spelling: Fn(CstTree, CstNode) -> String = fn(tree, node) {
+    string::join(array::map(par::all_token_indices(tree,node), fn(i) { par::token_text(tree,i) }), "")
+};
+def symbol: Fn(CstTree, CstNode, String) -> Symbol = fn(tree, node, tag) {
+    {name: spelling(tree,node), at: par::node_trimmed_span(tree,node).0, kind: tag}.ty!(Symbol)
+};
+def problem: Fn(Declaration, String, Symbol) -> Declaration = fn(d, code, s) {
+    d <~ {problems: array::push(d.problems, {code,name:s.name,at:s.at}.ty!(Problem))}
+};
+def enter: Fn(State, Symbol) -> State = fn(state, s) {
+    let scope = state.scope;
+    let d = state.declaration;
+    if array::any(scope.current,fn(x) { x.name == s.name }) {
+        state <~ {declaration: problem(d,"duplicate-local",s)}
+    } else {
+        state <~ {
+            scope: scope <~ {visible:array::concat([[s],scope.visible]),current:array::push(scope.current,s)},
+            declaration: d <~ {locals:array::push(d.locals,s)},
+        }
+    }
+};
+def reference: Fn(State, Symbol, Bool) -> State = fn(state, s, type_name) {
+    let scope = state.scope;
+    let d = state.declaration;
+    let target = match array::find(scope.visible,fn(x) { x.name == s.name && (x.kind == "TypeDecl") == type_name }) {
+        Some(x) => Some(x.at), None => None,
+    };
+    # In a query the matching external is only a candidate. Ontology owns
+    # relation aliases, projection visibility and navigation.
+    let entry = {
+        name:s.name, at:s.at, query:scope.query, type_name,
+        target:if scope.query { None } else { target },
+        external_candidate:if scope.query { target } else { None },
+    }.ty!(Reference);
+    let result = d <~ {references:array::push(d.references,entry)};
+    let checked = if target == None && !scope.query && !type_name {
+        problem(result,"unknown-binding",s)
+    } else { result };
+    state <~ {declaration:checked}
+};
+
+def walk: Fn(CstTree, CstNode, State) -> State = fn(tree, node, state) {
+    let tag = kind(node);
+    let children = par::child_nodes(node);
+    if tag == "PathName" {
+        let s = symbol(tree,node,tag);
+        if s.name == "True" || s.name == "False" || s.name == "None" || array::length(children) > 1 {
+            state
+        } else { reference(state,s,False) }
+    } else if tag == "Field" && array::length(children) == 1 {
+        match par::first_child_named(grammar,node,"Key") {
+            None => state,
+            Some(key) => {
+                let s = symbol(tree,key,"Name");
+                if string::starts_with(s.name,"\"") {
+                    match json::decode@[String](s.name) {
+                        Ok(name) => reference(state,s <~ {name},False),
+                        Err(_) => state <~ {declaration:problem(state.declaration,"invalid-string",s)},
+                    }
+                } else { reference(state,s,False) }
+            },
+        }
+    } else if tag == "Conditional" {
+        let names = par::child_nodes_named(grammar,node,"Name");
+        let yes = par::first_child_named(grammar,node,"Children");
+        array::fold(children,state,fn(acc,child) {
+            match (array::get(names,1),yes) {
+                (Some(name),Some(branch)) => if child.start == branch.start && kind(child) == "Children" {
+                    let inner = enter(acc <~ {scope:acc.scope <~ {current:[]}},symbol(tree,name,"Pattern"));
+                    walk(tree,child,inner) <~ {scope:acc.scope}
+                } else { walk(tree,child,acc) },
+                _ => walk(tree,child,acc),
+            }
+        })
+    } else {
+        let inner = if tag == "Block" { state <~ {scope:state.scope <~ {current:[]}} }
+            else if tag == "QueryExpr" { state <~ {scope:state.scope <~ {query:True}} }
+            else { state };
+        let next = array::fold(children,inner,fn(acc,child) {
+            if tag == "TypeAtom" && kind(child) == "PathName" {
+                reference(acc,symbol(tree,child,"Type"),True)
+            } else if (tag == "Call" || tag == "Macro") && kind(child) == "PathName" { acc }
+            else { walk(tree,child,acc) }
+        });
+        if tag == "Local" {
+            # The initializer is outside the binding's scope.
+            match par::first_child_named(grammar,node,"Name") {
+                Some(name) => enter(next,symbol(tree,name,"Local")), None => next,
+            }
+        } else if tag == "Block" || tag == "QueryExpr" { next <~ {scope:state.scope} }
+        else { next }
+    }
+};
+
+pub def bind: Fn(CstTree) -> Array(Declaration) = fn(tree) {
+    let roots = par::child_nodes_named(grammar,tree.root,"Declaration");
+    let defs = array::flat_map(roots,fn(root) {
+        match par::nth_child_node(root,0) {
+            None => [],
+            Some(node) => match par::first_child_named(grammar,node,"Name") {
+                Some(name) => [(node,symbol(tree,name,kind(node)))],
+                None => if kind(node) == "AnswerDecl" {
+                    [(node,{name:"answer",at:par::node_trimmed_span(tree,node).0,kind:"AnswerDecl"}.ty!(Symbol))]
+                } else { [] },
+            },
+        }
+    });
+    array::fold(defs,([].ty!(Array(Symbol)),[].ty!(Array(Declaration))),fn(acc,pair) {
+        let s = pair.1;
+        let scope = {visible:acc.0,current:[],query:False}.ty!(Scope);
+        let declaration = {symbol:s,locals:[],references:[],problems:[]}.ty!(Declaration);
+        let d = walk(tree,pair.0,{scope,declaration}.ty!(State)).declaration;
+        if array::any(acc.0,fn(previous) { previous.name == s.name }) {
+            (acc.0,array::push(acc.1,problem(d,"duplicate-declaration",s)))
+        } else { (array::push(acc.0,s),array::push(acc.1,d)) }
+    }).1
+};
