@@ -1,0 +1,65 @@
+use crate::binding::{Declaration};
+use crate::query_ast::{scalar_expression};
+use crate::syntax::{grammar};
+use crate::tree::{nodes,TreeNodes,TreeNode};
+use std::array as array;
+use std::json as json;
+use std::parser as par;
+use std::parser::{CstTree,CstNode};
+use std::value::{Value};
+
+# Query slots refer to the proof batch returned in the same response. The
+# sequence has no database, renderer, context values or host callbacks.
+pub type Attribute = struct {name:String,at:Int,value:Value};
+pub type Element = struct {name:String,at:Int,attrs:Array(Attribute),children:Array(Node)};
+pub type Branch = struct {at:Int,pattern:Option(String),test:Value,yes:Array(Node),no:Array(Node)};
+pub type Node = enum {Text(String),Element(Element),Branch(Branch)};
+pub type Operation = enum {Query(String),ValueExpr(Value),Tree(Array(Node))};
+pub type Binding = struct {name:String,at:Int,role:String,operation:Operation};
+
+def child: Fn(CstNode,String) -> CstNode = fn(n,name) {
+    match par::first_child_named(grammar,n,name) {Some(c) => c,None => fail!("missing syntax child",name)}
+};
+def token: Fn(CstTree,CstNode) -> String = fn(tree,n) {
+    par::token_text(tree,par::all_token_indices(tree,n)[0])
+};
+def sequence: Fn(CstTree,TreeNodes) -> Array(Node) = fn(tree,items) {
+    array::map(items.items,fn(item) {match item {
+        TreeNode::Text(n) => Node::Text(json::decode@[String](token(tree,n)).unwrap!()),
+        TreeNode::Element(pair) => {
+            let n = pair.0;
+            let attrs = array::map(par::child_nodes_named(grammar,n,"Attribute"),fn(attr) {
+                {name:token(tree,child(attr,"Name")),at:par::node_trimmed_span(tree,attr).0,
+                    value:scalar_expression(tree,child(attr,"Expr"))}.ty!(Attribute)
+            });
+            Node::Element({name:token(tree,child(n,"Name")),at:par::node_trimmed_span(tree,n).0,attrs,
+                children:sequence(tree,pair.1)}.ty!(Element))
+        },
+        TreeNode::Conditional(parts) => {
+            let (test,pattern,yes,no) = parts;
+            Node::Branch({at:par::node_trimmed_span(tree,test).0,
+                pattern:match pattern {Some(n) => Some(token(tree,n)),None => None},
+                test:scalar_expression(tree,child(test,"Expr")),yes:sequence(tree,yes),no:sequence(tree,no)}.ty!(Branch))
+        },
+    }})
+};
+def unwrap: Fn(CstNode) -> CstNode = fn(n) {
+    let kind = par::node_kind_name(grammar,n);
+    let children = par::child_nodes(n);
+    if (kind == "Expr" || kind == "Parenthesized") && array::length(children) == 1 {unwrap(children[0])} else {n}
+};
+pub def lower: Fn(CstTree,Array(Declaration),Array(String)) -> Array(Binding) = fn(tree,bindings,inline) {
+    let roots = par::child_nodes_named(grammar,tree.root,"Declaration");
+    array::flat_map(array::enumerate(bindings),fn(entry) {
+        let symbol = entry.1.symbol;
+        if symbol.kind == "TypeDecl" || array::any(inline,fn(name) {name == symbol.name}) {[]} else {
+            let expr = unwrap(child(par::child_nodes(roots[entry.0])[0],"Expr"));
+            let operation = match par::node_kind_name(grammar,expr) {
+                "TreeExpr" => Operation::Tree(sequence(tree,nodes(expr))),
+                "QueryExpr" => Operation::Query(symbol.name),
+                _ => Operation::ValueExpr(scalar_expression(tree,expr)),
+            };
+            [{name:symbol.name,at:symbol.at,role:symbol.kind,operation}.ty!(Binding)]
+        }
+    })
+};

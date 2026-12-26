@@ -1,3 +1,4 @@
+mod output;
 mod findings;
 mod components;
 mod display;
@@ -60,14 +61,14 @@ pub def parse: Fn(publication::PublishedModel, String) -> Parsed = fn(model, sou
 };
 
 pub type Input = struct {source:String,dialect:Dialect};
-pub type Analysis = struct {issues:Array(findings::Issue),parsed:Parsed,batch:Option(q::ProgramResult),diagnostics:Array(reports::Diagnostic)};
+pub type Analysis = struct {operations:Option(Array(output::Binding)),issues:Array(findings::Issue),parsed:Parsed,batch:Option(q::ProgramResult),diagnostics:Array(reports::Diagnostic)};
 pub def queries: Fn(publication::PublishedModel,Input) -> Analysis = fn(model,input) {
     let tree = par::parse_grammar(grammar,input.source);
     let parsed = inspect(model,tree);
     let issues = if parsed.errors != [] { array::map(parsed.errors,fn(e) {
         findings::error("syntax",`expected \{e.expected}, got \{e.actual}`,e.start_byte,e.end_byte,None)
     }) } else {findings::binding_errors(tree,parsed.bindings)};
-    let empty:Analysis = {parsed,batch:None,diagnostics:[],issues};
+    let empty:Analysis = {operations:None,parsed,batch:None,diagnostics:[],issues};
     if parsed.errors != [] || array::any(parsed.bindings,fn(d) {d.problems != []}) {empty} else {
         let env = array::flat_map(parsed.inferences,fn(d) {
             # A range owns its endpoint slots. Exporting them again shifts literal bindings.
@@ -86,7 +87,16 @@ pub def queries: Fn(publication::PublishedModel,Input) -> Analysis = fn(model,in
                 let inferences = analyze(model,tree,parsed.bindings,outcomes,True);
                 let issues = array::concat([array::map(ds,fn(d) {findings::model_issue(d,None,0,tree.root.end)}),
                     findings::collect(tree,parsed.bindings,inferences,batch)]);
-                empty <~ {parsed:parsed <~ {inferences},batch:Some(batch),diagnostics:ds,issues}
+                let inspected = empty <~ {parsed:parsed <~ {inferences},batch:Some(batch),diagnostics:ds,issues};
+                if !batch.accepted || array::any(issues,fn(i) { i.severity == reports::Severity::Error }) { inspected } else {
+                    let inline = array::flat_map(batch.queries,fn(o) {if o.result == None {[o.name]} else {[]}});
+                    match reports::with_diagnostics(fn(t:par::CstTree) {output::lower(t,parsed.bindings,inline)})(tree) {
+                        Ok((operations,_)) => inspected <~ {operations:Some(operations)},
+                        Err(errors) => inspected <~ {issues:array::concat([issues,array::map(errors,fn(d) {
+                            findings::error("lowering",d.message,0,tree.root.end,None)
+                        })])},
+                    }
+                }
             },
             Err(ds) => empty <~ {diagnostics:ds,issues:array::map(ds,fn(d) {findings::model_issue(d,None,0,tree.root.end)})},
         }

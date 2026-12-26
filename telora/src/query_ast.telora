@@ -216,3 +216,8 @@ pub def lower: Fn(par::CstTree,par::CstNode) -> Value = fn(tree,node) {
         ("start",if pipeline { get(body,"start") } else { body }),
         ("steps",if pipeline { get(body,"steps") } else { Value::Array([]) })])
 };
+
+# The host evaluates the same scalar syntax used for query arguments.
+pub def scalar_expression: Fn(CstTree,CstNode) -> Value = fn(tree,node) {
+    expression(tree,node,Mode::Scalar)
+};
