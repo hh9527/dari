@@ -38,7 +38,7 @@ export interface CodecArtifacts {
 
 const freeze = Object.freeze;
 
-function makeCodec(d: CodecDescriptor, primary: Record<string, ValueCodec>): ValueCodec {
+export function makeCodec(d: CodecDescriptor, primary: Record<string, ValueCodec>): ValueCodec {
   if (d.kind === 'optional') {
     const inner = makeCodec(d.inner, primary);
     return freeze({

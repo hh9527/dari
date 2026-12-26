@@ -98,7 +98,7 @@ export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
         stats.requests++;
         if(response.error){if(Array.isArray(response.error))throw new ModelCheckFailure(response.error);throw Error(modelErrorText(response.error));}return response.value;
     }
-    return buildModelBridge(request, createHash('sha256').update(artifactBytes).update(dialect).digest('hex'), dialect, stats, async ()=>{
+    return buildModelBridge(request, modelImplementationId(artifactBytes,dialect), dialect, stats, async ()=>{
         if(!closed){closed=true;worker.postMessage({close:true});}
         await exited;
     });
@@ -508,7 +508,71 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             throw Error('Incomplete program proof');
         return {accepted:response.accepted,queries,variants};
     }
-    function bind(plan:unknown,parameters:unknown[],total=false,bindingTypes?:string[],viewport?:import('../../dari-core/src/model.ts').ViewportSlice){
+    const bind=createBinder(dialect);
+    function decode(result:ReturnType<typeof verifyQuery>,source:QueryProgram,origins:InputOrigin[]){
+        const {type,plan,dependencies,parameters,references,warnings}=result;
+        const {constants,parameterTypes,...checked}=plan;
+        const notices=warnings.map(({at,end,...diagnostic})=>{
+            // AST offsets are UTF-16. Use the original transport span for byte locations.
+            let startByte:number|undefined,endByte:number|undefined;
+            for(const origin of origins){
+                if(origin.key)continue;
+                const node=origin.path.slice(1).reduce<any>((v,key)=>v?.[key],source);
+                if(node?.at===at)startByte=origin.span.start;
+                if(node?.end===end)endByte=origin.span.end;
+                if(startByte!==undefined&&endByte!==undefined)break;
+            }
+            if(startByte===undefined||endByte===undefined||endByte<=startByte)throw Error('Missing source span for model warning');
+            return {...diagnostic,locs:[{source:'<input>',start:{offset:startByte},end:{offset:endByte}}]};
+        });
+        const shape=checkedShape({...checked,...type},{constants,parameterTypes});
+        return {shape,dependencies,parameters,references,warnings:notices};
+    }
+    if(contract.query_program_version===1){
+        model.compileProgram=(program,origins)=>{
+            const start=performance.now();
+            const {queries,variants}=compileProgram(program,origins);
+            stats.checkMs.push(performance.now()-start);
+            const results:ReturnType<NonNullable<ModelCheckPort['compileProgram']>>=new Map();
+            for(const item of queries){
+                if(item.blocked.length)results.set(item.name,'blocked');
+                else if(!item.result&&!item.diagnostics.length)results.set(item.name,'intermediate');
+                else results.set(item.name,()=>{
+                    if(!item.result)throw new ModelCheckFailure(item.diagnostics);
+                    return {...decode(item.result,program,origins),variant(kind:string){
+                        const choice=variants.get(`${item.name}#${kind}`);
+                        if(!choice)throw Error('Missing query variant '+kind);
+                        if(!choice.result)throw new ModelCheckFailure(choice.diagnostics);
+                        return decode(choice.result,program,origins);
+                    }};
+                });
+            }
+            return results;
+        };
+    }
+    return {model,bind,compileProgram,compileQueryAst,stats,contract,codecs,
+        proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,resolutions:[...resolutions]};},
+        startProofs(){resolutions.clear();recording=true;},
+        resetProofs(){resolutions.clear();recording=false;},
+        checkWire(intentJson:string):WireTemplate{return request('ontology/model',{method:'transform',input:{intent:JSON.parse(intentJson),dialect,...(contract.default_max_rows!==undefined?{max_rows:contract.default_max_rows}:{})}});},
+        close};
+}
+
+
+export function replayModel(proofs:ModelProofs){
+    const resolutions=new Map(proofs.resolutions);
+    return buildModelBridge((_method,input:any)=>{
+        if(input.method==='contract')return proofs.contract;
+        const key=JSON.stringify([input.method,input.input]);
+        if(!resolutions.has(key))throw Error('Missing model resolution for '+input.method);
+        return resolutions.get(key);
+    },proofs.implementationId,proofs.dialect,undefined,undefined,proofs.virtualSubDatasets,proofs.abstractDatasetUnions,proofs.relationPaths);
+}
+
+// Binding needs only the target dialect and the checked statement. Execution
+// workers do not instantiate a model compiler or replay proof requests.
+export function createBinder(dialect:ModelDialect){
+    return function bind(plan:unknown,parameters:unknown[],total=false,bindingTypes?:string[],viewport?:import('../../dari-core/src/model.ts').ViewportSlice){
             const {checked=plan as WireTemplate,constants,parameterTypes}=plan as {checked?:WireTemplate;constants:Map<number,unknown>;parameterTypes:Map<number,Type>};
             const bindings:any[]=[];
             const isOverview=!total&&viewport?.mode==='overview';
@@ -620,62 +684,8 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             const rankSql=checked.pivot_rank?statement(checked.pivot_rank):undefined;
             return {sql,rankSql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined,pivotPacked:checked.pivot_packed===true,isViewportPivot:Boolean(checked.viewport&&checked.pivot),isOverview,isPivotOverview:Boolean(isOverview&&checked.pivot),overviewPivotPacked:isOverview&&checked.overview_pivot_packed===true,overviewBuckets:ovBuckets,overviewNumericCols:checked.overview_numeric_cols??[],overviewAxisCols:checked.overview_axis_cols??[],boundary_tie:total?undefined:(checked.boundary_tie??undefined)};
     }
-    function decode(result:ReturnType<typeof verifyQuery>,source:QueryProgram,origins:InputOrigin[]){
-        const {type,plan,dependencies,parameters,references,warnings}=result;
-        const {constants,parameterTypes,...checked}=plan;
-        const notices=warnings.map(({at,end,...diagnostic})=>{
-            // AST offsets are UTF-16. Use the original transport span for byte locations.
-            let startByte:number|undefined,endByte:number|undefined;
-            for(const origin of origins){
-                if(origin.key)continue;
-                const node=origin.path.slice(1).reduce<any>((v,key)=>v?.[key],source);
-                if(node?.at===at)startByte=origin.span.start;
-                if(node?.end===end)endByte=origin.span.end;
-                if(startByte!==undefined&&endByte!==undefined)break;
-            }
-            if(startByte===undefined||endByte===undefined||endByte<=startByte)throw Error('Missing source span for model warning');
-            return {...diagnostic,locs:[{source:'<input>',start:{offset:startByte},end:{offset:endByte}}]};
-        });
-        const shape=checkedShape({...checked,...type},{constants,parameterTypes});
-        return {shape,dependencies,parameters,references,warnings:notices};
-    }
-    if(contract.query_program_version===1){
-        model.compileProgram=(program,origins)=>{
-            const start=performance.now();
-            const {queries,variants}=compileProgram(program,origins);
-            stats.checkMs.push(performance.now()-start);
-            const results:ReturnType<NonNullable<ModelCheckPort['compileProgram']>>=new Map();
-            for(const item of queries){
-                if(item.blocked.length)results.set(item.name,'blocked');
-                else if(!item.result&&!item.diagnostics.length)results.set(item.name,'intermediate');
-                else results.set(item.name,()=>{
-                    if(!item.result)throw new ModelCheckFailure(item.diagnostics);
-                    return {...decode(item.result,program,origins),variant(kind:string){
-                        const choice=variants.get(`${item.name}#${kind}`);
-                        if(!choice)throw Error('Missing query variant '+kind);
-                        if(!choice.result)throw new ModelCheckFailure(choice.diagnostics);
-                        return decode(choice.result,program,origins);
-                    }};
-                });
-            }
-            return results;
-        };
-    }
-    return {model,bind,compileProgram,compileQueryAst,stats,contract,codecs,
-        proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,resolutions:[...resolutions]};},
-        startProofs(){resolutions.clear();recording=true;},
-        resetProofs(){resolutions.clear();recording=false;},
-        checkWire(intentJson:string):WireTemplate{return request('ontology/model',{method:'transform',input:{intent:JSON.parse(intentJson),dialect,...(contract.default_max_rows!==undefined?{max_rows:contract.default_max_rows}:{})}});},
-        close};
 }
 
-
-export function replayModel(proofs:ModelProofs){
-    const resolutions=new Map(proofs.resolutions);
-    return buildModelBridge((_method,input:any)=>{
-        if(input.method==='contract')return proofs.contract;
-        const key=JSON.stringify([input.method,input.input]);
-        if(!resolutions.has(key))throw Error('Missing model resolution for '+input.method);
-        return resolutions.get(key);
-    },proofs.implementationId,proofs.dialect,undefined,undefined,proofs.virtualSubDatasets,proofs.abstractDatasetUnions,proofs.relationPaths);
+export function modelImplementationId(bytes:Uint8Array,dialect:ModelDialect){
+    return createHash('sha256').update(bytes).update(dialect).digest('hex');
 }

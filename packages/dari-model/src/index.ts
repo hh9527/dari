@@ -3,7 +3,7 @@ export { buildOption, CHART_WIDTH, plotHeight } from './chart/option.ts';
 export { renderEchartsSvg } from './chart/echarts.ts';
 export { renderMarkdown } from './chart/markdown.ts';
 export { dariHost } from './dari-host.ts';
-export { createIntegration } from './dari-integration.ts';
+export { createIntegration, createExecution } from './dari-integration.ts';
 export { readDariSource } from './source-file.ts';
 export { ENABLE_KNOWLEDGE_SEARCH } from './features.ts';
 export { isRecord, isArray } from './util.ts';

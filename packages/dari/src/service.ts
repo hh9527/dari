@@ -29,7 +29,7 @@ export async function runService(argv:string[]=process.argv.slice(2),makeIntegra
  }finally{await integration?.close?.();}
 }
 
-export function createServiceHandler(integration:import('./integration.ts').Integration){
+export function createServiceHandler(integration:import('./integration.ts').Integration,loaded?:Program){
  const programs=new Map<string,Program>();
  return async (request:any)=>{
    let result:unknown;
@@ -38,7 +38,8 @@ export function createServiceHandler(integration:import('./integration.ts').Inte
    }else if(['check','resolve','viewport'].includes(request.method)){
     if(typeof request.source!=='string'||Buffer.byteLength(request.source)>262144)throw Error('Expected source up to 256 KiB');
     const key=createHash('sha256').update(JSON.stringify([request.source,integration.checker?.contractId,integration.checker?.implementationId,integration.options?.host?.contractId,integration.options?.contextContractId])).digest('hex');
-    let p=programs.get(key);
+    if(loaded&&(loaded.source!==request.source||request.method==='check'))throw Error('Unexpected request for loaded program');
+    let p=loaded??programs.get(key);
     if(!p){p=check(request.source,integration.checker,integration.options);if(programs.size>=8)programs.delete(programs.keys().next().value!);programs.set(key,p);}
     if(request.method==='check' && Object.hasOwn(request,'context'))validateClientTimeZone(p,request.context,request.clientTimeZoneStatus,request.contextPhase==='submit'?'submit':'check');
     if(request.method==='check')result={types:[...p.bindings].filter(([,b])=>!b.internal).map(([name,b])=>({name,type:show(b.type),...(b.kind==='model'?{maxRows:b.result?.maxRows,keyColumns:b.result?.keyColumns}: {})})),warnings:p.warnings.length?renderDiagnostics(p.source,p.warnings,'Warnings'):undefined};

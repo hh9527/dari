@@ -136,7 +136,7 @@ export function queryParameters(p:Program,inputs:Record<string,unknown>,context:
 
 function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,offline=false){
  const model=execution.model;
- if(!offline&&p.model&&(!model||model.contractId!==p.modelContractId||model.implementationId!==p.modelImplementationId||p.model.contractId!==p.modelContractId||p.model.implementationId!==p.modelImplementationId))throw Error(renderDiagnostics(p.source,[{at:0,message:'Model contract changed; check the plan again',stage:'runtime',code:'stale-model-proof',reason:'当前模型身份或实现与检查时不同，已有查询证明不能复用',suggestion:'对同一稿件重新执行检查，再提交；不要修改业务口径或放宽类型'}],'SubmitFailed'));
+ if(!offline&&p.modelContractId!==undefined&&(!model||model.contractId!==p.modelContractId||model.implementationId!==p.modelImplementationId||!!p.model&&(p.model.contractId!==p.modelContractId||p.model.implementationId!==p.modelImplementationId)))throw Error(renderDiagnostics(p.source,[{at:0,message:'Model contract changed; check the plan again',stage:'runtime',code:'stale-model-proof',reason:'当前模型身份或实现与检查时不同，已有查询证明不能复用',suggestion:'对同一稿件重新执行检查，再提交；不要修改业务口径或放宽类型'}],'SubmitFailed'));
  if(p.contextContractId!==execution.contextContractId)throw Error(renderDiagnostics(p.source,[{at:0,message:'Context contract changed; check the plan again',stage:'runtime',code:'stale-context-proof',reason:'当前 context 的类型契约与检查时不同',suggestion:'确认上下文契约后重新检查同一稿件，再提交'}],'SubmitFailed'));
  const context=execution.context;
  validateClientTimeZone(p,context,execution.clientTimeZoneStatus,'submit');
@@ -605,7 +605,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
  function buildReportDocument(name:string,report:{title?:string;page?:'scroll'|'portrait'|'landscape';pages?:string[];html:string}):string{
   const json=(v:unknown)=>JSON.stringify(v).replaceAll('<','\\u003c');
   const captured=contextLoaded?contextSnapshot:context??null;
-  const archive={version:1,context:{run:runId,batch:runId,sourceHash:createHash('sha256').update(p.source).digest('hex'),startedAt,model:p.model?{hash:p.modelImplementationId,domain:p.modelContractId}:null,captures:[{binding:'context',at:{line:1,column:1},value:captured},{binding:'input',at:{line:1,column:1},value:inputs}],acquisitions}};
+  const archive={version:1,context:{run:runId,batch:runId,sourceHash:createHash('sha256').update(p.source).digest('hex'),startedAt,model:p.modelContractId?{hash:p.modelImplementationId,domain:p.modelContractId}:null,captures:[{binding:'context',at:{line:1,column:1},value:captured},{binding:'input',at:{line:1,column:1},value:inputs}],acquisitions}};
   const source=p.source.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
   const titleText=html(report.title??name);
   const tsText=html(formatReportTimestamp(startedAt,captured));
