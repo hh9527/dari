@@ -550,9 +550,9 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             return results;
         };
     }
-    function frontend(source:string){
+    function frontend(source:string,fragment=false){
         const start=performance.now();
-        try{return resolve('dari.queries',{source,dialect});}
+        try{return resolve(fragment?'dari.queries':'dari.compile',{source,dialect});}
         finally{stats.checkMs.push(performance.now()-start);}
     }
     function loadQuery(result:Omit<CompiledQuery,'type'>&{evidence:CompiledQuery['type']},environment:QueryExternal[]){

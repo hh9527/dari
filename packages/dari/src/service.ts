@@ -1,6 +1,7 @@
 import {createInterface} from 'node:readline';
 import {createHash} from 'node:crypto';
-import {check,show,type Program} from '@local/dari-core';
+import {checkSource} from './integration.ts';
+import {show,type Program} from '@local/dari-core';
 import {resolve,resolveWidgetViewport,validateClientTimeZone} from '@local/dari-core';
 import {renderDiagnostics} from '@local/dari-core';
 import {loadIntegration,argumentsOf} from './load-integration.ts';
@@ -40,7 +41,7 @@ export function createServiceHandler(integration:import('./integration.ts').Inte
     const key=createHash('sha256').update(JSON.stringify([request.source,integration.checker?.contractId,integration.checker?.implementationId,integration.options?.host?.contractId,integration.options?.contextContractId])).digest('hex');
     if(loaded&&(loaded.source!==request.source||request.method==='check'))throw Error('Unexpected request for loaded program');
     let p=loaded??programs.get(key);
-    if(!p){p=check(request.source,integration.checker,integration.options);if(programs.size>=8)programs.delete(programs.keys().next().value!);programs.set(key,p);}
+    if(!p){p=checkSource(integration,request.source);if(programs.size>=8)programs.delete(programs.keys().next().value!);programs.set(key,p);}
     if(request.method==='check' && Object.hasOwn(request,'context'))validateClientTimeZone(p,request.context,request.clientTimeZoneStatus,request.contextPhase==='submit'?'submit':'check');
     if(request.method==='check')result={types:[...p.bindings].filter(([,b])=>!b.internal).map(([name,b])=>({name,type:show(b.type),...(b.kind==='model'?{maxRows:b.result?.maxRows,keyColumns:b.result?.keyColumns}: {})})),warnings:p.warnings.length?renderDiagnostics(p.source,p.warnings,'Warnings'):undefined};
     else if(request.method==='viewport'){

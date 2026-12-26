@@ -1,4 +1,4 @@
-import {bindQueryResult,builtinTypes,DiagnosticFailure,SourceOffsets,optional,MAX_RESULT_ROWS,
+import {bindQueryResult,builtinTypes,componentContract,DiagnosticFailure,SourceOffsets,optional,MAX_RESULT_ROWS,
  type CheckOptions,type Diagnostic,type Program,type Type,type Node} from '@local/dari-core';
 import type {openModel,CompiledQuery,Outcome} from './telora-model.ts';
 import {decodeOperations} from './frontend-operations.ts';
@@ -18,9 +18,9 @@ type Analysis={parsed:{contract_id:string;inferences:Inference[]};operations:unk
 
 // Deserialize the result of one complete compiler request. No lookup here may
 // call back into the model, acquire a database or evaluate a runtime value.
-export function frontendProgram(source:string,bridge:Bridge,settings:CheckOptions):Program {
+export function frontendProgram(source:string,bridge:Bridge,settings:CheckOptions,fragment=false):Program {
  const {model}=bridge;
- const {parsed,operations,issues,batch}:Analysis=bridge.frontend(source);
+ const {parsed,operations,issues,batch}:Analysis=bridge.frontend(source,fragment);
  if(parsed.contract_id!==model.contractId)throw Error('Unexpected program contract');
  const offsets=new SourceOffsets(source);
  const diagnostics:Diagnostic[]=issues.map(i=>{
@@ -56,6 +56,16 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
  const environment=new Map(parsed.inferences.flatMap(d=>d.fields.map(f=>[f.name,f] as const)));
  const queries=new Map(batch.queries.map(q=>[q.name,q]));
  function load(ast:Node,r:Query){
+  if(fragment)for(const use of r.references){
+   const dataset=model.datasets[use.dataset];
+   if(!dataset)continue;
+   const at=offsets.toChars({start:use.at,end:use.at})?.start;
+   if(at===undefined)throw Error('Invalid query reference offset');
+   const rootType:Type={kind:'schema',fields:Object.fromEntries(Object.entries(dataset.members).map(([name,m])=>[name,m.type]))};
+   const type=use.member?rootType.fields![use.member]:rootType;
+   if(type)p.references.push({at,path:use.member?[use.alias,use.member]:[use.alias],rootType,type,
+    symbol:use.member?use.dataset+'.'+use.member:use.dataset});
+  }
   const shape=bridge.loadQuery(r,[...environment.values()]);
   if(shape.maxRows===undefined||shape.maxRows>MAX_RESULT_ROWS)throw Error('Missing remote row bound');
   const parameters=r.parameters.map(({name,field})=>{
@@ -79,6 +89,8 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
    if(Array.isArray(child))child.forEach(hydrate);
    else if(child&&typeof child==='object')hydrate(child as Node);
   }
+  if(fragment&&node.k==='element')p.treeNodes.push({at:node.at,name:node.name,contract:componentContract(node.name,p.host),
+   attributes:node.attrs.map((a:Node)=>({at:a.at,name:a.name}))});
   if(node.k==='element'&&selected.has(node.at)){
    const key=selected.get(node.at)!;
    const ref=node.attrs.find((a:Node)=>a.name==='data').value;
@@ -134,7 +146,6 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
   p.bindings.set(name,{ast,kind,type,result,parameters:[],pivot:type.evidence?.pivot,viewport:type.evidence?.viewport,
    hasBoundaryTie:alias?.hasBoundaryTie});
  }
- if(p.bindings.get(p.answer)?.type.kind!=='answer')throw new DiagnosticFailure(source,[{stage:'type',code:'missing-answer',at:source.length,message:'One answer tree! { Answer [...] }; is required'}]);
  prepareFigures(p);
  return p;
 }

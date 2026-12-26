@@ -1,6 +1,6 @@
+import {DiagnosticFailure} from '@local/dari-core';
 import {frontendProgram} from './frontend.ts';
 import {readFileSync} from 'node:fs';
-import {check} from '@local/dari-core';
 import {packProgram,loadProgram,type CompiledProgram} from './program.ts';
 import {pivotSql} from './sqlite-pivot.ts';
 import type {ModelCheckPort,ModelExecutionPort,Type,BoundaryTieResult,SqlRow,OverviewBucket,OverviewStat} from '@local/dari-core';
@@ -23,15 +23,18 @@ export async function createIntegration(options:Options){
  const scalar=(name:string):Type=>({kind:'scalar',name});
  const proofCapture: {startProofs():void; resetProofs():void; proofs():ModelProofs}=bridge;
  const settings={host:dariHost,contextContractId:'dari-context/v2',contextType:{kind:'schema',fields:{now:scalar('Instant'),epochMillis:scalar('Instant'),timeZone:{kind:'option',inner:scalar('String')}}}};
- return {...execution,checker,modelAbiTimeout:()=>bridge.stats.timeout?.modelAbiOperation,
-  compileFrontend(source:string){
+ function checkProgram(source:string){
+  if(typeof source!=='string'||Buffer.byteLength(source)>262144)throw Error('Expected source up to 256 KiB');
+  return frontendProgram(source,bridge,settings);
+ }
+ return {...execution,checker,checkProgram,modelAbiTimeout:()=>bridge.stats.timeout?.modelAbiOperation,
+  analyzeProgram(source:string){
    if(typeof source!=='string'||Buffer.byteLength(source)>262144)throw Error('Expected source up to 256 KiB');
-   return packProgram(frontendProgram(source,bridge,settings),dialect,bridge.contract.codec_descriptors,bridge.codecs);
+   try{return {program:frontendProgram(source,bridge,settings,true),diagnostics:[]};}
+   catch(error){if(error instanceof DiagnosticFailure)return {diagnostics:error.diagnostics};throw error;}
   },
   compile(source:string){
-   if(typeof source!=='string'||Buffer.byteLength(source)>262144)throw Error('Expected source up to 256 KiB');
-   const program=check(source,checker,settings);
-   return packProgram(program,dialect,bridge.contract.codec_descriptors,bridge.codecs);
+   return packProgram(checkProgram(source),dialect,bridge.contract.codec_descriptors,bridge.codecs);
   },
   bridge:proofCapture,options:settings,inspect:(points:unknown)=>{
   if(!Array.isArray(points))throw Error('inspect expects a list of knowledge points');return infoContracts(bridge.model,points);

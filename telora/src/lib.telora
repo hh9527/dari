@@ -62,7 +62,7 @@ pub def parse: Fn(publication::PublishedModel, String) -> Parsed = fn(model, sou
 
 pub type Input = struct {source:String,dialect:Dialect};
 pub type Analysis = struct {operations:Option(Array(output::Binding)),issues:Array(findings::Issue),parsed:Parsed,batch:Option(q::ProgramResult),diagnostics:Array(reports::Diagnostic)};
-pub def queries: Fn(publication::PublishedModel,Input) -> Analysis = fn(model,input) {
+pub def queries: Fn(publication::PublishedModel,Input,Bool) -> Analysis = fn(model,input,require_answer) {
     let tree = par::parse_grammar(grammar,input.source);
     let parsed = inspect(model,tree);
     let issues = if parsed.errors != [] { array::map(parsed.errors,fn(e) {
@@ -87,6 +87,9 @@ pub def queries: Fn(publication::PublishedModel,Input) -> Analysis = fn(model,in
                 let inferences = analyze(model,tree,parsed.bindings,outcomes,True);
                 let issues = array::concat([array::map(ds,fn(d) {findings::model_issue(d,None,0,tree.root.end)}),
                     findings::collect(tree,parsed.bindings,inferences,batch)]);
+                let issues = if require_answer && !array::any(parsed.bindings,fn(d) { d.symbol.kind == "AnswerDecl" }) {
+                    array::push(issues,findings::error("missing-answer","One answer tree! { Answer [...] }; is required",tree.root.end,tree.root.end,None))
+                } else {issues};
                 let inspected = empty <~ {parsed:parsed <~ {inferences},batch:Some(batch),diagnostics:ds,issues};
                 if !batch.accepted || array::any(issues,fn(i) { i.severity == reports::Severity::Error }) { inspected } else {
                     let inline = array::flat_map(batch.queries,fn(o) {if o.result == None {[o.name]} else {[]}});

@@ -1,7 +1,8 @@
 import {generateSql,generateUsage} from './generate-sql.ts';
 import {readFileSync,mkdirSync,writeFileSync} from 'node:fs';
 import {resolve as pathResolve,join} from 'node:path';
-import {check,show} from '@local/dari-core';
+import {checkSource} from './integration.ts';
+import {show} from '@local/dari-core';
 import {resolve} from '@local/dari-core';
 import {renderDiagnostics} from '@local/dari-core';
 import {loadIntegration,argumentsOf} from './load-integration.ts';
@@ -19,7 +20,7 @@ try{
  else {
  for(const flag of Object.keys(flags))if(!['integration','options','database','inputs','context','context-contract','output'].includes(flag))throw Error('Unknown option --'+flag);
  integration=await loadIntegration(flags.integration,{...(flags.options?JSON.parse(flags.options):{}),...(flags.database?{database:flags.database}:{})});
- const source=readFileSync(file,'utf8'),p=check(source,integration.checker,integration.options);
+ const source=readFileSync(file,'utf8'),p=checkSource(integration,source);
  if(command==='check'){console.log([...p.bindings].filter(([,b])=>!b.internal).map(([name,b])=>name+': '+show(b.type)).join('\n'));if(p.warnings.length)console.log(renderDiagnostics(source,p.warnings,'Warnings'));}
  else{
   const result=await resolve(p,flags.inputs?JSON.parse(flags.inputs):{},{model:integration.executor,context:flags.context?JSON.parse(flags.context):undefined,contextContractId:flags['context-contract']});

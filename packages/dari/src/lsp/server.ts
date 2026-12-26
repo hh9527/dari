@@ -59,9 +59,13 @@ export class LanguageServer {
  setIntegration(next:Integration){this.integrationRef=next;}
  readonly notify:(method:string,params:unknown)=>void;
  constructor(integration:Integration={},notify:(method:string,params:unknown)=>void=()=>{}){this.integrationRef=integration;this.notify=notify;}
+ private analyzeSource(source:string){
+  if(this.integration.analyzeProgram)return this.integration.analyzeProgram(source);
+  return analyze(source,this.integration.checker,this.integration.options);
+ }
  private analyze(doc:Document){
   if(Buffer.byteLength(doc.text)>262144){this.notify('textDocument/publishDiagnostics',{uri:doc.uri,version:doc.version,diagnostics:[{range:rangeAt(doc.text,0,1),severity:1,source:'dari',message:'Document exceeds 256 KiB'}]});return;}
-  const result=analyze(doc.text,this.integration.checker,this.integration.options);doc.program=result.program;doc.entries=entries(doc.text);
+  const result=this.analyzeSource(doc.text);doc.program=result.program;doc.entries=entries(doc.text);
   const findings=[...result.diagnostics,...result.program?.warnings??[]];
   this.notify('textDocument/publishDiagnostics',{uri:doc.uri,version:doc.version,diagnostics:findings.map(d=>({range:rangeAt(doc.text,d.at,d.end!==undefined?d.end-d.at:wordAt(doc.text,d.at).end-d.at||1),severity:d.severity==='warning'||d.code==='model-unavailable'||result.program?.warnings.includes(d)?2:1,source:'dari',code:d.code??d.stage,...(d.related?{data:{modelLocations:d.related}}:{}),message:[d.message,d.reason&&'原因：'+d.reason,d.suggestion&&'修复建议：'+d.suggestion].filter(Boolean).join('\n')}))});
  }
@@ -144,8 +148,8 @@ export class LanguageServer {
   if(match){
    const start=match.index,path=prefix.slice(start).split('.'),partial=path.pop()!;
    // Recover an unfinished field with a bare row reference, then ask the same checker.
-   const repaired=doc.text.slice(0,start)+path.join('.')+doc.text.slice(at),proof=analyze(repaired,this.integration.checker,this.integration.options);
-   const ref=proof.program?.references.find(r=>r.at===start),known=typeOf(doc,path[0],at);
+   const repaired=doc.text.slice(0,start)+path.join('.')+doc.text.slice(at),proof=this.analyzeSource(repaired);
+   const ref=proof.program?.references.find(r=>r.at===start),known=typeOf({...doc,program:proof.program??doc.program},path[0],at);
    let type=ref?.type??known;
    if(!type&&path.length===1&&this.integration.checker){
     const alias=declaration(doc,path[0],at);

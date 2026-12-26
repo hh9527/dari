@@ -52,8 +52,15 @@ def conversions: Fn(CstTree,Demands,CstNode) -> Array(q::Conversion) = fn(t,d,n)
     } else { array::flat_map(children,fn(child) { conversions(t,d,child) }) }
 };
 def projection: Fn(CstTree,Demands,String,CstNode) -> Array(q::ProjectionInput) = fn(t,d,name,n) {
-    let optional = call(t,n) == "map_opt" && array::length(args(n)) == 2;
-    let parts = if optional { args(n) } else if kind(n) == "FieldAccess" { par::child_nodes(n) } else { [n] };
+    let children = par::child_nodes(n);
+    let pipe = kind(n) == "Pipeline" && array::length(children) == 2;
+    let f = if pipe {children[1]} else {n};
+    let inputs = if pipe {array::concat([[strip(children[0])],args(f)])} else {args(f)};
+    let optional = call(t,f) == "map_opt" && array::length(inputs) == 2;
+    let parts = if optional {
+        let field = par::child_nodes(inputs[1]);
+        if kind(inputs[1]) == "FieldAccess" && kind(field[0]) == "Current" {[inputs[0],field[1]]} else {[n]}
+    } else if kind(n) == "FieldAccess" { children } else { [n] };
     if kind(parts[0]) != "PathName" { [] } else {
         match source(d,text(t,parts[0])) {
             None => [],
