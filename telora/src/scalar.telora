@@ -60,13 +60,61 @@ def operation: Fn(String) -> Option(Op) = fn(name) {
         } },
     }
 };
+# Resolve public names through the model's symbol table. The logical key is
+# opaque and can differ from both the spelling and the storage type.
+def named_scalar: Fn(Context,Int,String) -> Option(Scalar) = fn(ctx,at,name) {
+    match array::find(ctx.prior,fn(d) { d.role == "TypeDecl" && d.name == name }) {
+        Some(d) => match d.declared {
+            Some(Declared::Atom(t)) => Some(t <~ {plan:at}), _ => None,
+        },
+        None => match array::find(ctx.model.type_symbols,fn(t) {t.name == name}) {
+            Some(t) => Some(scalar(at,t.logical,t.storage)), None => None,
+        },
+    }
+};
+def enum_members: Fn(Context,Scalar) -> Array(String) = fn(ctx,t) {
+    match array::find(ctx.model.scalar_types,fn(x) {x.logical == t.logical && x.storage == t.storage}) {
+        None => [], Some(x) => array::map(x.enum_variants,fn(v) {v.name}),
+    }
+};
+def symbolic_value: Fn(Context,Int,String) -> Option(Scalar) = fn(ctx,at,name) {
+    let parts = string::split(name,"::");
+    let last = array::length(parts)-1;
+    if last == 0 {None} else {
+        let owner = string::join(array::slice(parts,0,last),"::");
+        match named_scalar(ctx,at,owner) {
+            None => variant(at,name),
+            Some(t) => if !array::any(enum_members(ctx,t),fn(v) {v == parts[last]}) {
+                fail!(`invalid enum member \{name}`)
+            } else {Some(t)},
+        }
+    }
+};
+def construct: Fn(Context,Int,String,Array(Scalar)) -> Option(Scalar) = fn(ctx,at,name,args) {
+    match named_scalar(ctx,at,name) {
+        None => None,
+        Some(t) => {
+            let base = match t.storage {
+                ResultType::Int => "Int", ResultType::Float => "Float", ResultType::String => "String",
+                ResultType::Bool => "Bool", _ => fail!("unsupported constructor storage"),
+            };
+            if t.nullable || t.logical == base {fail!(`\{name} is not a nominal constructor`)}
+            else if enum_members(ctx,t) != [] {fail!(`use a static enum variant of \{name}`)}
+            else if array::length(args) != 1 || args[0].nullable ||
+                (args[0].logical != base && !(base == "Float" && args[0].logical == "Int")) {
+                fail!(`\{name} requires one nonnullable \{base} value`)
+            } else {Some(t)}
+        },
+    }
+};
+
 def ordinary: Fn(Context,Int,String,Array(Scalar)) -> Option(Scalar) = fn(ctx,at,name,args) {
     if name == "-" && array::length(args) == 1 {
         if !primitive(args[0]) && args[0].logical != "Duration" { fail!("unary minus requires a number") } else { Some(args[0] <~ {plan:at}) }
     } else { match operation(name) {
         Some(op) => Some(proof::infer_scalar(op,args,ctx.model.scalar_types,at)),
         None => match array::find(ctx.model.units,fn(u) { u.name == name }) {
-            None => None,
+            None => construct(ctx,at,name,args),
             Some(unit) => {
                 if array::length(args) != 1 || !primitive(args[0]) || args[0].nullable || (unit.base == "Int" && args[0].logical != "Int") { fail!("unit requires a numeric value") } else { () };
                 Some(scalar(at,unit.name,if unit.base == "Int" { ResultType::Int } else { ResultType::Float }))
@@ -128,7 +176,7 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
         let name = text(tree,node);
         if name == "True" || name == "False" { Some(scalar(at,"Bool",ResultType::Bool)) }
         else { match array::find(ctx.declaration.references,fn(r) { r.at == at }) {
-            None => variant(at,name),
+            None => symbolic_value(ctx,at,name),
             Some(r) => match array::find(env,fn(entry) { Some(entry.0) == r.target }) {
                 Some(entry) => Some(entry.1 <~ {plan:at}), None => None,
             },
@@ -449,6 +497,10 @@ def declared_type: Fn(Context,CstNode) -> Declared = fn(ctx,node) {
             }))
         } else { match inner {
             Some(expr) => match (name,declared_type(ctx,expr)) {
+                ("struct",Declared::Atom(t)) => if ctx.declaration.symbol.kind != "TypeDecl" || t.nullable ||
+                    !array::any(["Int","Float","Bool","String"],fn(n) {n == t.logical}) {
+                    fail!("newtype requires scalar storage")
+                } else { Declared::Atom(scalar(at,ctx.declaration.symbol.name,t.storage)) },
                 ("Table",Declared::Schema(cols)) => Declared::Table(cols),
                 ("Option",Declared::Schema(cols)) => Declared::OptionalRow(cols),
                 ("Option",Declared::Atom(t)) => if t.nullable {fail!("nested Option is not supported")} else {Declared::Atom(t <~ {nullable:True})},
@@ -458,17 +510,18 @@ def declared_type: Fn(Context,CstNode) -> Declared = fn(ctx,node) {
                 match array::find(ctx.prior,fn(d) {d.role == "TypeDecl" && d.name == name}) {
                     Some(d) => match d.declared {Some(t) => t,None => fail!("unavailable type alias")},
                     None => {
-                        let storage = match name {
-                            "Int" => ResultType::Int, "Float" => ResultType::Float, "String" => ResultType::String,
-                            "Bool" => ResultType::Bool, "Instant" => ResultType::EpochMillis, "Duration" => ResultType::Int,
+                        let atom = match name {
+                            "Int" => builtin(at,name), "Float" => scalar(at,name,ResultType::Float), "String" => builtin(at,name),
+                            "Bool" => builtin(at,name), "Instant" => builtin(at,name), "Duration" => builtin(at,name),
+                            "TimeZone" => builtin(at,name), "LocalDate" => builtin(at,name),
                             _ => match array::find(ctx.model.units,fn(u) {u.name == name}) {
-                                Some(u) => if u.base == "Int" {ResultType::Int} else {ResultType::Float},
-                                None => match array::find(ctx.model.scalar_types,fn(t) {t.logical == name}) {
-                                    Some(t) => t.storage, None => fail!(`unknown type \{name}`),
+                                Some(u) => scalar(at,name,if u.base == "Int" {ResultType::Int} else {ResultType::Float}),
+                                None => match named_scalar(ctx,at,name) {
+                                    Some(t) => t, None => fail!(`unknown type \{name}`),
                                 },
                             },
                         };
-                        Declared::Atom(scalar(at,name,storage))
+                        Declared::Atom(atom)
                     },
                 }
             },
@@ -518,6 +571,14 @@ pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),
         };
         let checked = reports::with_diagnostics(fn(root:CstNode) {
             let decl = par::child_nodes(root)[0];
+            # A local type must not gain the capabilities of a model logical
+            # key merely by sharing a spelling with it.
+            if role == "TypeDecl" && (
+                array::any(["Int","Float","Bool","String","Instant","Duration","TimeZone","LocalDate","Schema","Table","Option","None"],fn(n) { n == name }) ||
+                array::any(model.units,fn(u) {u.name == name}) ||
+                array::any(model.scalar_types,fn(t) {t.logical == name}) ||
+                array::any(model.type_symbols,fn(t) {t.name == name})
+            ) { fail!(`type name already reserved: \{name}`) } else { () };
             let annotation = match par::first_child_named(grammar,decl,"TypeExpr") {
                 Some(node) => Some(declared_type(ctx,node)), None => None,
             };
@@ -527,7 +588,19 @@ pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),
                     Some(expr) => if d.problems != [] { None } else {
                         let raw = unwrap_node(expr);
                         let parts = par::child_nodes(raw);
-                        if kind(raw) == "Call" && text(tree,parts[0]) == "input" {
+                        if kind(raw) == "PathName" && text(tree,raw) == "None" {
+                            match annotation {
+                                Some(Declared::Atom(t)) => if t.nullable {
+                                    Some((Some(t),result <~ {logical:Some(t.logical),nullable:Some(True),fields:exported(name,t)}))
+                                } else { fail!("None requires an Option annotation") },
+                                Some(Declared::OptionalRow(cols)) => {
+                                    let bounds:q::Bounds = {min_rows:Some(0),max_rows:Some(0),pivot:None,pivot_column_bound:None,pivot_index_bound:None};
+                                    let row:q::Shape = {source:name,kind:"into_opt",columns:cols,bounds,boundary_tie:False};
+                                    Some((None,result <~ {logical:Some("Schema"),nullable:Some(True),shape:Some(row)}))
+                                },
+                                _ => fail!("None requires an Option annotation"),
+                            }
+                        } else if kind(raw) == "Call" && text(tree,parts[0]) == "input" {
                             if par::child_nodes(parts[1]) != [] {fail!("input() accepts no arguments")} else { () };
                             match annotation {
                                 Some(Declared::Schema(columns)) => Some((None,result <~ {
