@@ -546,27 +546,28 @@ def result_shape: Fn(Context,Environment,CstNode,Option(Declared)) -> Option((q:
     if kind(n) == "Call" && text(ctx.tree,children[0]) == "table" && ctx.complete {
         Some(local_table(ctx,env,n,annotation))
     } else {
-        let key = if kind(n) == "QueryExpr" { Some(ctx.declaration.symbol.name) }
-            else if kind(call) == "Call" {
-                let parts = par::child_nodes(call);
-                let op = text(ctx.tree,parts[0]);
-                let args = par::child_nodes(parts[1]);
-                if op != "into_one" && op != "into_opt" {None} else {
-                    let inputs = if pipe {array::concat([[children[0]],args])} else {args};
-                    if array::length(inputs) != 1 {fail!("expected a single table")} else { () };
-                    match relation(ctx,inputs[0]) {
-                        Some(r) => Some(`\{r.source}#\{op}`), None => None,
-                    }
+        let outcome = fn(id:String) {array::find(ctx.outcomes,fn(o) {o.name == id})};
+        let shape = if kind(n) == "QueryExpr" {
+            match outcome(ctx.declaration.symbol.name) {Some(o) => q::shape(o,ctx.model.units), None => None}
+        } else if kind(call) == "Call" {
+            let parts = par::child_nodes(call);
+            let op = text(ctx.tree,parts[0]);
+            let args = par::child_nodes(parts[1]);
+            if op != "into_one" && op != "into_opt" {None} else {
+                let inputs = if pipe {array::concat([[children[0]],args])} else {args};
+                if array::length(inputs) != 1 {fail!("expected a single table")} else { () };
+                match relation(ctx,inputs[0]) {
+                    None => None,
+                    Some(r) => if r.kind != "table" {fail!(`\{op} requires Table(Schema)`)}
+                    else if outcome(r.source) == None {Some(q::materialized_row(r,op))}
+                    else {match outcome(`\{r.source}#\{op}`) {
+                        Some(o) => if o.result == None {fail!("row conversion lacks the required cardinality proof")}
+                            else {q::shape(o,ctx.model.units)},
+                        None => fail!("missing query conversion proof"),
+                    }},
                 }
-            } else {None};
-        let shape = match key {
-            None => relation(ctx,n),
-            Some(id) => match array::find(ctx.outcomes,fn(o) {o.name == id}) {
-                None => None,
-                Some(o) => if o.result == None && string::contains(id,"#") {fail!("row conversion lacks the required cardinality proof")}
-                    else {q::shape(o,ctx.model.units)},
-            },
-        };
+            }
+        } else {relation(ctx,n)};
         match shape {Some(r) => Some((r,[].ty!(Array(Step)))),None => None}
     }
 };
