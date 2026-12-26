@@ -69,10 +69,8 @@ def check_value: Fn(CstTree,String,String,CstNode) -> () = fn(tree,name,key,node
             if name == "UseValue" { fail!("UseValue requires a direct scalar reference") }
             else { fail!(`\{key} requires a declaration reference`) }
         } else { () }
-    # Nonliteral precision needs the program constant environment. Grid requires a literal.
-    } else if key == "cols" || (key == "precision" && kind(value) == "Literal") {
-        let message = if key == "cols" { "Grid cols requires a static integer 2..4" }
-            else { "precision requires an integer 0..12" };
+    } else if key == "cols" {
+        let message = "Grid cols requires a static integer 2..4";
         if kind(value) != "Literal" { fail!(message) } else { () };
         let parts = string::split(token(tree,value),".");
         let number = match json::decode@[Int](parts[0]) {
@@ -81,7 +79,7 @@ def check_value: Fn(CstTree,String,String,CstNode) -> () = fn(tree,name,key,node
         if array::length(parts) > 1 && array::any(["1","2","3","4","5","6","7","8","9"],fn(d) {
             string::contains(parts[1],d)
         }) { fail!(message) } else { () };
-        let valid = if key == "cols" { number >= 2 && number <= 4 } else { number >= 0 && number <= 12 };
+        let valid = number >= 2 && number <= 4;
         if !valid { fail!(message) } else { () }
     } else if has(["id","class","title","lang","data-oks-shrink","label","note","href","page"],key) {
         if kind(value) != "Literal" { fail!(`\{key} requires static text`) } else { () };

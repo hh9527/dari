@@ -342,10 +342,13 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(!validate(t,v))throw Error('Value violates '+(t.name??t.kind));return v;
  }
  function validate(t:Type,v:any):boolean {if(t.kind==='option')return v===null||validate(t.inner!,v);if(t.kind==='nominal')return validate(t.inner!,v);if(t.kind==='schema')return v!==null&&typeof v==='object'&&Object.entries(t.fields!).every(([k,t])=>Object.hasOwn(v,k)&&validate(t,v[k]));if(['Int','Instant','Duration','EpochMillis'].includes(t.name??''))return Number.isSafeInteger(v);if(t.name==='Float')return typeof v==='number'&&Number.isFinite(v);if(t.name==='Bool')return typeof v==='boolean';if(t.name==='Rfc3339')return typeof v==='string'&&/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(v)&&Number.isFinite(Date.parse(v));return typeof v==='string';}
+ function localScope(n:Node){
+  return n.globalBinding?undefined:scopes.findLast(s=>Object.hasOwn(s,n.path[0]));
+ }
  async function value(n:Node):Promise<any> {
   if(n.k==='field'){const target=await value(n.base);if(['fetched_count','total_count'].includes(n.field)&&Array.isArray(target))return ((target as any)[TABLE_COUNTS]??{fetched_count:target.length,total_count:target.length})[n.field];if(n.field==='has_boundary_tie'){if(target&&typeof target==='object'&&TABLE_BOUNDARY_TIE in target)return Boolean((target as any)[TABLE_BOUNDARY_TIE]?.tied);if(Array.isArray(target))return false;}return target[n.field];}
   if(n.k==='ref'&&n.path.length===2&&n.path[1]==='has_boundary_tie'){
-   const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));
+   const scope=localScope(n);
    if(scope){
     const target=scope[n.path[0]];
     if(target&&typeof target==='object'&&TABLE_BOUNDARY_TIE in target)return Boolean((target as any)[TABLE_BOUNDARY_TIE]?.tied);
@@ -355,7 +358,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    return Boolean((val as any)?.[TABLE_BOUNDARY_TIE]?.tied??tableBoundaryTies.get(n.path[0])?.tied??false);
   }
   if(n.k==='ref'&&n.path.length===2&&['fetched_count','total_count'].includes(n.path[1])){
-   const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));
+   const scope=localScope(n);
    if(scope&&Array.isArray(scope[n.path[0]])){
     const target=scope[n.path[0]];
     return ((target as any)[TABLE_COUNTS]??{fetched_count:target.length,total_count:target.length})[n.path[1] as 'fetched_count'|'total_count'];
@@ -448,7 +451,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   }
   if(a===null||rawB===null)return null;
   const b=n.rightScale!==undefined?rawB*n.rightScale:rawB;
-  switch(n.op){case "+":return a+b;case "-":return a-b;case "*":return a*b;case "/":return b===0?null:a/b;case "%":return b===0?null:a%b;case "==":return a===b;case "!=":return a!==b;case "<":return a<b;case ">":return a>b;case "<=":return a<=b;case ">=":return a>=b;}}if(n.k==='literal')return n.value;if(n.k==='ref'){const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));let v=scope?scope[n.path[0]]:await binding(n.path[0]);for(const k of n.path.slice(1))v=v[k];return v;}if(n.k==='object')return Object.fromEntries(await mapSeq(n.fields,async(f:Node)=>[f.name,await value(f.value)]));if(n.k==='call'&&n.name==='is_empty')return (await value(n.args[0])).length===0;if(n.k==='call'&&p.types.get(n.name)?.kind==='nominal')return convert(p.types.get(n.name)!,await value(n.args[0]),'parse');throw Error('Unsupported runtime expression '+n.k);}
+  switch(n.op){case "+":return a+b;case "-":return a-b;case "*":return a*b;case "/":return b===0?null:a/b;case "%":return b===0?null:a%b;case "==":return a===b;case "!=":return a!==b;case "<":return a<b;case ">":return a>b;case "<=":return a<=b;case ">=":return a>=b;}}if(n.k==='literal')return n.value;if(n.k==='ref'){const scope=localScope(n);let v=scope?scope[n.path[0]]:await binding(n.path[0]);for(const k of n.path.slice(1))v=v[k];return v;}if(n.k==='object')return Object.fromEntries(await mapSeq(n.fields,async(f:Node)=>[f.name,await value(f.value)]));if(n.k==='call'&&n.name==='is_empty')return (await value(n.args[0])).length===0;if(n.k==='call'&&p.types.get(n.name)?.kind==='nominal')return convert(p.types.get(n.name)!,await value(n.args[0]),'parse');throw Error('Unsupported runtime expression '+n.k);}
  async function binding(name:string):Promise<any> {
   const saved=scopes;scopes=[];
   try{return await globalBinding(name);}

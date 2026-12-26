@@ -1,7 +1,7 @@
 import {bindQueryResult,builtinTypes,componentContract,DiagnosticFailure,SourceOffsets,optional,MAX_RESULT_ROWS,
  type CheckOptions,type Diagnostic,type Program,type Type,type Node} from '@local/dari-core';
 import type {openModel,CompiledQuery,Outcome} from './telora-model.ts';
-import {decodeOperations,type Step} from './frontend-operations.ts';
+import {decodeOperations,type Step,type Declaration} from './frontend-operations.ts';
 import {prepareFigures} from './frontend-figures.ts';
 
 type Bridge=Awaited<ReturnType<typeof openModel>>;
@@ -12,7 +12,7 @@ type External={name:string;logical:string;nullable:boolean};
 type Inference={scalar:Scalar|null;steps:Step[];components:{at:number;inputs:{source:string|null;scalar:Scalar|null}[]}[];name:string;role:string;logical:string;nullable:boolean;fields:External[];record:Column[]|null;
  declared:{Atom?:Scalar;Schema?:Column[];OptionalRow?:Column[];Table?:Column[]}|null;
  shape:{source:string;kind:string;columns:Column[];bounds:{min_rows:number;max_rows:number}}|null};
-type Analysis={parsed:{contract_id:string;inferences:Inference[]};operations:unknown[]|null;
+type Analysis={parsed:{contract_id:string;bindings:Declaration[];inferences:Inference[]};operations:unknown[]|null;
  issues:{model:boolean;reason:string|null;related:NonNullable<Diagnostic['related']>;code:string;message:string;start_byte:number;end_byte:number;asset:string|null;severity:string;suggestion:string|null}[];
  batch:{accepted:boolean;queries:Outcome<Query>[];variants:Outcome<Query>[]} | null};
 
@@ -68,7 +68,7 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
   throw new DiagnosticFailure(source,diagnostics);
  }
  if(!operations||!batch?.accepted)throw Error('Incomplete compiler response');
- const nodes=decodeOperations(source,operations,types,offsets,parsed.inferences.flatMap(d=>d.steps),schema);
+ const nodes=decodeOperations(source,operations,parsed.bindings,types,offsets,parsed.inferences.flatMap(d=>d.steps),schema);
  const p:Program={...settings,types,bindings:new Map(),source,answer:'answer',treeNodes:[],references:[],warnings:diagnostics,
   modelContractId:model.contractId,modelImplementationId:model.implementationId};
  const environment=new Map(parsed.inferences.flatMap(d=>d.fields.map(f=>[f.name,f] as const)));

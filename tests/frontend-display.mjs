@@ -17,6 +17,28 @@ export function testDisplay(prove) {
     }
   }
   const table = spec => `Table(data=rows,spec={${spec}})`;
+  const dates=`data stamp=instant_from_epoch_millis(0); data day=LocalDate("2026-12-26");
+    data rows=table([{stamp:stamp,day:day}]); data tz=TimeZone("UTC");
+    data fmt={time_zone:tz,date_style:DateStyle::Time}; data alias=fmt;
+    data bad="UTC"; data absent:Option(TimeZone)=None;`;
+  for(const show of [format=>`UseValue(ref=stamp,format=${format})`,format=>table(`formats:{stamp:${format}}`)]){
+    check(show('alias'),undefined,dates);
+    check(show('{time_zone:TimeZone("UTC")}'),undefined,dates);
+    check(show('{time_zone:bad}'),/nonnullable TimeZone/,dates);
+    check(show('{time_zone:absent}'),/nonnullable TimeZone/,dates);
+    check(show('{time_zone:stamp}'),/nonnullable TimeZone/,dates);
+    check(show('{date_style:CalendarUnit::Day}'),/date_style/,dates);
+    check(show('{zone:tz}'),/unknown time format/,dates);
+    check(show('{time_zone:tz,time_zone:tz}'),/duplicate time format/,dates);
+  }
+  check('if let Some(tz)=maybe [UseValue(ref=stamp,format={time_zone:tz})] else []',
+    /nonnullable TimeZone/,dates+'data maybe=1/2;');
+  check('UseValue(ref=day,format={date_style:DateStyle::Date})',undefined,dates);
+  check('UseValue(ref=day,format={time_zone:tz})',/LocalDate/,dates);
+  check('UseValue(ref=day,format={date_style:DateStyle::Time})',/date_style/,dates);
+  check('UseValue(ref=bad,format=alias)',/Instant or LocalDate/,dates);
+  check('UseValue(ref=x,precision=n)',undefined,'data x=1;data n=1+2;');
+  check('UseValue(ref=x,precision=n)',/precision/,'data x=1;data n=6+7;');
   check(table('columns:[$.name,"count"],labels:{name:"设备"},precision:2'));
   check(table('titel:"标题"'), /unknown Table option titel/);
   check(table('title:"a", "title":"b"'), /duplicate spec title/);

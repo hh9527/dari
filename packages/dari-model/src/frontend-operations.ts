@@ -2,6 +2,7 @@ import type {Column} from './frontend.ts';
 import {contextSelectors,SourceOffsets,type Type} from '@local/dari-core';
 
 export type Step={at:number;end:number;action:'Calendar'|{Projection:Column[] }|{Convert:number}|{ScaleRight:number}|{Bucket:string}|{ZonedBucket:string}};
+export type Declaration={symbol:{at:number};references:{at:number;target:number|null}[]};
 type Node = any;
 type Attribute = {name:string,at:number,value:Node};
 type TreeNode = {Text:string}
@@ -9,7 +10,11 @@ type TreeNode = {Text:string}
     | {Branch:{at:number,pattern:string|null,test:Node,yes:TreeNode[],no:TreeNode[]}};
 type Binding = {name:string,at:number,operation:{Query:string}|{ValueExpr:Node}|{Tree:TreeNode[]}};
 
-export function decodeOperations(source:string,operations:unknown[],types:Map<string,Type>,offsets:SourceOffsets,steps:Step[],schema:(columns:Column[])=>Type):Map<string,Node>{
+export function decodeOperations(source:string,operations:unknown[],bindings:Declaration[],types:Map<string,Type>,offsets:SourceOffsets,steps:Step[],schema:(columns:Column[])=>Type):Map<string,Node>{
+    // Preserve the compiler's lexical targets when a shared expression is
+    // evaluated under a different branch (for instance a named time format).
+    const roots=new Set(bindings.map(b=>b.symbol.at));
+    const globals=new Set(bindings.flatMap(b=>b.references.filter(r=>r.target!=null&&roots.has(r.target)).map(r=>r.at)));
     const actions=new Map(steps.map(s=>[`${s.at}:${s.end}`,s.action]));
     const offset=(at:number)=>{
         if(at===0)return 0;
@@ -52,6 +57,7 @@ export function decodeOperations(source:string,operations:unknown[],types:Map<st
             }
             node.resolvedType={kind:'schema',fields:Object.fromEntries(node.fields.map((f:Node)=>[f.name,f.resolvedType]))};
         }
+        if(node.k==='ref'&&globals.has(raw.at))node.globalBinding=true;
         if(node.k==='ref'&&node.path.length===1){
             const [path]=node.path;
             const split=path.lastIndexOf('::');

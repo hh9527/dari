@@ -5,6 +5,7 @@ use std::array as array;
 use std::json as json;
 use std::string as string;
 use ontology::intent::{ResultType};
+use ontology::typed_expression::{CheckedExpression};
 use ontology::surface_query as q;
 
 # Presentation limits consume only bounds in the result type. SQL and the
@@ -291,9 +292,9 @@ def presentation: Fn(Input,Entry) -> () = fn(ctx,e) {
         _ => (),
     }}
 };
-def instant: Fn(q::ResultColumn) -> Bool = fn(c) {
-    let s = c.scalar.storage;
-    c.scalar.logical == "Instant" || s == ResultType::EpochMillis || s == ResultType::DateTimeUtc || s == ResultType::DateTime
+def instant: Fn(CheckedExpression(Int)) -> Bool = fn(c) {
+    let s = c.storage;
+    c.logical == "Instant" || s == ResultType::EpochMillis || s == ResultType::DateTimeUtc || s == ResultType::DateTime
 };
 def chart: Fn(Input,Options) -> Array(String) = fn(ctx,opts) {
     let t = ctx.tree;
@@ -311,7 +312,7 @@ def chart: Fn(Input,Options) -> Array(String) = fn(ctx,opts) {
     let defaults = match ctx.row.bounds.pivot {Some(p) => (p.index,p.columns,p.values),None => ("","","")};
     let x = axis(if bar(c) {"category"} else {"x"},defaults.0,c != "Histogram",c == "ScatterChart");
     let mode = match get(opts,"x_axis") {Some(n) => label(t,config(t,n)),None => ""};
-    if mode == "Axis::Time" && !instant(column(ctx.row,x)) {fail!("Axis::Time requires Instant")} else { () };
+    if mode == "Axis::Time" && !instant(column(ctx.row,x).scalar) {fail!("Axis::Time requires Instant")} else { () };
     if mode == "Axis::Value" && !numeric(column(ctx.row,x)) {fail!("Axis::Value requires numeric x")} else { () };
     let wide = if c == "MultiBarChart" {Some(needed(opts,"metrics",c))} else {
         match get(opts,"series") {Some(n) => if kind(config(t,n)) == "List" {Some(n)} else {None},None => None}
@@ -339,7 +340,7 @@ def chart: Fn(Input,Options) -> Array(String) = fn(ctx,opts) {
             fail!("line-series-bound: at most 10 series")
         } else { () }
     } else { () };
-    let categorical = !line(c) || mode == "Axis::Category" || (mode == "" && !instant(column(ctx.row,x)) && !numeric(column(ctx.row,x)));
+    let categorical = !line(c) || mode == "Axis::Category" || (mode == "" && !instant(column(ctx.row,x).scalar) && !numeric(column(ctx.row,x)));
     if bar(c) || line(c) || c == "PieChart" || c == "Heatmap" {
         if categorical {[x,series]} else {[series]}
     } else {[]}
@@ -356,14 +357,23 @@ def table: Fn(Input,Options) -> () = fn(ctx,opts) {
     };
     if ctx.row.bounds.pivot == None && count > 15 {fail!("Table allows at most 15 displayed columns")} else { () }
 };
-def format: Fn(Input,q::ResultColumn,CstNode) -> () = fn(ctx,c,n) {
-    let date = c.scalar.logical == "LocalDate";
+type ZoneCheck = Fn(CstNode) -> Bool;
+def format: Fn(CstTree,CheckedExpression(Int),CstNode,ZoneCheck) -> () = fn(tree,c,n,zone) {
+    let date = c.logical == "LocalDate";
     if !date && !instant(c) {fail!("time format requires Instant or LocalDate")} else { () };
-    array::fold(record(ctx.tree,n,"time format",["time_zone","date_style"]),(),fn(acc,e) {
+    array::fold(record(tree,n,"time format",["time_zone","date_style"]),(),fn(acc,e) {
         if e.key == "date_style" {
-            choice(ctx.tree,e,if date {["DateStyle::Date"]} else {["DateStyle::Date","DateStyle::DateTime","DateStyle::Time"]})
-        } else if date || kind(e.value) == "Literal" {fail!("time_zone requires an Instant and a TimeZone")} else { () }
+            choice(tree,e,if date {["DateStyle::Date"]} else {["DateStyle::Date","DateStyle::DateTime","DateStyle::Time"]})
+        } else if date {fail!("LocalDate has no time_zone, use DateStyle::Date")}
+        else if !zone(e.value) {fail!("time_zone requires a nonnullable TimeZone")} else { () }
     })
+};
+pub def value_options: Fn(CstTree,CstNode,CheckedExpression(Int),ZoneCheck) -> () = fn(tree,node,c,zone) {
+    let attrs = entries(tree,par::child_nodes_named(grammar,node,"Attribute"),"attribute");
+    match get(attrs,"format") {Some(n) => format(tree,c,n,zone),None => ()};
+    match get(attrs,"precision") {
+        Some(value) => number_in(tree,{key:"precision",value}.ty!(Entry),0.0,12.0),None => (),
+    }
 };
 def scale: Fn(Input,q::ResultColumn,CstNode) -> () = fn(ctx,c,n) {
     if !numeric(c) {fail!("Table scale requires numeric storage")} else { () };
@@ -372,7 +382,7 @@ def scale: Fn(Input,q::ResultColumn,CstNode) -> () = fn(ctx,c,n) {
     let factor = number(ctx.tree,needed(opts,"factor","scale"),"scale factor");
     if factor <= 0.0 {fail!("scale requires a positive factor")} else { () }
 };
-pub def validate: Fn(CstTree,CstNode,q::Shape,String,Fn(CstNode) -> Option(q::Shape)) -> () = fn(tree,element,row,component,resolve) {
+pub def validate: Fn(CstTree,CstNode,q::Shape,String,Fn(CstNode) -> Option(q::Shape),ZoneCheck) -> () = fn(tree,element,row,component,resolve,zone) {
     let ctx:Input = {tree,row,component,resolve};
     let attrs = entries(tree,par::child_nodes_named(grammar,element,"Attribute"),"attribute");
     if component == "NetworkGraph" {
@@ -412,7 +422,7 @@ pub def validate: Fn(CstTree,CstNode,q::Shape,String,Fn(CstNode) -> Option(q::Sh
             };
             match key {
                 "labels" => {let caption = nonempty(tree,f.value,"Table label"); ()},
-                "formats" => format(ctx,col,f.value),
+                "formats" => format(tree,col.scalar,f.value,zone),
                 "scales" => if get(labels,f.key) != None {fail!("scales and value_labels conflict")} else {scale(ctx,col,f.value)},
                 _ => if component != "Table" && !has(targets,f.key) {fail!("value_labels requires a category or series field")}
                     else {lookup(ctx,f.key,f.value)},

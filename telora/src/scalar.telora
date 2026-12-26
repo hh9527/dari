@@ -45,7 +45,7 @@ pub type Inference = struct {
     at:Int, logical:Option(String), nullable:Option(Bool), errors:Array(String),
 };
 
-type Context = struct { model:PublishedModel, tree:CstTree, declaration:Declaration, prior:Array(Inference), outcomes:Array(q::Outcome), complete:Bool };
+type Context = struct { model:PublishedModel, tree:CstTree, bindings:Array(Declaration), declaration:Declaration, prior:Array(Inference), outcomes:Array(q::Outcome), complete:Bool };
 
 # All paths are qualified. The host supplies their values at execution time.
 pub def external_fields: Fn(Array(Inference),String) -> Array(ExternalField) = fn(inferences,name) {
@@ -442,6 +442,18 @@ def element: Fn(Context,Environment,CstNode,Bool) -> Component = fn(ctx,env,node
     };
     let checked = reports::with_diagnostics(fn(n:CstNode) {
         components::validate(tree,n,top);
+        # A shared format record keeps the bindings of its declaration, even
+        # when used inside an if-let branch that shadows a referenced name.
+        let zone = fn(value:CstNode) {
+            let scope = if value.start >= ctx.declaration.symbol.at {ctx.declaration} else {
+                array::fold(ctx.bindings,ctx.declaration,fn(owner,d) {
+                    if d.symbol.at <= value.start {d} else {owner}
+                })
+            };
+            match infer(ctx <~ {declaration:scope},env,value) {
+                Some(t) => t.logical == "TimeZone" && !t.nullable, None => False,
+            }
+        };
         array::flat_map(par::child_nodes_named(grammar,n,"Attribute"),fn(attr) {
             let parts = par::child_nodes(attr);
             let key = text(tree,parts[0]);
@@ -450,6 +462,7 @@ def element: Fn(Context,Environment,CstNode,Bool) -> Component = fn(ctx,env,node
             if name == "UseValue" && key == "ref" {
                 match infer(ctx,env,expr) {
                     Some(t) => if endpoint(t.logical) != None {fail!("UseValue requires a scalar")} else {
+                        display::value_options(tree,n,column_type(t),zone);
                         [{scalar:Some(column_type(t)),at:site,logical:t.logical,nullable:t.nullable,source:None}.ty!(InputType)]
                     },
                     None => fail!("UseValue requires a proved scalar reference"),
@@ -466,7 +479,7 @@ def element: Fn(Context,Environment,CstNode,Bool) -> Component = fn(ctx,env,node
                     None => fail!("missing table evidence for figure"),
                     Some(row) => {
                         let selected = display_input(ctx,row,name,key);
-                        if key == "data" {display::validate(tree,n,selected,name,fn(site:CstNode) {relation(ctx,site)})} else { () };
+                        if key == "data" {display::validate(tree,n,selected,name,fn(site:CstNode) {relation(ctx,site)},zone)} else { () };
                         [{scalar:None,at:site,logical:selected.kind,nullable:False,source:Some(selected.source)}.ty!(InputType)]
                     },
                 }
@@ -671,7 +684,7 @@ pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),
         let d = entry.1;
         let at = d.symbol.at;
         let name = d.symbol.name;
-        let ctx = {model,tree,declaration:d,prior:acc.1,outcomes,complete}.ty!(Context);
+        let ctx = {model,tree,bindings,declaration:d,prior:acc.1,outcomes,complete}.ty!(Context);
         let role = d.symbol.kind;
         let expected = if role == "ReportDecl" {"Report"} else if role == "AnswerDecl" {"Answer"} else {""};
         let empty:Inference = {scalar:None,steps:[],name,role,declared:None,components:[],record:None,shape:None,fields:[],at,logical:None,nullable:None,errors:[],guards:[]};
