@@ -121,7 +121,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             bridge.startProofs();
             check(program(aggregate),bridge.model);
             const base=JSON.parse(JSON.stringify(bridge.proofs().resolutions.at(-1)?.[1])).queries[0].result.intent;
-            assert.throws(()=>transform([...base.steps,{...terminal,kind:'into_scalar'}],base),/exact count column/);
+            assert.equal(transform([...base.steps,{...terminal,kind:'into_scalar'}],base).result_kind,'into_scalar');
             bridge.startProofs();
             const converted=program(top+' |> into_opt()');
             check(converted,bridge.model);
@@ -195,9 +195,13 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                 assert.equal(group.kind, 'group_by');
                 assert.equal(group.body.fields.length, 1);
                 const key = group.body.fields[0].value;
-                assert.equal(key.kind, 'identity');
-                assert.equal(key.node, source === matchedSlot ? 'node_1' : 'node_0');
-                assert.equal(request.source.inputs[0].steps.at(-1).body.fields.length, 1);
+                assert.equal(key.kind, source === matchedSlot ? 'output' : 'identity_column');
+                const inputs = request.source.inputs[0].steps.at(-1).body.fields;
+                assert.equal(inputs.length, 2);
+                const identity = inputs.find((f:{name:string})=>f.name === key.name);
+                const member = source === matchedSlot ? identity.value.args[0] : identity.value;
+                assert.equal(member.kind, 'member');
+                assert.equal(member.node, source === matchedSlot ? 'node_1' : 'node_0');
                 assert.equal(project.body.fields[0].value.name, 'group_input_0');
                 const result=response.shape;
                 const {sql} = bridge.bind(result.plan, []);
@@ -214,8 +218,8 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                             assert.deepEqual(db.prepare(sql).all().map(row => [row.name,row.n]), [['A',1],['A',1]]);
                         } finally { db.close(); }
                     }
-                    assert.equal(key.policy, 'deny_none');
-                    key.policy = 'allow_none';
+                    assert.equal(identity.value.name, 'deny_none');
+                    identity.value = member;
                     assert.throws(() => bridge.checkWire(JSON.stringify(request)), /Grouped projection requires/);
                 }
                 })});
