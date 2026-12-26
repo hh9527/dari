@@ -271,6 +271,11 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         if (!matches.length && /\b(arithmetic|addition|subtraction)\b|算术|加法|减法/.test(key) && manuals.has('ops::project')) {
           matches.push('ops::project');
         }
+        // Route documented child nodes to the same syntax as their parent.
+        if (!matches.length && /^[a-z][a-z0-9]*$/.test(key)) {
+          const tree = manuals.get('syntax::tree!');
+          if (tree && new RegExp('\\b' + key + '\\s*\\[', 'i').test(tree.body)) matches.push('syntax::tree!');
+        }
         // A component option may be documented only inside a manual.
         if (!matches.length && /^[a-z][a-z0-9]*_[a-z0-9_]+$/.test(key)) {
           const word = new RegExp('\\b' + key + '\\b');

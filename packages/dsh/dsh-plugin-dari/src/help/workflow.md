@@ -23,5 +23,6 @@
 
 - **问数与报表**：常规问答与趋势直接用 `Answer`；需要成体系汇报或用户要求报表/报告时组织为 `Report`，并在 `Answer` 中引用；日历或时区口径不明确时先澄清
 - **汇总与排名**：统计值按完整范围聚合，跨关系计数注意实体身份与一对多展开；排名用 `top`、`top_per` 或 `wide_per`，`top_per` 的排序只在组内有效。多行视口需要显式排序。展示多组明细时，在同一 `query!` 内接 `order_by(asc($.name)) |> fit_to_view()`，每个排序键都写 `asc` 或 `desc`。
+- **排名后继续查询**。每段远端管道写成 `data rows = query! { ... };`。保留全部并列第一可在投影后用 `filter($.score == max($.score))`。按榜单筛明细或带出分数前查 `faq::RANK_THEN_QUERY`，区分只判存在和需要右侧列两种情况。
 - **连接与分组**。`connect(deny_none(d->role) as p)` 用箭头导航，`d.field` 读取成员。按节点 `group_by({device: d, day: ...})` 后逐列投影 `project({key: d.id, ...})`，按实际身份键替换 `id`。普通多列分组逐列处理可空性，例如 `group_by({name: allow_none(d.name), day: d.day})`。
 - **趋势与多线**：先明确每条线与每个点的业务含义；多线合图可用 `pivot`，仅在需要按排名选线时使用排名参数

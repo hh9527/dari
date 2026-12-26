@@ -157,7 +157,9 @@ def member: Fn(q::Shape,String,Int,Bool) -> Scalar = fn(row,key,at,lift) {
     if lift && row.kind != "into_opt" {fail!("map_opt requires an optional row")} else { () };
     if row.kind == "into_one" || lift {
         match array::find(row.columns,fn(c) { c.name == key }) {
-            None => fail!(`unknown result column \{key}`),
+            None => if key == "has_boundary_tie" && row.boundary_tie {
+                fail!("has_boundary_tie 属于榜单结果。请在 top(1) 的表或可选结果上读取，解包后的行只有投影列。")
+            } else {fail!(`unknown result column \{key}`)},
             Some(c) => from_column(c.scalar) <~ {plan:site(at),nullable:lift || c.scalar.nullable},
         }
     } else if key == "has_boundary_tie" && (row.kind == "table" || (row.kind == "into_opt" && row.boundary_tie)) {
@@ -664,6 +666,9 @@ def result_shape: Fn(Context,Environment,CstNode,Option(Declared)) -> Option((q:
             if op != "into_one" && op != "into_opt" {None} else {
                 let inputs = if pipe {array::concat([[children[0]],args])} else {args};
                 if array::length(inputs) != 1 {fail!("expected a single table")} else { () };
+                if kind(unwrap_node(inputs[0])) == "QueryExpr" {
+                    fail!(`请将 \{op}() 放在 query! 的右花括号之前，或将查询先绑定为 data 再转换。`)
+                } else { () };
                 match relation(ctx,inputs[0]) {
                     None => None,
                     Some(r) => if r.kind != "table" {fail!(`\{op} requires Table(Schema)`)}

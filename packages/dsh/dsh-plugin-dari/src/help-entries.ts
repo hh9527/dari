@@ -12,7 +12,7 @@ export const operatorGroups = {
     sum: "`sum(列)` 求和，输入业务类型须允许 `Sum`。同一行两列相加用 `$.a + $.b`，见 `ops::project`。全表汇总用 `group_by({}) |> project({total: sum($.value)})`，即使上游已分组，另一次汇总也要重新声明分组。`Percent` 和 `Ratio` 默认不支持 `Sum`，两者之间换算仍不支持求和。若题目要求汇总多项利用率，先明确是各项等权平均、整体利用率还是已用总量。各项等权时先按业务口径为每项取一个利用率，再用 `avg`。整体利用率应分别汇总用量和容量后求比值，已用总量应对可加的用量求和。",
     avg: "`avg(列)` 对非空输入求算术平均，类型须允许 Mean。分组后用单参形式。对已投影的列，`avg($.value, $.key)` 可作为逐行 project 的独立字段或 filter 的比较阈值，保留每行所属分区的均值，分区内全空时返回空，见 `faq::FILTER_BY_AGGREGATE`。",
     min: "`min(列)` 取最小有效值，按输入契约检查。",
-    max: "`max(列)` 取最大有效值，按输入契约检查。",
+    max: "`max(列)` 取最大有效值。保留并列最大行可在投影后用 `filter($.value == max($.value))`，见 `faq::FILTER_BY_AGGREGATE`。",
     include_empty: "单一无载荷枚举键的 group_by |> project({键, 计数}) |> include_empty() 补齐未出现的枚举值，计数填 0。",
   },
   '透视与选列': {
@@ -21,8 +21,8 @@ export const operatorGroups = {
     first_last_decline: "在 `pivot` 的 `rank_columns` 或 `fit_to_view` 的 `columns` 中写 `desc(first_last_decline($.value))`，按首个有效值减末个有效值的正降幅排名。",
   },
   '可选值': {
-    into_opt: "将已证明至多一行的表（`0..=1`）转为 `Option(Schema)`。按业务排序取首行用 `order_by(...) |> top(1) |> into_opt()`；若查询已证明恒为 1 行（如无 HAVING 的全表汇总），建议改用 `into_one()` 直接解包。查询块内外均可写 `rows |> into_opt()`，不会截断多行结果。",
-    into_one: "将已证明恒为一行的表（`1..=1`，如无 HAVING / `deny_none(avg)` 的 `group_by({}) |> project({...})`）直接解包为非空 `Schema`，之后可直接通过 `row.字段` 读取各列而无需 `map_opt` + `unwrap_or(0)`。对 `top(1)`、含 HAVING `filter` 或 `deny_none(avg(...))` 等可能返回 0 行的查询会拒绝并提示改用 `into_opt()`。单值全表计数可直接写 `|> count()` 或 `|> count_distinct($.id)` 得 `Int`。",
+    into_opt: "将已证明至多一行的表（`0..=1`）转为 `Option(Schema)`。按业务排序取首行用 `order_by(...) |> top(1) |> into_opt()`；若查询已证明恒为 1 行（如无 HAVING 的全表汇总），建议改用 `into_one()` 直接解包。直接查询时写在 `query!` 的右花括号之前，已有命名表可另写 `data best = rows |> into_opt();`，不会截断多行结果。",
+    into_one: "将已证明恒为一行的表（`1..=1`，如无 HAVING / `deny_none(avg)` 的 `group_by({}) |> project({...})`）直接解包为非空 `Schema`（写在 `query!` 的右花括号之前，或另写 `data row = rows |> into_one();`），之后可直接通过 `row.字段` 读取各列而无需 `map_opt` + `unwrap_or(0)`。对 `top(1)`、含 HAVING `filter` 或 `deny_none(avg(...))` 等可能返回 0 行的查询会拒绝并提示改用 `into_opt()`。单值全表计数可直接写 `|> count()` 或 `|> count_distinct($.id)` 得 `Int`。",
     map_opt: "`map_opt(row, $.field)` 从可选行取字段，返回 `Option(T)`。无行或字段为空时返回 None。逐级选取可写 `$.x?.y`，其中 `x` 可空。",
     deny_none: "`filter(deny_none(t.name == target))` 在比较结果为 None 时排除该行。策略包住完整布尔条件，不能写 `deny_none(t.name) == target`。只检查有值时用 `is_some(t.name)`。查询谓词与 `connect` 默认采用此口径；用于可空否定或可选关联时可消除语义确认告警，用于分组键时在聚合前排空，用于投影时排除空值行并输出非空列。",
     allow_none: "`filter(allow_none(t.name == target))` 保留比较结果为 True 或 None 的行。策略包住完整布尔条件。用于 `connect` 时做左外连接并保留未匹配行，用于分组键时保留空组，用于投影时保留空值。",
