@@ -270,7 +270,7 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
  assert.equal(check(source,f.model).bindings.get('result')?.result?.maxRows,2);
 }
 
-// Check the model's actual regroup boundaries as well as the opaque host port.
+// The scan ends at take. Both dependent projections share one projected stage.
 import {fileURLToPath} from 'node:url';
 import {openModel} from './legacy-model.ts';
 const bridge=await openModel(process.argv[2]??fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm',import.meta.url)),'Sqlite');
@@ -284,16 +284,27 @@ try{
  assert.equal(result.bindings.get('result')?.result?.maxRows,2);
  const proofs=bridge.proofs().resolutions.filter(([key])=>JSON.parse(key)[0]==='compile_program');
  assert.equal(proofs.length,1);
- const {intent}=JSON.parse(JSON.stringify(proofs[0][1])).queries[0].result;
+ const {intent,plan}=JSON.parse(JSON.stringify(proofs[0][1])).queries[0].result;
  assert.equal(intent.source.kind,'regroup');
- const [middle]=intent.source.inputs;
- assert.equal(middle.source.kind,'regroup');
- const [inner]=middle.source.inputs;
+ assert.equal(intent.source.inputs.length,1);
+ const [inner]=intent.source.inputs;
+ assert.equal(inner.source.kind,'scan');
  assert.deepEqual(inner.steps.map((s:Ast)=>s.kind),['project','order_by','take']);
+ assert.deepEqual(inner.steps[1].body.terms,[{direction:'Asc',value:{kind:'output',name:'id'}}]);
  assert.equal(inner.steps[2].body.count,2);
- const [inc]=middle.steps[0].body.fields;
+ assert.deepEqual(intent.steps.map((s:Ast)=>s.kind),['project','project']);
+ const [compute,rename]=intent.steps;
+ assert.notEqual(compute.id,rename.id);
+ assert.deepEqual(plan.receipt.consumedStepIds,[compute.id,rename.id]);
+ assert.equal(plan.max_rows,2);
+ assert.equal(compute.body.fields.length,1);
+ const [inc]=compute.body.fields;
  assert.equal(inc.name,'incremented');
+ assert.equal(inc.value.kind,'binary');
  assert.equal(inc.value.op,'+');
  assert.deepEqual(inc.value.left,{kind:'output',name:'n'});
- assert.deepEqual(intent.steps[0].body.fields,[{name:'score',value:{kind:'output',name:'incremented'}}]);
+ assert.equal(inc.value.right.kind,'parameter');
+ assert.equal(inc.value.right.input_type,'Int');
+ assert.equal(inc.value.right.index,0);
+ assert.deepEqual(rename.body.fields,[{name:'score',value:{kind:'output',name:'incremented'}}]);
 }finally{bridge.close();}

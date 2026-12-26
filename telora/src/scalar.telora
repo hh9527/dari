@@ -23,10 +23,10 @@ use std::string as string;
 # References inherit the type but never re-emit their producer's instructions.
 pub type Action = enum { Lookup(String), Projection(Array(q::ResultColumn)), Calendar, Convert(Float), ScaleRight(Float), Bucket(String), ZonedBucket(String) };
 pub type Step = struct {at:Int,end:Int,action:Action};
-type Plan = struct {at:Int,steps:Array(Step)};
+type Plan = struct {at:Int,steps:Array(Step),known:Option(Int)};
 type Scalar = proof::CheckedExpression(Plan);
 type ColumnType = proof::CheckedExpression(Int);
-def site: Fn(Int) -> Plan = fn(at) { {at,steps:[]} };
+def site: Fn(Int) -> Plan = fn(at) { {at,steps:[],known:None} };
 def from_column: Fn(ColumnType) -> Scalar = fn(t) {
     {plan:site(t.plan),logical:t.logical,storage:t.storage,nullable:t.nullable,encoding:t.encoding,measure:t.measure}
 };
@@ -34,7 +34,7 @@ def column_type: Fn(Scalar) -> ColumnType = fn(t) {
     {plan:t.plan.at,logical:t.logical,storage:t.storage,nullable:t.nullable,encoding:t.encoding,measure:t.measure}
 };
 type Environment = Array((Int,Scalar));
-pub type ExternalField = struct { name:String, logical:String, nullable:Bool };
+pub type ExternalField = struct { name:String, logical:String, nullable:Bool, known:Option(Int) };
 pub type Guard = struct { steps:Array(Step), at:Int, end:Int, resolved:Bool, errors:Array(String) };
 pub type InputType = struct {labels:Array(display::LabelPlan),scalar:Option(ColumnType),at:Int,logical:String,nullable:Bool,source:Option(String)};
 pub type Component = struct {name:String,at:Int,end:Int,inputs:Array(InputType),errors:Array(String),error_spans:Array((Int,Int))};
@@ -178,7 +178,7 @@ def mapped: Fn(Context,Environment,Array(CstNode),Int,Int) -> Option(Scalar) = f
         Some((row,steps)) => {
             let output = member(row,text(ctx.tree,parts[1]),at,True);
             let step:Step = {at,end,action:Action::Projection(row.columns)};
-            Some(output <~ {plan:{at,steps:array::push(steps,step)}.ty!(Plan)})
+            Some(output <~ {plan:{at,steps:array::push(steps,step),known:None}.ty!(Plan)})
         }, None => None,
     }
 };
@@ -222,14 +222,19 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
         let raw = text(tree,node);
         if string::starts_with(raw,"\"") { Some(scalar(at,"String",ResultType::String)) }
         else if string::contains(raw,".") { Some(scalar(at,"Float",ResultType::Float)) }
-        else { Some(scalar(at,"Int",ResultType::Int)) }
+        else {
+            let known = match json::decode@[Int](raw) {
+                Ok(n) => if n >= 0 && n <= 9007199254740991 {Some(n)} else {None}, Err(_) => None
+            };
+            Some(scalar(at,"Int",ResultType::Int) <~ {plan:site(at) <~ {known}})
+        }
     } else if tag == "PathName" {
         let name = text(tree,node);
         if name == "True" || name == "False" { Some(scalar(at,"Bool",ResultType::Bool)) }
         else { match array::find(ctx.declaration.references,fn(r) { r.at == at }) {
             None => symbolic_value(ctx,at,name),
             Some(r) => match array::find(env,fn(entry) { Some(entry.0) == r.target }) {
-                Some(entry) => Some(entry.1 <~ {plan:site(at)}), None => None,
+                Some(entry) => Some(entry.1 <~ {plan:site(at) <~ {known:entry.1.plan.known}}), None => None,
             },
         } }
     } else if tag == "FieldAccess" && count == 2 {
@@ -279,7 +284,7 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
                         None => input.plan.steps,
                         Some(d) => array::push(input.plan.steps,{at,end:par::node_trimmed_span(tree,node).1,action:Action::Lookup(d.name)}.ty!(Step))
                     };
-                    Some(from_column(output) <~ {plan:{at,steps}.ty!(Plan)})
+                    Some(from_column(output) <~ {plan:{at,steps,known:None}.ty!(Plan)})
                 }
             }
         } else if name != "convert" {None} else if array::length(args) != 2 || kind(unwrap_node(args[1])) != "PathName" {
@@ -300,7 +305,7 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
                     };
                     let end = par::node_trimmed_span(tree,node).1;
                     let steps = array::push(x.plan.steps,{at,end,action:Action::Convert(factor)}.ty!(Step));
-                    Some(from_column(result) <~ {logical:unit,plan:{at,steps}.ty!(Plan)})
+                    Some(from_column(result) <~ {logical:unit,plan:{at,steps,known:None}.ty!(Plan)})
                 },
             }
         }
@@ -317,7 +322,7 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
             Some(t) => {
                 let extra = array::slice(local,array::length(env),array::length(local));
                 let steps = array::concat([array::flat_map(extra,fn(b) {b.1.plan.steps}),t.plan.steps]);
-                Some(t <~ {plan:{at,steps}.ty!(Plan)})
+                Some(t <~ {plan:t.plan <~ {at,steps}})
             }, None => None,
         }
     } else if (tag == "Expr" || tag == "Parenthesized" || tag == "Argument") && count == 1 {
@@ -377,7 +382,10 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
                     let steps = array::flat_map(inferred,fn(x) {x.plan.steps});
                     let end = par::node_trimmed_span(tree,node).1;
                     let steps = match action {Some(a) => array::push(steps,{at,end,action:a}.ty!(Step)),None => steps};
-                    Some(t <~ {plan:{at,steps}.ty!(Plan)})
+                    let known = if t.logical == "Duration" && !t.nullable && array::length(inferred) == 1 && inferred[0].logical == "Int" {
+                        match inferred[0].plan.known {Some(n) => q::duration_millis(name,n), None => None}
+                    } else {None};
+                    Some(t <~ {plan:{at,steps,known}.ty!(Plan)})
                 },
             }
         }
@@ -880,7 +888,7 @@ pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),
             }
         })(roots[entry.0]);
         match checked {
-            Ok((Some((Some(t),info)),_)) => (array::push(acc.0,(at,t <~ {plan:site(at)})),array::push(acc.1,info <~ {scalar:Some(column_type(t)),steps:t.plan.steps})),
+            Ok((Some((Some(t),info)),_)) => (array::push(acc.0,(at,t <~ {plan:site(at) <~ {known:t.plan.known}})),array::push(acc.1,info <~ {scalar:Some(column_type(t)),steps:t.plan.steps})),
             Ok((Some((None,info)),_)) => (acc.0,array::push(acc.1,info)),
             Ok(_) => (acc.0,array::push(acc.1,result)),
             Err(ds) => (acc.0,array::push(acc.1,result <~ {errors:array::map(ds,fn(diagnostic) { diagnostic.message })})),
@@ -892,11 +900,11 @@ def endpoint: Fn(String) -> Option(String) = fn(name) {
     match name { "TimeRange" => Some("Instant"), "DateRange" => Some("LocalDate"), _ => None }
 };
 def exported: Fn(String,Scalar) -> Array(ExternalField) = fn(name,t) {
-    let root = {name,logical:t.logical,nullable:t.nullable}.ty!(ExternalField);
+    let root = {name,logical:t.logical,nullable:t.nullable,known:t.plan.known}.ty!(ExternalField);
     match endpoint(t.logical) {
         None => [root],
         Some(logical) => array::concat([[root],array::map(["start","end"],fn(key) {
-            {name:`\{name}.\{key}`,logical,nullable:t.nullable}.ty!(ExternalField)
+            {name:`\{name}.\{key}`,logical,nullable:t.nullable,known:None}.ty!(ExternalField)
         })]),
     }
 };
@@ -922,7 +930,7 @@ def context_fields: Fn(CstTree,CstNode,String) -> Array(ExternalField) = fn(tree
             "Context::Now" => "Instant", "Context::ClientTz" => "TimeZone",
             _ => fail!("context! requires Context::Now or Context::ClientTz"),
         };
-        array::push(fields,{name:path,logical,nullable:False}.ty!(ExternalField))
+        array::push(fields,{name:path,logical,nullable:False,known:None}.ty!(ExternalField))
     })
 };
 def variant: Fn(Int,String) -> Option(Scalar) = fn(at,name) {
