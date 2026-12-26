@@ -1,3 +1,6 @@
+pub mod tree;
+pub mod scalar;
+use crate::scalar::{analyze, Inference};
 pub mod binding;
 use crate::binding::{bind, Declaration};
 use crate::syntax::{grammar};
@@ -11,6 +14,7 @@ pub type Parsed = struct {
     contract_id: String,
     text: String,
     errors: Array(Finding),
+    inferences: Array(Inference),
     bindings: Array(Declaration),
     declarations: Array((Int, Int)),
 };
@@ -27,6 +31,7 @@ def error_span: Fn(par::CstTree, Int) -> (Int, Int) = fn(tree, index) {
 
 pub def parse: Fn(publication::PublishedModel, String) -> Parsed = fn(model, source) {
     let tree = par::parse_grammar(grammar, source);
+    let bindings = bind(tree);
     let errors = array::map(tree.errors, fn(e) {
         let span = error_span(tree, e.0);
         {
@@ -38,7 +43,7 @@ pub def parse: Fn(publication::PublishedModel, String) -> Parsed = fn(model, sou
         contract_id: model.contract_id,
         text: par::node_text(tree, tree.root),
         errors,
-        bindings: bind(tree),
+        bindings, inferences: if errors == [] { analyze(model,tree,bindings) } else { [] },
         declarations: array::map(par::child_nodes(tree.root), fn(n) { par::node_trimmed_span(tree, n) }),
     }.ty!(Parsed)
 };

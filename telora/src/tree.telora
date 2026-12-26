@@ -1,0 +1,38 @@
+use crate::syntax::{grammar};
+use std::array as array;
+use std::parser as par;
+use std::parser::{CstNode};
+
+# A branch produces a sequence. The selected branch is spliced at the
+# conditional's position, without introducing a wrapper component.
+pub type TreeNodes = struct { items: Array(TreeNode) };
+pub type TreeNode = enum {
+    Text(CstNode),
+    Element((CstNode, TreeNodes)),
+    Conditional((CstNode, Option(CstNode), TreeNodes, TreeNodes)),
+};
+
+def required: Fn(CstNode,String) -> CstNode = fn(node,name) {
+    match par::first_child_named(grammar,node,name) {
+        Some(child) => child,
+        None => fail!("missing tree syntax node",name),
+    }
+};
+
+pub def nodes: Fn(CstNode) -> TreeNodes = fn(node) {
+    let items = match par::node_kind_name(grammar,node) {
+        "Text" => [TreeNode::Text(node)],
+        "Element" => {
+            let children = match par::first_child_named(grammar,node,"Children") {
+                Some(list) => nodes(list), None => {items:[]}.ty!(TreeNodes),
+            };
+            [TreeNode::Element((node,children))]
+        },
+        "Conditional" => [TreeNode::Conditional((
+            required(node,"Condition"), par::first_child_named(grammar,node,"PatternName"),
+            nodes(required(node,"ThenChildren")),nodes(required(node,"ElseChildren")),
+        ))],
+        _ => array::flat_map(par::child_nodes(node),fn(child) { nodes(child).items }),
+    };
+    {items}.ty!(TreeNodes)
+};

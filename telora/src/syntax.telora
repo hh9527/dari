@@ -14,7 +14,7 @@ pub def grammar: par::CompiledGrammar = par::define_grammar({
         par::lex_lits("Code", [
             ("Data","data"),("Type","type"),("Report","report"),("Answer","answer"),
             ("Query","query"),("Tree","tree"),("Context","context"),("As","as"),
-            ("Do","do"),("Let","let"),("If","if"),("Else","else"),("In","in"),("NotIn","not_in"),
+            ("Do","do"),("Let","let"),("If","if"),("Some","Some"),("Else","else"),("In","in"),("NotIn","not_in"),
             ("L","("),("R",")"),("LB","{"),("RB","}"),("LS","["),("RS","]"),
             ("Semi",";"),("Comma",","),("Colon",":"),("Path","::"),("Dot","."),("Dollar","$"),
             ("Eq","="),("Bang","!"),("Arrow","->"),("Pipe","|>"),("Optional","?"),("Amp","&"),
@@ -31,7 +31,7 @@ pub def grammar: par::CompiledGrammar = par::define_grammar({
             seq([t("Type"),r("Name"),expect("Eq"),r("TypeExpr").req()]).node("TypeDecl"),
             seq([t("Report"),r("Name"),expect("Eq"),r("Expr").req()]).node("ReportDecl"),
             seq([t("Answer"),r("Expr").req()]).node("AnswerDecl")]),expect("Semi")])),
-        rule("Name",one(["Id","Data","Type","Report","Answer","Query","Tree","Context","As","Let","If","Else","In","NotIn"])),
+        rule("Name",one(["Id","Data","Type","Report","Answer","Query","Tree","Context","As","Let","If","Some","Else","In","NotIn"])),
         rule("PathName",seq([r("Name"),seq([t("Path"),r("Name")]).many()])),
         rule("TypeExpr",seq([r("TypeAtom"),seq([t("Amp"),r("TypeAtom").req()]).many()])),
         rule("TypeAtom",seq([r("PathName"),choice([r("TypeField").sep_by_trailing("Comma").delim("LB","RB"),r("TypeExpr")]).delim("L","R").opt()])),
@@ -44,11 +44,11 @@ pub def grammar: par::CompiledGrammar = par::define_grammar({
         rule("Expr",pratt({
             atom: choice([
                 seq([t("Query"),t("Bang"),seq([r("Expr"),t("Semi").opt()]).delim("LB","RB")]).try().node("QueryExpr"),
-                seq([t("Tree"),t("Bang"),r("Element").delim("LB","RB")]).try().node("TreeExpr"),
+                seq([t("Tree"),t("Bang"),r("Child").sep_by_trailing("Comma").delim("LB","RB")]).try().node("TreeExpr"),
                 seq([t("Context"),t("Bang"),r("Object")]).try().node("ContextExpr"),
                 seq([t("Do"),seq([r("Local").many(),r("Expr"),t("Semi").opt()]).delim("LB","RB")]).node("Block"),
-                seq([r("PathName"),seq([t("LS"),t("Num"),t("RS")]).try().node("Index").many()]),one(["String","Num","Dollar"]),r("Object"),
-                r("Expr").sep_by_trailing("Comma").delim("LS","RS").node("List"),r("Expr").delim("L","R")]),
+                seq([r("PathName"),seq([t("LS"),t("Num"),t("RS")]).try().node("Index").many()]),one(["String","Num"]).node("Literal"),t("Dollar").node("Current"),r("Object"),
+                r("Expr").sep_by_trailing("Comma").delim("LS","RS").node("List"),r("Expr").delim("L","R").node("Parenthesized")]),
             prefix: [prefix(80,"Minus","Unary"),prefix(80,"Bang","Unary"),prefix(80,"Optional","OptionalTrait")],
             infix: [left(5,"Pipe","Pipeline"),left(10,"Or","Binary"),left(20,"And","Binary"),
                 left(30,"Equal","Binary"),left(30,"Ne","Binary"),left(30,"In","Binary"),left(30,"NotIn","Binary"),
@@ -60,7 +60,13 @@ pub def grammar: par::CompiledGrammar = par::define_grammar({
         rule("Local",seq([t("Let"),r("Name"),expect("Eq"),r("Expr"),expect("Semi")])),
         rule("Element",seq([r("Name"),r("Attribute").sep_by_trailing("Comma").delim("L","R").opt(),r("Children").opt()])),
         rule("Attribute",seq([r("Name"),expect("Eq"),r("Expr").req()])),
-        rule("Children",choice([r("Conditional"),t("String"),r("Element")]).sep_by_trailing("Comma").delim("LS","RS")),
-        rule("Conditional",seq([t("If"),seq([t("Let"),r("Name"),r("Name").delim("L","R"),expect("Eq")]).opt(),r("Expr"),r("Children"),expect("Else"),r("Children")])),
+        rule("Child",choice([r("Conditional"),t("String").node("Text"),r("Element"),r("Children")])),
+        rule("Children",r("Child").sep_by_trailing("Comma").delim("LS","RS")),
+        # Each branch has the same TreeNodes type as the enclosing sequence.
+        rule("Conditional",seq([
+            t("If"),seq([t("Let"),expect("Some"),r("Name").node("PatternName").delim("L","R"),expect("Eq")]).opt(),
+            r("Expr").req().node("Condition"),r("Children").req().node("ThenChildren"),
+            expect("Else"),r("Children").req().node("ElseChildren"),
+        ])),
     ],
 });

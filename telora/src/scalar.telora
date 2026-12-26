@@ -1,0 +1,175 @@
+use crate::syntax::{grammar};
+use crate::tree::{nodes,TreeNode,TreeNodes};
+use crate::binding::{Declaration};
+use ontology::intent::{ResultType};
+use ontology::publication::{PublishedModel};
+use ontology::typed_expression as proof;
+use ontology::typed_expression::{ExpressionOperator as Op};
+use std::array as array;
+use std::diagnostics as reports;
+use std::parser as par;
+use std::parser::{CstTree,CstNode};
+use std::string as string;
+
+# The plan for a scalar expression is its source site. No SQL is emitted.
+type Scalar = proof::CheckedExpression(Int);
+type Environment = Array((Int,Scalar));
+type Context = struct { model:PublishedModel, tree:CstTree, declaration:Declaration };
+pub type Guard = struct { at:Int, resolved:Bool, errors:Array(String) };
+pub type Inference = struct {
+    guards:Array(Guard),
+    at:Int, logical:Option(String), nullable:Option(Bool), errors:Array(String),
+};
+
+def kind: Fn(CstNode) -> String = fn(n) { par::node_kind_name(grammar,n) };
+def text: Fn(CstTree,CstNode) -> String = fn(tree,n) {
+    string::join(array::map(par::all_token_indices(tree,n),fn(i) { par::token_text(tree,i) }),"")
+};
+def scalar: Fn(Int,String,ResultType) -> Scalar = fn(plan,logical,storage) {
+    {plan,logical,storage,nullable:False,encoding:None,measure:None}.ty!(Scalar)
+};
+def primitive: Fn(Scalar) -> Bool = fn(x) { x.logical == "Int" || x.logical == "Float" };
+def operation: Fn(String) -> Option(Op) = fn(name) {
+    match name {
+        "&&" => Some(Op::And), "||" => Some(Op::Or), "!" => Some(Op::Not),
+        "case_when" => Some(Op::Conditional), "unwrap_or" => Some(Op::Default), "or" => Some(Op::Alternative),
+        "is_some" => Some(Op::NullTest(True)), "is_none" => Some(Op::NullTest(False)),
+        _ => if array::any(["+","-","*","/","%","ratio","growth_rate","difference"],fn(s) { s == name }) {
+            Some(Op::Arithmetic(name))
+        } else { match proof::comparison_filter_op(name) {
+            Some(op) => Some(Op::Compare(op)), None => None,
+        } },
+    }
+};
+def apply: Fn(Context,Int,String,Array(Scalar)) -> Option(Scalar) = fn(ctx,at,name,args) {
+    if name == "-" && array::length(args) == 1 {
+        if !primitive(args[0]) { fail!("unary minus requires a number") } else { Some(args[0] <~ {plan:at}) }
+    } else { match operation(name) {
+        Some(op) => Some(proof::infer_scalar(op,args,ctx.model.scalar_types,at)),
+        None => match array::find(ctx.model.units,fn(u) { u.name == name }) {
+            None => None,
+            Some(unit) => {
+                if array::length(args) != 1 || !primitive(args[0]) || args[0].nullable || (unit.base == "Int" && args[0].logical != "Int") { fail!("unit requires a numeric value") } else { () };
+                Some(scalar(at,unit.name,if unit.base == "Int" { ResultType::Int } else { ResultType::Float }))
+            },
+        },
+    } }
+};
+
+# None means the expression needs a non-scalar, host or query type. It never
+# counts as a proof, and no dependent expression can use it as a value.
+def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) {
+    let tree = ctx.tree;
+    let at = par::node_trimmed_span(tree,node).0;
+    let tag = kind(node);
+    let children = par::child_nodes(node);
+    let count = array::length(children);
+    if tag == "Literal" {
+        let raw = text(tree,node);
+        if string::starts_with(raw,"\"") { Some(scalar(at,"String",ResultType::String)) }
+        else if string::contains(raw,".") { Some(scalar(at,"Float",ResultType::Float)) }
+        else { Some(scalar(at,"Int",ResultType::Int)) }
+    } else if tag == "PathName" {
+        let name = text(tree,node);
+        if name == "True" || name == "False" { Some(scalar(at,"Bool",ResultType::Bool)) }
+        else { match array::find(ctx.declaration.references,fn(r) { r.at == at }) {
+            None => None,
+            Some(r) => match array::find(env,fn(entry) { Some(entry.0) == r.target }) {
+                Some(entry) => Some(entry.1 <~ {plan:at}), None => None,
+            },
+        } }
+    } else if tag == "Block" && count > 0 {
+        let local = array::fold(par::child_nodes_named(grammar,node,"Local"),env,fn(scope,binding) {
+            let parts = par::child_nodes(binding);
+            if array::length(parts) != 2 { scope } else { match infer(ctx,scope,parts[1]) {
+                Some(t) => array::push(scope,(par::node_trimmed_span(tree,parts[0]).0,t)), None => scope,
+            } }
+        });
+        infer(ctx,local,children[count-1])
+    } else if (tag == "Expr" || tag == "Parenthesized" || tag == "Argument") && count == 1 {
+        infer(ctx,env,children[0])
+    } else if tag == "Binary" || tag == "Unary" || tag == "Call" || tag == "Pipeline" {
+        let pipe = tag == "Pipeline";
+        let call = if pipe && count == 2 { children[1] } else { node };
+        let parts = par::child_nodes(call);
+        let tokens = par::child_token_indices(tree,node);
+        let named = kind(call) == "Call" && array::length(parts) == 2;
+        let name = if named { text(tree,parts[0]) } else if array::length(tokens) == 1 { par::token_text(tree,tokens[0]) } else { "" };
+        let args = if named {
+            let values = par::child_nodes_named(grammar,parts[1],"Argument");
+            if pipe { array::concat([[children[0]],values]) } else { values }
+        } else { children };
+        let inferred = array::flat_map(args,fn(n) { match infer(ctx,env,n) { Some(t) => [t], None => [] } });
+        if array::length(inferred) != array::length(args) { None } else { apply(ctx,at,name,inferred) }
+    } else { None }
+};
+
+# Both alternatives have type TreeNodes. Only their scopes differ.
+def guards: Fn(Context,Environment,TreeNodes) -> Array(Guard) = fn(ctx,env,sequence) {
+    array::flat_map(sequence.items,fn(item) { match item {
+        TreeNode::Text(_) => [],
+        TreeNode::Element(pair) => guards(ctx,env,pair.1),
+        TreeNode::Conditional(parts) => {
+            let (condition,pattern,yes,no) = parts;
+            let at = par::node_trimmed_span(ctx.tree,condition).0;
+            let checked = reports::with_diagnostics(fn(c:CstNode) {
+                match par::first_child_named(grammar,c,"Expr") {
+                    None => None,
+                    Some(expr) => match infer(ctx,env,expr) {
+                        None => None,
+                        Some(t) => match pattern {
+                            Some(_) => if t.nullable { Some(t) } else { fail!("if let Some requires Option(T)") },
+                            None => if t.logical != "Bool" || t.nullable { fail!("tree condition requires nonnullable Bool") } else { Some(t) },
+                        },
+                    },
+                }
+            })(condition);
+            let branch_scope = match (pattern,checked) {
+                (Some(name),Ok((Some(t),_))) => array::push(env,(par::node_trimmed_span(ctx.tree,name).0,t <~ {nullable:False})),
+                _ => env,
+            };
+            let status = match checked {
+                Ok((Some(_),_)) => {at,resolved:True,errors:[]}.ty!(Guard),
+                Ok(_) => {at,resolved:False,errors:[]}.ty!(Guard),
+                Err(ds) => {at,resolved:False,errors:array::map(ds,fn(d) { d.message })}.ty!(Guard),
+            };
+            array::concat([[status],guards(ctx,branch_scope,yes),guards(ctx,env,no)])
+        },
+    } })
+};
+
+def tree_value: Fn(CstNode) -> Option(TreeNodes) = fn(node) {
+    if kind(node) == "TreeExpr" { Some(nodes(node)) }
+    else if array::any(["Declaration","DataDecl","ReportDecl","AnswerDecl","Expr","Parenthesized"],fn(k) { k == kind(node) }) {
+        array::fold(par::child_nodes(node),None.ty!(Option(TreeNodes)),fn(found,child) {
+            match found { Some(_) => found, None => tree_value(child) }
+        })
+    } else { None }
+};
+
+pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration)) -> Array(Inference) = fn(model,tree,bindings) {
+    let roots = par::child_nodes_named(grammar,tree.root,"Declaration");
+    array::fold(array::enumerate(bindings),([].ty!(Environment),[].ty!(Array(Inference))),fn(acc,entry) {
+        let d = entry.1;
+        let at = d.symbol.at;
+        let ctx = {model,tree,declaration:d}.ty!(Context);
+        let result = match tree_value(roots[entry.0]) {
+            Some(items) => {at,logical:Some("TreeNodes"),nullable:Some(False),errors:[],guards:guards(ctx,acc.0,items)}.ty!(Inference),
+            None => {at,logical:None,nullable:None,errors:[],guards:[]}.ty!(Inference),
+        };
+        let checked = reports::with_diagnostics(fn(root:CstNode) {
+            match par::first_child_named(grammar,root,"DataDecl") {
+                None => None,
+                Some(data) => match par::first_child_named(grammar,data,"Expr") {
+                    Some(expr) => if d.problems == [] { infer(ctx,acc.0,expr) } else { None },
+                    None => None,
+                },
+            }
+        })(roots[entry.0]);
+        match checked {
+            Ok((Some(t),_)) => (array::push(acc.0,(at,t)),array::push(acc.1,result <~ {logical:Some(t.logical),nullable:Some(t.nullable)})),
+            Ok(_) => (acc.0,array::push(acc.1,result)),
+            Err(ds) => (acc.0,array::push(acc.1,result <~ {errors:array::map(ds,fn(diagnostic) { diagnostic.message })})),
+        }
+    }).1
+};

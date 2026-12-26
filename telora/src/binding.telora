@@ -79,15 +79,14 @@ def walk: Fn(CstTree, CstNode, State) -> State = fn(tree, node, state) {
             },
         }
     } else if tag == "Conditional" {
-        let names = par::child_nodes_named(grammar,node,"Name");
-        let yes = par::first_child_named(grammar,node,"Children");
+        let pattern = par::first_child_named(grammar,node,"PatternName");
         array::fold(children,state,fn(acc,child) {
-            match (array::get(names,1),yes) {
-                (Some(name),Some(branch)) => if child.start == branch.start && kind(child) == "Children" {
+            match pattern {
+                Some(name) => if kind(child) == "ThenChildren" {
                     let inner = enter(acc <~ {scope:acc.scope <~ {current:[]}},symbol(tree,name,"Pattern"));
                     walk(tree,child,inner) <~ {scope:acc.scope}
                 } else { walk(tree,child,acc) },
-                _ => walk(tree,child,acc),
+                None => walk(tree,child,acc),
             }
         })
     } else {
