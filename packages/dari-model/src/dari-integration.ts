@@ -1,3 +1,4 @@
+import {frontendProgram} from './frontend.ts';
 import {readFileSync} from 'node:fs';
 import {check} from '@local/dari-core';
 import {packProgram,loadProgram,type CompiledProgram} from './program.ts';
@@ -23,6 +24,10 @@ export async function createIntegration(options:Options){
  const proofCapture: {startProofs():void; resetProofs():void; proofs():ModelProofs}=bridge;
  const settings={host:dariHost,contextContractId:'dari-context/v2',contextType:{kind:'schema',fields:{now:scalar('Instant'),epochMillis:scalar('Instant'),timeZone:{kind:'option',inner:scalar('String')}}}};
  return {...execution,checker,modelAbiTimeout:()=>bridge.stats.timeout?.modelAbiOperation,
+  compileFrontend(source:string){
+   if(typeof source!=='string'||Buffer.byteLength(source)>262144)throw Error('Expected source up to 256 KiB');
+   return packProgram(frontendProgram(source,bridge,settings),dialect,bridge.contract.codec_descriptors,bridge.codecs);
+  },
   compile(source:string){
    if(typeof source!=='string'||Buffer.byteLength(source)>262144)throw Error('Expected source up to 256 KiB');
    const program=check(source,checker,settings);

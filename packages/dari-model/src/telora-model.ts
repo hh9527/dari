@@ -31,8 +31,8 @@ type QueryProgram={
     conversions:{name:string;kind:string}[];
     projections?:{name:string;source:string;member:string;optional:boolean}[];
 };
-type Outcome<T>={exports:{name:string;column:number;lift:boolean}[];name:string;diagnostics:import('@local/dari-core').ModelDiagnostic[];blocked:string[];result:T|null};
-type CompiledQuery={
+export type Outcome<T>={exports:{name:string;column:number;lift:boolean}[];name:string;diagnostics:import('@local/dari-core').ModelDiagnostic[];blocked:string[];result:T|null};
+export type CompiledQuery={
     type:Pick<WireTemplate,'ordering'|'boundary_tie'|'columns'|'min_rows'|'max_rows'|'key_columns'|'result_evidence'|'container'|'receipt'|'result_kind'|'viewport'|'pivot'|'pivot_index_bound'|'pivot_column_bound'>;
     plan:WireTemplate;
     intent:{steps:{id:string}[]};
@@ -550,7 +550,18 @@ async function buildModelBridge(request:RequestModel,implementationId:string,dia
             return results;
         };
     }
-    return {model,bind,compileProgram,compileQueryAst,stats,contract,codecs,
+    function frontend(source:string){
+        const start=performance.now();
+        try{return resolve('dari.queries',{source,dialect});}
+        finally{stats.checkMs.push(performance.now()-start);}
+    }
+    function loadQuery(result:Omit<CompiledQuery,'type'>&{evidence:CompiledQuery['type']},environment:QueryExternal[]){
+        const verified=verifyQuery({...result,type:result.evidence},environment);
+        const {constants,parameterTypes,...checked}=verified.plan;
+        return checkedShape({...checked,...verified.type},{constants,parameterTypes});
+    }
+    return {model,bind,compileProgram,compileQueryAst,stats,contract,codecs,frontend,loadQuery,
+        typesByLogical:parsed.typesByLogical,withMeasure:parsed.withMeasure,
         proofs(){return {contract,implementationId,dialect,virtualSubDatasets:resolvedVirtualSubDatasets,abstractDatasetUnions:resolvedAbstractDatasetUnions,relationPaths:resolvedRelationPaths,resolutions:[...resolutions]};},
         startProofs(){resolutions.clear();recording=true;},
         resetProofs(){resolutions.clear();recording=false;},

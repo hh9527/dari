@@ -1,3 +1,5 @@
+export {calendarFunctions} from './calendar.ts';
+export {bindQueryResult} from "../../../../lab-ontology/query/src/compiler.ts";
 export {sourceMemberHints} from "../../../../lab-ontology/query/src/surface.ts";
 export {editorFunctions,builtinTypes,contextSelectors,check,analyze,show,same,optional,present,projectionType} from './compiler.ts';
 export type {Type,Program,Binding,CheckOptions,CheckedReference} from './compiler.ts';

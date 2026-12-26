@@ -1,0 +1,140 @@
+import {bindQueryResult,builtinTypes,DiagnosticFailure,SourceOffsets,optional,MAX_RESULT_ROWS,
+ type CheckOptions,type Diagnostic,type Program,type Type,type Node} from '@local/dari-core';
+import type {openModel,CompiledQuery,Outcome} from './telora-model.ts';
+import {decodeOperations} from './frontend-operations.ts';
+import {prepareFigures} from './frontend-figures.ts';
+
+type Bridge=Awaited<ReturnType<typeof openModel>>;
+type Query=Omit<CompiledQuery,'type'>&{evidence:CompiledQuery['type']};
+type Scalar={logical:string;storage:string;nullable:boolean;measure?:Parameters<Bridge['withMeasure']>[1]};
+type Column={name:string;scalar:Scalar};
+type External={name:string;logical:string;nullable:boolean};
+type Inference={components:{at:number;inputs:{source:string|null}[]}[];name:string;role:string;logical:string;nullable:boolean;fields:External[];record:Column[]|null;
+ declared:{Atom?:Scalar;Schema?:Column[];OptionalRow?:Column[];Table?:Column[]}|null;
+ shape:{source:string;kind:string;columns:Column[];bounds:{min_rows:number;max_rows:number}}|null};
+type Analysis={parsed:{contract_id:string;inferences:Inference[]};operations:unknown[]|null;
+ issues:{code:string;message:string;start_byte:number;end_byte:number;asset:string|null;severity:string;suggestion:string|null}[];
+ batch:{accepted:boolean;queries:Outcome<Query>[];variants:Outcome<Query>[]} | null};
+
+// Deserialize the result of one complete compiler request. No lookup here may
+// call back into the model, acquire a database or evaluate a runtime value.
+export function frontendProgram(source:string,bridge:Bridge,settings:CheckOptions):Program {
+ const {model}=bridge;
+ const {parsed,operations,issues,batch}:Analysis=bridge.frontend(source);
+ if(parsed.contract_id!==model.contractId)throw Error('Unexpected program contract');
+ const offsets=new SourceOffsets(source);
+ const diagnostics:Diagnostic[]=issues.map(i=>{
+  const span=offsets.toChars({start:i.start_byte,end:i.end_byte});
+  if(!span&&i.start_byte!==i.end_byte)throw Error('Invalid compiler diagnostic span');
+  const at=span?.start??0,end=span?.end??at;
+  return {at,end,expression:source.slice(at,end),asset:i.asset??undefined,code:i.code,message:i.message,
+   stage:i.code==='syntax'?'syntax':i.code==='model-capability'?'model':'type',
+   suggestion:i.suggestion??undefined,severity:i.severity==='Warning'?'warning':'error'};
+ });
+ if(diagnostics.some(d=>d.severity==='error'))throw new DiagnosticFailure(source,diagnostics);
+ if(!operations||!batch?.accepted)throw Error('Incomplete compiler response');
+ const types=new Map(Object.entries({...builtinTypes,...settings.host?.types,...model.types}));
+ function scalar({logical,nullable,storage,measure}:Scalar):Type {
+  const base=types.get(logical)??bridge.typesByLogical.get(logical)??model.quantityTypes?.[logical];
+  if(!base)throw Error('Missing compiled type '+logical+' ('+storage+')');
+  const type=bridge.withMeasure(base,measure);
+  return nullable?optional(type):type;
+ }
+ const schema=(cols:Column[]):Type=>({kind:'schema',fields:Object.fromEntries(cols.map(c=>[c.name,scalar(c.scalar)]))});
+ const values=new Map(parsed.inferences.map(d=>[d.name,d]));
+ for(const d of values.values())if(d.declared){
+  const {Atom,Schema,OptionalRow,Table}=d.declared;
+  if(Atom?.logical===d.name)types.set(d.name,{kind:'nominal',name:d.name,inner:types.get(Atom.storage)});
+  else if(Atom)types.set(d.name,scalar(Atom));
+  else if(Schema)types.set(d.name,schema(Schema));
+  else if(OptionalRow)types.set(d.name,optional(schema(OptionalRow)));
+  else if(Table)types.set(d.name,{kind:'table',inner:schema(Table)});
+ }
+ const nodes=decodeOperations(source,operations,types,offsets);
+ const p:Program={...settings,types,bindings:new Map(),source,answer:'answer',treeNodes:[],references:[],warnings:diagnostics,
+  modelContractId:model.contractId,modelImplementationId:model.implementationId};
+ const environment=new Map(parsed.inferences.flatMap(d=>d.fields.map(f=>[f.name,f] as const)));
+ const queries=new Map(batch.queries.map(q=>[q.name,q]));
+ function load(ast:Node,r:Query){
+  const shape=bridge.loadQuery(r,[...environment.values()]);
+  if(shape.maxRows===undefined||shape.maxRows>MAX_RESULT_ROWS)throw Error('Missing remote row bound');
+  const parameters=r.parameters.map(({name,field})=>{
+   const path=name.split('.');
+   const ref:Node={k:'ref',at:ast.at,path};
+   return field?{k:'field',at:ast.at,base:ref,field}:ref;
+  });
+  return bindQueryResult(ast,parameters,shape);
+ }
+ // The compiler records the selected proof variant per consumer. Only load
+ // complete pivot plans actually consumed by a table in this program.
+ const selected=new Map<number,string>();
+ for(const d of values.values())for(const c of d.components){
+  const key=c.inputs.find(i=>i.source?.endsWith('#complete'))?.source;
+  if(key)selected.set(offsets.toChars({start:c.at,end:c.at})!.start,key);
+ }
+ function hydrate(node:Node):void {
+  if(!node||typeof node!=='object')return;
+  for(const [key,child] of Object.entries(node)){
+   if(key==='resolvedType'||key==='enumVariant')continue;
+   if(Array.isArray(child))child.forEach(hydrate);
+   else if(child&&typeof child==='object')hydrate(child as Node);
+  }
+  if(node.k==='element'&&selected.has(node.at)){
+   const key=selected.get(node.at)!;
+   const ref=node.attrs.find((a:Node)=>a.name==='data').value;
+   if(!p.bindings.has(key)){
+    const variant=batch!.variants.find(v=>v.name===key);
+    if(!variant?.result)throw Error('Missing selected display variant '+key);
+    p.bindings.set(key,{...load(ref,variant.result),internal:true});
+   }
+   ref.path=[key];
+  }
+  if(node.k!=='call')return;
+  const arg=node.args[0];
+  const first=arg?.k==='ref'?p.bindings.get(arg.path[0])?.type:arg?.resolvedType;
+  if(node.name==='map_opt'){
+   const projection=node.args[1],input=first?.inner;
+   const output=input?.fields?.[projection.path[0]];
+   if(!output)throw Error('Missing compiled optional projection');
+   projection.checkedType={kind:'projection',input,output};
+  }
+  if(['contains','is_empty'].includes(node.name)&&first?.kind==='range')node.calendarFunction=true;
+ }
+ for(const [name,ast] of nodes){
+  const d=values.get(name)!;
+  if(ast.k==='query'){
+   const q=queries.get(name);
+   if(!q?.result)throw Error('Missing query proof '+name);
+   p.bindings.set(name,load(ast,q.result));
+   for(const e of q.exports){
+    const col=q.result.evidence.columns[e.column];
+    environment.set(e.name,{name:e.name,logical:col.logical,nullable:col.nullable||e.lift});
+   }
+   continue;
+  }
+  hydrate(ast);
+  const alias=ast.k==='ref'&&ast.path.length===1?p.bindings.get(ast.path[0]):undefined;
+  let type:Type,kind='value',result=alias?.result;
+  if(ast.k==='tree'){
+   kind='tree';type={kind:d.role==='AnswerDecl'?'answer':d.role==='ReportDecl'?'report':'content'};
+  }else if(alias)type=alias.type;
+  else if(ast.k==='context')type={kind:'schema',fields:Object.fromEntries(ast.fields.map((f:Node)=>[f.name,f.resolvedType]))};
+  else if(d.record)type=schema(d.record);
+  else if(d.shape){
+   const {columns,bounds,kind:container}=d.shape;
+   const element=schema(columns);
+   if(container==='table'){
+    kind='literal_table';type={kind:'table',inner:element};
+    result={element,container,minRows:bounds.min_rows,maxRows:bounds.max_rows,ordering:[]};
+   }else if(container==='into_opt')type=optional(element);
+   else if(container==='into_one')type=element;
+   else throw Error('Unrecognized value container '+container);
+  }else type=scalar({logical:d.logical,nullable:d.nullable,storage:''});
+  if(kind==='value')ast.resolvedType=type;
+  p.bindings.set(name,{ast,kind,type,result,parameters:[],pivot:type.evidence?.pivot,viewport:type.evidence?.viewport,
+   hasBoundaryTie:alias?.hasBoundaryTie});
+ }
+ if(p.bindings.get(p.answer)?.type.kind!=='answer')throw new DiagnosticFailure(source,[{stage:'type',code:'missing-answer',at:source.length,message:'One answer tree! { Answer [...] }; is required'}]);
+ prepareFigures(p);
+ return p;
+}
