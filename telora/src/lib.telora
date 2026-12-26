@@ -1,3 +1,8 @@
+pub mod program;
+mod query_ast;
+use ontology::surface_query as q;
+use ontology::typed_query::{Dialect};
+use std::diagnostics as reports;
 pub mod tree;
 pub mod scalar;
 use crate::scalar::{analyze, Inference};
@@ -29,8 +34,7 @@ def error_span: Fn(par::CstTree, Int) -> (Int, Int) = fn(tree, index) {
     }
 };
 
-pub def parse: Fn(publication::PublishedModel, String) -> Parsed = fn(model, source) {
-    let tree = par::parse_grammar(grammar, source);
+def inspect: Fn(publication::PublishedModel, par::CstTree) -> Parsed = fn(model, tree) {
     let bindings = bind(tree);
     let errors = array::map(tree.errors, fn(e) {
         let span = error_span(tree, e.0);
@@ -46,4 +50,33 @@ pub def parse: Fn(publication::PublishedModel, String) -> Parsed = fn(model, sou
         bindings, inferences: if errors == [] { analyze(model,tree,bindings) } else { [] },
         declarations: array::map(par::child_nodes(tree.root), fn(n) { par::node_trimmed_span(tree, n) }),
     }.ty!(Parsed)
+};
+
+pub def parse: Fn(publication::PublishedModel, String) -> Parsed = fn(model, source) {
+    inspect(model,par::parse_grammar(grammar,source))
+};
+
+pub type Input = struct {source:String,dialect:Dialect};
+pub type Analysis = struct {parsed:Parsed,batch:Option(q::ProgramResult),diagnostics:Array(reports::Diagnostic)};
+pub def queries: Fn(publication::PublishedModel,Input) -> Analysis = fn(model,input) {
+    let tree = par::parse_grammar(grammar,input.source);
+    let parsed = inspect(model,tree);
+    let empty:Analysis = {parsed,batch:None,diagnostics:[]};
+    if parsed.errors != [] || array::any(parsed.bindings,fn(d) {d.problems != []}) {empty} else {
+        let env = array::flat_map(parsed.inferences,fn(d) {
+            # A range owns its endpoint slots. Exporting them again shifts literal bindings.
+            let fields = if d.logical == Some("TimeRange") || d.logical == Some("DateRange") {
+                array::filter(d.fields,fn(f) {f.name == d.name})
+            } else {d.fields};
+            array::map(fields,fn(f) {
+                {name:f.name,logical:f.logical,nullable:f.nullable,value:None,unit:None}.ty!(q::External)
+            })
+        });
+        match reports::with_diagnostics(fn(t:par::CstTree) {
+            program::prove(model,input.dialect,t,parsed.bindings,env)
+        })(tree) {
+            Ok((batch,ds)) => empty <~ {batch:Some(batch),diagnostics:ds},
+            Err(ds) => empty <~ {diagnostics:ds},
+        }
+    }
 };

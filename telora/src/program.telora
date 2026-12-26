@@ -1,0 +1,98 @@
+use crate::binding::{Declaration};
+use crate::syntax::{grammar};
+use crate::query_ast as ast;
+use ontology::surface_query as q;
+use ontology::typed_query::{Dialect};
+use ontology::publication::{PublishedModel};
+use std::array as array;
+use std::parser as par;
+use std::parser::{CstNode,CstTree};
+use std::string as string;
+
+# Only collect demands from ordinary expressions. Ontology resolves all
+# references inside a query, including names shadowed by relation aliases.
+type Demands = struct {
+    queries:Array(q::Declaration), outputs:Array(String), visibility:Array(q::Visibility),
+    conversions:Array(q::Conversion), projections:Array(q::ProjectionInput),
+};
+def kind: Fn(CstNode) -> String = fn(n) { par::node_kind_name(grammar,n) };
+def text: Fn(CstTree,CstNode) -> String = fn(t,n) {
+    string::join(array::map(par::all_token_indices(t,n),fn(i) { par::token_text(t,i) }),"")
+};
+def strip: Fn(CstNode) -> CstNode = fn(n) {
+    let tag = kind(n);
+    let children = par::child_nodes(n);
+    if (tag == "Expr" || tag == "Argument" || tag == "Parenthesized") && array::length(children) == 1 {
+        strip(children[0])
+    } else { n }
+};
+def args: Fn(CstNode) -> Array(CstNode) = fn(n) {
+    match par::first_child_named(grammar,n,"Args") {
+        Some(a) => array::map(par::child_nodes(a),strip), None => [],
+    }
+};
+def call: Fn(CstTree,CstNode) -> String = fn(t,n) {
+    if kind(n) == "Call" { text(t,par::child_nodes(n)[0]) } else { "" }
+};
+def source: Fn(Demands,String) -> Option(q::ProjectionInput) = fn(d,key) {
+    if array::any(d.queries,fn(x) { x.name == key }) {
+        Some({name:key,source:key,member:"",optional:False}.ty!(q::ProjectionInput))
+    } else { array::find(d.projections,fn(p) { p.name == key }) }
+};
+def conversions: Fn(CstTree,Demands,CstNode) -> Array(q::Conversion) = fn(t,d,n) {
+    let children = par::child_nodes(n);
+    let pipe = kind(n) == "Pipeline" && array::length(children) == 2;
+    let f = if pipe {children[1]} else {n};
+    let op = call(t,f);
+    let inputs = if pipe {array::concat([[strip(children[0])],args(f)])} else {args(f)};
+    if (op == "into_one" || op == "into_opt") && array::length(inputs) == 1 {
+        match source(d,text(t,inputs[0])) {
+            Some(p) => [{name:p.source,kind:op}.ty!(q::Conversion)], None => [],
+        }
+    } else { array::flat_map(children,fn(child) { conversions(t,d,child) }) }
+};
+def projection: Fn(CstTree,Demands,String,CstNode) -> Array(q::ProjectionInput) = fn(t,d,name,n) {
+    let optional = call(t,n) == "map_opt" && array::length(args(n)) == 2;
+    let parts = if optional { args(n) } else if kind(n) == "FieldAccess" { par::child_nodes(n) } else { [n] };
+    if kind(parts[0]) != "PathName" { [] } else {
+        match source(d,text(t,parts[0])) {
+            None => [],
+            Some(p) => if array::length(parts) == 1 { [p <~ {name}] }
+                else if p.member == "" { [p <~ {name,member:text(t,parts[1]),optional}] } else { [] },
+        }
+    }
+};
+
+pub def prove: Fn(PublishedModel,Dialect,CstTree,Array(Declaration),Array(q::External)) -> q::ProgramResult = fn(model,dialect,t,bindings,environment) {
+    let roots = par::child_nodes_named(grammar,t.root,"Declaration");
+    let initial:Demands = {queries:[],outputs:[],visibility:[],conversions:[],projections:[]};
+    let demands = array::fold(array::enumerate(bindings),initial,fn(d,entry) {
+        let decl = par::child_nodes(roots[entry.0])[0];
+        let name = entry.1.symbol.name;
+        match par::first_child_named(grammar,decl,"Expr") {
+            None => d,
+            Some(expr) => {
+                let n = strip(expr);
+                if kind(n) == "QueryExpr" {
+                    let query = {name,ast:ast::lower(t,n)}.ty!(q::Declaration);
+                    let needed = kind(decl) != "DataDecl" || par::first_child_named(grammar,decl,"TypeExpr") != None;
+                    d <~ {queries:array::push(d.queries,query),outputs:if needed {array::push(d.outputs,name)} else {d.outputs}}
+                } else {
+                    let used = array::flat_map(entry.1.references,fn(r) {
+                        if array::any(d.queries,fn(x) {x.name == r.name}) { [r.name] } else { [] }
+                    });
+                    let extra = array::fold(conversions(t,d,n),d.conversions,fn(acc,c) {
+                        if array::any(acc,fn(x) {x == c}) {acc} else {array::push(acc,c)}
+                    });
+                    let first = array::length(d.queries);
+                    d <~ {outputs:array::concat([d.outputs,used]),conversions:extra,
+                        visibility:array::push(d.visibility,{name,first}.ty!(q::Visibility)),
+                        projections:array::concat([d.projections,projection(t,d,name,n)])}
+                }
+            },
+        }
+    });
+    (model.compile_program)({version:1,dialect,max_rows:Some(model.default_max_rows),environment,
+        queries:demands.queries,outputs:demands.outputs,conversions:demands.conversions,
+        visibility:Some(demands.visibility),projections:Some(demands.projections)}.ty!(q::Program))
+};

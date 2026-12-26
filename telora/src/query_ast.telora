@@ -1,0 +1,218 @@
+# Pure syntax translation. Names, navigation and row scopes belong to Ontology.
+# All spans refer to UTF-8 bytes in the original Dari source.
+use crate::syntax::{grammar};
+use std::array as array;
+use std::dict as dict;
+use std::json as json;
+use std::parser as par;
+use std::parser::{CstTree,CstNode};
+use std::string as string;
+use std::value::{Value};
+
+type Fields = Array((String,Value));
+def kind: Fn(CstNode) -> String = fn(n) { par::node_kind_name(grammar,n) };
+def spelling: Fn(CstTree,CstNode) -> String = fn(tree,n) {
+    string::join(array::map(par::all_token_indices(tree,n),fn(i) { par::token_text(tree,i) }),"")
+};
+def token: Fn(CstTree,CstNode) -> String = fn(tree,n) {
+    par::token_text(tree,par::child_token_indices(tree,n)[0])
+};
+def bare: Fn(CstNode) -> CstNode = fn(n) {
+    let children = par::child_nodes(n);
+    if kind(n) == "Expr" && array::length(children) == 1 { bare(children[0]) } else { n }
+};
+def ast: Fn(String,Int,Int,Fields) -> Value = fn(tag,at,stop,fields) {
+    Value::Object(dict::from_pairs(array::concat([[
+        ("k",Value::String(tag)),("at",Value::Int(at)),("end",Value::Int(stop))
+    ],fields])))
+};
+def get: Fn(Value,String) -> Value = fn(v,key) {
+    match v {
+        Value::Object(fields) => match dict::get(fields,key) {
+            Some(item) => item, None => fail!("missing query syntax field",key),
+        },
+        _ => fail!("expected query syntax object",v),
+    }
+};
+def items: Fn(Value,String) -> Array(Value) = fn(v,key) {
+    match get(v,key) { Value::Array(xs) => xs, _ => fail!("expected syntax list",key) }
+};
+def site: Fn(Value) -> Int = fn(v) {
+    match get(v,"at") { Value::Int(i) => i, _ => fail!("invalid query source offset") }
+};
+def ref_node: Fn(Int,Int,String,Fields) -> Value = fn(at,stop,name,fields) {
+    ast("ref",at,stop,array::push(fields,("path",Value::Array([Value::String(name)]))))
+};
+def literal: Fn(Int,Int,String,Value) -> Value = fn(at,stop,name,v) {
+    ast("literal",at,stop,[("literal",Value::String(name)),("value",v)])
+};
+def call_node: Fn(Int,Int,Int,String,Array(Value)) -> Value = fn(at,stop,start,name,args) {
+    ast("call",at,stop,[("name",Value::String(name)),("args",Value::Array(args)),("sourceStart",Value::Int(start))])
+};
+
+# Pratt parses both trait sums and pipelines as left-associated operators.
+def chain: Fn(CstTree,CstNode,String) -> Array(CstNode) = fn(tree,node,op) {
+    let n = bare(node);
+    if (kind(n) == "Binary" || kind(n) == "Pipeline") && token(tree,n) == op {
+        let parts = par::child_nodes(n);
+        array::push(chain(tree,parts[0],op),bare(parts[1]))
+    } else { [n] }
+};
+def union_type: Fn(CstTree,CstNode) -> Value = fn(tree,node) {
+    let parts = chain(tree,node,"+");
+    let base = parts[0];
+    if kind(base) != "PathName" { fail!("expected union row type") } else { () };
+    let traits = array::map(array::slice(parts,1,array::length(parts)),fn(part) {
+        let optional = kind(part) == "OptionalTrait";
+        let name = if optional { bare(par::child_nodes(part)[0]) } else { part };
+        if kind(name) != "PathName" { fail!("expected trait name") } else { () };
+        let span = par::node_trimmed_span(tree,name);
+        ref_node(span.0,span.1,spelling(tree,name),[("optional",if optional { Value::True } else { Value::False })])
+    });
+    let span = par::node_trimmed_span(tree,base);
+    ref_node(span.0,span.1,spelling(tree,base),[("traits",Value::Array(traits))])
+};
+
+# A plan admits relational steps. Scalar pipelines instead insert the left
+# operand into the suffix call. Only union_all branch lists contain plans.
+type Mode = enum { Scalar, Plan, Branches };
+def expression: Fn(CstTree,CstNode,Mode) -> Value = fn(tree,node,mode) {
+    let n = bare(node);
+    let tag = kind(n);
+    let parts = par::child_nodes(n);
+    let span = par::node_trimmed_span(tree,n);
+    let at = span.0;
+    let stop = span.1;
+    let scalar = fn(child:CstNode) { expression(tree,child,Mode::Scalar) };
+    if tag == "Pipeline" {
+        let terms = chain(tree,n,"|>");
+        let start = scalar(terms[0]);
+        let steps = array::fold(array::slice(terms,1,array::length(terms)),[start],fn(acc,step) {
+            if kind(step) != "Call" && kind(step) != "Macro" { fail!("expected pipeline operation") } else { () };
+            let children = par::child_nodes(step);
+            let name = spelling(tree,children[0]);
+            let fallback = name == "unwrap_or" || name == "or";
+            let conversion = mode != Mode::Plan && (name == "into_opt" || name == "into_one");
+            if kind(step) == "Call" && (fallback || conversion) {
+                let index = array::length(acc)-1;
+                let args = par::child_nodes_named(grammar,children[1],"Argument");
+                if array::length(args) != (if fallback { 1 } else { 0 }) { fail!("invalid suffix arity",name) } else { () };
+                let pos = par::node_trimmed_span(tree,step);
+                let values = array::concat([[acc[index]],array::map(args,scalar)]);
+                array::push(array::slice(acc,0,index),call_node(pos.0,pos.1,if index == 0 { at } else { site(acc[index]) },name,values))
+            } else if mode == Mode::Plan { array::push(acc,scalar(step)) }
+            else { fail!("expected scalar pipeline suffix",name) }
+        });
+        if array::length(steps) == 1 { steps[0] } else {
+            ast("pipeline",site(steps[0]),stop,[("sourceStart",Value::Int(at)),("start",steps[0]),
+                ("steps",Value::Array(array::slice(steps,1,array::length(steps))))])
+        }
+    } else if tag == "Parenthesized" || tag == "Argument" {
+        if array::length(parts) != 1 { fail!("unexpected alias") } else { scalar(parts[0]) }
+    } else if tag == "PathName" {
+        let name = spelling(tree,n);
+        match name {
+            "True" => literal(at,stop,"Bool",Value::True), "False" => literal(at,stop,"Bool",Value::False),
+            "None" => literal(at,stop,"None",Value::None), _ => ref_node(at,stop,name,[]),
+        }
+    } else if tag == "Literal" {
+        let raw = spelling(tree,n);
+        if string::starts_with(raw,"\"") { literal(at,stop,"String",Value::String(json::decode@[String](raw).unwrap!())) }
+        else if string::contains(raw,".") { literal(at,stop,"Float",Value::Float(json::decode@[Float](raw).unwrap!())) }
+        else { literal(at,stop,"Int",Value::Int(json::decode@[Int](raw).unwrap!())) }
+    } else if tag == "Expr" && array::length(parts) > 1 && kind(parts[0]) == "PathName" {
+        let path = array::map(parts,fn(part) {
+            if kind(part) == "PathName" { Value::String(spelling(tree,part)) }
+            else if kind(part) == "Index" {
+                let raw = par::token_text(tree,par::child_token_indices(tree,part)[1]);
+                Value::Int(json::decode@[Int](raw).unwrap!())
+            } else { fail!("expected static array index") }
+        });
+        ast("ref",at,stop,[("path",Value::Array(path))])
+    } else if tag == "Unary" {
+        ast("unary",at,stop,[("op",Value::String(token(tree,n))),("value",scalar(parts[0]))])
+    } else if tag == "Binary" {
+        let left = scalar(parts[0]);
+        ast("binary",site(left),stop,[("op",Value::String(token(tree,n))),("left",left),("right",scalar(parts[1])),("sourceStart",Value::Int(at))])
+    } else if tag == "Navigate" {
+        let base = if kind(bare(parts[0])) == "Current" { ast("current",at,at+1,[]) } else { scalar(parts[0]) };
+        let arrow = tree.tokens[par::child_token_indices(tree,n)[0]].start;
+        ast("nav",arrow,stop,[("base",base),("role",Value::String(spelling(tree,parts[1]))),
+            ("roleAt",Value::Int(par::node_trimmed_span(tree,parts[1]).0)),("sourceStart",Value::Int(at))])
+    } else if tag == "FieldAccess" {
+        let name = spelling(tree,parts[1]);
+        let optional = array::length(par::child_token_indices(tree,n)) == 2;
+        let segment = Value::String(if optional { `\{name}?` } else { name });
+        if kind(bare(parts[0])) == "Current" {
+            ast("projection",at,stop,[("path",Value::Array([segment]))])
+        } else {
+            let base = scalar(parts[0]);
+            let k = get(base,"k");
+            if optional && k != Value::String("projection") { fail!("optional path requires a projection") } else { () };
+            if (k == Value::String("ref") || k == Value::String("projection")) && kind(bare(parts[0])) != "Parenthesized" {
+                ast(if k == Value::String("ref") { "ref" } else { "projection" },at,stop,
+                    [("path",Value::Array(array::push(items(base,"path"),segment)))])
+            } else {
+                ast("field",par::node_trimmed_span(tree,parts[1]).0,stop,[("base",base),("field",segment),("sourceStart",Value::Int(at))])
+            }
+        }
+    } else if tag == "List" {
+        let inner = if mode == Mode::Branches { Mode::Plan } else { Mode::Scalar };
+        ast("array",at,stop,[("items",Value::Array(array::map(parts,fn(x) { expression(tree,x,inner) })))])
+    } else if tag == "Object" || tag == "ContextExpr" {
+        let obj = if tag == "Object" { n } else { parts[0] };
+        let fields = array::map(par::child_nodes_named(grammar,obj,"Field"),fn(field) {
+            let pair = par::child_nodes(field);
+            let key = par::node_trimmed_span(tree,pair[0]);
+            let raw = spelling(tree,pair[0]);
+            let name = if string::starts_with(raw,"\"") { json::decode@[String](raw).unwrap!() } else { raw };
+            let value = if array::length(pair) == 1 { ref_node(key.0,key.1,name,[]) } else { scalar(pair[1]) };
+            ast("field",key.0,par::node_trimmed_span(tree,field).1,[("name",Value::String(name)),("keyEnd",Value::Int(key.1)),("value",value)])
+        });
+        ast(if tag == "Object" { "object" } else { "context" },at,stop,[("fields",Value::Array(fields))])
+    } else if tag == "Block" {
+        let bindings = array::map(par::child_nodes_named(grammar,n,"Local"),fn(local) {
+            let pair = par::child_nodes(local);
+            ast("let",par::node_trimmed_span(tree,pair[0]).0,par::node_trimmed_span(tree,local).1,
+                [("name",Value::String(spelling(tree,pair[0]))),("value",scalar(pair[1]))])
+        });
+        ast("do",at,stop,[("bindings",Value::Array(bindings)),("result",scalar(parts[array::length(parts)-1]))])
+    } else if tag == "Call" || tag == "Macro" {
+        let callee = bare(parts[0]);
+        let postfix = tag == "Macro" && kind(callee) == "FieldAccess";
+        let member = if postfix { par::child_nodes(callee)[1] } else { callee };
+        if !postfix && kind(member) != "PathName" { fail!("expected operation name") } else { () };
+        let raw = spelling(tree,member);
+        let union = tag == "Macro" && !postfix && (raw == "from_union" || raw == "union_all");
+        if tag == "Macro" && !union && raw != "lookup" && raw != "convert" { fail!("unknown query macro",raw) } else { () };
+        if raw == "unwrap_or" || raw == "or" { fail!("use fallback after |>",raw) } else { () };
+        let name = if tag == "Macro" && raw != "lookup" { `\{raw}!` } else { raw };
+        let args = par::child_nodes_named(grammar,parts[1],"Argument");
+        if union && array::length(args) != 2 { fail!("expected union type and selection") } else { () };
+        let values = array::map(array::enumerate(args),fn(entry) {
+            let arg = entry.1;
+            let pair = par::child_nodes(arg);
+            let head = union && entry.0 == 0;
+            let inner = if name == "pair" { Mode::Plan } else if name == "union_all!" { Mode::Branches } else { Mode::Scalar };
+            let value = if head { union_type(tree,pair[0]) } else { expression(tree,pair[0],inner) };
+            if array::length(pair) == 1 { value }
+            else if (!head && union) || name == "from" || name == "connect" || name == "exists" {
+                let alias = par::node_trimmed_span(tree,pair[1]);
+                ast("bind",site(value),alias.1,[("name",Value::String(spelling(tree,pair[1]))),("nameAt",Value::Int(alias.0)),
+                    ("value",value),("sourceStart",Value::Int(par::node_trimmed_span(tree,arg).0))])
+            } else { fail!("unexpected as binding",name) }
+        });
+        let inputs = if postfix { array::concat([[scalar(par::child_nodes(callee)[0])],values]) } else { values };
+        call_node(par::node_trimmed_span(tree,member).0,stop,at,name,inputs)
+    } else { fail!("unsupported query syntax",tag) }
+};
+
+pub def lower: Fn(par::CstTree,par::CstNode) -> Value = fn(tree,node) {
+    if kind(node) != "QueryExpr" { fail!("expected QueryExpr",kind(node)) } else { () };
+    let span = par::node_trimmed_span(tree,node);
+    let body = expression(tree,par::child_nodes(node)[0],Mode::Plan);
+    let pipeline = get(body,"k") == Value::String("pipeline");
+    ast("query",span.0,span.1,[("sourceStart",Value::Int(span.0)),("bindings",Value::Array([])),
+        ("start",if pipeline { get(body,"start") } else { body }),
+        ("steps",if pipeline { get(body,"steps") } else { Value::Array([]) })])
+};

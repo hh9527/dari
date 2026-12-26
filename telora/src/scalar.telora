@@ -6,6 +6,7 @@ use ontology::publication::{PublishedModel};
 use ontology::typed_expression as proof;
 use ontology::typed_expression::{ExpressionOperator as Op};
 use std::array as array;
+use std::json as json;
 use std::diagnostics as reports;
 use std::parser as par;
 use std::parser::{CstTree,CstNode};
@@ -14,11 +15,20 @@ use std::string as string;
 # The plan for a scalar expression is its source site. No SQL is emitted.
 type Scalar = proof::CheckedExpression(Int);
 type Environment = Array((Int,Scalar));
-type Context = struct { model:PublishedModel, tree:CstTree, declaration:Declaration };
+pub type ExternalField = struct { name:String, logical:String, nullable:Bool };
 pub type Guard = struct { at:Int, resolved:Bool, errors:Array(String) };
 pub type Inference = struct {
-    guards:Array(Guard),
+    name:String, fields:Array(ExternalField), guards:Array(Guard),
     at:Int, logical:Option(String), nullable:Option(Bool), errors:Array(String),
+};
+
+type Context = struct { model:PublishedModel, tree:CstTree, declaration:Declaration, prior:Array(Inference) };
+
+# All paths are qualified. The host supplies their values at execution time.
+pub def external_fields: Fn(Array(Inference),String) -> Array(ExternalField) = fn(inferences,name) {
+    match array::find(inferences,fn(d) { d.name == name && d.fields != [] }) {
+        Some(d) => d.fields, None => [],
+    }
 };
 
 def kind: Fn(CstNode) -> String = fn(n) { par::node_kind_name(grammar,n) };
@@ -37,13 +47,13 @@ def operation: Fn(String) -> Option(Op) = fn(name) {
         _ => if array::any(["+","-","*","/","%","ratio","growth_rate","difference"],fn(s) { s == name }) {
             Some(Op::Arithmetic(name))
         } else { match proof::comparison_filter_op(name) {
-            Some(op) => Some(Op::Compare(op)), None => None,
+            Some(op) => Some(Op::Compare(op)), None => match proof::text_filter_op(name) { Some(op) => Some(Op::TextMatch(op)), None => None },
         } },
     }
 };
-def apply: Fn(Context,Int,String,Array(Scalar)) -> Option(Scalar) = fn(ctx,at,name,args) {
+def ordinary: Fn(Context,Int,String,Array(Scalar)) -> Option(Scalar) = fn(ctx,at,name,args) {
     if name == "-" && array::length(args) == 1 {
-        if !primitive(args[0]) { fail!("unary minus requires a number") } else { Some(args[0] <~ {plan:at}) }
+        if !primitive(args[0]) && args[0].logical != "Duration" { fail!("unary minus requires a number") } else { Some(args[0] <~ {plan:at}) }
     } else { match operation(name) {
         Some(op) => Some(proof::infer_scalar(op,args,ctx.model.scalar_types,at)),
         None => match array::find(ctx.model.units,fn(u) { u.name == name }) {
@@ -73,12 +83,33 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
         let name = text(tree,node);
         if name == "True" || name == "False" { Some(scalar(at,"Bool",ResultType::Bool)) }
         else { match array::find(ctx.declaration.references,fn(r) { r.at == at }) {
-            None => None,
+            None => variant(at,name),
             Some(r) => match array::find(env,fn(entry) { Some(entry.0) == r.target }) {
                 Some(entry) => Some(entry.1 <~ {plan:at}), None => None,
             },
         } }
-    } else if tag == "Block" && count > 0 {
+    } else if tag == "FieldAccess" && count == 2 {
+        let key = text(tree,children[1]);
+        let source = unwrap_node(children[0]);
+        let source_at = par::node_trimmed_span(tree,source).0;
+        match infer(ctx,env,children[0]) {
+            Some(base) => match endpoint(base.logical) {
+                Some(point) => if key == "start" || key == "end" { Some(builtin(at,point) <~ {nullable:base.nullable}) }
+                    else { fail!(`unknown range field \{key}`) },
+                None => fail!(`\{base.logical} has no field \{key}`),
+            },
+            None => match array::find(ctx.declaration.references,fn(r) { r.at == source_at && kind(source) == "PathName" }) {
+                None => None,
+                Some(ref) => match array::find(ctx.prior,fn(d) { Some(d.at) == ref.target && d.logical == Some("Context") }) {
+                    None => None,
+                    Some(d) => match array::find(d.fields,fn(f) { f.name == `\{d.name}.\{key}` }) {
+                        Some(f) => Some(builtin(at,f.logical)), None => fail!(`unknown context field \{key}`),
+                    },
+                },
+            },
+        }
+    } else if tag == "ContextExpr" { fail!("context! must directly initialize a data declaration") }
+    else if tag == "Block" && count > 0 {
         let local = array::fold(par::child_nodes_named(grammar,node,"Local"),env,fn(scope,binding) {
             let parts = par::child_nodes(binding);
             if array::length(parts) != 2 { scope } else { match infer(ctx,scope,parts[1]) {
@@ -99,8 +130,14 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
             let values = par::child_nodes_named(grammar,parts[1],"Argument");
             if pipe { array::concat([[children[0]],values]) } else { values }
         } else { children };
-        let inferred = array::flat_map(args,fn(n) { match infer(ctx,env,n) { Some(t) => [t], None => [] } });
-        if array::length(inferred) != array::length(args) { None } else { apply(ctx,at,name,inferred) }
+        let inferred = array::flat_map(array::enumerate(args),fn(entry) {
+            if name == "time_window" && entry.0 == 2 { [window_options(tree,entry.1)] }
+            else { match infer(ctx,env,entry.1) { Some(t) => [t], None => [] } }
+        });
+        if array::length(inferred) != array::length(args) { None }
+        else if name == "time_bucket" { Some(bucket_type(tree,at,args,inferred)) }
+        else if name == "round" { round_type(tree,at,args,inferred) }
+        else { apply(ctx,at,name,inferred) }
     } else { None }
 };
 
@@ -152,24 +189,234 @@ pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration)) -> Array(Inferenc
     array::fold(array::enumerate(bindings),([].ty!(Environment),[].ty!(Array(Inference))),fn(acc,entry) {
         let d = entry.1;
         let at = d.symbol.at;
-        let ctx = {model,tree,declaration:d}.ty!(Context);
+        let name = d.symbol.name;
+        let ctx = {model,tree,declaration:d,prior:acc.1}.ty!(Context);
         let result = match tree_value(roots[entry.0]) {
-            Some(items) => {at,logical:Some("TreeNodes"),nullable:Some(False),errors:[],guards:guards(ctx,acc.0,items)}.ty!(Inference),
-            None => {at,logical:None,nullable:None,errors:[],guards:[]}.ty!(Inference),
+            Some(items) => {name,fields:[],at,logical:Some("TreeNodes"),nullable:Some(False),errors:[],guards:guards(ctx,acc.0,items)}.ty!(Inference),
+            None => {name,fields:[],at,logical:None,nullable:None,errors:[],guards:[]}.ty!(Inference),
         };
         let checked = reports::with_diagnostics(fn(root:CstNode) {
             match par::first_child_named(grammar,root,"DataDecl") {
                 None => None,
                 Some(data) => match par::first_child_named(grammar,data,"Expr") {
-                    Some(expr) => if d.problems == [] { infer(ctx,acc.0,expr) } else { None },
+                    Some(expr) => if d.problems != [] { None } else {
+                        match par::first_child_named(grammar,expr,"ContextExpr") {
+                            Some(node) => Some((None.ty!(Option(Scalar)),result <~ {
+                                logical:Some("Context"),nullable:Some(False),fields:context_fields(tree,node,name)
+                            })),
+                            None => match infer(ctx,acc.0,expr) {
+                                None => None,
+                                Some(t) => Some((Some(t),result <~ {
+                                    logical:Some(t.logical),nullable:Some(t.nullable),fields:exported(name,t)
+                                })),
+                            },
+                        }
+                    },
                     None => None,
                 },
             }
         })(roots[entry.0]);
         match checked {
-            Ok((Some(t),_)) => (array::push(acc.0,(at,t)),array::push(acc.1,result <~ {logical:Some(t.logical),nullable:Some(t.nullable)})),
+            Ok((Some((Some(t),info)),_)) => (array::push(acc.0,(at,t)),array::push(acc.1,info)),
+            Ok((Some((None,info)),_)) => (acc.0,array::push(acc.1,info)),
             Ok(_) => (acc.0,array::push(acc.1,result)),
             Err(ds) => (acc.0,array::push(acc.1,result <~ {errors:array::map(ds,fn(diagnostic) { diagnostic.message })})),
         }
     }).1
+};
+
+def endpoint: Fn(String) -> Option(String) = fn(name) {
+    match name { "TimeRange" => Some("Instant"), "DateRange" => Some("LocalDate"), _ => None }
+};
+def exported: Fn(String,Scalar) -> Array(ExternalField) = fn(name,t) {
+    let root = {name,logical:t.logical,nullable:t.nullable}.ty!(ExternalField);
+    match endpoint(t.logical) {
+        None => [root],
+        Some(logical) => array::concat([[root],array::map(["start","end"],fn(key) {
+            {name:`\{name}.\{key}`,logical,nullable:t.nullable}.ty!(ExternalField)
+        })]),
+    }
+};
+def builtin: Fn(Int,String) -> Scalar = fn(at,name) {
+    scalar(at,name,match name {
+        "Instant" => ResultType::EpochMillis, "Duration" => ResultType::Int,
+        "Bool" => ResultType::Bool, "Int" => ResultType::Int, _ => ResultType::String,
+    })
+};
+def key_name: Fn(CstTree,CstNode) -> String = fn(tree,node) {
+    let raw = text(tree,node);
+    if string::starts_with(raw,"\"") { json::decode@[String](raw).unwrap!() } else { raw }
+};
+def context_fields: Fn(CstTree,CstNode,String) -> Array(ExternalField) = fn(tree,node,name) {
+    let object = par::child_nodes(node)[0];
+    array::fold(par::child_nodes_named(grammar,object,"Field"),[].ty!(Array(ExternalField)),fn(fields,f) {
+        let parts = par::child_nodes(f);
+        let key = key_name(tree,parts[0]);
+        let path = `\{name}.\{key}`;
+        if array::any(fields,fn(x) { x.name == path }) { fail!(`duplicate context field \{key}`) } else { () };
+        let selector = if array::length(parts) == 2 { text(tree,parts[1]) } else { "" };
+        let logical = match selector {
+            "Context::Now" => "Instant", "Context::ClientTz" => "TimeZone",
+            _ => fail!("context! requires Context::Now or Context::ClientTz"),
+        };
+        array::push(fields,{name:path,logical,nullable:False}.ty!(ExternalField))
+    })
+};
+def variant: Fn(Int,String) -> Option(Scalar) = fn(at,name) {
+    let parts = string::split(name,"::");
+    let members = match parts[0] {
+        "CalendarUnit" => ["Year","Quarter","Month","Week","Day"],
+        "TimeUnit" => ["Minute","Hour","Day","Week","Month","Quarter","Year"],
+        "WindowMode" => ["Complete","Current","Rolling"],
+        "Weekday" => ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"],
+        "DateOverflow" => ["Reject","Clamp"],
+        "DateStyle" => ["Date","DateTime","Time"],
+        "BucketUnit" => ["Year","Quarter","Month","Week","Day","Hour","Raw","HourOfDay","DayOfWeek","MonthOfYear"],
+        _ => [],
+    };
+    if members == [] || array::length(parts) == 1 { None }
+    else if array::length(parts) != 2 || !array::any(members,fn(m) { m == parts[1] }) { fail!(`invalid enum member \{name}`) }
+    else { Some(builtin(at,parts[0])) }
+};
+
+def signature: Fn(String,Array(Scalar),Array(String),Array(String),String,Int) -> Option(Scalar) = fn(name,args,required,optional,output,at) {
+    let expected = array::concat([required,optional]);
+    if array::length(args) < array::length(required) || array::length(args) > array::length(expected) ||
+        array::any(array::enumerate(args),fn(e) { e.1.nullable || e.1.logical != expected[e.0] }) {
+        let inputs = string::join(required,", ");
+        let suffix = if optional == [] { "" } else { ` [, \{optional[0]}]` };
+        fail!(`\{name} requires nonnullable (\{inputs}\{suffix})`)
+    } else { Some(builtin(at,output)) }
+};
+def calendar: Fn(String,Array(Scalar),Int) -> Option(Scalar) = fn(name,args,at) {
+    if array::any(["Instant","LocalDate","TimeZone"],fn(x) { x == name }) {
+        signature(name,args,["String"],[],name,at)
+    } else if array::any(["milliseconds","seconds","minutes","hours","days"],fn(x) { x == name }) {
+        signature(name,args,["Int"],[],"Duration",at)
+    } else if name == "instant_from_epoch_millis" {
+        signature(name,args,["Int"],[],"Instant",at)
+    } else if name == "date_of" {
+        signature(name,args,["Instant","TimeZone"],[],"LocalDate",at)
+    } else if array::any(["calendar_floor","calendar_ceil","calendar_period"],fn(x) { x == name }) {
+        signature(name,args,["LocalDate","CalendarUnit"],["Weekday"],if name == "calendar_period" { "DateRange" } else { "LocalDate" },at)
+    } else if array::any(["shift_date","shift_dates"],fn(x) { x == name }) {
+        let base = if name == "shift_date" { "LocalDate" } else { "DateRange" };
+        signature(name,args,[base,"CalendarUnit","Int"],["DateOverflow"],base,at)
+    } else if name == "date_range" {
+        signature(name,args,["LocalDate","LocalDate"],[],"DateRange",at)
+    } else if name == "time_range" {
+        signature(name,args,["Instant","Instant"],[],"TimeRange",at)
+    } else if name == "rolling_range" {
+        signature(name,args,["Instant","Duration"],[],"TimeRange",at)
+    } else if name == "day_range" {
+        signature(name,args,["LocalDate","TimeZone"],[],"TimeRange",at)
+    } else if name == "at_zone" {
+        signature(name,args,["DateRange","TimeZone"],[],"TimeRange",at)
+    } else if name == "at_time" {
+        signature(name,args,["LocalDate","String","TimeZone"],[],"Instant",at)
+    } else if name == "time_window" {
+        signature(name,args,["Instant","TimeZone","WindowOptions"],[],"TimeRange",at)
+    } else if name == "in_range" {
+        if array::length(args) != 2 || args[1].nullable || endpoint(args[1].logical) != Some(args[0].logical) {
+            fail!("in_range requires an endpoint and its matching nonnullable range")
+        } else { Some(builtin(at,"Bool") <~ {nullable:args[0].nullable}) }
+    } else if array::any(["intersection","overlaps","contains","is_empty"],fn(x) { x == name }) {
+        let base = if array::length(args) == 0 { "" } else { args[0].logical };
+        match endpoint(base) {
+            None => if name == "contains" || name == "is_empty" { None } else { fail!(`\{name} requires ranges`) },
+            Some(point) => {
+                let inputs = if name == "is_empty" { [base] } else if name == "contains" { [base,point] } else { [base,base] };
+                signature(name,args,inputs,[],if name == "intersection" { base } else { "Bool" },at)
+            },
+        }
+    } else { None }
+};
+
+def unwrap_node: Fn(CstNode) -> CstNode = fn(node) {
+    let parts = par::child_nodes(node);
+    if array::length(parts) == 1 && array::any(["Expr","Argument","Parenthesized"],fn(k) { kind(node) == k }) {
+        unwrap_node(parts[0])
+    } else { node }
+};
+def window_options: Fn(CstTree,CstNode) -> Scalar = fn(tree,node) {
+    let obj = unwrap_node(node);
+    let at = par::node_trimmed_span(tree,obj).0;
+    let fields = par::child_nodes_named(grammar,obj,"Field");
+    let keys = array::map(fields,fn(f) {
+        let parts = par::child_nodes(f);
+        let key = key_name(tree,parts[0]);
+        let raw = if array::length(parts) == 2 { text(tree,unwrap_node(parts[1])) } else { "" };
+        if key == "count" {
+            match string::parse@[Int](raw) {
+                Ok(n) => if n < 1 || n > 50 { fail!("time_window count must be 1..50") } else { () },
+                Err(_) => fail!("time_window count must be a static Int"),
+            }
+        } else {
+            let expected = if key == "unit" { "TimeUnit" } else { "WindowMode" };
+            match variant(at,raw) {
+                Some(t) => if t.logical != expected { fail!(`time_window \{key} requires \{expected}`) } else { () },
+                None => fail!(`time_window \{key} requires a static \{expected}`),
+            }
+        };
+        key
+    });
+    if array::length(keys) != 3 || !array::all(["unit","count","mode"],fn(k) { array::any(keys,fn(x) { x == k }) }) {
+        fail!("time_window requires {unit,count,mode}")
+    } else { builtin(at,"WindowOptions") }
+};
+def temporal_binary: Fn(Int,String,Scalar,Scalar) -> Scalar = fn(at,op,left,right) {
+    let a = left.logical;
+    let b = right.logical;
+    let additive = op == "+" || op == "-";
+    let out = if a == b && proof::comparison_filter_op(op) != None { "Bool" }
+        else if a == "Instant" && b == "Instant" && op == "-" { "Duration" }
+        else if a == "Instant" && b == "Duration" && additive { "Instant" }
+        else if a == "Duration" && b == "Instant" && op == "+" { "Instant" }
+        else if a == "Duration" && b == "Duration" && additive { "Duration" }
+        else if op == "*" && ((a == "Int" && b == "Duration") || (a == "Duration" && b == "Int")) { "Duration" }
+        else { fail!(`invalid time operation \{a} \{op} \{b}; Instant offsets require Duration`) };
+    builtin(at,out) <~ {nullable:left.nullable || right.nullable}
+};
+def apply: Fn(Context,Int,String,Array(Scalar)) -> Option(Scalar) = fn(ctx,at,name,args) {
+    match calendar(name,args,at) {
+        Some(t) => Some(t),
+        None => if array::length(args) == 2 && array::any(args,fn(x) { x.logical == "Instant" || x.logical == "Duration" }) &&
+            (proof::comparison_filter_op(name) != None || array::any(["+","-","*","/","%"],fn(op) { op == name })) {
+            Some(temporal_binary(at,name,args[0],args[1]))
+        } else if name == "concat" {
+            if array::length(args) == 0 || array::any(args,fn(x) { x.logical != "String" }) { fail!("concat requires one or more String arguments") }
+            else { Some(builtin(at,"String") <~ {nullable:array::any(args,fn(x) { x.nullable })}) }
+        } else { ordinary(ctx,at,name,args) },
+    }
+};
+
+# Calendar parts are integers, while aligned bucket boundaries are instants.
+def bucket_type: Fn(CstTree,Int,Array(CstNode),Array(Scalar)) -> Scalar = fn(tree,at,nodes,args) {
+    let size = array::length(args);
+    if size < 2 || size > 3 || args[0].logical != "Instant" ||
+        (size == 3 && (args[2].logical != "TimeZone" || args[2].nullable)) {
+        fail!("time_bucket requires Instant, a static bucket unit and optional nonnullable TimeZone")
+    } else { () };
+    let parts = string::split(text(tree,unwrap_node(nodes[1])),"::");
+    if array::length(parts) != 2 || (parts[0] != "BucketUnit" && parts[0] != "CalendarUnit") || parts[0] != args[1].logical {
+        fail!("time_bucket requires a static BucketUnit or CalendarUnit")
+    } else { () };
+    let part = array::any(["HourOfDay","DayOfWeek","MonthOfYear"],fn(k) { k == parts[1] });
+    builtin(at,if part { "Int" } else { "Instant" }) <~ {nullable:args[0].nullable}
+};
+
+def round_type: Fn(CstTree,Int,Array(CstNode),Array(Scalar)) -> Option(Scalar) = fn(tree,at,nodes,args) {
+    let size = array::length(args);
+    if size < 1 || size > 2 { fail!("round requires a number and optional precision") } else { () };
+    if size == 2 {
+        match string::parse@[Int](text(tree,unwrap_node(nodes[1]))) {
+            Ok(n) => if n < 0 || n > 15 { fail!("round precision must be 0..15") } else { () },
+            Err(_) => fail!("round precision must be a static Int"),
+        }
+    } else { () };
+    if primitive(args[0]) { Some(scalar(at,"Float",ResultType::Float) <~ {nullable:args[0].nullable}) }
+    else if args[0].storage == ResultType::Float || args[0].storage == ResultType::Int {
+        # Nominal rounding requires the model's calculation capability.
+        None
+    } else { fail!("round requires a numeric value") }
 };
