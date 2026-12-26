@@ -208,10 +208,12 @@ def expression: Fn(CstTree,CstNode,Mode) -> Value = fn(tree,node,mode) {
     } else { fail!("unsupported query syntax",tag) }
 };
 
-pub def lower: Fn(par::CstTree,par::CstNode) -> Value = fn(tree,node) {
-    if kind(node) != "QueryExpr" { fail!("expected QueryExpr",kind(node)) } else { () };
-    let span = par::node_trimmed_span(tree,node);
-    let body = expression(tree,par::child_nodes(node)[0],Mode::Plan);
+pub def lower: Fn(crate::syntax::QueryExprNode) -> Value = fn(query) {
+    let span = query.span();
+    let body = match query.expr() {
+        Some(expr) => expression(query.syntax().tree,expr.syntax().node,Mode::Plan),
+        None => fail!("missing query expression",span)
+    };
     let pipeline = get(body,"k") == Value::String("pipeline");
     ast("query",span.0,span.1,[("sourceStart",Value::Int(span.0)),("bindings",Value::Array([])),
         ("start",if pipeline { get(body,"start") } else { body }),

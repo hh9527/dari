@@ -1,3 +1,4 @@
+use crate::binding::{roots as declaration_roots};
 use crate::components as components;
 use crate::display as display;
 use ontology::surface_query as q;
@@ -770,7 +771,7 @@ def accepts: Fn(Declared,Inference) -> Bool = fn(wanted,info) {
 };
 
 pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),Bool) -> Array(Inference) = fn(model,tree,bindings,outcomes,complete) {
-    let roots = par::child_nodes_named(grammar,tree.root,"Declaration");
+    let roots = declaration_roots(tree);
     array::fold(array::enumerate(bindings),([].ty!(Environment),[].ty!(Array(Inference))),fn(acc,entry) {
         let d = entry.1;
         let at = d.symbol.at;

@@ -1,6 +1,7 @@
+use crate::binding::{declarations, body as declaration_body};
 use std::diagnostics as reports;
 use crate::binding::{Declaration};
-use crate::syntax::{grammar};
+use crate::syntax::{grammar, QueryExprNode};
 use crate::query_ast as ast;
 use ontology::surface_query as q;
 use ontology::typed_query::{Dialect};
@@ -72,30 +73,33 @@ def projection: Fn(CstTree,Demands,String,CstNode) -> Array(q::ProjectionInput) 
 };
 
 pub def prove: Fn(PublishedModel,Dialect,CstTree,Array(Declaration),Array(q::External)) -> q::ProgramResult = fn(model,dialect,t,bindings,environment) {
-    let roots = par::child_nodes_named(grammar,t.root,"Declaration");
+    let roots = declarations(t);
     let initial:Demands = {queries:[],outputs:[],visibility:[],conversions:[],projections:[]};
     let demands = array::fold(array::enumerate(bindings),initial,fn(d,entry) {
-        let decl = par::child_nodes(roots[entry.0])[0];
+        let decl = roots[entry.0];
         let name = entry.1.symbol.name;
-        match par::first_child_named(grammar,decl,"Expr") {
+        match declaration_body(decl) {
             None => d,
             Some(expr) => {
-                let n = strip(expr);
-                if kind(n) == "QueryExpr" {
-                    let query = {name,ast:ast::lower(t,n)}.ty!(q::Declaration);
-                    let needed = kind(decl) != "DataDecl" || par::first_child_named(grammar,decl,"TypeExpr") != None;
-                    d <~ {queries:array::push(d.queries,query),outputs:if needed {array::push(d.outputs,name)} else {d.outputs}}
-                } else {
-                    let used = array::flat_map(entry.1.references,fn(r) {
-                        if array::any(d.queries,fn(x) {x.name == r.name}) { [r.name] } else { [] }
-                    });
-                    let extra = array::fold(conversions(t,d,n),d.conversions,fn(acc,c) {
-                        if array::any(acc,fn(x) {x == c}) {acc} else {array::push(acc,c)}
-                    });
-                    let first = array::length(d.queries);
-                    d <~ {outputs:array::concat([d.outputs,used]),conversions:extra,
-                        visibility:array::push(d.visibility,{name,first}.ty!(q::Visibility)),
-                        projections:array::concat([d.projections,projection(t,d,name,n)])}
+                let n = strip(expr.syntax().node);
+                match QueryExprNode::cast({tree:t,node:n}.ty!(par::SyntaxNode)) {
+                    Some(node) => {
+                        let query = {name,ast:ast::lower(node)}.ty!(q::Declaration);
+                        let needed = match decl.data_decl() {Some(data) => data.type_expr() != None, None => True};
+                        d <~ {queries:array::push(d.queries,query),outputs:if needed {array::push(d.outputs,name)} else {d.outputs}}
+                    },
+                    None => {
+                        let used = array::flat_map(entry.1.references,fn(r) {
+                            if array::any(d.queries,fn(x) {x.name == r.name}) { [r.name] } else { [] }
+                        });
+                        let extra = array::fold(conversions(t,d,n),d.conversions,fn(acc,c) {
+                            if array::any(acc,fn(x) {x == c}) {acc} else {array::push(acc,c)}
+                        });
+                        let first = array::length(d.queries);
+                        d <~ {outputs:array::concat([d.outputs,used]),conversions:extra,
+                            visibility:array::push(d.visibility,{name,first}.ty!(q::Visibility)),
+                            projections:array::concat([d.projections,projection(t,d,name,n)])}
+                    }
                 }
             },
         }

@@ -9,6 +9,22 @@ export function testQueryDiagnostics(prove) {
   data total = query! {daily |> count()};
   answer tree! {Answer []};`;
   const errors = text => prove(text).issues.filter(i => i.severity === 'Error');
+  // Compiler spans are byte offsets, editor positions are UTF-16 code units.
+  const header = '# 中文🧭\r\n';
+  const prefix = 'data label = "甲🧭"; data x = ';
+  for (const [before, token] of [[header + prefix, ';'], [header + prefix + '# 注释\r\n  ', ';'], [header + prefix + '(1', '']]) {
+    const issue = errors(before + token).find(i => i.code === 'syntax');
+    assert.ok(issue, before);
+    assert.match(issue.message, /^expected .+, found /);
+    assert.equal(issue.start_byte, Buffer.byteLength(before));
+    assert.equal(issue.end_byte, Buffer.byteLength(before + token));
+    const lines = before.split('\n');
+    const line = lines.length - 1, character = lines[line].length;
+    assert.deepEqual(issue.range, {start:{line,character}, end:{line,character:character + token.length}});
+  }
+  const binding = errors(header + prefix + 'missing;').find(i => i.asset === 'x');
+  assert.ok(binding);
+  assert.deepEqual(binding.range, {start:{line:1,character:prefix.length}, end:{line:1,character:prefix.length + 7}});
   for (const policy of ['deny_none','allow_none']) {
     const call = `${policy}(t.name)`;
     const text = source(`${call} == "甲"`);

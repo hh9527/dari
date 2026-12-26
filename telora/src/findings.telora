@@ -1,4 +1,4 @@
-use crate::binding::{Declaration};
+use crate::binding::{Declaration, declarations, body as declaration_body};
 use crate::scalar::{Inference};
 use ontology::surface_query as q;
 use ontology::diagnostics as diag;
@@ -6,18 +6,28 @@ use std::value::{Value};
 use std::array as array;
 use std::parser::{CstTree};
 use std::parser as par;
-use crate::syntax::{grammar};
 use std::diagnostics as reports;
 
-# Keep byte offsets through every compiler stage. Only a host that consumes
-# UTF-16 positions needs to translate them, once against the original source.
+# Byte spans remain authoritative. Editor ranges use zero-based UTF-16 positions.
 pub type Issue = struct {
-    code:String, message:String, start_byte:Int, end_byte:Int,
+    code:String, message:String, start_byte:Int, end_byte:Int, range:Option(par::LspRange),
     model:Bool, reason:Option(String), params:Option(Value), related:Array(reports::SourceRange),
     asset:Option(String), severity:reports::Severity, suggestion:Option(String)
 };
 pub def error: Fn(String,String,Int,Int,Option(String)) -> Issue = fn(code,message,start_byte,end_byte,asset) {
-    {code,message,start_byte,end_byte,asset,model:False,reason:None,params:None,related:[],severity:reports::Severity::Error,suggestion:None}
+    {code,message,start_byte,end_byte,range:None,asset,model:False,reason:None,params:None,related:[],severity:reports::Severity::Error,suggestion:None}
+};
+pub def syntax_issue: Fn(par::ParseDiagnostic) -> Issue = fn(d) {
+    error("syntax",d.message,d.start,d.end,None) <~ {range:Some(d.range)}
+};
+
+pub def locate: Fn(String,Array(Issue)) -> Array(Issue) = fn(source,issues) {
+    if array::all(issues,fn(i) {i.range != None}) {issues} else {
+        let index = par::line_index(source);
+        array::map(issues,fn(i) {
+            if i.range != None {i} else {i <~ {range:Some(index.lsp_range(i.start_byte,i.end_byte))}}
+        })
+    }
 };
 def site: Fn(CstTree,Int,String,String,String) -> Issue = fn(tree,at,name,code,message) {
     let stop = match array::find(tree.tokens,fn(tok) { tok.start == at }) {
@@ -53,7 +63,7 @@ pub def model_issue: Fn(reports::Diagnostic,Option(String),Int,Int) -> Issue = f
 
 type Progress = struct {failed:Array(Int), issues:Array(Issue)};
 pub def collect: Fn(CstTree,Array(Declaration),Array(Inference),q::ProgramResult) -> Array(Issue) = fn(tree,bindings,values,batch) {
-    let roots = par::child_nodes_named(grammar,tree.root,"Declaration");
+    let roots = declarations(tree);
     let initial:Progress = {failed:[],issues:[]};
     array::fold(array::enumerate(values),initial,fn(acc,item) {
         let d = item.1;
@@ -68,10 +78,8 @@ pub def collect: Fn(CstTree,Array(Declaration),Array(Inference),q::ProgramResult
         let blocked = decl.problems != [] || upstream || match source {Some(o) => o.blocked != [], None => False};
         let issues = if blocked && d.logical != Some("TreeNodes") {[]} else {
             let span = fn() {
-                let node = par::child_nodes(roots[item.0])[0];
-                match par::first_child_named(grammar,node,"Expr") {
-                    Some(expr) => par::node_trimmed_span(tree,expr), None => par::node_trimmed_span(tree,node),
-                }
+                let decl = roots[item.0];
+                match declaration_body(decl) {Some(expr) => expr.span(), None => decl.span()}
             };
             let report = fn(code:String,message:String) {
                 let (start,stop) = span();

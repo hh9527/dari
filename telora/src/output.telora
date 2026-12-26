@@ -1,3 +1,4 @@
+use crate::binding::{declarations, body as declaration_body};
 use crate::binding::{Declaration};
 use crate::query_ast::{scalar_expression};
 use crate::syntax::{grammar};
@@ -49,11 +50,13 @@ def unwrap: Fn(CstNode) -> CstNode = fn(n) {
     if (kind == "Expr" || kind == "Parenthesized") && array::length(children) == 1 {unwrap(children[0])} else {n}
 };
 pub def lower: Fn(CstTree,Array(Declaration),Array(String)) -> Array(Binding) = fn(tree,bindings,inline) {
-    let roots = par::child_nodes_named(grammar,tree.root,"Declaration");
+    let roots = declarations(tree);
     array::flat_map(array::enumerate(bindings),fn(entry) {
         let symbol = entry.1.symbol;
         if symbol.kind == "TypeDecl" || array::any(inline,fn(name) {name == symbol.name}) {[]} else {
-            let expr = unwrap(child(par::child_nodes(roots[entry.0])[0],"Expr"));
+            let expr = match declaration_body(roots[entry.0]) {
+                Some(body) => unwrap(body.syntax().node), None => fail!("missing declaration expression",symbol.name)
+            };
             let operation = match par::node_kind_name(grammar,expr) {
                 "TreeExpr" => Operation::Tree(sequence(tree,nodes(expr))),
                 "QueryExpr" => Operation::Query(symbol.name),

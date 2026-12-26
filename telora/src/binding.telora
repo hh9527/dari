@@ -1,4 +1,4 @@
-use crate::syntax::{grammar};
+use crate::syntax::{grammar, ProgramNode, DeclarationNode};
 use std::array as array;
 use std::parser as par;
 use std::parser::{CstNode, CstTree};
@@ -121,17 +121,44 @@ def walk: Fn(CstTree, CstNode, State) -> State = fn(tree, node, state) {
     }
 };
 
+pub def declarations: Fn(CstTree) -> Array(DeclarationNode) = fn(tree) {
+    match ProgramNode::cast(tree.root_view()) {Some(program) => program.declarations(), None => fail!("expected Program root")}
+};
+
+pub def body: Fn(DeclarationNode) -> Option(crate::syntax::ExprNode) = fn(decl) {
+    match decl.data_decl() {
+        Some(d) => d.expr(),
+        None => match decl.report_decl() {
+            Some(d) => d.expr(),
+            None => match decl.answer_decl() {Some(d) => d.expr(), None => None}
+        }
+    }
+};
+
+pub def roots: Fn(CstTree) -> Array(CstNode) = fn(tree) {
+    array::map(declarations(tree),fn(d) {d.syntax().node})
+};
+
 pub def bind: Fn(CstTree) -> Array(Declaration) = fn(tree) {
-    let roots = par::child_nodes_named(grammar,tree.root,"Declaration");
-    let defs = array::flat_map(roots,fn(root) {
-        match par::nth_child_node(root,0) {
-            None => [],
-            Some(node) => match par::first_child_named(grammar,node,"Name") {
-                Some(name) => [(node,symbol(tree,name,kind(node)))],
-                None => if kind(node) == "AnswerDecl" {
-                    [(node,{name:"answer",at:par::node_trimmed_span(tree,node).0,kind:"AnswerDecl"}.ty!(Symbol))]
-                } else { [] },
-            },
+    let defs = array::flat_map(declarations(tree),fn(d) {
+        let named = fn(node:CstNode, name:Option(crate::syntax::NameNode)) {
+            match name {
+                Some(n) => [(node,symbol(tree,n.syntax().node,kind(node)))],
+                None => []
+            }
+        };
+        match d.data_decl() {
+            Some(n) => named(n.syntax().node,n.name()),
+            None => match d.type_decl() {
+                Some(n) => named(n.syntax().node,n.name()),
+                None => match d.report_decl() {
+                    Some(n) => named(n.syntax().node,n.name()),
+                    None => match d.answer_decl() {
+                        Some(n) => [(n.syntax().node,{name:"answer",at:n.span().0,kind:"AnswerDecl"}.ty!(Symbol))],
+                        None => []
+                    }
+                }
+            }
         }
     });
     array::fold(defs,([].ty!(Array(Symbol)),[].ty!(Array(Declaration))),fn(acc,pair) {

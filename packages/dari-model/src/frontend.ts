@@ -13,7 +13,7 @@ type Inference={list:{Atom:Scalar}|{Record:Column[]}|null;scalar:Scalar|null;ste
  declared:{Atom?:Scalar;Schema?:Column[];OptionalRow?:Column[];Table?:Column[]}|null;
  shape:{source:string;kind:string;columns:Column[];bounds:{min_rows:number;max_rows:number}}|null};
 type Analysis={hints:{stop:number;source:{at:number;dataset:string;row:string|null;columns:[string,boolean|null][]}}[];parsed:{contract_id:string;bindings:Declaration[];inferences:Inference[]};operations:unknown[]|null;
- issues:{model:boolean;reason:string|null;related:NonNullable<Diagnostic['related']>;code:string;message:string;start_byte:number;end_byte:number;asset:string|null;severity:string;suggestion:string|null}[];
+ issues:{model:boolean;reason:string|null;related:NonNullable<Diagnostic['related']>;code:string;message:string;start_byte:number;end_byte:number;range?:Diagnostic['range'] | null;asset:string|null;severity:string;suggestion:string|null}[];
  batch:{accepted:boolean;queries:Outcome<Query>[];variants:Outcome<Query>[]} | null};
 
 // Deserialize the result of one complete compiler request. No lookup here may
@@ -46,7 +46,7 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
   const span=offsets.toChars({start:i.start_byte,end:i.end_byte});
   if(!span&&i.start_byte!==i.end_byte)throw Error('Invalid compiler diagnostic span');
   const at=span?.start??0,end=span?.end??at;
-  return {at,end,expression:source.slice(at,end),asset:i.asset??undefined,code:i.code,message:i.message,
+  return {at,end,...(i.range?{range:i.range}:{}),expression:source.slice(at,end),asset:i.asset??undefined,code:i.code,message:i.message,
    stage:i.code==='syntax'?'syntax':i.model?'model':'type',
    reason:i.reason??undefined,related:i.related.length?i.related:undefined,
    suggestion:i.suggestion??undefined,severity:i.severity==='Warning'?'warning':'error'};

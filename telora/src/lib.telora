@@ -12,7 +12,7 @@ pub mod scalar;
 use crate::scalar::{analyze, Inference};
 pub mod binding;
 use crate::binding::{bind, Declaration};
-use crate::syntax::{grammar};
+use crate::syntax::{grammar, parse as parse_syntax};
 use ontology::publication as publication;
 use std::array as array;
 use std::parser as par;
@@ -28,23 +28,17 @@ pub type Parsed = struct {
     declarations: Array((Int, Int)),
 };
 
-# The parser records the cursor before pending whitespace and comments.
-def error_span: Fn(par::CstTree, Int) -> (Int, Int) = fn(tree, index) {
-    match par::token_at(tree, index) {
-        Some(tok) => if par::is_trivia_kind(tree, tok.kind) {
-            error_span(tree, index + 1)
-        } else { (tok.start, tok.end) },
-        None => (tree.root.end, tree.root.end),
-    }
+# grammar.diagnostics builds its own LineIndex. Skip it for clean parses.
+def syntax_diagnostics: Fn(par::CstTree,String) -> Array(par::ParseDiagnostic) = fn(tree,source) {
+    if tree.errors == [] {[]} else {grammar.diagnostics(tree,source)}
 };
 
-def inspect: Fn(publication::PublishedModel, par::CstTree) -> Parsed = fn(model, tree) {
+def inspect: Fn(publication::PublishedModel, par::CstTree, Array(par::ParseDiagnostic)) -> Parsed = fn(model, tree, diagnostics) {
     let bindings = bind(tree);
-    let errors = array::map(tree.errors, fn(e) {
-        let span = error_span(tree, e.0);
+    let errors = array::map(diagnostics, fn(d) {
         {
-            start_byte: span.0, end_byte: span.1,
-            expected: par::token_name(grammar, e.1), actual: par::token_name(grammar, e.2),
+            start_byte: d.start, end_byte: d.end,
+            expected: par::token_name(grammar, d.expected_id), actual: par::token_name(grammar, d.actual_id),
         }.ty!(Finding)
     });
     {
@@ -57,14 +51,16 @@ def inspect: Fn(publication::PublishedModel, par::CstTree) -> Parsed = fn(model,
 };
 
 pub def parse: Fn(publication::PublishedModel, String) -> Parsed = fn(model, source) {
-    inspect(model,par::parse_grammar(grammar,source))
+    let tree = parse_syntax(source);
+    inspect(model,tree,syntax_diagnostics(tree,source))
 };
 
 pub type Input = struct {source:String,dialect:Dialect};
 pub type Analysis = struct {hints:Array(program::Hint),operations:Option(Array(output::Binding)),issues:Array(findings::Issue),parsed:Parsed,batch:Option(q::ProgramResult),diagnostics:Array(reports::Diagnostic)};
 pub def queries: Fn(publication::PublishedModel,Input,Bool) -> Analysis = fn(model,input,require_answer) {
-    let tree = par::parse_grammar(grammar,input.source);
-    let original = inspect(model,tree);
+    let tree = parse_syntax(input.source);
+    let diagnostics = syntax_diagnostics(tree,input.source);
+    let original = inspect(model,tree,diagnostics);
     let hints = if require_answer {[]} else {program::hints(model,tree,tree.root,None)};
     # Parser recovery keeps original tokens and byte offsets. Only analyze
     # complete declarations, never a synthesized operand or missing terminator.
@@ -81,9 +77,7 @@ pub def queries: Fn(publication::PublishedModel,Input,Bool) -> Analysis = fn(mod
         let bindings = bind(tree);
         original <~ {bindings,inferences:analyze(model,tree,bindings,[],False)}
     };
-    let syntax = array::map(parsed.errors,fn(e) {
-        findings::error("syntax",`expected \{e.expected}, got \{e.actual}`,e.start_byte,e.end_byte,None)
-    });
+    let syntax = array::map(diagnostics,findings::syntax_issue);
     let issues = if require_answer && syntax != [] {syntax} else {
         array::concat([syntax,findings::binding_errors(tree,parsed.bindings)])
     };
@@ -91,7 +85,7 @@ pub def queries: Fn(publication::PublishedModel,Input,Bool) -> Analysis = fn(mod
     let ambiguous = array::any(parsed.bindings,fn(d) {array::any(d.problems,fn(p) {p.code == "duplicate-declaration"})});
     let only_blocked = issues != [] && array::all(parsed.bindings,fn(d) {d.problems != []}) &&
         !array::any(parsed.inferences,fn(d) {d.logical == Some("TreeNodes")});
-    if (require_answer && syntax != []) || ambiguous || only_blocked {empty} else {
+    let result = if (require_answer && syntax != []) || ambiguous || only_blocked {empty} else {
         let env = array::flat_map(parsed.inferences,fn(d) {
             # A range owns its endpoint slots. Exporting them again shifts literal bindings.
             let fields = if d.logical == Some("TimeRange") || d.logical == Some("DateRange") {
@@ -125,5 +119,6 @@ pub def queries: Fn(publication::PublishedModel,Input,Bool) -> Analysis = fn(mod
             },
             Err(ds) => empty <~ {diagnostics:ds,issues:array::concat([empty.issues,array::map(ds,fn(d) {findings::model_issue(d,None,0,tree.root.end)})])},
         }
-    }
+    };
+    result <~ {issues:findings::locate(input.source,result.issues)}
 };

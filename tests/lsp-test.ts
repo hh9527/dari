@@ -139,3 +139,16 @@ assert.match(unionEditor('hover',unionHover,unionHover.indexOf(unionSymbol)+4).c
 const unsupported=new LanguageServer({checker:model},(_,params)=>notifications.push({params}));
 unsupported.handle('textDocument/didOpen',{textDocument:{uri,text,version:1}});
 assert.equal(notifications.at(-1).params.diagnostics[0].code,'missing-program-analyzer');
+
+// The LSP forwards the compiler's range, including a zero-width EOF diagnostic.
+{
+ const text = '# 甲🧭\r\ndata x = "中文🧭"';
+ const eof = positionAt(text,text.length);
+ const range = {start:eof,end:eof};
+ const received:any[]=[];
+ const compiler = new LanguageServer({analyzeProgram:()=>({diagnostics:[{
+  at:text.length,end:text.length,range,stage:'syntax',message:'expected semicolon',
+ }]})},(_,params)=>received.push(params));
+ compiler.handle('textDocument/didOpen',{textDocument:{uri,text,version:1,languageId:'dari'}});
+ assert.equal(received.at(-1).diagnostics[0].range,range);
+}
