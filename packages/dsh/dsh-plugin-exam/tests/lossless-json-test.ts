@@ -105,7 +105,7 @@ assert.throws(() => assertLosslessJson({d: new Date()}), /non-plain object/);
 
     // Non-Error throw in runDecisions must yield string error and lossless JSON.
     const failedDecisions = await runDecisions({
-      items: {c1: {kind: 'Advance'}},
+      decides: {c1: {kind: 'Advance'}},
       timeout: 0,
       async request() { throw 'raw failure'; },
       async wait() { return {status: 'idle', pending: []}; },
@@ -193,13 +193,13 @@ assert.throws(() => assertLosslessJson({d: new Date()}), /non-plain object/);
     const connected = await call('exam_connect', {na: {kind: 'nextagent', url: base}, bad: {kind: 'dsh', url: 'http://127.0.0.1:1/bad'}});
     assert.equal(typeof connected.connections[1].error, 'string');
 
-    const created = await call('exam_create_sessions', {s1: {connection: 'na'}});
+    const created = await call('exam_create_sessions', {sessions: {s1: {connection: 'na'}}});
     assert.equal(created.sessions[0].connection, 'na');
 
     await call('exam_enqueue_tasks', {s1: [{name: 'Q1', path: 'q1.md'}]});
 
     failRequests = true;
-    const failedAdvance = await call('exam_decide', {items: {s1: {kind: 'Advance'}}, timeout: 0});
+    const failedAdvance = await call('exam_decide', {decides: {s1: {kind: 'Advance'}}, timeout: 0});
     assert.equal(failedAdvance.status, 'failed');
     assert.equal(typeof failedAdvance.decisions[0].error, 'string');
   } finally {

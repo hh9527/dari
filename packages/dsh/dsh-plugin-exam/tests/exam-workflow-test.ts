@@ -256,17 +256,28 @@ try {
   const icConn = conn.connections[0];
   assert.ok(!icConn.error, icConn.error);
 
+  for (const tool of ['exam_create_sessions', 'exam_attach_sessions']) {
+    assert.deepEqual(registered.get(tool).parameters.required, ['sessions']);
+    await assert.rejects(() => call(tool, {items: {D1: {connection: 'ic'}}}), /需要非空 sessions/);
+    await assert.rejects(() => call(tool, {D1: {connection: 'ic'}}), /需要非空 sessions/);
+    await assert.rejects(() => call(tool, {sessions: {D1: {}}}), /缺少有效的 connection/);
+  }
+  await assert.rejects(() => call('exam_attach_sessions', {sessions: {D1: {connection: 'ic'}}}), /session_id/);
+  assert.deepEqual(Object.keys(registered.get('exam_decide').parameters.properties), ['decides', 'timeout']);
+  await assert.rejects(() => call('exam_decide', {items: {D1: {kind: 'Advance'}}, timeout: 0}), /decides/);
+  await assert.rejects(() => call('exam_connect', {items: {ic: {kind: 'dsh'}}}), /直接以连接名/);
+
   // fork_from 约束校验
-  await assert.rejects(() => call('exam_create_sessions', {bad: {connection: 'ic', fork_from: 'warmup', ws_rpath: 'x'}}), /不能同时指定/);
-  await assert.rejects(() => call('exam_create_sessions', {bad: {connection: 'ic', fork_from: 'missing'}}), /源会话不存在/);
-  await assert.rejects(() => call('exam_create_sessions', {bad: {connection: 'ic', fork_from: 'bad'}}), /自身/);
+  await assert.rejects(() => call('exam_create_sessions', {sessions: {bad: {connection: 'ic', fork_from: 'warmup', ws_rpath: 'x'}}}), /不能同时指定/);
+  await assert.rejects(() => call('exam_create_sessions', {sessions: {bad: {connection: 'ic', fork_from: 'missing'}}}), /源会话不存在/);
+  await assert.rejects(() => call('exam_create_sessions', {sessions: {bad: {connection: 'ic', fork_from: 'bad'}}}), /自身/);
 
   // 声明式创建 warmup 与 fork_from 子会话 + 提前批量入队
-  const created = await call('exam_create_sessions', {
+  const created = await call('exam_create_sessions', {sessions: {
     warmup: {connection: 'ic'},
     s1: {connection: 'ic', fork_from: 'warmup'},
     s2: {connection: 'ic', fork_from: 'warmup'},
-  });
+  }});
   assert.equal(created.sessions.find((s: any) => s.name === 's1').phase, 'waiting_warmup');
   assert.equal(created.sessions.find((s: any) => s.name === 's1').sessionId, null);
 
@@ -282,16 +293,16 @@ try {
   assert.equal(warmupEntry.is_warmup_source, true);
 
   // 预热未结束前禁止手动推进子会话
-  const premature = await call('exam_decide', {items: {s1: {kind: 'Advance'}}, timeout: 0});
+  const premature = await call('exam_decide', {decides: {s1: {kind: 'Advance'}}, timeout: 0});
   assert.equal(premature.status, 'failed');
   assert.match(premature.decisions[0].error, /等待预热会话 warmup/);
 
   // 派发预热队列并完成 -> 自动 fork s1/s2 并派发各自首问
-  await call('exam_decide', {items: {warmup: {kind: 'Advance'}}, timeout: 0});
+  await call('exam_decide', {decides: {warmup: {kind: 'Advance'}}, timeout: 0});
   const warmupId = warmupEntry.sessionId;
   fake.completeTurn(warmupId);
   await tick(60);
-  const wFinish = await call('exam_decide', {items: {warmup: {kind: 'Advance'}}, timeout: 0});
+  const wFinish = await call('exam_decide', {decides: {warmup: {kind: 'Advance'}}, timeout: 0});
   assert.equal(wFinish.decisions[0].progress, 'finished');
   assert.equal(wFinish.decisions[0].forked_sessions.length, 2);
   assert.deepEqual(wFinish.decisions[0].forked_sessions.map((f: any) => [f.session_name, f.progress, f.context.task_id]), [
@@ -301,7 +312,7 @@ try {
   assert.equal(fake.state.forks.length, 2);
 
   // 预热完成后新建 fork_from 会话应立即 fork
-  const lateFork = await call('exam_create_sessions', {s3: {connection: 'ic', fork_from: 'warmup'}});
+  const lateFork = await call('exam_create_sessions', {sessions: {s3: {connection: 'ic', fork_from: 'warmup'}}});
   assert.equal(lateFork.sessions[0].fork_from, 'warmup');
   assert.ok(lateFork.sessions[0].sessionId);
 
@@ -310,7 +321,7 @@ try {
 
   // s2 先完成其 Q1 并收卷，避免在后续等待 s1 澄清的 320ms 窗口内抢先超时
   fake.completeTurn(s2Id);
-  const s2Done = await call('exam_decide', {items: {s2: {kind: 'Advance'}}, timeout: 0});
+  const s2Done = await call('exam_decide', {decides: {s2: {kind: 'Advance'}}, timeout: 0});
   assert.equal(s2Done.decisions[0].progress, 'finished');
 
   // s1 Q1 澄清：等待期间不计入单问超时；预设纯选 + 非预设 [] 自动记为不知道
@@ -332,14 +343,14 @@ try {
 
   // 拒绝无效或非纯选择题的澄清回答
   const badStr = await call('exam_decide', {
-    items: {s1: {kind: 'AnswerClarificationRequest', items: [{item_id: clarItem.item_id, answers: {q0: ['p99'], q1: []}}]}},
+    decides: {s1: {kind: 'AnswerClarificationRequest', items: [{item_id: clarItem.item_id, answers: {q0: ['p99'], q1: []}}]}},
     timeout: 0,
   });
   assert.equal(badStr.status, 'failed');
   assert.match(badStr.decisions[0].error, /无效的预设 ID/);
 
   const clarOk = await call('exam_decide', {
-    items: {s1: {kind: 'AnswerClarificationRequest', items: [{item_id: clarItem.item_id, answers: {q0: ['p0', 'p1'], q1: []}}]}},
+    decides: {s1: {kind: 'AnswerClarificationRequest', items: [{item_id: clarItem.item_id, answers: {q0: ['p0', 'p1'], q1: []}}]}},
     timeout: 0,
   });
   assert.equal(clarOk.decisions[0].status, 'accepted');
@@ -351,7 +362,7 @@ try {
   fake.completeTurn(s1Id);
 
   // s1 推进到 Q2 并触发 250ms 单问超时 -> 自动 cancel -> 返回 TimedOut -> Advance 进入 Q3
-  const adv2 = await call('exam_decide', {items: {s1: {kind: 'Advance'}}, timeout: 0});
+  const adv2 = await call('exam_decide', {decides: {s1: {kind: 'Advance'}}, timeout: 0});
   assert.equal(adv2.decisions[0].status, 'accepted', JSON.stringify(adv2));
   const s1AfterTimeout = await call('exam_decide', {timeout: 2});
   assert.ok(fake.state.cancels.includes(s1Id), `超时后应自动调用 session/cancel: cancels=${JSON.stringify(fake.state.cancels)} adv2=${JSON.stringify(adv2)} s1AfterTimeout=${JSON.stringify(s1AfterTimeout)}`);
@@ -360,12 +371,12 @@ try {
   assert.ok(timedOutItem.timeout_seconds > 0);
 
   // 推进 s1 到 Q3 并完成
-  const advQ3 = await call('exam_decide', {items: {s1: {kind: 'Advance'}}, timeout: 0});
+  const advQ3 = await call('exam_decide', {decides: {s1: {kind: 'Advance'}}, timeout: 0});
   assert.equal(advQ3.decisions[0].context.task_id, 'Q3');
   fake.completeTurn(s1Id);
   const waitQ3Done = await call('exam_decide', {timeout: 1});
   assert.ok(waitQ3Done.pending.some((p: any) => p.session_name === 's1' && p.kind === 'Completed'));
-  await call('exam_decide', {items: {s1: {kind: 'Advance'}}, timeout: 0});
+  await call('exam_decide', {decides: {s1: {kind: 'Advance'}}, timeout: 0});
 
   // 报告默认跳过预热源 warmup（含 Q1, Q2 超时, Q3, s2:Q1 共 4 问，s3 无题为 0 行），包含未预设澄清表
   const reportRes = await call('exam_report', {});
@@ -378,14 +389,14 @@ try {
   assert.match(reportMd, /\| s1:0 \| Q1 \| 未知告警是否另起一页？ \| 1 \|/);
 
   // 3. 会话仍在作答中（未结束）时也能生成报告
-  const runningSess = await call('exam_create_sessions', {s4: {connection: 'ic'}});
+  const runningSess = await call('exam_create_sessions', {sessions: {s4: {connection: 'ic'}}});
   assert.ok(!runningSess.sessions[0].error);
   await call('exam_enqueue_tasks', {s4: [{name: 'Q1', path: 'q1.md'}, {name: 'Q3', path: 'q3.md'}]});
   const s4Id = runningSess.sessions[0].sessionId;
-  await call('exam_decide', {items: {s4: {kind: 'Advance'}}, timeout: 0});
+  await call('exam_decide', {decides: {s4: {kind: 'Advance'}}, timeout: 0});
   fake.completeTurn(s4Id);
   await tick(60);
-  await call('exam_decide', {items: {s4: {kind: 'Advance'}}, timeout: 0});
+  await call('exam_decide', {decides: {s4: {kind: 'Advance'}}, timeout: 0});
   // Q3 仍处于 running，直接出报告不应报错
   const midReport = await call('exam_report', {sessions: ['s4']});
   assert.equal(midReport.questions, 2, JSON.stringify(midReport));

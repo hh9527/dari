@@ -50,7 +50,7 @@ function connectionSchema(kind: string, key: string, extra: Record<string, objec
 }
 
 function sessionSchema(field: string, required: boolean, extra: Record<string, object> = {}) {
-  return {
+  const sessions = {
     type: 'object',
     minProperties: 1,
     additionalProperties: {
@@ -60,6 +60,7 @@ function sessionSchema(field: string, required: boolean, extra: Record<string, o
       additionalProperties: false,
     },
   };
+  return {type: 'object', properties: {sessions}, required: ['sessions'], additionalProperties: false};
 }
 
 function sessionWorkspace(root: string, path: string) {
@@ -97,11 +98,11 @@ export function apply(ctx: any) {
     text: [
       '你的角色是派单员（并非需求原始提出者），负责按队列派发任务并转达需求方预先说明的有限口径；未提前说明的内容一律不得临场补充。',
       '用 exam_connect 的对象键命名连接。kind 为 local-dsh-port 时填 port，工作区默认是部署目录下的 exam_ws。kind 为 dsh 时填 url，工作区默认是考官工作区下的 .exam-ws。kind 为 nextagent 时填 url，可选 agentId；该连接不接受 workspace_dir，也不为会话指定工作区。回执的 driver 标明考生框架。',
-      '用 exam_create_sessions 的对象键命名考生会话。每项填 connection，ws_rpath 默认是会话名；若需基于预热队列 fork，只填 fork_from（指向预热源会话名，继承源会话工作区，不可与 ws_rpath 同用）。DSH 连接支持 fork_from。',
+      '用 exam_create_sessions({sessions:{D1:{connection:"ic"}}}) 创建考生会话。每项填 connection，ws_rpath 默认是会话名；若需基于预热队列 fork，只填 fork_from（指向预热源会话名，继承源会话工作区，不可与 ws_rpath 同用）。DSH 连接支持 fork_from。',
       '预热流水线用法：可一次创建 warmup 与多个 fork_from: "warmup" 的子会话，并在开跑前向所有会话入队任务；等待 warmup 跑至 finished 时，插件会自动 fork 所有子会话并派发其首问，无需手动重连或单独推进首问。',
-      '用 exam_attach_sessions 接入已有会话，每项填 connection 和 session_id。exam_list_managed_sessions 查看管理中的会话（含 fork_from 与 is_warmup_source 标记）。',
+      '用 exam_attach_sessions({sessions:{D1:{connection:"ic",session_id:"会话 ID"}}}) 接入已有会话，每项填 connection 和 session_id。exam_list_managed_sessions 查看管理中的会话（含 fork_from 与 is_warmup_source 标记）。',
       '创建或接入会话成功后即可用 exam_enqueue_tasks 追加任务，作答时也可追加到队尾，当前问继续作答。任务按数组顺序排列，path 相对于考官工作区，name 可以重复。_OPENING 通常放首位，文件全文作为一问。',
-      '首次用 exam_decide({items:{s1:{kind:"Advance"}}}) 派发队列首项。作答中和有阻塞待办时拒绝 Advance。收到 Completed 或 TimedOut 后推进一次，未收到前勿再次推进。配置了 questionTimeoutSeconds 时，单问净作答超时会自动中止并返回 TimedOut，调用 Advance 即可进入下一问。',
+      '首次用 exam_decide({decides:{s1:{kind:"Advance"}}}) 派发队列首项。作答中和有阻塞待办时拒绝 Advance。收到 Completed 或 TimedOut 后推进一次，未收到前勿再次推进。配置了 questionTimeoutSeconds 时，单问净作答超时会自动中止并返回 TimedOut，调用 Advance 即可进入下一问。',
       '按 pending 数组处理全部待办。Clarification 待办自带本题的 presets（[{id, text}]）选项列表。回答澄清只做选择题：每个问题（如 q0）在 answers 中提交 0 到多个匹配的预设 ID 数组（如 {"q0":["p0"],"q1":[]}），不得自写自由文本或猜测；无匹配预设时传空数组 []，系统会自动记录非预设问题并回复「不知道」。',
       '普通澄清省略 advance 或传 false，可只回复部分待办。只有当前文件还有追问时，才可回答全部澄清并附 advance: true。单问题在完成后用 Advance 进入下一文件。',
       '创建考生前可用 exam_configure({path: "profiles/exam.json"}) 加载本轮配置（含阶段规则、单问超时与评分规则）。',
@@ -146,12 +147,21 @@ export function apply(ctx: any) {
     return body;
   }
 
-  async function manageSessions(entries: Record<string, unknown>, exec: any, attach: boolean) {
+  async function manageSessions(args: Record<string, unknown>, exec: any, attach: boolean) {
+    const tool = attach ? 'exam_attach_sessions' : 'exam_create_sessions';
+    const sessions = args?.sessions;
+    if (!sessions || typeof sessions !== 'object' || Array.isArray(sessions) || !Object.keys(sessions).length || Object.keys(args).length !== 1) {
+      const example = attach ? {connection: 'ic', session_id: '会话 ID'} : {connection: 'ic'};
+      throw Error(`${tool} 需要非空 sessions 映射，例如 ${JSON.stringify({sessions: {D1: example}})}`);
+    }
+    const entries = sessions as Record<string, unknown>;
     const state = examiner(exec);
     const existingStates = attach ? new Map<string, any>() : new Map<string, any>();
     const requests = Object.entries(entries).map(([name, value]) => {
       const spec = value as {connection: string; ws_rpath?: string; fork_from?: string; session_id?: string};
       sessionName(name);
+      if (typeof spec?.connection !== 'string' || !spec.connection.trim()) throw Error(`${tool}.sessions[${JSON.stringify(name)}] 缺少有效的 connection`);
+      if (attach && (typeof spec.session_id !== 'string' || !spec.session_id.trim())) throw Error(`${tool}.sessions[${JSON.stringify(name)}] 缺少有效的 session_id`);
       const connection = state.connections.get(spec.connection);
       if (!connection) throw Error('连接不存在：' + spec.connection);
       if (state.sessions.has(name)) throw Error('会话名已存在：' + name);
@@ -238,6 +248,7 @@ export function apply(ctx: any) {
         sessionName(name);
         if (state.connections.has(name)) throw Error('连接名已存在：' + name);
         const spec = value as {kind: string; url?: string; port?: number; workspace_dir?: string; agentId?: string};
+        if (!spec?.kind) throw Error('exam_connect 请直接以连接名为键，例如 {"ic":{"kind":"local-dsh-port","port":10924}}');
         let deployment: string | undefined;
         if (spec.kind === 'local-dsh-port') {
           if (typeof spec.port !== 'number' || !Number.isInteger(spec.port) || spec.port < 1 || spec.port > 65535) throw Error('port 须为 1 至 65535 的整数');
@@ -307,11 +318,11 @@ export function apply(ctx: any) {
   }, {
     name: 'exam_decide',
     timeoutMs: 305_000,
-    description: '尽可能在一次调用中提交 pending 里所有可处理的待办，再等待下一批。items 以具名会话名为键。每个会话提交一个决定，多条澄清放入 AnswerClarificationRequest.items。省略 items 表示等待。',
+    description: '尽可能在一次调用中提交 pending 里所有可处理的待办，再等待下一批。decides 以具名会话名为键。每个会话提交一个决定，多条澄清放入 AnswerClarificationRequest.items。省略 decides 表示等待。',
     parameters: {
       type: 'object',
       properties: {
-        items: {
+        decides: {
           type: 'object',
           description: '以会话名为键的对象，例如 {"R1m":{"kind":"AnswerClarificationRequest","items":[{"item_id":"待办 ID","answers":{"q0":["p0"],"q1":[]}}]}}。只选预设 ID 数组（无匹配传 []）。',
           additionalProperties: decision,
@@ -321,11 +332,15 @@ export function apply(ctx: any) {
       additionalProperties: false,
     },
     output,
-    execute({items = {}, timeout = 300}: {items?: Record<string, unknown>; timeout?: number}, exec: any) {
+    execute(args: {decides?: Record<string, unknown>; timeout?: number}, exec: any) {
+      if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).some(key => key !== 'decides' && key !== 'timeout')) {
+        throw Error('exam_decide 请用 {"decides":{"D1":{"kind":"Advance"}}} 提交决定，纯等待用 {}');
+      }
+      const {decides = {}, timeout = 300} = args;
       if (!Number.isFinite(timeout) || timeout < 0 || timeout > 300) throw Error('timeout 须在 0 至 300 秒之间');
       const state = examiner(exec);
       return runDecisions({
-        items, timeout,
+        decides, timeout,
         request(method, path, session, payload) {
           const connectionName = state.sessions.get(session);
           const connection = connectionName ? state.connections.get(connectionName) : undefined;
@@ -344,7 +359,7 @@ export function apply(ctx: any) {
   }, {
     name: 'exam_attach_sessions',
     timeoutMs: 15_000,
-    description: '按具名会话名、连接名和 DSH 会话 ID 接入既有考生会话。',
+    description: 'sessions 以会话名为键，每项填 connection 和 session_id 接入既有考生会话。',
     parameters: sessionSchema('session_id', true),
     output,
     execute: (entries: Record<string, unknown>, exec: any) => manageSessions(entries, exec, true),
@@ -355,7 +370,7 @@ export function apply(ctx: any) {
       type: 'object', minProperties: 1,
       additionalProperties: {
         type: 'array', minItems: 1,
-        items: {
+        decides: {
           type: 'object',
           properties: {name: {type: 'string', minLength: 1}, path: {type: 'string', minLength: 1}},
           required: ['name', 'path'],
@@ -479,7 +494,7 @@ export function apply(ctx: any) {
   }, {
     name: 'exam_create_sessions',
     timeoutMs: 15_000,
-    description: '并行创建具名会话。每项指定 connection；常规会话可选 ws_rpath（默认是会话名），预热 fork 会话填 fork_from（指向预热源会话名，不可与 ws_rpath 同用）。',
+    description: 'sessions 以会话名为键，并行创建具名会话。每项指定 connection；常规会话可选 ws_rpath（默认是会话名），预热 fork 会话填 fork_from（指向预热源会话名，不可与 ws_rpath 同用）。',
     parameters: sessionSchema('ws_rpath', false, {fork_from: {type: 'string', minLength: 1}}),
     output,
     execute: (entries: Record<string, unknown>, exec: any) => manageSessions(entries, exec, false),
