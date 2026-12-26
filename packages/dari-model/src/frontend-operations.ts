@@ -1,6 +1,7 @@
+import type {Column} from './frontend.ts';
 import {calendarFunctions,contextSelectors,SourceOffsets,type Type} from '@local/dari-core';
 
-export type Step={at:number;end:number;action:'Calendar'|{Convert:number}|{ScaleRight:number}|{Bucket:string}|{ZonedBucket:string}};
+export type Step={at:number;end:number;action:'Calendar'|{Projection:Column[] }|{Convert:number}|{ScaleRight:number}|{Bucket:string}|{ZonedBucket:string}};
 type Node = any;
 type Attribute = {name:string,at:number,value:Node};
 type TreeNode = {Text:string}
@@ -8,7 +9,7 @@ type TreeNode = {Text:string}
     | {Branch:{at:number,pattern:string|null,test:Node,yes:TreeNode[],no:TreeNode[]}};
 type Binding = {name:string,at:number,operation:{Query:string}|{ValueExpr:Node}|{Tree:TreeNode[]}};
 
-export function decodeOperations(source:string,operations:unknown[],types:Map<string,Type>,offsets:SourceOffsets,steps:Step[]):Map<string,Node>{
+export function decodeOperations(source:string,operations:unknown[],types:Map<string,Type>,offsets:SourceOffsets,steps:Step[],schema:(columns:Column[])=>Type):Map<string,Node>{
     const actions=new Map(steps.map(s=>[`${s.at}:${s.end}`,s.action]));
     const offset=(at:number)=>{
         if(at===0)return 0;
@@ -32,6 +33,12 @@ export function decodeOperations(source:string,operations:unknown[],types:Map<st
             const action=actions.get(key);
             if(action){
                 if(action==='Calendar')node.calendarFunction=true;
+                else if('Projection' in action){
+                    const input=schema(action.Projection),projection=node.args[1];
+                    const output=input.fields?.[projection.path[0]];
+                    if(!output)throw Error('Missing compiled optional projection');
+                    projection.checkedType={kind:'projection',input,output};
+                }
                 else if('Convert' in action)node.conversionFactor=action.Convert;
                 else if('ScaleRight' in action)node.rightScale=action.ScaleRight;
                 else if('Bucket' in action)node.utcBucketUnit=action.Bucket;

@@ -20,7 +20,7 @@ use std::string as string;
 
 # Runtime choices are computed with operand types, including nested expressions.
 # References inherit the type but never re-emit their producer's instructions.
-pub type Action = enum { Calendar, Convert(Float), ScaleRight(Float), Bucket(String), ZonedBucket(String) };
+pub type Action = enum { Projection(Array(q::ResultColumn)), Calendar, Convert(Float), ScaleRight(Float), Bucket(String), ZonedBucket(String) };
 pub type Step = struct {at:Int,end:Int,action:Action};
 type Plan = struct {at:Int,steps:Array(Step)};
 type Scalar = proof::CheckedExpression(Plan);
@@ -163,13 +163,18 @@ def member: Fn(q::Shape,String,Int,Bool) -> Scalar = fn(row,key,at,lift) {
     else if key == "total_count" || (key == "fetched_count" && row.kind == "table") {builtin(at,"Int")}
     else {fail!(`cannot read \{key} directly from \{row.kind}`)}
 };
-def mapped: Fn(Context,Array(CstNode),Int) -> Option(Scalar) = fn(ctx,args,at) {
+def mapped: Fn(Context,Environment,Array(CstNode),Int,Int) -> Option(Scalar) = fn(ctx,env,args,at,end) {
     if array::length(args) != 2 {fail!("map_opt requires a row and $.field")} else { () };
     let projection = unwrap_node(args[1]);
     let parts = par::child_nodes(projection);
     if kind(projection) != "FieldAccess" || kind(parts[0]) != "Current" {fail!("map_opt requires $.field")} else { () };
-    match relation(ctx,args[0]) {
-        Some(row) => Some(member(row,text(ctx.tree,parts[1]),at,True)), None => None,
+    if array::length(par::child_token_indices(ctx.tree,projection)) != 1 {fail!("map_opt requires a direct field selection")} else { () };
+    match result_shape(ctx,env,args[0],None) {
+        Some((row,steps)) => {
+            let output = member(row,text(ctx.tree,parts[1]),at,True);
+            let step:Step = {at,end,action:Action::Projection(row.columns)};
+            Some(output <~ {plan:{at,steps:array::push(steps,step)}.ty!(Plan)})
+        }, None => None,
     }
 };
 
@@ -280,41 +285,42 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
             let values = par::child_nodes_named(grammar,parts[1],"Argument");
             if pipe { array::concat([[children[0]],values]) } else { values }
         } else { children };
-        let inferred = array::flat_map(array::enumerate(args),fn(entry) {
-            if name == "time_window" && entry.0 == 2 { [window_options(tree,entry.1)] }
-            else { match infer(ctx,env,entry.1) { Some(t) => [t], None => [] } }
-        });
-        let result = if name == "map_opt" { mapped(ctx,args,at) }
-        else if name == "is_empty" && array::length(args) == 1 && inferred == [] {
-            match relation(ctx,args[0]) {
-                Some(row) => if row.kind == "table" {Some(builtin(at,"Bool"))} else {fail!("is_empty requires a table or range")},
-                None => None,
+        if name == "map_opt" {mapped(ctx,env,args,at,par::node_trimmed_span(tree,node).1)} else {
+            let inferred = array::flat_map(array::enumerate(args),fn(entry) {
+                if name == "time_window" && entry.0 == 2 { [window_options(tree,entry.1)] }
+                else { match infer(ctx,env,entry.1) { Some(t) => [t], None => [] } }
+            });
+            let result = if name == "is_empty" && array::length(args) == 1 && inferred == [] {
+                match relation(ctx,args[0]) {
+                    Some(row) => if row.kind == "table" {Some(builtin(at,"Bool"))} else {fail!("is_empty requires a table or range")},
+                    None => None,
+                }
             }
-        }
-        else if array::length(inferred) != array::length(args) { None }
-        else if name == "time_bucket" { Some(bucket_type(tree,at,args,inferred)) }
-        else if name == "round" { round_type(ctx,at,args,inferred) }
-        else { apply(ctx,at,name,inferred) };
-        match result {
-            None => None,
-            Some(t) => {
-                let action = if name == "time_bucket" {
-                    let unit = string::split(text(tree,unwrap_node(args[1])),"::")[1];
-                    Some(if array::length(args) == 3 {Action::ZonedBucket(unit)} else {Action::Bucket(unit)})
-                } else if (name == "is_empty" || name == "contains") && inferred != [] && endpoint(inferred[0].logical) != None {
-                    Some(Action::Calendar)
-                } else if (name == "ratio" || proof::comparison_filter_op(name) != None) && array::length(inferred) == 2 {
-                    let unit = fn(x:Scalar) {proof::source_quant(x.measure,x.logical,x.storage)};
-                    match (unit(inferred[0]),unit(inferred[1])) {
-                        (Some(a),Some(b)) => if a == b {None} else {match quantity::conversion_factor(b,a) {Some(f) => Some(Action::ScaleRight(f)),None => fail!("incompatible quantities")}},
-                        _ => None,
-                    }
-                } else {None};
-                let steps = array::flat_map(inferred,fn(x) {x.plan.steps});
-                let end = par::node_trimmed_span(tree,node).1;
-                let steps = match action {Some(a) => array::push(steps,{at,end,action:a}.ty!(Step)),None => steps};
-                Some(t <~ {plan:{at,steps}.ty!(Plan)})
-            },
+            else if array::length(inferred) != array::length(args) { None }
+            else if name == "time_bucket" { Some(bucket_type(tree,at,args,inferred)) }
+            else if name == "round" { round_type(ctx,at,args,inferred) }
+            else { apply(ctx,at,name,inferred) };
+            match result {
+                None => None,
+                Some(t) => {
+                    let action = if name == "time_bucket" {
+                        let unit = string::split(text(tree,unwrap_node(args[1])),"::")[1];
+                        Some(if array::length(args) == 3 {Action::ZonedBucket(unit)} else {Action::Bucket(unit)})
+                    } else if (name == "is_empty" || name == "contains") && inferred != [] && endpoint(inferred[0].logical) != None {
+                        Some(Action::Calendar)
+                    } else if (name == "ratio" || proof::comparison_filter_op(name) != None) && array::length(inferred) == 2 {
+                        let unit = fn(x:Scalar) {proof::source_quant(x.measure,x.logical,x.storage)};
+                        match (unit(inferred[0]),unit(inferred[1])) {
+                            (Some(a),Some(b)) => if a == b {None} else {match quantity::conversion_factor(b,a) {Some(f) => Some(Action::ScaleRight(f)),None => fail!("incompatible quantities")}},
+                            _ => None,
+                        }
+                    } else {None};
+                    let steps = array::flat_map(inferred,fn(x) {x.plan.steps});
+                    let end = par::node_trimmed_span(tree,node).1;
+                    let steps = match action {Some(a) => array::push(steps,{at,end,action:a}.ty!(Step)),None => steps};
+                    Some(t <~ {plan:{at,steps}.ty!(Plan)})
+                },
+            }
         }
     } else { None }
 };

@@ -7,7 +7,7 @@ import {prepareFigures} from './frontend-figures.ts';
 type Bridge=Awaited<ReturnType<typeof openModel>>;
 type Query=Omit<CompiledQuery,'type'>&{evidence:CompiledQuery['type']};
 type Scalar={logical:string;storage:string;nullable:boolean;measure?:Parameters<Bridge['withMeasure']>[1]};
-type Column={name:string;scalar:Scalar};
+export type Column={name:string;scalar:Scalar};
 type External={name:string;logical:string;nullable:boolean};
 type Inference={scalar:Scalar|null;steps:Step[];components:{at:number;inputs:{source:string|null;scalar:Scalar|null}[]}[];name:string;role:string;logical:string;nullable:boolean;fields:External[];record:Column[]|null;
  declared:{Atom?:Scalar;Schema?:Column[];OptionalRow?:Column[];Table?:Column[]}|null;
@@ -68,7 +68,7 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
   throw new DiagnosticFailure(source,diagnostics);
  }
  if(!operations||!batch?.accepted)throw Error('Incomplete compiler response');
- const nodes=decodeOperations(source,operations,types,offsets,parsed.inferences.flatMap(d=>d.steps));
+ const nodes=decodeOperations(source,operations,types,offsets,parsed.inferences.flatMap(d=>d.steps),schema);
  const p:Program={...settings,types,bindings:new Map(),source,answer:'answer',treeNodes:[],references:[],warnings:diagnostics,
   modelContractId:model.contractId,modelImplementationId:model.implementationId};
  const environment=new Map(parsed.inferences.flatMap(d=>d.fields.map(f=>[f.name,f] as const)));
@@ -126,15 +126,6 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
     p.bindings.set(key,{...load(ref,variant.result),internal:true});
    }
    ref.path=[key];
-  }
-  if(node.k!=='call')return;
-  const arg=node.args[0];
-  const first=arg?.k==='ref'?p.bindings.get(arg.path[0])?.type:arg?.resolvedType;
-  if(node.name==='map_opt'){
-   const projection=node.args[1],input=first?.inner;
-   const output=input?.fields?.[projection.path[0]];
-   if(!output)throw Error('Missing compiled optional projection');
-   projection.checkedType={kind:'projection',input,output};
   }
  }
  for(const [name,ast] of nodes){

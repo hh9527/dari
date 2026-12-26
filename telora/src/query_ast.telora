@@ -92,11 +92,12 @@ def expression: Fn(CstTree,CstNode,Mode) -> Value = fn(tree,node,mode) {
             let children = par::child_nodes(step);
             let name = spelling(tree,children[0]);
             let fallback = name == "unwrap_or" || name == "or";
+            let projection = mode != Mode::Plan && name == "map_opt";
             let conversion = mode != Mode::Plan && (name == "into_opt" || name == "into_one");
-            if kind(step) == "Call" && (fallback || conversion) {
+            if kind(step) == "Call" && (fallback || projection || conversion) {
                 let index = array::length(acc)-1;
                 let args = par::child_nodes_named(grammar,children[1],"Argument");
-                if array::length(args) != (if fallback { 1 } else { 0 }) { fail!("invalid suffix arity",name) } else { () };
+                if array::length(args) != (if fallback || projection { 1 } else { 0 }) { fail!("invalid suffix arity",name) } else { () };
                 let pos = par::node_trimmed_span(tree,step);
                 let values = array::concat([[acc[index]],array::map(args,scalar)]);
                 array::push(array::slice(acc,0,index),call_node(pos.0,pos.1,if index == 0 { at } else { site(acc[index]) },name,values))
