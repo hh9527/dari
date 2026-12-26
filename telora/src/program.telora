@@ -1,3 +1,4 @@
+use std::diagnostics as reports;
 use crate::binding::{Declaration};
 use crate::syntax::{grammar};
 use crate::query_ast as ast;
@@ -102,4 +103,23 @@ pub def prove: Fn(PublishedModel,Dialect,CstTree,Array(Declaration),Array(q::Ext
     (model.compile_program)({version:1,dialect,max_rows:Some(model.default_max_rows),environment,
         queries:demands.queries,outputs:demands.outputs,conversions:demands.conversions,
         visibility:Some(demands.visibility),projections:Some(demands.projections)}.ty!(q::Program))
+};
+
+# Preserve complete scan calls in an otherwise incomplete query. A failed
+# source is not a second diagnostic and never supplies a substitute schema.
+pub type Hint = struct {source:q::SourceHint,stop:Int};
+pub def hints: Fn(PublishedModel,CstTree,CstNode,Option(Int)) -> Array(Hint) = fn(model,t,n,scope) {
+    let parts = par::child_nodes(n);
+    let scope = if kind(n) == "QueryExpr" {Some(n.end)} else {scope};
+    if scope != None && kind(n) == "Pipeline" && array::length(parts) == 2 {
+        # Keep the input available inside project, but not in subsequent steps.
+        let step = parts[1];
+        let stop = if call(t,step) == "project" {Some(step.end)} else {scope};
+        array::concat([hints(model,t,parts[0],stop),hints(model,t,step,scope)])
+    } else if scope != None && (kind(n) == "Call" || kind(n) == "Macro") && array::length(parts) == 2 &&
+        (text(t,parts[0]) == "from" || text(t,parts[0]) == "from_union") {
+        match reports::with_diagnostics(fn(call:CstNode) {(model.source_hint)(ast::scalar_expression(t,call))})(n) {
+            Ok((source,_)) => [{source,stop:match scope {Some(stop) => stop,None => n.end}}.ty!(Hint)],Err(_) => []
+        }
+    } else {array::flat_map(parts,fn(child) {hints(model,t,child,scope)})}
 };

@@ -61,10 +61,11 @@ pub def parse: Fn(publication::PublishedModel, String) -> Parsed = fn(model, sou
 };
 
 pub type Input = struct {source:String,dialect:Dialect};
-pub type Analysis = struct {operations:Option(Array(output::Binding)),issues:Array(findings::Issue),parsed:Parsed,batch:Option(q::ProgramResult),diagnostics:Array(reports::Diagnostic)};
+pub type Analysis = struct {hints:Array(program::Hint),operations:Option(Array(output::Binding)),issues:Array(findings::Issue),parsed:Parsed,batch:Option(q::ProgramResult),diagnostics:Array(reports::Diagnostic)};
 pub def queries: Fn(publication::PublishedModel,Input,Bool) -> Analysis = fn(model,input,require_answer) {
     let tree = par::parse_grammar(grammar,input.source);
     let original = inspect(model,tree);
+    let hints = if require_answer {[]} else {program::hints(model,tree,tree.root,None)};
     # Parser recovery keeps original tokens and byte offsets. Only analyze
     # complete declarations, never a synthesized operand or missing terminator.
     let tree = if original.errors == [] || require_answer {tree} else {
@@ -86,7 +87,7 @@ pub def queries: Fn(publication::PublishedModel,Input,Bool) -> Analysis = fn(mod
     let issues = if require_answer && syntax != [] {syntax} else {
         array::concat([syntax,findings::binding_errors(tree,parsed.bindings)])
     };
-    let empty:Analysis = {operations:None,parsed,batch:None,diagnostics:[],issues};
+    let empty:Analysis = {hints,operations:None,parsed,batch:None,diagnostics:[],issues};
     let ambiguous = array::any(parsed.bindings,fn(d) {array::any(d.problems,fn(p) {p.code == "duplicate-declaration"})});
     let only_blocked = issues != [] && array::all(parsed.bindings,fn(d) {d.problems != []}) &&
         !array::any(parsed.inferences,fn(d) {d.logical == Some("TreeNodes")});

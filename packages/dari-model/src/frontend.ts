@@ -1,5 +1,5 @@
-import {bindQueryResult,builtinTypes,componentContract,DiagnosticFailure,SourceOffsets,optional,MAX_RESULT_ROWS,
- type CheckOptions,type Diagnostic,type Program,type Type,type Node} from '@local/dari-core';
+import {show,bindQueryResult,builtinTypes,componentContract,DiagnosticFailure,SourceOffsets,optional,MAX_RESULT_ROWS,
+ type SourceHints,type CheckOptions,type Diagnostic,type Program,type Type,type Node} from '@local/dari-core';
 import type {openModel,CompiledQuery,Outcome} from './telora-model.ts';
 import {decodeOperations,type Step,type Declaration} from './frontend-operations.ts';
 import {prepareFigures,type LabelPlan} from './frontend-figures.ts';
@@ -12,18 +12,36 @@ type External={name:string;logical:string;nullable:boolean};
 type Inference={list:{Atom:Scalar}|{Record:Column[]}|null;scalar:Scalar|null;steps:Step[];components:{at:number;inputs:{source:string|null;scalar:Scalar|null;labels:LabelPlan[]}[]}[];name:string;role:string;logical:string;nullable:boolean;fields:External[];record:Column[]|null;
  declared:{Atom?:Scalar;Schema?:Column[];OptionalRow?:Column[];Table?:Column[]}|null;
  shape:{source:string;kind:string;columns:Column[];bounds:{min_rows:number;max_rows:number}}|null};
-type Analysis={parsed:{contract_id:string;bindings:Declaration[];inferences:Inference[]};operations:unknown[]|null;
+type Analysis={hints:{stop:number;source:{at:number;dataset:string;row:string|null;columns:[string,boolean|null][]}}[];parsed:{contract_id:string;bindings:Declaration[];inferences:Inference[]};operations:unknown[]|null;
  issues:{model:boolean;reason:string|null;related:NonNullable<Diagnostic['related']>;code:string;message:string;start_byte:number;end_byte:number;asset:string|null;severity:string;suggestion:string|null}[];
  batch:{accepted:boolean;queries:Outcome<Query>[];variants:Outcome<Query>[]} | null};
 
 // Deserialize the result of one complete compiler request. No lookup here may
 // call back into the model, acquire a database or evaluate a runtime value.
-export function frontendProgram(source:string,bridge:Bridge,settings:CheckOptions,editorTypes?:Map<string,Type>):Program {
+export function frontendProgram(source:string,bridge:Bridge,settings:CheckOptions,editorTypes?:Map<string,Type>,sourceHints?:SourceHints):Program {
  const {model}=bridge;
  const fragment=editorTypes!==undefined;
- const {parsed,operations,issues,batch}:Analysis=bridge.frontend(source,fragment);
+ const {hints,parsed,operations,issues,batch}:Analysis=bridge.frontend(source,fragment);
  if(parsed.contract_id!==model.contractId)throw Error('Unexpected program contract');
  const offsets=new SourceOffsets(source);
+ if(sourceHints)for(const {source:hint,stop} of hints){
+  const span=offsets.toChars({start:hint.at,end:stop});
+  if(!span)continue;
+  const store=(fields:{label:string;detail?:string}[])=>sourceHints.set(span.start,{stop:span.end,fields});
+  if(!hint.row){
+   const fields=model.datasets[hint.dataset]?.members??{};
+   store(Object.entries(fields).map(([label,m])=>({label,detail:show(m.type)})));
+  }else{
+   const target=model.castTargets?.get(hint.row);
+   const fields=[...target?.dimensions??[],...target?.measures??[]];
+   store(hint.columns.map(([label,nullable])=>{
+    const original=fields.find(f=>f.name===label)?.type_name;
+    if(nullable===null)return {label,detail:original};
+    const base=original?.replace(/^Option\((.*)\)$/,'$1');
+    return {label,detail:base&&nullable?`Option(${base})`:base};
+   }));
+  }
+ }
  const diagnostics:Diagnostic[]=issues.map(i=>{
   const span=offsets.toChars({start:i.start_byte,end:i.end_byte});
   if(!span&&i.start_byte!==i.end_byte)throw Error('Invalid compiler diagnostic span');

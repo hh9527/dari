@@ -1,5 +1,7 @@
 export {calendarFunctions} from './calendar.ts';
 export {bindQueryResult} from "../../../../lab-ontology/query/src/compiler.ts";
+/** Alias and scope boundaries in the editor's UTF-16 snapshot. */
+export type SourceHints=Map<number,{stop:number;fields:{label:string;detail?:string}[]}>;
 export {sourceMemberHints} from "../../../../lab-ontology/query/src/surface.ts";
 export {editorFunctions,builtinTypes,contextSelectors,check,analyze,show,same,optional,present,projectionType} from './compiler.ts';
 export type {Type,Program,Binding,CheckOptions,CheckedReference} from './compiler.ts';

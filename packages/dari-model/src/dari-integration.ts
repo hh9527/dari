@@ -3,7 +3,7 @@ import {frontendProgram} from './frontend.ts';
 import {readFileSync} from 'node:fs';
 import {packProgram,loadProgram,type CompiledProgram} from './program.ts';
 import {pivotSql} from './sqlite-pivot.ts';
-import type {ModelCheckPort,ModelExecutionPort,Type,BoundaryTieResult,SqlRow,OverviewBucket,OverviewStat} from '@local/dari-core';
+import type {SourceHints,ModelCheckPort,ModelExecutionPort,Type,BoundaryTieResult,SqlRow,OverviewBucket,OverviewStat} from '@local/dari-core';
 import {openPostgres,type PostgresExecutor} from './postgres-executor.ts';
 import {openSqlite,type SqliteExecutor} from './sqlite-executor.ts';
 import {openModel,createBinder,modelImplementationId} from './telora-model.ts';
@@ -31,9 +31,9 @@ export function integrateModel(options:Options,{dialect,connectionString}:Return
  return {...execution,checker,checkProgram,modelAbiTimeout:()=>bridge.stats.timeout?.modelAbiOperation,
   analyzeProgram(source:string){
    if(typeof source!=='string'||Buffer.byteLength(source)>262144)throw Error('Expected source up to 256 KiB');
-   const partialTypes=new Map<string,Type>();
-   try{return {program:frontendProgram(source,bridge,settings,partialTypes),diagnostics:[]};}
-   catch(error){if(error instanceof DiagnosticFailure)return {diagnostics:error.diagnostics,partialTypes};throw error;}
+   const partialTypes=new Map<string,Type>(),sourceHints:SourceHints=new Map();
+   try{return {program:frontendProgram(source,bridge,settings,partialTypes,sourceHints),sourceHints,diagnostics:[]};}
+   catch(error){if(error instanceof DiagnosticFailure)return {diagnostics:error.diagnostics,partialTypes,sourceHints};throw error;}
   },
   compile(source:string){
    return packProgram(checkProgram(source),dialect,bridge.contract.codec_descriptors,bridge.codecs);
