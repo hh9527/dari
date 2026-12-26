@@ -26,7 +26,7 @@ pub type InputType = struct {at:Int,logical:String,nullable:Bool,source:Option(S
 pub type Component = struct {name:String,at:Int,inputs:Array(InputType),errors:Array(String)};
 type Check = enum {Condition(Guard),Element(Component)};
 pub type Inference = struct {
-    role:String, components:Array(Component),
+    declared:Option(Declared),role:String, components:Array(Component),
     name:String, record:Option(Array(q::ResultColumn)), shape:Option(q::Shape), fields:Array(ExternalField), guards:Array(Guard),
     at:Int, logical:Option(String), nullable:Option(Bool), errors:Array(String),
 };
@@ -223,33 +223,36 @@ def record_columns: Fn(Context,Environment,CstNode) -> Option(Array(q::ResultCol
     }
 };
 
-def local_table: Fn(Context,Environment,CstNode) -> q::Shape = fn(ctx,env,call) {
+def local_table: Fn(Context,Environment,CstNode,Option(Declared)) -> q::Shape = fn(ctx,env,call,annotation) {
     let args = par::child_nodes(par::child_nodes(call)[1]);
     if array::length(args) != 1 || kind(unwrap_node(args[0])) != "List" {fail!("table requires a list of rows")} else { () };
     let rows = par::child_nodes(unwrap_node(args[0]));
     let count = array::length(rows);
-    if count == 0 {fail!("cannot infer schema of an empty table")} else { () };
-    let columns = array::fold(array::enumerate(rows),[].ty!(Array(q::ResultColumn)),fn(prior,entry) {
-        let obj = unwrap_node(entry.1);
-        if kind(obj) != "Object" {fail!("expected a record in table")} else { () };
-        let fields = par::child_nodes(obj);
-        if fields == [] || (entry.0 > 0 && array::length(fields) != array::length(prior)) {fail!("inconsistent table width")} else { () };
-        array::fold(fields,[].ty!(Array(q::ResultColumn)),fn(acc,field) {
-            let parts = par::child_nodes(field);
-            let name = key_name(ctx.tree,parts[0]);
-            if array::any(acc,fn(c) { c.name == name }) {fail!(`duplicate column \{name}`)} else { () };
-            let value = field_value(ctx,env,parts);
-            let t = match value {Some(t) => t,None => fail!(`missing scalar type for column \{name}`)};
-            let scalar = if entry.0 == 0 {t} else {
-                match array::find(prior,fn(c) { c.name == name }) {
-                    None => fail!(`unexpected column \{name}`),
-                    Some(c) => if t.logical != c.scalar.logical || t.storage != c.scalar.storage {
-                        fail!(`inconsistent type for column \{name}`)
-                    } else {c.scalar <~ {nullable:c.scalar.nullable || t.nullable}},
+    let schema = match annotation {
+        Some(Declared::Table(cols)) => cols,
+        Some(_) => fail!("table annotation requires Table(Schema)"),
+        None => if count == 0 {fail!("cannot infer schema of an empty table")} else {[]},
+    };
+    let columns = array::fold(array::enumerate(rows),schema,fn(prior,entry) {
+        let row = match record_columns(ctx,env,entry.1) {
+            Some(cols) => cols, None => fail!("expected a record with scalar fields in table"),
+        };
+        if entry.0 == 0 && annotation == None { row } else {
+            if array::length(row) != array::length(prior) {fail!("inconsistent table width")} else { () };
+            array::map(prior,fn(c) {
+                match array::find(row,fn(f) { f.name == c.name }) {
+                    None => fail!(`missing column \{c.name}`),
+                    Some(f) => {
+                        let t = f.scalar;
+                        let widen = annotation != None && c.scalar.logical == "Float" && t.logical == "Int";
+                        if (!widen && (t.logical != c.scalar.logical || t.storage != c.scalar.storage)) ||
+                            (annotation != None && t.nullable && !c.scalar.nullable) || t.measure != c.scalar.measure {
+                            fail!(`inconsistent type for column \{c.name}`)
+                        } else { c <~ {scalar:c.scalar <~ {nullable:c.scalar.nullable || t.nullable}} }
+                    },
                 }
-            };
-            array::push(acc,{name,scalar}.ty!(q::ResultColumn))
-        })
+            })
+        }
     });
     let bounds:q::Bounds = {min_rows:Some(count),max_rows:Some(count),pivot:None,pivot_column_bound:None,pivot_index_bound:None};
     {source:ctx.declaration.symbol.name,kind:"table",columns,bounds,boundary_tie:False}
@@ -344,7 +347,7 @@ def visit: Fn(Context,Environment,TreeNodes,Bool) -> Array(Check) = fn(ctx,env,s
             })(condition);
             let branch_ctx = match (pattern,checked,row) {
                 (Some(site),Ok(_),Some(r)) => {
-                    let local:Inference = {role:"Pattern",record:None,components:[],name:text(ctx.tree,site),at:par::node_trimmed_span(ctx.tree,site).0,
+                    let local:Inference = {declared:None,role:"Pattern",record:None,components:[],name:text(ctx.tree,site),at:par::node_trimmed_span(ctx.tree,site).0,
                         shape:Some(r <~ {kind:"into_one"}),logical:Some("Schema"),nullable:Some(False),fields:[],guards:[],errors:[]};
                     ctx <~ {prior:array::push(ctx.prior,local)}
                 },
@@ -373,13 +376,13 @@ def tree_value: Fn(CstNode) -> Option(TreeNodes) = fn(node) {
     } else { None }
 };
 
-def result_shape: Fn(Context,Environment,CstNode) -> Option(q::Shape) = fn(ctx,env,expr) {
+def result_shape: Fn(Context,Environment,CstNode,Option(Declared)) -> Option(q::Shape) = fn(ctx,env,expr,annotation) {
     let n = unwrap_node(expr);
     let children = par::child_nodes(n);
     let pipe = kind(n) == "Pipeline" && array::length(children) == 2;
     let call = if pipe {children[1]} else {n};
     if kind(n) == "Call" && text(ctx.tree,children[0]) == "table" && ctx.complete {
-        Some(local_table(ctx,env,n))
+        Some(local_table(ctx,env,n,annotation))
     } else {
         let key = if kind(n) == "QueryExpr" { Some(ctx.declaration.symbol.name) }
             else if kind(call) == "Call" {
@@ -405,6 +408,91 @@ def result_shape: Fn(Context,Environment,CstNode) -> Option(q::Shape) = fn(ctx,e
     }
 };
 
+# Schema columns carry the same scalar contracts as projections. An annotation
+# constrains an inferred value without supplying row bounds or other evidence.
+pub type Declared = enum { Atom(Scalar), Schema(Array(q::ResultColumn)), OptionalRow(Array(q::ResultColumn)), Table(Array(q::ResultColumn)) };
+
+def declared_type: Fn(Context,CstNode) -> Declared = fn(ctx,node) {
+    let parts = par::child_nodes(node);
+    if kind(node) == "TypeExpr" {
+        if array::length(parts) == 1 { declared_type(ctx,parts[0]) } else {
+            let columns = array::fold(parts,[].ty!(Array(q::ResultColumn)),fn(acc,part) {
+                match declared_type(ctx,part) {
+                    Declared::Schema(fields) => array::fold(fields,acc,fn(cols,c) {
+                        match array::find(cols,fn(other) { other.name == c.name }) {
+                            None => array::push(cols,c),
+                            Some(other) => if other.scalar.logical != c.scalar.logical || other.scalar.nullable != c.scalar.nullable {
+                                fail!(`Schema conflict \{c.name}`)
+                            } else { cols },
+                        }
+                    }),
+                    _ => fail!("& requires Schema operands"),
+                }
+            });
+            Declared::Schema(columns)
+        }
+    } else {
+        let name = text(ctx.tree,parts[0]);
+        let at = par::node_trimmed_span(ctx.tree,node).0;
+        let inner = par::first_child_named(grammar,node,"TypeExpr");
+        let fields = par::child_nodes_named(grammar,node,"TypeField");
+        if name == "Schema" {
+            if inner != None || !string::contains(text(ctx.tree,node),"{") { fail!("Schema requires a field record") } else { () };
+            Declared::Schema(array::fold(fields,[].ty!(Array(q::ResultColumn)),fn(cols,f) {
+                let pair = par::child_nodes(f);
+                let key = key_name(ctx.tree,pair[0]);
+                if array::any(cols,fn(c) {c.name == key}) { fail!(`duplicate schema field \{key}`) } else { () };
+                match declared_type(ctx,pair[1]) {
+                    Declared::Atom(t) => array::push(cols,{name:key,scalar:t}.ty!(q::ResultColumn)),
+                    _ => fail!("Schema fields require logical scalars"),
+                }
+            }))
+        } else { match inner {
+            Some(expr) => match (name,declared_type(ctx,expr)) {
+                ("Table",Declared::Schema(cols)) => Declared::Table(cols),
+                ("Option",Declared::Schema(cols)) => Declared::OptionalRow(cols),
+                ("Option",Declared::Atom(t)) => if t.nullable {fail!("nested Option is not supported")} else {Declared::Atom(t <~ {nullable:True})},
+                _ => fail!(`invalid type constructor \{name}`),
+            },
+            None => if fields != [] || string::contains(text(ctx.tree,node),"(") {fail!(`invalid type constructor \{name}`)} else {
+                match array::find(ctx.prior,fn(d) {d.role == "TypeDecl" && d.name == name}) {
+                    Some(d) => match d.declared {Some(t) => t,None => fail!("unavailable type alias")},
+                    None => {
+                        let storage = match name {
+                            "Int" => ResultType::Int, "Float" => ResultType::Float, "String" => ResultType::String,
+                            "Bool" => ResultType::Bool, "Instant" => ResultType::EpochMillis, "Duration" => ResultType::Int,
+                            _ => match array::find(ctx.model.units,fn(u) {u.name == name}) {
+                                Some(u) => if u.base == "Int" {ResultType::Int} else {ResultType::Float},
+                                None => match array::find(ctx.model.scalar_types,fn(t) {t.logical == name}) {
+                                    Some(t) => t.storage, None => fail!(`unknown type \{name}`),
+                                },
+                            },
+                        };
+                        Declared::Atom(scalar(at,name,storage))
+                    },
+                }
+            },
+        } }
+    }
+};
+
+def accepts_columns: Fn(Array(q::ResultColumn),Array(q::ResultColumn)) -> Bool = fn(expected,actual) {
+    array::length(expected) == array::length(actual) && array::all(expected,fn(e) {
+        array::any(actual,fn(a) { a.name == e.name && a.scalar.logical == e.scalar.logical && a.scalar.nullable == e.scalar.nullable })
+    })
+};
+
+def accepts: Fn(Declared,Inference) -> Bool = fn(wanted,info) {
+    let columns = match info.shape { Some(s) => s.columns, None => match info.record { Some(cols) => cols, None => [] } };
+    match wanted {
+        Declared::Atom(t) => (info.logical == Some(t.logical) || (t.logical == "Float" && info.logical == Some("Int"))) &&
+            (t.nullable || info.nullable == Some(False)),
+        Declared::Schema(cols) => info.logical == Some("Schema") && info.nullable == Some(False) && accepts_columns(cols,columns),
+        Declared::OptionalRow(cols) => info.logical == Some("Schema") && accepts_columns(cols,columns),
+        Declared::Table(cols) => info.logical == Some("Table") && accepts_columns(cols,columns),
+    }
+};
+
 pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),Bool) -> Array(Inference) = fn(model,tree,bindings,outcomes,complete) {
     let roots = par::child_nodes_named(grammar,tree.root,"Declaration");
     array::fold(array::enumerate(bindings),([].ty!(Environment),[].ty!(Array(Inference))),fn(acc,entry) {
@@ -414,7 +502,7 @@ pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),
         let ctx = {model,tree,declaration:d,prior:acc.1,outcomes,complete}.ty!(Context);
         let role = d.symbol.kind;
         let expected = if role == "ReportDecl" {"Report"} else if role == "AnswerDecl" {"Answer"} else {""};
-        let empty:Inference = {name,role,components:[],record:None,shape:None,fields:[],at,logical:None,nullable:None,errors:[],guards:[]};
+        let empty:Inference = {name,role,declared:None,components:[],record:None,shape:None,fields:[],at,logical:None,nullable:None,errors:[],guards:[]};
         let result = match tree_value(roots[entry.0]) {
             Some(items) => {
                 let checks = visit(ctx,acc.0,items,expected != "");
@@ -429,15 +517,30 @@ pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),
             None => if complete && expected != "" {empty <~ {errors:[`expected tree! with a \{expected} root`]}} else {empty},
         };
         let checked = reports::with_diagnostics(fn(root:CstNode) {
-            match par::first_child_named(grammar,root,"DataDecl") {
-                None => None,
+            let decl = par::child_nodes(root)[0];
+            let annotation = match par::first_child_named(grammar,decl,"TypeExpr") {
+                Some(node) => Some(declared_type(ctx,node)), None => None,
+            };
+            let inferred = match par::first_child_named(grammar,root,"DataDecl") {
+                None => if role == "TypeDecl" { Some((None.ty!(Option(Scalar)),result <~ {declared:annotation,logical:Some("Type")})) } else { None },
                 Some(data) => match par::first_child_named(grammar,data,"Expr") {
                     Some(expr) => if d.problems != [] { None } else {
-                        match par::first_child_named(grammar,expr,"ContextExpr") {
+                        let raw = unwrap_node(expr);
+                        let parts = par::child_nodes(raw);
+                        if kind(raw) == "Call" && text(tree,parts[0]) == "input" {
+                            if par::child_nodes(parts[1]) != [] {fail!("input() accepts no arguments")} else { () };
+                            match annotation {
+                                Some(Declared::Schema(columns)) => Some((None,result <~ {
+                                    logical:Some("Schema"),nullable:Some(False),record:Some(columns),
+                                    fields:array::flat_map(columns,fn(c) { exported(`\{name}.\{c.name}`,c.scalar) })
+                                })),
+                                _ => fail!("input() requires an explicit Schema type annotation"),
+                            }
+                        } else { match par::first_child_named(grammar,expr,"ContextExpr") {
                             Some(node) => Some((None.ty!(Option(Scalar)),result <~ {
                                 logical:Some("Context"),nullable:Some(False),fields:context_fields(tree,node,name)
                             })),
-                            None => match result_shape(ctx,acc.0,expr) {
+                            None => match result_shape(ctx,acc.0,expr,annotation) {
                                 Some(row) => if row.kind == "into_scalar" {
                                     let t = row.columns[0].scalar <~ {plan:at};
                                     Some((Some(t),result <~ {logical:Some(t.logical),nullable:Some(t.nullable),fields:exported(name,t)}))
@@ -458,10 +561,16 @@ pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),
                                     },
                                 },
                             },
-                        }
+                        } }
                     },
                     None => None,
                 },
+            };
+            match (annotation,inferred) {
+                (Some(wanted),Some((_,info))) => if role == "DataDecl" && !accepts(wanted,info) {
+                    fail!("declaration annotation does not match the inferred type")
+                } else { inferred },
+                _ => inferred,
             }
         })(roots[entry.0]);
         match checked {
