@@ -1,5 +1,5 @@
 import type {Column} from './frontend.ts';
-import {calendarFunctions,contextSelectors,SourceOffsets,type Type} from '@local/dari-core';
+import {contextSelectors,SourceOffsets,type Type} from '@local/dari-core';
 
 export type Step={at:number;end:number;action:'Calendar'|{Projection:Column[] }|{Convert:number}|{ScaleRight:number}|{Bucket:string}|{ZonedBucket:string}};
 type Node = any;
@@ -24,9 +24,6 @@ export function decodeOperations(source:string,operations:unknown[],types:Map<st
         const node:Node={};
         for(const [key,value] of Object.entries(raw)){
             node[key]=positions.has(key)?offset(value as number):expression(value);
-        }
-        if(node.k==='call'&&Object.hasOwn(calendarFunctions,node.name)&&!['is_empty','contains'].includes(node.name)){
-            node.calendarFunction=true;
         }
         if(node.k==='call'||node.k==='binary'){
             const key=`${raw.sourceStart??raw.at}:${raw.end}`;

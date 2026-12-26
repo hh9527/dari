@@ -290,7 +290,10 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
                 if name == "time_window" && entry.0 == 2 { [window_options(tree,entry.1)] }
                 else { match infer(ctx,env,entry.1) { Some(t) => [t], None => [] } }
             });
-            let result = if name == "is_empty" && array::length(args) == 1 && inferred == [] {
+            # Only a successful calendar overload selects the calendar evaluator.
+            let selected = if named && array::length(inferred) == array::length(args) {calendar(name,inferred,at)} else {None};
+            let result = if selected != None {selected}
+            else if name == "is_empty" && array::length(args) == 1 && inferred == [] {
                 match relation(ctx,args[0]) {
                     Some(row) => if row.kind == "table" {Some(builtin(at,"Bool"))} else {fail!("is_empty requires a table or range")},
                     None => None,
@@ -306,7 +309,7 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
                     let action = if name == "time_bucket" {
                         let unit = string::split(text(tree,unwrap_node(args[1])),"::")[1];
                         Some(if array::length(args) == 3 {Action::ZonedBucket(unit)} else {Action::Bucket(unit)})
-                    } else if (name == "is_empty" || name == "contains") && inferred != [] && endpoint(inferred[0].logical) != None {
+                    } else if selected != None {
                         Some(Action::Calendar)
                     } else if (name == "ratio" || proof::comparison_filter_op(name) != None) && array::length(inferred) == 2 {
                         let unit = fn(x:Scalar) {proof::source_quant(x.measure,x.logical,x.storage)};
@@ -835,13 +838,7 @@ def signature: Fn(String,Array(Scalar),Array(String),Array(String),String,Int) -
     } else { Some(builtin(at,output)) }
 };
 def calendar: Fn(String,Array(Scalar),Int) -> Option(Scalar) = fn(name,args,at) {
-    if array::any(["Instant","LocalDate","TimeZone"],fn(x) { x == name }) {
-        signature(name,args,["String"],[],name,at)
-    } else if array::any(["milliseconds","seconds","minutes","hours","days"],fn(x) { x == name }) {
-        signature(name,args,["Int"],[],"Duration",at)
-    } else if name == "instant_from_epoch_millis" {
-        signature(name,args,["Int"],[],"Instant",at)
-    } else if name == "date_of" {
+    if name == "date_of" {
         signature(name,args,["Instant","TimeZone"],[],"LocalDate",at)
     } else if array::any(["calendar_floor","calendar_ceil","calendar_period"],fn(x) { x == name }) {
         signature(name,args,["LocalDate","CalendarUnit"],["Weekday"],if name == "calendar_period" { "DateRange" } else { "LocalDate" },at)
@@ -860,8 +857,6 @@ def calendar: Fn(String,Array(Scalar),Int) -> Option(Scalar) = fn(name,args,at) 
         signature(name,args,["DateRange","TimeZone"],[],"TimeRange",at)
     } else if name == "at_time" {
         signature(name,args,["LocalDate","String","TimeZone"],[],"Instant",at)
-    } else if name == "time_window" {
-        signature(name,args,["Instant","TimeZone","WindowOptions"],[],"TimeRange",at)
     } else if name == "in_range" {
         if array::length(args) != 2 || args[1].nullable || endpoint(args[1].logical) != Some(args[0].logical) {
             fail!("in_range requires an endpoint and its matching nonnullable range")
@@ -924,16 +919,21 @@ def temporal_binary: Fn(Int,String,Scalar,Scalar) -> Scalar = fn(at,op,left,righ
     builtin(at,out) <~ {nullable:left.nullable || right.nullable}
 };
 def apply: Fn(Context,Int,String,Array(Scalar)) -> Option(Scalar) = fn(ctx,at,name,args) {
-    match calendar(name,args,at) {
-        Some(t) => Some(t),
-        None => if array::length(args) == 2 && array::any(args,fn(x) { x.logical == "Instant" || x.logical == "Duration" }) &&
-            (proof::comparison_filter_op(name) != None || array::any(["+","-","*","/","%"],fn(op) { op == name })) {
-            Some(temporal_binary(at,name,args[0],args[1]))
-        } else if name == "concat" {
-            if array::length(args) == 0 || array::any(args,fn(x) { x.logical != "String" }) { fail!("concat requires one or more String arguments") }
-            else { Some(builtin(at,"String") <~ {nullable:array::any(args,fn(x) { x.nullable })}) }
-        } else { ordinary(ctx,at,name,args) },
-    }
+    if array::any(["Instant","LocalDate","TimeZone"],fn(x) { x == name }) {
+        signature(name,args,["String"],[],name,at)
+    } else if array::any(["milliseconds","seconds","minutes","hours","days"],fn(x) { x == name }) {
+        signature(name,args,["Int"],[],"Duration",at)
+    } else if name == "instant_from_epoch_millis" {
+        signature(name,args,["Int"],[],"Instant",at)
+    } else if name == "time_window" {
+        signature(name,args,["Instant","TimeZone","WindowOptions"],[],"TimeRange",at)
+    } else if array::length(args) == 2 && array::any(args,fn(x) { x.logical == "Instant" || x.logical == "Duration" }) &&
+        (proof::comparison_filter_op(name) != None || array::any(["+","-","*","/","%"],fn(op) { op == name })) {
+        Some(temporal_binary(at,name,args[0],args[1]))
+    } else if name == "concat" {
+        if array::length(args) == 0 || array::any(args,fn(x) { x.logical != "String" }) { fail!("concat requires one or more String arguments") }
+        else { Some(builtin(at,"String") <~ {nullable:array::any(args,fn(x) { x.nullable })}) }
+    } else { ordinary(ctx,at,name,args) }
 };
 
 # Calendar parts are integers, while aligned bucket boundaries are instants.
