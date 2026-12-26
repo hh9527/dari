@@ -13,13 +13,14 @@ type Inference={scalar:Scalar|null;steps:Step[];components:{at:number;inputs:{so
  declared:{Atom?:Scalar;Schema?:Column[];OptionalRow?:Column[];Table?:Column[]}|null;
  shape:{source:string;kind:string;columns:Column[];bounds:{min_rows:number;max_rows:number}}|null};
 type Analysis={parsed:{contract_id:string;inferences:Inference[]};operations:unknown[]|null;
- issues:{code:string;message:string;start_byte:number;end_byte:number;asset:string|null;severity:string;suggestion:string|null}[];
+ issues:{model:boolean;reason:string|null;related:NonNullable<Diagnostic['related']>;code:string;message:string;start_byte:number;end_byte:number;asset:string|null;severity:string;suggestion:string|null}[];
  batch:{accepted:boolean;queries:Outcome<Query>[];variants:Outcome<Query>[]} | null};
 
 // Deserialize the result of one complete compiler request. No lookup here may
 // call back into the model, acquire a database or evaluate a runtime value.
-export function frontendProgram(source:string,bridge:Bridge,settings:CheckOptions,fragment=false):Program {
+export function frontendProgram(source:string,bridge:Bridge,settings:CheckOptions,editorTypes?:Map<string,Type>):Program {
  const {model}=bridge;
+ const fragment=editorTypes!==undefined;
  const {parsed,operations,issues,batch}:Analysis=bridge.frontend(source,fragment);
  if(parsed.contract_id!==model.contractId)throw Error('Unexpected program contract');
  const offsets=new SourceOffsets(source);
@@ -28,11 +29,12 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
   if(!span&&i.start_byte!==i.end_byte)throw Error('Invalid compiler diagnostic span');
   const at=span?.start??0,end=span?.end??at;
   return {at,end,expression:source.slice(at,end),asset:i.asset??undefined,code:i.code,message:i.message,
-   stage:i.code==='syntax'?'syntax':i.code==='model-capability'?'model':'type',
+   stage:i.code==='syntax'?'syntax':i.model?'model':'type',
+   reason:i.reason??undefined,related:i.related.length?i.related:undefined,
    suggestion:i.suggestion??undefined,severity:i.severity==='Warning'?'warning':'error'};
  });
- if(diagnostics.some(d=>d.severity==='error'))throw new DiagnosticFailure(source,diagnostics);
- if(!operations||!batch?.accepted)throw Error('Incomplete compiler response');
+ const failed=diagnostics.some(d=>d.severity==='error');
+ if(failed&&!editorTypes)throw new DiagnosticFailure(source,diagnostics);
  const types=new Map(Object.entries({...builtinTypes,...settings.host?.types,...model.types}));
  function scalar({logical,nullable,storage,measure}:Scalar):Type {
   const base=types.get(logical)??bridge.typesByLogical.get(logical)??model.quantityTypes?.[logical];
@@ -50,6 +52,22 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
   else if(OptionalRow)types.set(d.name,optional(schema(OptionalRow)));
   else if(Table)types.set(d.name,{kind:'table',inner:schema(Table)});
  }
+ // A broken draft has no executable operations. Expose only completed
+ // declaration types for editor lookups, never an executable partial Program.
+ if(failed){
+  const invalid=new Set(diagnostics.filter(d=>d.severity==='error').map(d=>d.asset));
+  for(const d of values.values()){
+   if(invalid.has(d.name))continue;
+   if(d.scalar)editorTypes!.set(d.name,scalar(d.scalar));
+   else if(d.record)editorTypes!.set(d.name,schema(d.record));
+   else if(d.shape){
+    const row=schema(d.shape.columns),kind=d.shape.kind;
+    editorTypes!.set(d.name,kind==='into_one'?row:kind==='into_opt'?optional(row):{kind,inner:row});
+   }
+  }
+  throw new DiagnosticFailure(source,diagnostics);
+ }
+ if(!operations||!batch?.accepted)throw Error('Incomplete compiler response');
  const nodes=decodeOperations(source,operations,types,offsets,parsed.inferences.flatMap(d=>d.steps));
  const p:Program={...settings,types,bindings:new Map(),source,answer:'answer',treeNodes:[],references:[],warnings:diagnostics,
   modelContractId:model.contractId,modelImplementationId:model.implementationId};

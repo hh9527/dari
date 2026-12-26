@@ -1,6 +1,8 @@
 use crate::binding::{Declaration};
 use crate::scalar::{Inference};
 use ontology::surface_query as q;
+use ontology::diagnostics as diag;
+use std::value::{Value};
 use std::array as array;
 use std::parser::{CstTree};
 use std::parser as par;
@@ -11,10 +13,11 @@ use std::diagnostics as reports;
 # UTF-16 positions needs to translate them, once against the original source.
 pub type Issue = struct {
     code:String, message:String, start_byte:Int, end_byte:Int,
+    model:Bool, reason:Option(String), params:Option(Value), related:Array(reports::SourceRange),
     asset:Option(String), severity:reports::Severity, suggestion:Option(String)
 };
 pub def error: Fn(String,String,Int,Int,Option(String)) -> Issue = fn(code,message,start_byte,end_byte,asset) {
-    {code,message,start_byte,end_byte,asset,severity:reports::Severity::Error,suggestion:None}
+    {code,message,start_byte,end_byte,asset,model:False,reason:None,params:None,related:[],severity:reports::Severity::Error,suggestion:None}
 };
 def site: Fn(CstTree,Int,String,String,String) -> Issue = fn(tree,at,name,code,message) {
     let stop = match array::find(tree.tokens,fn(tok) { tok.start == at }) {
@@ -28,10 +31,23 @@ pub def binding_errors: Fn(CstTree,Array(Declaration)) -> Array(Issue) = fn(tree
     }) })
 };
 pub def model_issue: Fn(reports::Diagnostic,Option(String),Int,Int) -> Issue = fn(d,asset,start,stop) {
-    let span = match array::find(d.locs,fn(loc) {loc.source == "<input>"}) {
-        Some(loc) => (loc.start.offset,loc.end.offset), None => (start,stop),
+    let related = array::filter(d.locs,fn(loc) {loc.source != "<input>"});
+    let origin = array::find(d.locs,fn(loc) {loc.source == "<input>" && loc.start.offset < loc.end.offset});
+    let meta = diag::unpack(d.message);
+    let span = match origin {
+        Some(loc) => (loc.start.offset,loc.end.offset),
+        None => match meta {
+            Some((_,m)) => match m.span { Some(range) => range, None => (start,stop) },
+            None => (start,stop),
+        },
     };
-    error("model-capability",d.message,span.0,span.1,asset) <~ {severity:d.severity}
+    let issue = error("model-capability",d.message,span.0,span.1,asset) <~ {model:True,related,severity:d.severity};
+    match meta {
+        None => issue,
+        Some((message,m)) => issue <~ {message,code:m.code,params:m.params,
+            reason:if m.reason == "" {None} else {Some(m.reason)},
+            suggestion:if m.suggestion == "" {None} else {Some(m.suggestion)}},
+    }
 };
 
 type Progress = struct {failed:Array(Int), issues:Array(Issue)};
@@ -46,8 +62,8 @@ pub def collect: Fn(CstTree,Array(Declaration),Array(Inference),q::ProgramResult
             r.at >= start && r.at < stop && array::any(acc.failed,fn(at) { r.target == Some(at) })
         })};
         let upstream = depends(0,tree.root.end);
-        let blocked = upstream || match source {Some(o) => o.blocked != [], None => False};
-        let issues = if blocked && d.logical != Some("TreeNodes") {[]} else {
+        let blocked = decl.problems != [] || upstream || match source {Some(o) => o.blocked != [], None => False};
+        let issues = if decl.problems != [] || (blocked && d.logical != Some("TreeNodes")) {[]} else {
             let span = fn() {
                 let node = par::child_nodes(roots[item.0])[0];
                 match par::first_child_named(grammar,node,"Expr") {

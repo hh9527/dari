@@ -64,12 +64,31 @@ pub type Input = struct {source:String,dialect:Dialect};
 pub type Analysis = struct {operations:Option(Array(output::Binding)),issues:Array(findings::Issue),parsed:Parsed,batch:Option(q::ProgramResult),diagnostics:Array(reports::Diagnostic)};
 pub def queries: Fn(publication::PublishedModel,Input,Bool) -> Analysis = fn(model,input,require_answer) {
     let tree = par::parse_grammar(grammar,input.source);
-    let parsed = inspect(model,tree);
-    let issues = if parsed.errors != [] { array::map(parsed.errors,fn(e) {
+    let original = inspect(model,tree);
+    # Parser recovery keeps original tokens and byte offsets. Only analyze
+    # complete declarations, never a synthesized operand or missing terminator.
+    let tree = if original.errors == [] || require_answer {tree} else {
+        let children = array::filter(tree.root.children,fn(child) { match child {
+            par::CstChild::Token(_) => False,
+            par::CstChild::Node(n) => par::node_kind_name(grammar,n) == "Declaration" &&
+                !array::any(original.errors,fn(e) {n.start <= e.start_byte && e.start_byte < n.end}) &&
+                array::any(par::child_token_indices(tree,n),fn(i) {par::token_text(tree,i) == ";"}),
+        }});
+        tree <~ {root:tree.root <~ {children},errors:[]}
+    };
+    let parsed = if original.errors == [] || require_answer {original} else {
+        let bindings = bind(tree);
+        original <~ {bindings,inferences:analyze(model,tree,bindings,[],False)}
+    };
+    let syntax = array::map(parsed.errors,fn(e) {
         findings::error("syntax",`expected \{e.expected}, got \{e.actual}`,e.start_byte,e.end_byte,None)
-    }) } else {findings::binding_errors(tree,parsed.bindings)};
+    });
+    let issues = if require_answer && syntax != [] {syntax} else {
+        array::concat([syntax,findings::binding_errors(tree,parsed.bindings)])
+    };
     let empty:Analysis = {operations:None,parsed,batch:None,diagnostics:[],issues};
-    if parsed.errors != [] || array::any(parsed.bindings,fn(d) {d.problems != []}) {empty} else {
+    let ambiguous = array::any(parsed.bindings,fn(d) {array::any(d.problems,fn(p) {p.code == "duplicate-declaration"})});
+    if (require_answer && syntax != []) || ambiguous || (issues != [] && array::all(parsed.bindings,fn(d) {d.problems != []})) {empty} else {
         let env = array::flat_map(parsed.inferences,fn(d) {
             # A range owns its endpoint slots. Exporting them again shifts literal bindings.
             let fields = if d.logical == Some("TimeRange") || d.logical == Some("DateRange") {
@@ -85,9 +104,9 @@ pub def queries: Fn(publication::PublishedModel,Input,Bool) -> Analysis = fn(mod
             Ok((batch,ds)) => {
                 let outcomes = array::concat([batch.queries,batch.variants]);
                 let inferences = analyze(model,tree,parsed.bindings,outcomes,True);
-                let issues = array::concat([array::map(ds,fn(d) {findings::model_issue(d,None,0,tree.root.end)}),
+                let issues = array::concat([empty.issues,array::map(ds,fn(d) {findings::model_issue(d,None,0,tree.root.end)}),
                     findings::collect(tree,parsed.bindings,inferences,batch)]);
-                let issues = if require_answer && !array::any(parsed.bindings,fn(d) { d.symbol.kind == "AnswerDecl" }) {
+                let issues = if require_answer && syntax == [] && !array::any(parsed.bindings,fn(d) { d.symbol.kind == "AnswerDecl" }) {
                     array::push(issues,findings::error("missing-answer","One answer tree! { Answer [...] }; is required",tree.root.end,tree.root.end,None))
                 } else {issues};
                 let inspected = empty <~ {parsed:parsed <~ {inferences},batch:Some(batch),diagnostics:ds,issues};
@@ -101,7 +120,7 @@ pub def queries: Fn(publication::PublishedModel,Input,Bool) -> Analysis = fn(mod
                     }
                 }
             },
-            Err(ds) => empty <~ {diagnostics:ds,issues:array::map(ds,fn(d) {findings::model_issue(d,None,0,tree.root.end)})},
+            Err(ds) => empty <~ {diagnostics:ds,issues:array::concat([empty.issues,array::map(ds,fn(d) {findings::model_issue(d,None,0,tree.root.end)})])},
         }
     }
 };

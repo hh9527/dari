@@ -30,8 +30,9 @@ export async function createIntegration(options:Options){
  return {...execution,checker,checkProgram,modelAbiTimeout:()=>bridge.stats.timeout?.modelAbiOperation,
   analyzeProgram(source:string){
    if(typeof source!=='string'||Buffer.byteLength(source)>262144)throw Error('Expected source up to 256 KiB');
-   try{return {program:frontendProgram(source,bridge,settings,true),diagnostics:[]};}
-   catch(error){if(error instanceof DiagnosticFailure)return {diagnostics:error.diagnostics};throw error;}
+   const partialTypes=new Map<string,Type>();
+   try{return {program:frontendProgram(source,bridge,settings,partialTypes),diagnostics:[]};}
+   catch(error){if(error instanceof DiagnosticFailure)return {diagnostics:error.diagnostics,partialTypes};throw error;}
   },
   compile(source:string){
    return packProgram(checkProgram(source),dialect,bridge.contract.codec_descriptors,bridge.codecs);
