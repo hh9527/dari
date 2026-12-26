@@ -338,7 +338,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             |> order_by(asc($.name)) |> top(5)
         `, avgRxDecl);
         check(related,bridge.model);
-        assert.throws(() => check(related.replace('key:k.res_id,',''),bridge.model), /complete endpoint|identity/i);
+        assert.throws(() => check(related.replace('key:k.res_id,',''),bridge.model), /complete endpoint|identity|端点完整身份/i);
 
         // A second edge can branch from the root after the cursor has
         // moved to another role. Both the alias and the next edge use it.

@@ -43,7 +43,7 @@ try {
     answer tree! { Answer [Table(data = rows)] };
   `, bridge.model, { host: dariHost }), /fit_to_view/);
 
-  // Unbounded independent query reports finite-horizon guidance with top(n) (n <= 100) and no stale 500
+  // The remote row budget and component display bounds are independently checked.
   assert.throws(() => check(`
     data rows = query! {
       from(ic::NETWORK_DEVICE as d)
@@ -52,7 +52,8 @@ try {
     answer tree! { Answer [Table(data = rows)] };
   `, bridge.model, { host: dariHost }), (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
-    assert.match(message, /有限视界[\s\S]*n <= 100[\s\S]*线数 <= 10、点数 <= 100/);
+    assert.match(message, /有限视界[\s\S]*fit_to_view[\s\S]*top\(n\)/);
+    assert.ok(message.includes(`${bridge.contract.default_max_rows} 行以内`),message);
     assert.ok(!/\b500\b/.test(message), `Unexpected stale 500 in diagnostic: ${message}`);
     return true;
   });
@@ -239,7 +240,7 @@ try {
     assert.ok(prog, label);
     const sqlText = bridge.bind(prog.bindings.get('rows')!.modelPlan, []).sql;
     assert.match(sqlText, expr.startsWith('!') ? /NOT (?:IN|EXISTS)\b/i : /\b(?:IN|EXISTS)\b/i, `${label}: expected semi/anti join predicate in SQL`);
-    assert.match(sqlText, /l\."evidence_\d+_id".*r\."id"/i, `${label}: expected match strictly on device id`);
+    assert.match(sqlText, /l\."(?:evidence_\d+|anchor)_id".*r\."id"/i, `${label}: expected match strictly on device id`);
     assert.doesNotMatch(sqlText, /site_id/i.test(sqlText) ? /l\."[^"]*site_id[^"]*"/i : /$^/, `${label}: site_id must not be matched in identity join`);
   }
 

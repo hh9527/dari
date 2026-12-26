@@ -136,13 +136,17 @@ try {
  assert.equal(uProjConnect1.diagnostics[0].code,'removed-relation-connect');
  assert.match(uProjConnect1.diagnostics[0].suggestion??'',/node->role/);
 
- const uProjConnect3=analyze(`data u = query! {
+ // A single aligned branch can retain its endpoint through a renamed key.
+ const alignedPeer=`data u = query! {
   union_all!(ic::AbstractDevice, [from(ic::NETWORK_DEVICE)]) |> project({id: $.device_id})
  };
  data r = query! {
   from(ic::NETWORK_PORT as al) |> connect(al->device, u as d) |> project({id: al.id})
- }; answer tree! { Answer [Table(data = r)] };`,model);
- assert.ok(['projected-connect-relation','relation-endpoint-mismatch'].includes(uProjConnect3.diagnostics[0].code??''));
+   |> order_by(asc($.id)) |> top(10)
+ }; answer tree! { Answer [Table(data = r)] };`;
+ check(alignedPeer,model);
+ const missingKey=analyze(alignedPeer.replace('id: $.device_id','label: $.name'),model);
+ assert.equal(missingKey.diagnostics[0].code,'relation-endpoint-mismatch',JSON.stringify(missingKey.diagnostics));
 
  // 5c. union_all! branch with cross-query exists (blocked from alignment by distinct)
  const unionExists=analyze(`data peer = query! {
