@@ -9,7 +9,7 @@ export const operatorGroups = {
     count_distinct: "`count_distinct(列)` 在聚合投影中按组统计不同非空值。作为查询管道末尾算子，投影前用 `count_distinct(k.res_id)`，投影后用 `count_distinct($.key)`，都直接返回 `Int`。见 `faq::DEDUPLICATE`。",
     count_if: "`count_if(条件)` 统计条件为真的行，返回 Int。可空条件可用 `条件 |> unwrap_or(False)` 排除未知行。",
     latest: "`group_by(d) |> project({id:d.id, power:latest(k.system_power)})` 按设备身份取最新合格采样的观测值。info 标注支持 latest 的原始观测列可用。采样时间降序，时间并列按剩余记录键升序。同一组多个 latest 取同一行，保留该行空值。最新有效值需先 filter(is_some(k.system_power))。比较最新值在聚合后 filter；取整行或自定并列规则见 `faq::LATEST_PER_ENTITY`。",
-    sum: "`sum(列)` 求和，输入业务类型须允许 `Sum`。`Percent` 和 `Ratio` 默认不支持 `Sum`，两者之间换算仍不支持求和。若题目要求汇总多项利用率，先明确是各项等权平均、整体利用率还是已用总量。各项等权时先按业务口径为每项取一个利用率，再用 `avg`。整体利用率应分别汇总用量和容量后求比值，已用总量应对可加的用量求和。",
+    sum: "`sum(列)` 求和，输入业务类型须允许 `Sum`。同一行两列相加用 `$.a + $.b`，见 `ops::project`。全表汇总用 `group_by({}) |> project({total: sum($.value)})`，即使上游已分组，另一次汇总也要重新声明分组。`Percent` 和 `Ratio` 默认不支持 `Sum`，两者之间换算仍不支持求和。若题目要求汇总多项利用率，先明确是各项等权平均、整体利用率还是已用总量。各项等权时先按业务口径为每项取一个利用率，再用 `avg`。整体利用率应分别汇总用量和容量后求比值，已用总量应对可加的用量求和。",
     avg: "`avg(列)` 对非空输入求算术平均，类型须允许 Mean。分组后用单参形式。对已投影的列，`avg($.value, $.key)` 可作为逐行 project 的独立字段或 filter 的比较阈值，保留每行所属分区的均值，分区内全空时返回空，见 `faq::FILTER_BY_AGGREGATE`。",
     min: "`min(列)` 取最小有效值，按输入契约检查。",
     max: "`max(列)` 取最大有效值，按输入契约检查。",

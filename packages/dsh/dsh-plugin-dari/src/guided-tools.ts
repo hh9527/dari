@@ -268,6 +268,9 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         const key = term.toLowerCase().replace(/!$/, '');
         const matches = [...manuals.keys()].filter(id => /^(ops|syntax|figures|faq)::/.test(id) &&
           (id.toLowerCase() === term.toLowerCase() || id.split('::')[1]?.toLowerCase().replace(/!$/, '') === key));
+        if (!matches.length && /\b(arithmetic|addition|subtraction)\b|算术|加法|减法/.test(key) && manuals.has('ops::project')) {
+          matches.push('ops::project');
+        }
         // A component option may be documented only inside a manual.
         if (!matches.length && /^[a-z][a-z0-9]*_[a-z0-9_]+$/.test(key)) {
           const word = new RegExp('\\b' + key + '\\b');

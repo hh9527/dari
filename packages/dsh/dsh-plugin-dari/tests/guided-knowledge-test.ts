@@ -54,9 +54,9 @@ assert.equal(guideId,'faq::WORK_WITH_DATASET');
 const guide=await boundInfo.execute({ids:[guideId]} as never,{});
 assert.match(boundInfo.output.render({} as never,guide as never)[0].text!,/from_union!/);
 const finder=tools.find(t=>t.name==='dari_kg_discover')!;
-const technical=await call('dari_kg_discover',{queries:['pivot','lookup','value_labels'].map(entity=>({entity}))});
+const technical=await call('dari_kg_discover',{queries:['pivot','lookup','value_labels','arithmetic expression operator addition'].map(entity=>({entity}))});
 const helpText=finder.output.render({} as never,technical as never).map(block=>block.text).join('');
-for(const id of ['ops::pivot','ops::lookup!','faq::MULTI_SERIES'])assert.ok(helpText.includes(id),helpText);
+for(const id of ['ops::pivot','ops::lookup!','ops::project','faq::MULTI_SERIES'])assert.ok(helpText.includes(id),helpText);
 assert.doesNotMatch(helpText,/相近候选|help::demo::DATASETS/);
 const discovery = await call('dari_kg_discover', {queries:[{entity:'base'},{entity:'other'}]});
 // structuredClone normalizes null-prototype dictionaries while preserving undefined.
