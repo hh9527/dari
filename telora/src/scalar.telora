@@ -271,7 +271,7 @@ def record_columns: Fn(Context,Environment,CstNode) -> Option(Array(q::ResultCol
             let name = names[entry.0];
             if array::length(array::filter(names,fn(n) { n == name })) > 1 { fail!(`duplicate record field \{name}`) } else { () };
             match field_value(ctx,env,par::child_nodes(entry.1)) {
-                None => [], Some(t) => [{name,scalar:t}.ty!(q::ResultColumn)],
+                None => [], Some(t) => [{name,scalar:t,cardinality:None}.ty!(q::ResultColumn)],
             }
         });
         if array::length(fields) == array::length(columns) { Some(columns) } else { None }
@@ -308,6 +308,31 @@ def local_table: Fn(Context,Environment,CstNode,Option(Declared)) -> q::Shape = 
                 }
             })
         }
+    });
+    # Each distinct literal contributes at most one value. Each dynamic
+    # expression can add one more. These bounds travel with aliases and are
+    # independent of the component that eventually consumes the relation.
+    let columns = array::map(columns,fn(c) {
+        let domain = array::fold(rows,([].ty!(Array(String)),0),fn(acc,row) {
+            let obj = unwrap_node(row);
+            let literal = if kind(obj) != "Object" {None} else {
+                match array::find(par::child_nodes(obj),fn(f) {key_name(ctx.tree,par::child_nodes(f)[0]) == c.name}) {
+                    Some(f) => match array::get(par::child_nodes(f),1) {
+                        Some(v) => if kind(unwrap_node(v)) == "Literal" {Some(text(ctx.tree,unwrap_node(v)))} else {None},
+                        None => None,
+                    },
+                    None => None,
+                }
+            };
+            match literal {
+                None => (acc.0,acc.1+1),
+                Some(key) => if array::any(acc.0,fn(k) {k == key}) {acc} else {(array::push(acc.0,key),acc.1)},
+            }
+        });
+        let size = array::length(domain.0)+domain.1;
+        let variants = enum_members(ctx,c.scalar);
+        let finite = array::length(variants)+if c.scalar.nullable {1} else {0};
+        c <~ {cardinality:Some(if variants != [] && finite < size {finite} else {size})}
     });
     let bounds:q::Bounds = {min_rows:Some(count),max_rows:Some(count),pivot:None,pivot_column_bound:None,pivot_index_bound:None};
     {source:ctx.declaration.symbol.name,kind:"table",columns,bounds,boundary_tie:False}
@@ -502,7 +527,7 @@ def declared_type: Fn(Context,CstNode) -> Declared = fn(ctx,node) {
                 let key = key_name(ctx.tree,pair[0]);
                 if array::any(cols,fn(c) {c.name == key}) { fail!(`duplicate schema field \{key}`) } else { () };
                 match declared_type(ctx,pair[1]) {
-                    Declared::Atom(t) => array::push(cols,{name:key,scalar:t}.ty!(q::ResultColumn)),
+                    Declared::Atom(t) => array::push(cols,{name:key,scalar:t,cardinality:None}.ty!(q::ResultColumn)),
                     _ => fail!("Schema fields require logical scalars"),
                 }
             }))
