@@ -41,6 +41,7 @@ pub def model_issue: Fn(reports::Diagnostic,Option(String),Int,Int) -> Issue = f
             None => (start,stop),
         },
     };
+    let span = if start <= span.0 && span.0 < span.1 && span.1 <= stop {span} else {(start,stop)};
     let issue = error("model-capability",d.message,span.0,span.1,asset) <~ {model:True,related,severity:d.severity};
     match meta {
         None => issue,
@@ -106,6 +107,14 @@ pub def collect: Fn(CstTree,Array(Declaration),Array(Inference),q::ProgramResult
             array::concat([query,local,guards,elements])
         };
         let failed = blocked || array::any(issues,fn(issue) {issue.severity == reports::Severity::Error});
+        # Only suppress a failed external after Ontology resolves the query scope.
+        # A relation alias may shadow the same spelling and have its own errors.
+        let issues = array::filter(issues,fn(issue) {
+            !issue.model || (issue.code != "unknown-external" && issue.code != "unknown-binding") ||
+            !array::any(decl.references,fn(r) {
+                r.at == issue.start_byte && array::any(acc.failed,fn(at) {r.external_candidate == Some(at)})
+            })
+        });
         {failed:if failed {array::push(acc.failed,d.at)} else {acc.failed},issues:array::concat([acc.issues,issues])}.ty!(Progress)
     }).issues
 };
