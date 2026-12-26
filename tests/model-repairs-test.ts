@@ -8,7 +8,7 @@ import {ModelCheckFailure,parseModelDiagnostic,type SurfaceCheck} from '../packa
 import {SourceOffsets} from '../packages/dari-core/src/source.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
 import {sharedTypes} from '../packages/dari-core/src/shared-types.ts';
-import {openModel} from '../packages/dari-model/src/index.ts';
+import {openModel} from './legacy-model.ts';
 import {parseQuery} from '../../lab-ontology/query/src/parser.ts';
 import {compoundFixture,reply,located,type Ast} from './surface-fixture.ts';
 const {model}=createFixtureModel();

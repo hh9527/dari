@@ -3,13 +3,13 @@ import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
 import {analyze,check,resolve} from '../packages/dari-core/src/index.ts';
 import {renderInfo} from '../packages/dari-model/src/info-receipt.ts';
 import {routePoints} from '../packages/dari-model/src/point-navigation.ts';
-import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel} from './legacy-model.ts';
 import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 import type {SemanticGraph} from '../packages/dari-model/src/knowledge-graph.ts';
 import {valueEntries} from '../packages/dsh/dsh-plugin-dari/src/value-entries.ts';
 
 import {artifact,surfaceTestModel} from './surface-test-model.ts';
-import {createIntegration} from '../packages/dari-model/src/dari-integration.ts';
+import {createIntegration} from './legacy-model.ts';
 const {model,compile,captured,close}=await surfaceTestModel();
 try {
 // 1. compiler.ts forwards projected text predicates into wire Calls

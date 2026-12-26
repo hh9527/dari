@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {parseQuery} from '../../lab-ontology/query/src/parser.ts';
 import {analyze,check} from '../packages/dari-core/src/index.ts';
-import {createIntegration} from '../packages/dari-model/src/dari-integration.ts';
+import {createIntegration} from './legacy-model.ts';
 
 const model=process.argv[2];
 if(!model)throw Error('Usage: node tests/surface-relations.ts <ontology_ic.wasm>');

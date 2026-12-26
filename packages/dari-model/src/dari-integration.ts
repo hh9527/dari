@@ -6,22 +6,23 @@ import {pivotSql} from './sqlite-pivot.ts';
 import type {ModelCheckPort,ModelExecutionPort,Type,BoundaryTieResult,SqlRow,OverviewBucket,OverviewStat} from '@local/dari-core';
 import {openPostgres,type PostgresExecutor} from './postgres-executor.ts';
 import {openSqlite,type SqliteExecutor} from './sqlite-executor.ts';
-import {openModel,replayModel,createBinder,modelImplementationId,type ModelProofs} from './telora-model.ts';
+import {openModel,createBinder,modelImplementationId} from './telora-model.ts';
 import {resolveDialect,type ModelDialect} from './dialect.ts';
 import type {UqlExecutor,UqlQuery,UqlResultColumn} from './uql-executor.ts';
 import {dariHost} from './dari-host.ts';
 import {infoContracts} from './dari-info-contract.ts';
 /** Trusted integration loaded by the independent DARI service/LSP, never by draft source. */
-type Options={model?:string;database?:string;postgres?:string;postgresEnv?:string;checkOnly?:boolean;proofs?:ModelProofs;dialect?:ModelDialect;uql?:UqlExecutor;sqlite?:SqliteExecutor;postgresExecutor?:PostgresExecutor};
+type Options={model?:string;database?:string;postgres?:string;postgresEnv?:string;checkOnly?:boolean;dialect?:ModelDialect;uql?:UqlExecutor;sqlite?:SqliteExecutor;postgresExecutor?:PostgresExecutor};
 export async function createIntegration(options:Options){
- if(!options.model&&!options.proofs)throw Error('DARI ontology integration requires model');
- const {dialect,connectionString}=configuration(options);
- if(options.proofs&&options.proofs.dialect!==dialect)throw Error('Execution dialect differs from checked model');
- const bridge=await (options.proofs?replayModel(options.proofs):openModel(options.model!,dialect));
+ if(!options.model)throw Error('DARI ontology integration requires model');
+ const config=configuration(options);
+ return integrateModel(options,config,await openModel(options.model,config.dialect));
+}
+
+export function integrateModel(options:Options,{dialect,connectionString}:ReturnType<typeof configuration>,bridge:Awaited<ReturnType<typeof openModel>>){
  const checker:ModelCheckPort=bridge.model;
  const execution=executionPorts(options,dialect,connectionString,checker);
  const scalar=(name:string):Type=>({kind:'scalar',name});
- const proofCapture: {startProofs():void; resetProofs():void; proofs():ModelProofs}=bridge;
  const settings={host:dariHost,contextContractId:'dari-context/v2',contextType:{kind:'schema',fields:{now:scalar('Instant'),epochMillis:scalar('Instant'),timeZone:{kind:'option',inner:scalar('String')}}}};
  function checkProgram(source:string){
   if(typeof source!=='string'||Buffer.byteLength(source)>262144)throw Error('Expected source up to 256 KiB');
@@ -37,12 +38,12 @@ export async function createIntegration(options:Options){
   compile(source:string){
    return packProgram(checkProgram(source),dialect,bridge.contract.codec_descriptors,bridge.codecs);
   },
-  bridge:proofCapture,options:settings,inspect:(points:unknown)=>{
+  bridge:{stats:bridge.stats},options:settings,inspect:(points:unknown)=>{
   if(!Array.isArray(points))throw Error('inspect expects a list of knowledge points');return infoContracts(bridge.model,points);
  },close:async()=>{await Promise.all([execution.close(),bridge.close()]);}};
 }
 
-function configuration(options:Options){
+export function configuration(options:Options){
  const connectionString=options.postgres??(options.postgresEnv?process.env[options.postgresEnv]:undefined);
  if(options.postgresEnv&&!connectionString&&!options.postgresExecutor)throw Error('Missing PostgreSQL connection environment variable '+options.postgresEnv);
  if(options.database && connectionString)throw Error('Configure one remote database');

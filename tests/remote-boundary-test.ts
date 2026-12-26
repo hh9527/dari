@@ -272,7 +272,7 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
 
 // Check the model's actual regroup boundaries as well as the opaque host port.
 import {fileURLToPath} from 'node:url';
-import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel} from './legacy-model.ts';
 const bridge=await openModel(process.argv[2]??fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm',import.meta.url)),'Sqlite');
 try{
  bridge.startProofs();

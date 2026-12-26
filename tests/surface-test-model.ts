@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {check} from '../packages/dari-core/src/compiler.ts';
-import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel} from './legacy-model.ts';
 
 export const artifact=process.argv[2]??new URL('../../lab-ontology/dist/ontology_ic.wasm',import.meta.url).pathname;
 

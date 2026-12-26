@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {MODEL_ABI_VERSION} from '@local/dari-core';
-import {createIntegration} from '../packages/dari-model/src/dari-integration.ts';
+import {createIntegration} from './legacy-model.ts';
 
 const hour = {name:'hour', type:'Int', nullable:false};
 const device = {name:'device', type:'String', nullable:false};

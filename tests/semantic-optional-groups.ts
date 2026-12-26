@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {analyze, check} from '@local/dari-core';
-import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel} from './legacy-model.ts';
 
 const artifact = process.argv[2];
 if (!artifact) throw Error('Usage: node tests/semantic-optional-groups.ts <ontology_ic.wasm>');

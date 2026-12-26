@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { check, resolve } from '@local/dari-core';
-import { openModel, dariHost } from '@local/dari-model';
+import {openModel} from './legacy-model.ts';
+import {dariHost} from '@local/dari-model';
 
 const wasmPath = process.argv[2] ?? fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm', import.meta.url));
 assert.ok(existsSync(wasmPath), 'Expected built ontology_ic.wasm');

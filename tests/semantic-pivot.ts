@@ -3,7 +3,7 @@ import {observeProgram} from './surface-fixture.ts';
 import assert from 'node:assert/strict';
 import {analyze,check,type CheckedIntent,type ModelCheckPort} from '@local/dari-core';
 import {parseQuery} from '../../lab-ontology/query/src/parser.ts';
-import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel} from './legacy-model.ts';
 
 const artifact=process.argv[2];
 if(!artifact)throw Error('Usage: node tests/semantic-pivot.ts <ontology_ic.wasm>');

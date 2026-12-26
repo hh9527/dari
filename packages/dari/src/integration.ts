@@ -1,5 +1,5 @@
 import type {ModelCheckPort,ModelExecutionPort} from '@local/dari-core';
-import {check,type Diagnostic,type Type,type Program,type CheckOptions} from '@local/dari-core';
+import type {Diagnostic,Type,Program,CheckOptions} from '@local/dari-core';
 import type {Range} from './lsp/protocol.ts';
 export type SymbolLocation={uri:string;range:Range};
 /** A trusted host module supplies these capabilities; DARI documents cannot load modules. */
@@ -17,6 +17,5 @@ export type Integration={
 
 export function checkSource(integration:Integration,source:string):Program {
  if(integration.checkProgram)return integration.checkProgram(source);
- if(integration.checker)throw Error('Model integration requires a Dari program compiler');
- return check(source,undefined,integration.options);
+ throw Error('Integration requires a Dari program compiler');
 }

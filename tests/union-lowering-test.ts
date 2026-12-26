@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { check } from '../packages/dari-core/src/index.ts';
-import { openModel } from '../packages/dari-model/src/telora-model.ts';
+import {openModel} from './legacy-model.ts';
 import { dariHost } from '../packages/dari-model/src/dari-host.ts';
 
 // End-to-end verification of model-side AbstractUnion lowering (no JS abstract-union.ts).

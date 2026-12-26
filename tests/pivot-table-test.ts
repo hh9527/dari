@@ -1,7 +1,7 @@
 import {fixtureProgram} from '../packages/dari-core/src/testing/model.ts';
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
-import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel} from './legacy-model.ts';
 import {reply,type Ast} from './surface-fixture.ts';
 import {ModelCheckFailure, analyze, check, resolve, instantWireCodec, sharedTypes, type ModelPort} from '../packages/dari-core/src/index.ts';
 import {dariHost} from '../packages/dari-model/src/dari-host.ts';

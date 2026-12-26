@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {check} from '../packages/dari-core/src/compiler.ts';
-import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel} from './legacy-model.ts';
 import {compileQuery,type ExternalData} from '../../lab-ontology/query/src/compiler.ts';
 
 const artifact=process.argv[2];

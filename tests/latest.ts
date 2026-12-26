@@ -4,7 +4,7 @@ import {DatabaseSync, type SQLInputValue} from 'node:sqlite';
 import {parseQuery} from '../../lab-ontology/query/src/parser.ts';
 import {check} from '@local/dari-core';
 import {infoContracts} from '../packages/dari-model/src/dari-info-contract.ts';
-import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel} from './legacy-model.ts';
 
 const artifact=process.argv[2];
 if(!artifact) throw Error('Usage: node tests/latest.ts <ontology_ic.wasm>');

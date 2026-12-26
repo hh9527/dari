@@ -2,24 +2,29 @@ import {generateSql,generateUsage} from './generate-sql.ts';
 import {readFileSync,mkdirSync,writeFileSync} from 'node:fs';
 import {resolve as pathResolve,join} from 'node:path';
 import {checkSource} from './integration.ts';
-import {show} from '@local/dari-core';
+import {check,show} from '@local/dari-core';
 import {resolve} from '@local/dari-core';
 import {renderDiagnostics} from '@local/dari-core';
 import {loadIntegration,argumentsOf} from './load-integration.ts';
 import type {Integration} from './integration.ts';
 import {runLsp} from './lsp/stdio.ts';
 import {runService} from './service.ts';
+async function cliIntegration(flags:Record<string,string>):Promise<Integration>{
+ const host=await loadIntegration(flags.integration,{...(flags.options?JSON.parse(flags.options):{}),...(flags.database?{database:flags.database}:{})});
+ if(!host.checkProgram&&!host.checker)host.checkProgram=source=>check(source,undefined,host.options);
+ return host;
+}
 let integration:Integration={};
 try{
  if(process.argv[2]==='generate-sql')await generateSql(process.argv.slice(3));
  else {
  const {positional:[command,file],flags}=argumentsOf(process.argv.slice(2));
  if(command==='lsp')await runLsp(process.argv.slice(2));
- else if(command==='serve')await runService(process.argv.slice(2));
+ else if(command==='serve')await runService(process.argv.slice(2),cliIntegration);
  else if(!['check','run'].includes(command)||!file)throw Error('Usage: dari check|run file.dari [--integration module.js] [--options json] [--database file.sqlite] [--inputs json] [--context json] [--context-contract id] [--output directory]\n       dari lsp [--workspace dir] [--options json] [--integration module.js]\n       '+generateUsage);
  else {
  for(const flag of Object.keys(flags))if(!['integration','options','database','inputs','context','context-contract','output'].includes(flag))throw Error('Unknown option --'+flag);
- integration=await loadIntegration(flags.integration,{...(flags.options?JSON.parse(flags.options):{}),...(flags.database?{database:flags.database}:{})});
+ integration=await cliIntegration(flags);
  const source=readFileSync(file,'utf8'),p=checkSource(integration,source);
  if(command==='check'){console.log([...p.bindings].filter(([,b])=>!b.internal).map(([name,b])=>name+': '+show(b.type)).join('\n'));if(p.warnings.length)console.log(renderDiagnostics(source,p.warnings,'Warnings'));}
  else{

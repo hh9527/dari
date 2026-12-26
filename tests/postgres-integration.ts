@@ -6,7 +6,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {check, resolve} from '@local/dari-core';
-import {createIntegration} from '../packages/dari-model/src/dari-integration.ts';
+import {createIntegration} from './legacy-model.ts';
 import {pivotSql} from '../packages/dari-model/src/sqlite-pivot.ts';
 
 const model = process.argv[2];

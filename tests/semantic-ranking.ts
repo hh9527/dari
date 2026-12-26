@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {canonicalIntent,check} from '@local/dari-core';
 import {parseQuery} from '../../lab-ontology/query/src/parser.ts';
-import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel} from './legacy-model.ts';
 
 const artifact=process.argv[2];
 if(!artifact)throw Error('Usage: node tests/semantic-ranking.ts <ontology_ic.wasm>');

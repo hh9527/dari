@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {canonicalIntent} from '@local/dari-core';
 import {parseQuery} from '../../lab-ontology/query/src/parser.ts';
 import {compileQuery} from '../../lab-ontology/query/src/compiler.ts';
-import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel} from './legacy-model.ts';
 
 const artifact=process.argv[2];
 if(!artifact)throw Error('Usage: node tests/semantic-scan-roles.ts <ontology_ic.wasm>');
