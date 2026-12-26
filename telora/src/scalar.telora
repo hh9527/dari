@@ -1,3 +1,6 @@
+use crate::components as components;
+use crate::display as display;
+use ontology::surface_query as q;
 use crate::syntax::{grammar};
 use crate::tree::{nodes,TreeNode,TreeNodes};
 use crate::binding::{Declaration};
@@ -17,12 +20,16 @@ type Scalar = proof::CheckedExpression(Int);
 type Environment = Array((Int,Scalar));
 pub type ExternalField = struct { name:String, logical:String, nullable:Bool };
 pub type Guard = struct { at:Int, resolved:Bool, errors:Array(String) };
+pub type InputType = struct {at:Int,logical:String,nullable:Bool,source:Option(String)};
+pub type Component = struct {name:String,at:Int,inputs:Array(InputType),errors:Array(String)};
+type Check = enum {Condition(Guard),Element(Component)};
 pub type Inference = struct {
-    name:String, fields:Array(ExternalField), guards:Array(Guard),
+    role:String, components:Array(Component),
+    name:String, shape:Option(q::Shape), fields:Array(ExternalField), guards:Array(Guard),
     at:Int, logical:Option(String), nullable:Option(Bool), errors:Array(String),
 };
 
-type Context = struct { model:PublishedModel, tree:CstTree, declaration:Declaration, prior:Array(Inference) };
+type Context = struct { model:PublishedModel, tree:CstTree, declaration:Declaration, prior:Array(Inference), outcomes:Array(q::Outcome), complete:Bool };
 
 # All paths are qualified. The host supplies their values at execution time.
 pub def external_fields: Fn(Array(Inference),String) -> Array(ExternalField) = fn(inferences,name) {
@@ -66,6 +73,42 @@ def ordinary: Fn(Context,Int,String,Array(Scalar)) -> Option(Scalar) = fn(ctx,at
     } }
 };
 
+def bound: Fn(Context,CstNode) -> Option(Inference) = fn(ctx,node) {
+    let n = unwrap_node(node);
+    let at = par::node_trimmed_span(ctx.tree,n).0;
+    if kind(n) != "PathName" { None } else {
+        match array::find(ctx.declaration.references,fn(r) {r.at == at}) {
+            None => None,
+            Some(r) => array::find(ctx.prior,fn(d) { Some(d.at) == r.target }),
+        }
+    }
+};
+def relation: Fn(Context,CstNode) -> Option(q::Shape) = fn(ctx,node) {
+    match bound(ctx,node) {Some(d) => d.shape, None => None}
+};
+def member: Fn(q::Shape,String,Int,Bool) -> Scalar = fn(row,key,at,lift) {
+    if lift && row.kind != "into_opt" {fail!("map_opt requires an optional row")} else { () };
+    if row.kind == "into_one" || lift {
+        match array::find(row.columns,fn(c) { c.name == key }) {
+            None => fail!(`unknown result column \{key}`),
+            Some(c) => c.scalar <~ {plan:at,nullable:lift || c.scalar.nullable},
+        }
+    } else if key == "has_boundary_tie" && (row.kind == "table" || (row.kind == "into_opt" && row.boundary_tie)) {
+        builtin(at,"Bool")
+    } else if row.kind == "into_opt" {fail!("unwrap the optional row with if let Some or map_opt")}
+    else if key == "total_count" || (key == "fetched_count" && row.kind == "table") {builtin(at,"Int")}
+    else {fail!(`cannot read \{key} directly from \{row.kind}`)}
+};
+def mapped: Fn(Context,Array(CstNode),Int) -> Option(Scalar) = fn(ctx,args,at) {
+    if array::length(args) != 2 {fail!("map_opt requires a row and $.field")} else { () };
+    let projection = unwrap_node(args[1]);
+    let parts = par::child_nodes(projection);
+    if kind(projection) != "FieldAccess" || kind(parts[0]) != "Current" {fail!("map_opt requires $.field")} else { () };
+    match relation(ctx,args[0]) {
+        Some(row) => Some(member(row,text(ctx.tree,parts[1]),at,True)), None => None,
+    }
+};
+
 # None means the expression needs a non-scalar, host or query type. It never
 # counts as a proof, and no dependent expression can use it as a value.
 def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) {
@@ -91,20 +134,21 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
     } else if tag == "FieldAccess" && count == 2 {
         let key = text(tree,children[1]);
         let source = unwrap_node(children[0]);
-        let source_at = par::node_trimmed_span(tree,source).0;
         match infer(ctx,env,children[0]) {
             Some(base) => match endpoint(base.logical) {
                 Some(point) => if key == "start" || key == "end" { Some(builtin(at,point) <~ {nullable:base.nullable}) }
                     else { fail!(`unknown range field \{key}`) },
                 None => fail!(`\{base.logical} has no field \{key}`),
             },
-            None => match array::find(ctx.declaration.references,fn(r) { r.at == source_at && kind(source) == "PathName" }) {
+            None => match bound(ctx,source) {
                 None => None,
-                Some(ref) => match array::find(ctx.prior,fn(d) { Some(d.at) == ref.target && d.logical == Some("Context") }) {
-                    None => None,
-                    Some(d) => match array::find(d.fields,fn(f) { f.name == `\{d.name}.\{key}` }) {
-                        Some(f) => Some(builtin(at,f.logical)), None => fail!(`unknown context field \{key}`),
-                    },
+                Some(d) => match d.shape {
+                    Some(row) => Some(member(row,key,at,False)),
+                    None => if d.logical == Some("Context") {
+                        match array::find(d.fields,fn(f) { f.name == `\{d.name}.\{key}` }) {
+                            Some(f) => Some(builtin(at,f.logical)), None => fail!(`unknown context field \{key}`),
+                        }
+                    } else {None},
                 },
             },
         }
@@ -134,43 +178,158 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
             if name == "time_window" && entry.0 == 2 { [window_options(tree,entry.1)] }
             else { match infer(ctx,env,entry.1) { Some(t) => [t], None => [] } }
         });
-        if array::length(inferred) != array::length(args) { None }
+        if name == "map_opt" { mapped(ctx,args,at) }
+        else if array::length(inferred) != array::length(args) { None }
         else if name == "time_bucket" { Some(bucket_type(tree,at,args,inferred)) }
         else if name == "round" { round_type(tree,at,args,inferred) }
         else { apply(ctx,at,name,inferred) }
     } else { None }
 };
 
+def local_table: Fn(Context,Environment,CstNode) -> q::Shape = fn(ctx,env,call) {
+    let args = par::child_nodes(par::child_nodes(call)[1]);
+    if array::length(args) != 1 || kind(unwrap_node(args[0])) != "List" {fail!("table requires a list of rows")} else { () };
+    let rows = par::child_nodes(unwrap_node(args[0]));
+    let count = array::length(rows);
+    if count == 0 {fail!("cannot infer schema of an empty table")} else { () };
+    let columns = array::fold(array::enumerate(rows),[].ty!(Array(q::ResultColumn)),fn(prior,entry) {
+        let obj = unwrap_node(entry.1);
+        if kind(obj) != "Object" {fail!("expected a record in table")} else { () };
+        let fields = par::child_nodes(obj);
+        if fields == [] || (entry.0 > 0 && array::length(fields) != array::length(prior)) {fail!("inconsistent table width")} else { () };
+        array::fold(fields,[].ty!(Array(q::ResultColumn)),fn(acc,field) {
+            let parts = par::child_nodes(field);
+            let name = key_name(ctx.tree,parts[0]);
+            if array::any(acc,fn(c) { c.name == name }) {fail!(`duplicate column \{name}`)} else { () };
+            let value = if array::length(parts) == 2 {infer(ctx,env,parts[1])} else {
+                let at = par::node_trimmed_span(ctx.tree,parts[0]).0;
+                match array::find(ctx.declaration.references,fn(r) { r.at == at }) {
+                    None => None, Some(r) => match array::find(env,fn(x) {Some(x.0) == r.target}) {
+                        Some(x) => Some(x.1), None => None,
+                    },
+                }
+            };
+            let t = match value {Some(t) => t,None => fail!(`missing scalar type for column \{name}`)};
+            let scalar = if entry.0 == 0 {t} else {
+                match array::find(prior,fn(c) { c.name == name }) {
+                    None => fail!(`unexpected column \{name}`),
+                    Some(c) => if t.logical != c.scalar.logical || t.storage != c.scalar.storage {
+                        fail!(`inconsistent type for column \{name}`)
+                    } else {c.scalar <~ {nullable:c.scalar.nullable || t.nullable}},
+                }
+            };
+            array::push(acc,{name,scalar}.ty!(q::ResultColumn))
+        })
+    });
+    let bounds:q::Bounds = {min_rows:Some(count),max_rows:Some(count),pivot:None,pivot_column_bound:None,pivot_index_bound:None};
+    {source:ctx.declaration.symbol.name,kind:"table",columns,bounds,boundary_tie:False}
+};
+
+def display_input: Fn(Context,q::Shape,String,String) -> q::Shape = fn(ctx,row,name,key) {
+    let selected = if row.kind == "viewport" && row.bounds.pivot != None && name == "Table" {
+        match array::find(ctx.outcomes,fn(o) {o.name == `\{row.source}#complete`}) {
+            Some(o) => match q::shape(o,ctx.model.units) {
+                Some(complete) => complete, None => fail!("pivot table lacks a complete result proof"),
+            },
+            None => fail!("missing complete pivot variant"),
+        }
+    } else {row};
+    display::require(selected,name,key);
+    selected
+};
+
+def element: Fn(Context,Environment,CstNode,Bool) -> Component = fn(ctx,env,node,top) {
+    let tree = ctx.tree;
+    let at = par::node_trimmed_span(tree,node).0;
+    let name = text(tree,par::child_nodes(node)[0]);
+    let checked = reports::with_diagnostics(fn(n:CstNode) {
+        components::validate(tree,n,top);
+        array::flat_map(par::child_nodes_named(grammar,n,"Attribute"),fn(attr) {
+            let parts = par::child_nodes(attr);
+            let key = text(tree,parts[0]);
+            let expr = parts[1];
+            let site = par::node_trimmed_span(tree,expr).0;
+            if name == "UseValue" && key == "ref" {
+                match infer(ctx,env,expr) {
+                    Some(t) => if endpoint(t.logical) != None {fail!("UseValue requires a scalar")} else {
+                        [{at:site,logical:t.logical,nullable:t.nullable,source:None}.ty!(InputType)]
+                    },
+                    None => fail!("UseValue requires a proved scalar reference"),
+                }
+            } else if name == "UseReport" && key == "ref" {
+                match bound(ctx,expr) {
+                    Some(d) => if d.role == "ReportDecl" && d.logical == Some("TreeNodes") && d.errors == [] {
+                        [{at:site,logical:"Report",nullable:False,source:Some(d.name)}.ty!(InputType)]
+                    } else {fail!("UseReport requires a report declaration")},
+                    None => fail!("missing report declaration"),
+                }
+            } else if components::figure(name) && (key == "data" || key == "nodes") {
+                match relation(ctx,expr) {
+                    None => fail!("missing table evidence for figure"),
+                    Some(row) => {
+                        let selected = display_input(ctx,row,name,key);
+                        if key == "data" {display::validate(tree,n,selected,name,fn(site:CstNode) {relation(ctx,site)})} else { () };
+                        [{at:site,logical:selected.kind,nullable:False,source:Some(selected.source)}.ty!(InputType)]
+                    },
+                }
+            } else {[]}
+        })
+    })(node);
+    match checked {
+        Ok((inputs,_)) => {name,at,inputs,errors:[]}.ty!(Component),
+        Err(ds) => {name,at,inputs:[],errors:array::map(ds,fn(d) {d.message})}.ty!(Component),
+    }
+};
+
 # Both alternatives have type TreeNodes. Only their scopes differ.
-def guards: Fn(Context,Environment,TreeNodes) -> Array(Guard) = fn(ctx,env,sequence) {
+def visit: Fn(Context,Environment,TreeNodes,Bool) -> Array(Check) = fn(ctx,env,sequence,top) {
     array::flat_map(sequence.items,fn(item) { match item {
         TreeNode::Text(_) => [],
-        TreeNode::Element(pair) => guards(ctx,env,pair.1),
+        TreeNode::Element(pair) => {
+            let current = if ctx.complete {[Check::Element(element(ctx,env,pair.0,top))]} else {[]};
+            array::concat([current,visit(ctx,env,pair.1,False)])
+        },
         TreeNode::Conditional(parts) => {
             let (condition,pattern,yes,no) = parts;
             let at = par::node_trimmed_span(ctx.tree,condition).0;
+            let row = match par::first_child_named(grammar,condition,"Expr") {
+                Some(expr) => relation(ctx,expr), None => None,
+            };
             let checked = reports::with_diagnostics(fn(c:CstNode) {
                 match par::first_child_named(grammar,c,"Expr") {
                     None => None,
-                    Some(expr) => match infer(ctx,env,expr) {
+                    Some(expr) => if row != None {
+                        match row {
+                            Some(r) => if pattern == None || r.kind != "into_opt" {fail!("expected an optional row and if let Some")} else {None},
+                            None => None,
+                        }
+                    } else { match infer(ctx,env,expr) {
                         None => None,
                         Some(t) => match pattern {
                             Some(_) => if t.nullable { Some(t) } else { fail!("if let Some requires Option(T)") },
                             None => if t.logical != "Bool" || t.nullable { fail!("tree condition requires nonnullable Bool") } else { Some(t) },
                         },
-                    },
+                    } },
                 }
             })(condition);
+            let branch_ctx = match (pattern,checked,row) {
+                (Some(site),Ok(_),Some(r)) => {
+                    let local:Inference = {role:"Pattern",components:[],name:text(ctx.tree,site),at:par::node_trimmed_span(ctx.tree,site).0,
+                        shape:Some(r <~ {kind:"into_one"}),logical:Some("Schema"),nullable:Some(False),fields:[],guards:[],errors:[]};
+                    ctx <~ {prior:array::push(ctx.prior,local)}
+                },
+                _ => ctx,
+            };
             let branch_scope = match (pattern,checked) {
                 (Some(name),Ok((Some(t),_))) => array::push(env,(par::node_trimmed_span(ctx.tree,name).0,t <~ {nullable:False})),
                 _ => env,
             };
             let status = match checked {
                 Ok((Some(_),_)) => {at,resolved:True,errors:[]}.ty!(Guard),
-                Ok(_) => {at,resolved:False,errors:[]}.ty!(Guard),
+                Ok(_) => {at,resolved:row != None,errors:[]}.ty!(Guard),
                 Err(ds) => {at,resolved:False,errors:array::map(ds,fn(d) { d.message })}.ty!(Guard),
             };
-            array::concat([[status],guards(ctx,branch_scope,yes),guards(ctx,env,no)])
+            array::concat([[Check::Condition(status)],visit(branch_ctx,branch_scope,yes,False),visit(ctx,env,no,False)])
         },
     } })
 };
@@ -184,16 +343,60 @@ def tree_value: Fn(CstNode) -> Option(TreeNodes) = fn(node) {
     } else { None }
 };
 
-pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration)) -> Array(Inference) = fn(model,tree,bindings) {
+def result_shape: Fn(Context,Environment,CstNode) -> Option(q::Shape) = fn(ctx,env,expr) {
+    let n = unwrap_node(expr);
+    let children = par::child_nodes(n);
+    let pipe = kind(n) == "Pipeline" && array::length(children) == 2;
+    let call = if pipe {children[1]} else {n};
+    if kind(n) == "Call" && text(ctx.tree,children[0]) == "table" && ctx.complete {
+        Some(local_table(ctx,env,n))
+    } else {
+        let key = if kind(n) == "QueryExpr" { Some(ctx.declaration.symbol.name) }
+            else if kind(call) == "Call" {
+                let parts = par::child_nodes(call);
+                let op = text(ctx.tree,parts[0]);
+                let args = par::child_nodes(parts[1]);
+                if op != "into_one" && op != "into_opt" {None} else {
+                    let inputs = if pipe {array::concat([[children[0]],args])} else {args};
+                    if array::length(inputs) != 1 {fail!("expected a single table")} else { () };
+                    match relation(ctx,inputs[0]) {
+                        Some(r) => Some(`\{r.source}#\{op}`), None => None,
+                    }
+                }
+            } else {None};
+        match key {
+            None => relation(ctx,n),
+            Some(id) => match array::find(ctx.outcomes,fn(o) {o.name == id}) {
+                None => None,
+                Some(o) => if o.result == None && string::contains(id,"#") {fail!("row conversion lacks the required cardinality proof")}
+                    else {q::shape(o,ctx.model.units)},
+            },
+        }
+    }
+};
+
+pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),Bool) -> Array(Inference) = fn(model,tree,bindings,outcomes,complete) {
     let roots = par::child_nodes_named(grammar,tree.root,"Declaration");
     array::fold(array::enumerate(bindings),([].ty!(Environment),[].ty!(Array(Inference))),fn(acc,entry) {
         let d = entry.1;
         let at = d.symbol.at;
         let name = d.symbol.name;
-        let ctx = {model,tree,declaration:d,prior:acc.1}.ty!(Context);
+        let ctx = {model,tree,declaration:d,prior:acc.1,outcomes,complete}.ty!(Context);
+        let role = d.symbol.kind;
+        let expected = if role == "ReportDecl" {"Report"} else if role == "AnswerDecl" {"Answer"} else {""};
+        let empty:Inference = {name,role,components:[],shape:None,fields:[],at,logical:None,nullable:None,errors:[],guards:[]};
         let result = match tree_value(roots[entry.0]) {
-            Some(items) => {name,fields:[],at,logical:Some("TreeNodes"),nullable:Some(False),errors:[],guards:guards(ctx,acc.0,items)}.ty!(Inference),
-            None => {name,fields:[],at,logical:None,nullable:None,errors:[],guards:[]}.ty!(Inference),
+            Some(items) => {
+                let checks = visit(ctx,acc.0,items,expected != "");
+                let components = array::flat_map(checks,fn(c) {match c {Check::Element(e) => [e],_ => []}});
+                let guards = array::flat_map(checks,fn(c) {match c {Check::Condition(g) => [g],_ => []}});
+                let root = if array::length(items.items) != 1 {""} else {
+                    match items.items[0] {TreeNode::Element(pair) => text(tree,par::child_nodes(pair.0)[0]), _ => ""}
+                };
+                let errors = if complete && expected != "" && root != expected {[`expected one \{expected} root`]} else {[]};
+                empty <~ {logical:Some("TreeNodes"),nullable:Some(False),components,guards,errors}
+            },
+            None => if complete && expected != "" {empty <~ {errors:[`expected tree! with a \{expected} root`]}} else {empty},
         };
         let checked = reports::with_diagnostics(fn(root:CstNode) {
             match par::first_child_named(grammar,root,"DataDecl") {
@@ -204,11 +407,20 @@ pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration)) -> Array(Inferenc
                             Some(node) => Some((None.ty!(Option(Scalar)),result <~ {
                                 logical:Some("Context"),nullable:Some(False),fields:context_fields(tree,node,name)
                             })),
-                            None => match infer(ctx,acc.0,expr) {
-                                None => None,
-                                Some(t) => Some((Some(t),result <~ {
-                                    logical:Some(t.logical),nullable:Some(t.nullable),fields:exported(name,t)
-                                })),
+                            None => match result_shape(ctx,acc.0,expr) {
+                                Some(row) => if row.kind == "into_scalar" {
+                                    let t = row.columns[0].scalar <~ {plan:at};
+                                    Some((Some(t),result <~ {logical:Some(t.logical),nullable:Some(t.nullable),fields:exported(name,t)}))
+                                } else {
+                                    let logical = if row.kind == "viewport" {"Viewport"} else if row.kind == "table" {"Table"} else {"Schema"};
+                                    Some((None,result <~ {shape:Some(row),logical:Some(logical),nullable:Some(row.kind == "into_opt")}))
+                                },
+                                None => match infer(ctx,acc.0,expr) {
+                                    None => None,
+                                    Some(t) => Some((Some(t),result <~ {
+                                        logical:Some(t.logical),nullable:Some(t.nullable),fields:exported(name,t)
+                                    })),
+                                },
                             },
                         }
                     },

@@ -1,0 +1,128 @@
+use crate::syntax::{grammar};
+use std::parser as par;
+use std::parser::{CstNode,CstTree};
+use std::array as array;
+use std::json as json;
+use std::string as string;
+use ontology::surface_query as q;
+
+# Presentation limits consume only bounds in the result type. SQL and the
+# producing pipeline are deliberately outside this interface.
+def bounded: Fn(Option(Int),Int) -> Bool = fn(n,cap) {
+    match n { Some(size) => size >= 0 && size <= cap, None => False }
+};
+
+pub def require: Fn(q::Shape,String,String) -> () = fn(row,component,attribute) {
+    let viewport = row.kind == "viewport";
+    if row.kind != "table" && !viewport {fail!("figure requires a Table or Viewport")} else { () };
+    let facts = row.bounds;
+    match facts.pivot {
+        Some(p) => {
+            if attribute != "data" || (component != "Table" && component != "LineChart") || (component == "Table" && viewport) {
+                fail!("invalid pivot display")
+            } else { () };
+            let cap = if component == "Table" {14} else {10};
+            let limit = if p.max_columns < cap {p.max_columns} else {cap};
+            if !(p.rank_columns != None && p.max_columns <= limit) && !bounded(facts.pivot_column_bound,limit) {
+                fail!("pivot-column-bound: missing proof of the displayed column limit")
+            } else { () };
+            if !viewport && !bounded(facts.pivot_index_bound,100) {
+                fail!("pivot-index-bound: missing proof of the displayed index limit")
+            } else { () }
+        },
+        None => if (viewport && attribute != "data") || (!viewport && !bounded(facts.max_rows,100)) {
+            fail!(`presentation-bound: \{component} input \{attribute} requires a proven bound <= 100`)
+        } else { () },
+    }
+};
+
+def kind: Fn(CstNode) -> String = fn(n) {par::node_kind_name(grammar,n)};
+def bare: Fn(CstNode) -> CstNode = fn(n) {
+    let parts = par::child_nodes(n);
+    if (kind(n) == "Expr" || kind(n) == "Argument" || kind(n) == "Parenthesized") && array::length(parts) == 1 {
+        bare(parts[0])
+    } else {n}
+};
+def label: Fn(CstTree,CstNode) -> String = fn(t,n) {
+    let raw = string::join(array::map(par::all_token_indices(t,n),fn(i) {par::token_text(t,i)}),"");
+    if string::starts_with(raw,"\"") {json::decode@[String](raw).unwrap!()} else {raw}
+};
+def column: Fn(q::Shape,String) -> q::ResultColumn = fn(row,key) {
+    match array::find(row.columns,fn(c) {c.name == key}) {
+        Some(c) => c, None => fail!(`unknown display column \{key}`),
+    }
+};
+def selector: Fn(CstTree,CstNode) -> String = fn(t,node) {
+    let n = bare(node);
+    let parts = par::child_nodes(n);
+    if kind(n) == "FieldAccess" && kind(parts[0]) == "Current" {label(t,parts[1])}
+    else if kind(n) == "Literal" {label(t,n)} else {fail!("expected a column selector")}
+};
+type Input = struct {tree:CstTree, row:q::Shape, component:String, resolve:Fn(CstNode) -> Option(q::Shape)};
+def lookup: Fn(Input,String,CstNode) -> () = fn(ctx,key,node) {
+    let t = ctx.tree;
+    let expr = bare(node);
+    let n = if kind(expr) == "Pipeline" {bare(par::child_nodes(expr)[0])} else {expr};
+    let parts = par::child_nodes(n);
+    if kind(n) != "Macro" || kind(parts[0]) != "FieldAccess" {fail!("expected $.field.lookup!(labels)")} else { () };
+    let callee = par::child_nodes(parts[0]);
+    if label(t,callee[1]) != "lookup" || selector(t,callee[0]) != key {fail!("lookup field must match its label key")} else { () };
+    let args = par::child_nodes(parts[1]);
+    if array::length(args) < 1 || array::length(args) > 2 {fail!("invalid label arguments")} else { () };
+    let source = bare(args[0]);
+    match (ctx.resolve)(source) {
+        None => if kind(source) == "PathName" {fail!("missing label table evidence")} else { () },
+        Some(labels) => {
+            if labels.source != ctx.row.source { require(labels,ctx.component,"labels") } else { () };
+            let source_key = if array::any(labels.columns,fn(c){c.name == "value"}) {"value"} else {key};
+            let actual = column(labels,source_key).scalar;
+            let target = column(ctx.row,key).scalar;
+            if actual.nullable || actual.logical != target.logical {fail!("incompatible label key type")} else { () };
+            let names = if array::length(args) == 1 {["label"]} else {
+                let list = bare(args[1]);
+                if kind(list) != "List" {fail!("expected label column names")} else { () };
+                array::map(par::child_nodes(list),fn(item) {label(t,item)})
+            };
+            if names == [] || array::any(names,fn(name) {column(labels,name).scalar.logical != "String"}) {
+                fail!("labels require nonempty String columns")
+            } else { () }
+        },
+    }
+};
+def projections: Fn(Input,CstNode) -> () = fn(ctx,n) {
+    let parts = par::child_nodes(n);
+    if kind(n) == "FieldAccess" && kind(parts[0]) == "Current" {
+        let selected = column(ctx.row,label(ctx.tree,parts[1]));
+        ()
+    } else {array::fold(parts,(),fn(acc,child) {projections(ctx,child)})}
+};
+pub def validate: Fn(CstTree,CstNode,q::Shape,String,Fn(CstNode) -> Option(q::Shape)) -> () = fn(tree,element,row,component,resolve) {
+    let ctx:Input = {tree,row,component,resolve};
+    array::fold(par::child_nodes_named(grammar,element,"Attribute"),(),fn(acc,attr) {
+        let parts = par::child_nodes(attr);
+        let key = label(tree,parts[0]);
+        let spec = bare(parts[1]);
+        projections(ctx,spec);
+        if key != "spec" || kind(spec) != "Object" { () } else {
+            array::fold(par::child_nodes(spec),(),fn(prev,f) {
+                let fields = par::child_nodes(f);
+                let option = label(tree,fields[0]);
+                let value = bare(fields[array::length(fields)-1]);
+                if component == "Table" && !array::any(["title","columns","labels","precision","formats","value_labels","scales"],fn(k) {k == option}) {
+                    fail!(`unknown Table option \{option}`)
+                } else if option == "columns" && kind(value) == "List" {
+                    array::fold(par::child_nodes(value),(),fn(last,item) {
+                        let selected = column(row,selector(tree,item));
+                        ()
+                    })
+                } else if kind(value) == "Object" && array::any(["labels","formats","value_labels","scales"],fn(k) {k == option}) {
+                    array::fold(par::child_nodes(value),(),fn(last,item) {
+                        let pair = par::child_nodes(item);
+                        let selected = column(row,label(tree,pair[0]));
+                        if option == "value_labels" {lookup(ctx,selected.name,pair[array::length(pair)-1])} else { () }
+                    })
+                } else { () }
+            })
+        }
+    })
+};

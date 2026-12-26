@@ -1,0 +1,129 @@
+use crate::syntax::{grammar};
+use std::array as array;
+use std::json as json;
+use std::parser as par;
+use std::parser::{CstNode,CstTree};
+use std::string as string;
+
+def has: Fn(Array(String),String) -> Bool = fn(names,key) {
+    array::any(names,fn(name) { name == key })
+};
+
+# dari-host/v8 COMPONENT_KINDS. The standalone ColumnChart is disabled by this host.
+pub def figure: Fn(String) -> Bool = fn(name) {
+    has(["Table","BarChart","GroupedBarChart","MultiBarChart","StackedBarChart",
+        "LineChart","AreaChart","PieChart","ScatterChart","Histogram","BoxPlot",
+        "Heatmap","RadarChart","Sankey","NetworkGraph","Gauge"],name)
+};
+
+type Signature = struct { children: Bool, required: Array(String), optional: Array(String) };
+def signature: Fn(String) -> Signature = fn(name) {
+    if figure(name) {
+        let required = if name == "NetworkGraph" { ["data","nodes"] } else { ["data"] };
+        {children:False,required,optional:["spec"]}.ty!(Signature)
+    } else {
+        let children = !has(["br","hr","UseValue","UseReport"],name);
+        let keys = match name {
+            "Report" => ([],["page"]),
+            "a" => (["href"],[]),
+            "UseValue" => (["ref"],["precision","format"]),
+            "UseReport" => (["ref"],[]),
+            "Grid" => ([],["cols"]),
+            "Kpi" => (["label"],["note"]),
+            _ => if has(["Answer","section","h1","h2","h3","p","div","span","ul","ol","li",
+                    "blockquote","pre","code","strong","em","br","hr","Note"],name) {
+                ([].ty!(Array(String)),[].ty!(Array(String)))
+            } else { fail!(`Unknown component \{name}`) },
+        };
+        {children,required:keys.0,optional:keys.1}.ty!(Signature)
+    }
+};
+
+def kind: Fn(CstNode) -> String = fn(node) { par::node_kind_name(grammar,node) };
+def child: Fn(CstNode,String) -> CstNode = fn(node,key) {
+    match par::first_child_named(grammar,node,key) {
+        Some(n) => n, None => fail!("Missing component syntax",key),
+    }
+};
+def token: Fn(CstTree,CstNode) -> String = fn(tree,node) {
+    par::token_text(tree,par::child_token_indices(tree,node)[0])
+};
+def expression: Fn(CstNode) -> CstNode = fn(node) {
+    let parts = par::child_nodes(node);
+    if (kind(node) == "Expr" || kind(node) == "Parenthesized") && array::length(parts) == 1 {
+        expression(parts[0])
+    } else { node }
+};
+def reference: Fn(CstNode,Bool) -> Bool = fn(node,fields) {
+    let n = expression(node);
+    let parts = par::child_nodes(n);
+    if kind(n) == "PathName" { array::length(parts) == 1 }
+    else if fields && kind(n) == "FieldAccess" && array::length(parts) == 2 { reference(parts[0],True) }
+    else { False }
+};
+
+def check_value: Fn(CstTree,String,String,CstNode) -> () = fn(tree,name,key,node) {
+    let value = expression(node);
+    if key == "ref" || key == "data" || key == "nodes" {
+        if !reference(value,name == "UseValue") {
+            if name == "UseValue" { fail!("UseValue requires a direct scalar reference") }
+            else { fail!(`\{key} requires a declaration reference`) }
+        } else { () }
+    # Nonliteral precision needs the program constant environment. Grid requires a literal.
+    } else if key == "cols" || (key == "precision" && kind(value) == "Literal") {
+        let message = if key == "cols" { "Grid cols requires a static integer 2..4" }
+            else { "precision requires an integer 0..12" };
+        if kind(value) != "Literal" { fail!(message) } else { () };
+        let parts = string::split(token(tree,value),".");
+        let number = match json::decode@[Int](parts[0]) {
+            Ok(i) => i, Err(_) => fail!(message),
+        };
+        if array::length(parts) > 1 && array::any(["1","2","3","4","5","6","7","8","9"],fn(d) {
+            string::contains(parts[1],d)
+        }) { fail!(message) } else { () };
+        let valid = if key == "cols" { number >= 2 && number <= 4 } else { number >= 0 && number <= 12 };
+        if !valid { fail!(message) } else { () }
+    } else if has(["id","class","title","lang","data-oks-shrink","label","note","href","page"],key) {
+        if kind(value) != "Literal" { fail!(`\{key} requires static text`) } else { () };
+        let text = match json::decode@[String](token(tree,value)) {
+            Ok(s) => s, Err(_) => fail!(`\{key} requires static text`),
+        };
+        if key == "page" && !has(["scroll","portrait","landscape"],text) {
+            fail!("Report page requires scroll, portrait or landscape")
+        } else if key == "href" && !array::any(["http:","https:","mailto:","#","/"],fn(prefix) {
+            string::starts_with(text,prefix)
+        }) { fail!("Link href requires a static http, mailto, fragment or absolute path") }
+        else { () }
+    } else { () }
+};
+
+# Only this element is checked. The caller walks branches and checks typed bindings.
+pub def validate: Fn(par::CstTree,par::CstNode,Bool) -> () = fn(tree,node,top) {
+    let name = token(tree,child(node,"Name"));
+    if !top && has(["Answer","Report"],name) {
+        fail!("Declare report separately and reference it with UseReport; Answer is the unique root")
+    } else { () };
+    let contract = signature(name);
+    if !contract.children && array::any(par::child_nodes(node),fn(n) {
+        kind(n) == "Children" && array::length(par::child_nodes(n)) > 0
+    }) { fail!(`\{name} cannot have children`) } else { () };
+    let attrs = array::filter(par::child_nodes(node),fn(n) { kind(n) == "Attribute" });
+    let keys = array::fold(attrs,[].ty!(Array(String)),fn(seen,attr) {
+        let key = token(tree,child(attr,"Name"));
+        if has(seen,key) { fail!(`Duplicate attribute \{key}`) } else { array::push(seen,key) }
+    });
+    let extra = if figure(name) {
+        if has(keys,"spec") { [] } else {
+            ["x","value","series","title","style","layout","value_min","unit","x_label","value_label","formats","x_axis"]
+        }
+    } else { ["id","class","title","lang","data-oks-shrink"] };
+    array::fold(attrs,(),fn(unused,attr) {
+        let key = token(tree,child(attr,"Name"));
+        if !has(contract.required,key) && !has(contract.optional,key) && !has(extra,key) {
+            fail!(`Unknown attribute \{key} on \{name}`)
+        } else { check_value(tree,name,key,child(attr,"Expr")) }
+    });
+    array::fold(contract.required,(),fn(unused,key) {
+        if !has(keys,key) { fail!(`Missing attribute \{key} on \{name}`) } else { () }
+    })
+};

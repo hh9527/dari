@@ -1,3 +1,5 @@
+mod components;
+mod display;
 pub mod program;
 mod query_ast;
 use ontology::surface_query as q;
@@ -47,7 +49,7 @@ def inspect: Fn(publication::PublishedModel, par::CstTree) -> Parsed = fn(model,
         contract_id: model.contract_id,
         text: par::node_text(tree, tree.root),
         errors,
-        bindings, inferences: if errors == [] { analyze(model,tree,bindings) } else { [] },
+        bindings, inferences: if errors == [] { analyze(model,tree,bindings,[],False) } else { [] },
         declarations: array::map(par::child_nodes(tree.root), fn(n) { par::node_trimmed_span(tree, n) }),
     }.ty!(Parsed)
 };
@@ -75,7 +77,11 @@ pub def queries: Fn(publication::PublishedModel,Input) -> Analysis = fn(model,in
         match reports::with_diagnostics(fn(t:par::CstTree) {
             program::prove(model,input.dialect,t,parsed.bindings,env)
         })(tree) {
-            Ok((batch,ds)) => empty <~ {batch:Some(batch),diagnostics:ds},
+            Ok((batch,ds)) => {
+                let outcomes = array::concat([batch.queries,batch.variants]);
+                let inferences = analyze(model,tree,parsed.bindings,outcomes,True);
+                empty <~ {parsed:parsed <~ {inferences},batch:Some(batch),diagnostics:ds}
+            },
             Err(ds) => empty <~ {diagnostics:ds},
         }
     }
