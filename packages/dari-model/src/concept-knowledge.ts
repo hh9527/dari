@@ -555,7 +555,7 @@ export function discoverConcepts(graph:SemanticGraph,args:Record<string,unknown>
   })};
 }
 
-export function renderConcepts(_args:unknown,value:{domain?:string;data:ReturnType<typeof discoverConcepts>;contracts?:Record<string,{dataset?:string;parentType?:string;rowType?:string;symbol?:string;type?:string;typeSymbol?:string;variants?:string[]}>}){
+export function renderConcepts(_args:unknown,value:{domain?:string;manualHints?:string[];data:ReturnType<typeof discoverConcepts>;contracts?:Record<string,{dataset?:string;parentType?:string;rowType?:string;symbol?:string;type?:string;typeSymbol?:string;variants?:string[]}>}){
   const lines:string[]=[];
   const contracts=value.contracts??{};
   const queries=value.data.queries;
@@ -642,6 +642,7 @@ export function renderConcepts(_args:unknown,value:{domain?:string;data:ReturnTy
       nearSymbols.push('`'+sym+'`');
     }
   }
+  if(value.manualHints?.length)lines.push('相关语法与组件手册可直接查阅 `dari_kg_info({ids:'+JSON.stringify(value.manualHints)+'})`。');
   const helpDatasetsId=value.domain ? `help::${value.domain}::DATASETS` : undefined;
   if(!lines.length){
     lines.push('未找到匹配项。');

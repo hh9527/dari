@@ -261,6 +261,25 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
     exec.signal?.throwIfAborted();
     if(name==='discover'){
       const data=discoverConcepts(index.knowledge,args);
+      const manualHints = new Set<string>();
+      for (const query of data.queries) {
+        const [term] = query.unmatched.entity;
+        if (!term || query.unmatched.member.length || query.unmatched.value.length) continue;
+        const key = term.toLowerCase().replace(/!$/, '');
+        const matches = [...manuals.keys()].filter(id => /^(ops|syntax|figures|faq)::/.test(id) &&
+          (id.toLowerCase() === term.toLowerCase() || id.split('::')[1]?.toLowerCase().replace(/!$/, '') === key));
+        // A component option may be documented only inside a manual.
+        if (!matches.length && /^[a-z][a-z0-9]*_[a-z0-9_]+$/.test(key)) {
+          const word = new RegExp('\\b' + key + '\\b');
+          for (const [id,manual] of manuals) {
+            if (/^(ops|figures|faq)::/.test(id) && word.test(manual.body)) matches.push(id);
+          }
+        }
+        if (matches.length) {
+          for (const id of matches.slice(0, 4)) manualHints.add(id);
+          query.nearCandidates = [];
+        }
+      }
       const points=new Map<string,{id:string;kind:string;dataset?:string;dimension?:string;measure?:string;type?:string;variant?:string}>();
       for(const query of data.queries)for(const result of query.results){
         const dataset=decodeURIComponent(result.dataset.slice('datasets/'.length));
@@ -289,14 +308,14 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         }
       }
       const contracts=indexContracts&&points.size?await indexContracts([...points.values()]):{};
-      return {ok:true,model:entry.modelHash,domain:entry.settings?.domain,data,contracts};
+      return {ok:true,model:entry.modelHash,domain:entry.settings?.domain,data,contracts,...(manualHints.size?{manualHints:[...manualHints]}:{})};
     }
     return {ok:true,model:entry.modelHash,data:searchPoints(index.knowledge,args)};
   };
   const fixed: ToolDefinition[] = [
     {
       name: 'dari_kg_discover',
-      description: 'Find Dataset, Subset, Extension, UnionSet, Trait, Dimension, Measure and Value Type using fuzzy entity, member and named value terms. Use published symbols or verbatim ASCII English vocabulary returned by dari_vocab. An entity term alone returns a summary. Add member or value terms to find members (dimensions/measures). Query keys are strictly entity, member, and value. Read UnionSet members and coverage with info. Dataset results can show row types and virtual subsets. Copy IDs from the results verbatim into dari_kg_info. Only searches model schema metadata and declared enum variants; never use it to look up concrete database row values (such as specific site or device names).',
+      description: 'Find Dataset, Subset, Extension, UnionSet, Trait, Dimension, Measure and Value Type using fuzzy entity, member and named value terms. Use published symbols or verbatim ASCII English vocabulary returned by dari_vocab. An entity term alone returns a summary. Add member or value terms to find members (dimensions/measures). Query keys are strictly entity, member, and value. Read UnionSet members and coverage with info. Dataset results can show row types and virtual subsets. Copy IDs from the results verbatim into dari_kg_info. Unmatched technical names may link to manuals. Searches model schema metadata and declared enum variants; never use it to look up concrete database row values (such as specific site or device names).',
       parameters:{type:'object',properties:{queries:{type:'array',minItems:1,maxItems:12,items:{type:'object',properties:{entity:{type:'string',minLength:1,maxLength:200},member:{type:'array',maxItems:12,items:{type:'string',minLength:1,maxLength:200}},value:{type:'array',maxItems:12,items:{type:'string',minLength:1,maxLength:200}}},required:['entity'],additionalProperties:false}}},required:['queries'],additionalProperties:false},
       output:{schema:OBJECT_OUTPUT,render:renderConcepts},
       async execute(raw,exec){return method('discover',check(raw,['queries']),exec);},
