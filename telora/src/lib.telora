@@ -88,7 +88,9 @@ pub def queries: Fn(publication::PublishedModel,Input,Bool) -> Analysis = fn(mod
     };
     let empty:Analysis = {operations:None,parsed,batch:None,diagnostics:[],issues};
     let ambiguous = array::any(parsed.bindings,fn(d) {array::any(d.problems,fn(p) {p.code == "duplicate-declaration"})});
-    if (require_answer && syntax != []) || ambiguous || (issues != [] && array::all(parsed.bindings,fn(d) {d.problems != []})) {empty} else {
+    let only_blocked = issues != [] && array::all(parsed.bindings,fn(d) {d.problems != []}) &&
+        !array::any(parsed.inferences,fn(d) {d.logical == Some("TreeNodes")});
+    if (require_answer && syntax != []) || ambiguous || only_blocked {empty} else {
         let env = array::flat_map(parsed.inferences,fn(d) {
             # A range owns its endpoint slots. Exporting them again shifts literal bindings.
             let fields = if d.logical == Some("TimeRange") || d.logical == Some("DateRange") {

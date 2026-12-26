@@ -1,3 +1,4 @@
+use std::diagnostics as reports;
 use crate::syntax::{grammar};
 use std::array as array;
 use std::json as json;
@@ -95,8 +96,10 @@ def check_value: Fn(CstTree,String,String,CstNode) -> () = fn(tree,name,key,node
     } else { () }
 };
 
+pub type Problem = struct {message:String,span:(Int,Int)};
+
 # Only this element is checked. The caller walks branches and checks typed bindings.
-pub def validate: Fn(par::CstTree,par::CstNode,Bool) -> () = fn(tree,node,top) {
+pub def validate: Fn(par::CstTree,par::CstNode,Bool) -> Array(Problem) = fn(tree,node,top) {
     let name = token(tree,child(node,"Name"));
     if !top && has(["Answer","Report"],name) {
         fail!("Declare report separately and reference it with UseReport; Answer is the unique root")
@@ -106,22 +109,32 @@ pub def validate: Fn(par::CstTree,par::CstNode,Bool) -> () = fn(tree,node,top) {
         kind(n) == "Children" && array::length(par::child_nodes(n)) > 0
     }) { fail!(`\{name} cannot have children`) } else { () };
     let attrs = array::filter(par::child_nodes(node),fn(n) { kind(n) == "Attribute" });
-    let keys = array::fold(attrs,[].ty!(Array(String)),fn(seen,attr) {
-        let key = token(tree,child(attr,"Name"));
-        if has(seen,key) { fail!(`Duplicate attribute \{key}`) } else { array::push(seen,key) }
-    });
+    let keys = array::map(attrs,fn(attr) {token(tree,child(attr,"Name"))});
     let extra = if figure(name) {
         if has(keys,"spec") { [] } else {
             ["x","value","series","title","style","layout","value_min","unit","x_label","value_label","formats","x_axis"]
         }
     } else { ["id","class","title","lang","data-oks-shrink"] };
-    array::fold(attrs,(),fn(unused,attr) {
-        let key = token(tree,child(attr,"Name"));
-        if !has(contract.required,key) && !has(contract.optional,key) && !has(extra,key) {
-            fail!(`Unknown attribute \{key} on \{name}`)
-        } else { check_value(tree,name,key,child(attr,"Expr")) }
+    let problems = array::flat_map(array::enumerate(attrs),fn(entry) {
+        let attr = entry.1;
+        let key = keys[entry.0];
+        let key_span = par::node_trimmed_span(tree,child(attr,"Name"));
+        if array::any(array::enumerate(keys),fn(k) {k.0 < entry.0 && k.1 == key}) {
+            [{message:`Duplicate attribute \{key}`,span:key_span}.ty!(Problem)]
+        } else if !has(contract.required,key) && !has(contract.optional,key) && !has(extra,key) {
+            [{message:`Unknown attribute \{key} on \{name}`,span:key_span}.ty!(Problem)]
+        } else {
+            let expr = child(attr,"Expr");
+            match reports::with_diagnostics(fn(n:CstNode) {check_value(tree,name,key,n)})(expr) {
+                Ok(_) => [],
+                Err(ds) => array::map(ds,fn(d) {{message:d.message,span:par::node_trimmed_span(tree,expr)}.ty!(Problem)})
+            }
+        }
     });
-    array::fold(contract.required,(),fn(unused,key) {
-        if !has(keys,key) { fail!(`Missing attribute \{key} on \{name}`) } else { () }
-    })
+    if problems != [] {problems} else {
+        array::fold(contract.required,(),fn(unused,key) {
+            if !has(keys,key) { fail!(`Missing attribute \{key} on \{name}`) } else { () }
+        });
+        []
+    }
 };

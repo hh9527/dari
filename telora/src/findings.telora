@@ -59,12 +59,14 @@ pub def collect: Fn(CstTree,Array(Declaration),Array(Inference),q::ProgramResult
         let d = item.1;
         let decl = bindings[item.0];
         let source = array::find(batch.queries,fn(o) {o.name == d.name});
-        let depends = fn(start:Int,stop:Int) {array::any(decl.references,fn(r) {
-            r.at >= start && r.at < stop && array::any(acc.failed,fn(at) { r.target == Some(at) })
-        })};
+        let depends = fn(start:Int,stop:Int) {
+            array::any(decl.problems,fn(p) {p.at >= start && p.at < stop}) || array::any(decl.references,fn(r) {
+                r.at >= start && r.at < stop && array::any(acc.failed,fn(at) { r.target == Some(at) })
+            })
+        };
         let upstream = depends(0,tree.root.end);
         let blocked = decl.problems != [] || upstream || match source {Some(o) => o.blocked != [], None => False};
-        let issues = if decl.problems != [] || (blocked && d.logical != Some("TreeNodes")) {[]} else {
+        let issues = if blocked && d.logical != Some("TreeNodes") {[]} else {
             let span = fn() {
                 let node = par::child_nodes(roots[item.0])[0];
                 match par::first_child_named(grammar,node,"Expr") {
@@ -83,9 +85,16 @@ pub def collect: Fn(CstTree,Array(Declaration),Array(Inference),q::ProgramResult
                 else {array::map(g.errors,issue)}
             });
             let elements = array::flat_map(d.components,fn(c) {
-                if upstream && depends(c.at,c.end) {[]} else {
-                    array::map(c.errors,fn(message) {site(tree,c.at,d.name,"component-type",message)})
-                }
+                array::flat_map(array::enumerate(c.errors),fn(entry) {
+                    match array::get(c.error_spans,entry.0) {
+                        Some(range) => if upstream && depends(range.0,range.1) {[]} else {
+                            [error("component-type",entry.1,range.0,range.1,Some(d.name))]
+                        },
+                        None => if upstream && depends(c.at,c.end) {[]} else {
+                            [site(tree,c.at,d.name,"component-type",entry.1)]
+                        }
+                    }
+                })
             });
             let query = match source {
                 Some(o) => {

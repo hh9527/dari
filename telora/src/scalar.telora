@@ -36,7 +36,7 @@ type Environment = Array((Int,Scalar));
 pub type ExternalField = struct { name:String, logical:String, nullable:Bool };
 pub type Guard = struct { steps:Array(Step), at:Int, end:Int, resolved:Bool, errors:Array(String) };
 pub type InputType = struct {scalar:Option(ColumnType),at:Int,logical:String,nullable:Bool,source:Option(String)};
-pub type Component = struct {name:String,at:Int,end:Int,inputs:Array(InputType),errors:Array(String)};
+pub type Component = struct {name:String,at:Int,end:Int,inputs:Array(InputType),errors:Array(String),error_spans:Array((Int,Int))};
 type Check = enum {Condition(Guard),Element(Component)};
 pub type Inference = struct {
     scalar:Option(ColumnType),steps:Array(Step),
@@ -441,54 +441,72 @@ def element: Fn(Context,Environment,CstNode,Bool) -> Component = fn(ctx,env,node
         None => par::node_trimmed_span(tree,node).1,
     };
     let checked = reports::with_diagnostics(fn(n:CstNode) {
-        components::validate(tree,n,top);
-        # A shared format record keeps the bindings of its declaration, even
-        # when used inside an if-let branch that shadows a referenced name.
-        let zone = fn(value:CstNode) {
-            let scope = if value.start >= ctx.declaration.symbol.at {ctx.declaration} else {
-                array::fold(ctx.bindings,ctx.declaration,fn(owner,d) {
-                    if d.symbol.at <= value.start {d} else {owner}
-                })
+        let problems = components::validate(tree,n,top);
+        if problems != [] {([].ty!(Array(InputType)),problems)} else {
+            # A shared format record keeps the bindings of its declaration, even
+            # when used inside an if-let branch that shadows a referenced name.
+            let zone = fn(value:CstNode) {
+                let scope = if value.start >= ctx.declaration.symbol.at {ctx.declaration} else {
+                    array::fold(ctx.bindings,ctx.declaration,fn(owner,d) {
+                        if d.symbol.at <= value.start {d} else {owner}
+                    })
+                };
+                match infer(ctx <~ {declaration:scope},env,value) {
+                    Some(t) => t.logical == "TimeZone" && !t.nullable, None => False,
+                }
             };
-            match infer(ctx <~ {declaration:scope},env,value) {
-                Some(t) => t.logical == "TimeZone" && !t.nullable, None => False,
-            }
-        };
-        array::flat_map(par::child_nodes_named(grammar,n,"Attribute"),fn(attr) {
-            let parts = par::child_nodes(attr);
-            let key = text(tree,parts[0]);
-            let expr = parts[1];
-            let site = par::node_trimmed_span(tree,expr).0;
-            if name == "UseValue" && key == "ref" {
-                match infer(ctx,env,expr) {
-                    Some(t) => if endpoint(t.logical) != None {fail!("UseValue requires a scalar")} else {
-                        display::value_options(tree,n,column_type(t),zone);
-                        [{scalar:Some(column_type(t)),at:site,logical:t.logical,nullable:t.nullable,source:None}.ty!(InputType)]
-                    },
-                    None => fail!("UseValue requires a proved scalar reference"),
-                }
-            } else if name == "UseReport" && key == "ref" {
-                match bound(ctx,expr) {
-                    Some(d) => if d.role == "ReportDecl" && d.logical == Some("TreeNodes") && d.errors == [] {
-                        [{scalar:None,at:site,logical:"Report",nullable:False,source:Some(d.name)}.ty!(InputType)]
-                    } else {fail!("UseReport requires a report declaration")},
-                    None => fail!("missing report declaration"),
-                }
-            } else if components::figure(name) && (key == "data" || key == "nodes") {
-                match relation(ctx,expr) {
-                    None => fail!("missing table evidence for figure"),
-                    Some(row) => {
-                        let selected = display_input(ctx,row,name,key);
-                        if key == "data" {display::validate(tree,n,selected,name,fn(site:CstNode) {relation(ctx,site)},zone)} else { () };
-                        [{scalar:None,at:site,logical:selected.kind,nullable:False,source:Some(selected.source)}.ty!(InputType)]
-                    },
-                }
-            } else {[]}
-        })
+            let attrs = par::child_nodes_named(grammar,n,"Attribute");
+            let inputs = array::flat_map(attrs,fn(attr) {
+                let parts = par::child_nodes(attr);
+                let key = text(tree,parts[0]);
+                let expr = parts[1];
+                let site = par::node_trimmed_span(tree,expr).0;
+                if name == "UseValue" && key == "ref" {
+                    match infer(ctx,env,expr) {
+                        Some(t) => if endpoint(t.logical) != None {fail!("UseValue requires a scalar")} else {
+                            [{scalar:Some(column_type(t)),at:site,logical:t.logical,nullable:t.nullable,source:None}.ty!(InputType)]
+                        },
+                        None => fail!("UseValue requires a proved scalar reference"),
+                    }
+                } else if name == "UseReport" && key == "ref" {
+                    match bound(ctx,expr) {
+                        Some(d) => if d.role == "ReportDecl" && d.logical == Some("TreeNodes") && d.errors == [] {
+                            [{scalar:None,at:site,logical:"Report",nullable:False,source:Some(d.name)}.ty!(InputType)]
+                        } else {fail!("UseReport requires a report declaration")},
+                        None => fail!("missing report declaration"),
+                    }
+                } else if components::figure(name) && (key == "data" || key == "nodes") {
+                    match relation(ctx,expr) {
+                        None => fail!("missing table evidence for figure"),
+                        Some(row) => {
+                            let selected = display_input(ctx,row,name,key);
+                            if key == "data" {display::validate(tree,n,selected,name,fn(site:CstNode) {relation(ctx,site)},zone)} else { () };
+                            [{scalar:None,at:site,logical:selected.kind,nullable:False,source:Some(selected.source)}.ty!(InputType)]
+                        },
+                    }
+                } else {[]}
+            });
+            # Validate the options after resolving the scalar, regardless of
+            # whether the ref attribute precedes or follows them in source.
+            let options = if name != "UseValue" {[]} else {match inputs[0].scalar {
+                None => [],
+                Some(c) => array::flat_map(attrs,fn(attr) {
+                    let parts = par::child_nodes(attr);
+                    let key = text(tree,parts[0]);
+                    let span = par::node_trimmed_span(tree,parts[1]);
+                    match reports::with_diagnostics(fn(v:CstNode) {display::value_option(tree,key,v,c,zone)})(parts[1]) {
+                        Ok(_) => [],
+                        Err(ds) => array::map(ds,fn(d) {{span,message:d.message}.ty!(components::Problem)})
+                    }
+                })
+            }};
+            (inputs,options)
+        }
     })(node);
     match checked {
-        Ok((inputs,_)) => {name,at,end,inputs,errors:[]}.ty!(Component),
-        Err(ds) => {name,at,end,inputs:[],errors:array::map(ds,fn(d) {d.message})}.ty!(Component),
+        Ok(((inputs,problems),_)) => {name,at,end,inputs,errors:array::map(problems,fn(p) {p.message}),
+            error_spans:array::map(problems,fn(p) {p.span})}.ty!(Component),
+        Err(ds) => {name,at,end,inputs:[],error_spans:[],errors:array::map(ds,fn(d) {d.message})}.ty!(Component),
     }
 };
 

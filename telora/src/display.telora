@@ -368,12 +368,10 @@ def format: Fn(CstTree,CheckedExpression(Int),CstNode,ZoneCheck) -> () = fn(tree
         else if !zone(e.value) {fail!("time_zone requires a nonnullable TimeZone")} else { () }
     })
 };
-pub def value_options: Fn(CstTree,CstNode,CheckedExpression(Int),ZoneCheck) -> () = fn(tree,node,c,zone) {
-    let attrs = entries(tree,par::child_nodes_named(grammar,node,"Attribute"),"attribute");
-    match get(attrs,"format") {Some(n) => format(tree,c,n,zone),None => ()};
-    match get(attrs,"precision") {
-        Some(value) => number_in(tree,{key:"precision",value}.ty!(Entry),0.0,12.0),None => (),
-    }
+pub def value_option: Fn(CstTree,String,CstNode,CheckedExpression(Int),ZoneCheck) -> () = fn(tree,key,value,c,zone) {
+    if key == "format" {format(tree,c,value,zone)}
+    else if key == "precision" {number_in(tree,{key,value}.ty!(Entry),0.0,12.0)}
+    else { () }
 };
 def scale: Fn(Input,q::ResultColumn,CstNode) -> () = fn(ctx,c,n) {
     if !numeric(c) {fail!("Table scale requires numeric storage")} else { () };
