@@ -345,6 +345,14 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
                 }
             }
             else if array::length(inferred) != array::length(args) { None }
+            else if name == "in_subnet" || name == "not_in_subnet" {
+                let network = match array::get(args,1) {
+                    Some(n) => if kind(unwrap_node(n)) == "Literal" && inferred[1].logical == "String" {
+                        Some(json::decode@[String](text(tree,unwrap_node(n))).unwrap!())
+                    } else {None}, None => None
+                };
+                Some(from_column(proof::infer_subnet(array::map(inferred,column_type),network,at)))
+            }
             else if name == "time_bucket" { Some(bucket_type(tree,at,args,inferred)) }
             else if name == "round" { round_type(ctx,at,args,inferred) }
             else { apply(ctx,at,name,inferred) };
