@@ -4,6 +4,19 @@ import {LanguageServer} from '../packages/dari/src/lsp/server.ts';
 import {serveLsp} from '../packages/dari/src/lsp/transport.ts';
 import {positionAt} from '../packages/dari/src/lsp/protocol.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
+import {analyze,parse,show,sourceMemberHints,type ModelCheckPort,type SourceHints} from '../packages/dari-core/src/index.ts';
+// The fixture model has no Wasm compiler. Supply its analysis explicitly.
+function fixtureIntegration(checker:ModelCheckPort){
+ return {checker,analyzeProgram(source:string){
+  const sourceHints:SourceHints=new Map();
+  const repaired=source.replace(/\.(?=})/g,' ');
+  for(const {value} of parse(repaired,[])){
+   const alias=value?.k==='query'?value.start?.args?.at(-1):undefined;
+   if(alias?.k==='bind')sourceHints.set(alias.nameAt,{stop:value.end,fields:sourceMemberHints(value,alias.nameAt,checker,show)});
+  }
+  return {...analyze(source,checker),sourceHints};
+ }};
+}
 const notifications:any[]=[];
 const server=new LanguageServer({},(method,params)=>notifications.push({method,params}));
 const uri='file:///workspace/sample.dari';
@@ -19,7 +32,7 @@ assert(ask('completion',selector,selector.indexOf('$.')+2).items.some((i:any)=>i
 const emoji='data title="中文😀";data a=missing;answer tree! {Answer []};';open(emoji);assert.equal(notifications.at(-1).params.diagnostics[0].range.start.character,emoji.indexOf('missing'));
 server.handle('textDocument/didChange',{textDocument:{uri,version:2},contentChanges:[{range:{start:{line:0,character:emoji.indexOf('missing')},end:{line:0,character:emoji.indexOf('missing')+7}},text:'1'}]});assert.equal(notifications.at(-1).params.diagnostics.length,0);
 const remote='data rows=query! {from(demo::DeviceKpi as d) |> project({name:d.name}) |> order_by(asc($.name)) |> top(1)};answer tree! {Answer []};';open(remote);assert(notifications.at(-1).params.diagnostics.some((d:any)=>d.code==='model-unavailable'&&d.severity===2));
-const {model}=createFixtureModel();const location={uri:'file:///model/catalog.txt',range:{start:{line:0,character:0},end:{line:0,character:4}}};const remoteServer=new LanguageServer({checker:model,symbols:{'demo::DeviceKpi.name':location}});remoteServer.handle('textDocument/didOpen',{textDocument:{uri,text:remote,version:1}});assert.equal(model.implementationId,'dari-fixture-implementation-v2');
+const {model}=createFixtureModel();const location={uri:'file:///model/catalog.txt',range:{start:{line:0,character:0},end:{line:0,character:4}}};const remoteServer=new LanguageServer({...fixtureIntegration(model),symbols:{'demo::DeviceKpi.name':location}});remoteServer.handle('textDocument/didOpen',{textDocument:{uri,text:remote,version:1}});assert.equal(model.implementationId,'dari-fixture-implementation-v2');
 assert.deepEqual(remoteServer.handle('textDocument/definition',{textDocument:{uri},position:positionAt(remote,remote.indexOf('d.name')+2)}),location);
 const remoteIncomplete=remote.replace('d.name','d.');remoteServer.handle('textDocument/didChange',{textDocument:{uri,version:2},contentChanges:[{text:remoteIncomplete}]});
 assert((remoteServer.handle('textDocument/completion',{textDocument:{uri},position:positionAt(remoteIncomplete,remoteIncomplete.indexOf('d.')+2)}) as any).items.some((i:any)=>i.label==='cpu_usage'));
@@ -104,7 +117,7 @@ const unionModel={
    {dataset:second.id,fields:[['name','name']] as [string,string][]}
   ]}]])
 };
-const unionServer=new LanguageServer({checker:unionModel});
+const unionServer=new LanguageServer(fixtureIntegration(unionModel));
 function unionEditor(method:string,source:string,at:number):any{
  unionServer.handle('textDocument/didOpen',{textDocument:{uri,text:source,version:1}});
  return unionServer.handle('textDocument/'+method,{textDocument:{uri},position:positionAt(source,at)});
@@ -122,3 +135,7 @@ for(const [members,expected] of [['','Option(String)'],['[demo::DeviceKpi]','Str
 }
 const unionHover=unionSource('');
 assert.match(unionEditor('hover',unionHover,unionHover.indexOf(unionSymbol)+4).contents.value,/from_union!/);
+
+const unsupported=new LanguageServer({checker:model},(_,params)=>notifications.push({params}));
+unsupported.handle('textDocument/didOpen',{textDocument:{uri,text,version:1}});
+assert.equal(notifications.at(-1).params.diagnostics[0].code,'missing-program-analyzer');

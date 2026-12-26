@@ -1,4 +1,4 @@
-import {analyze,parse,sourceMemberHints,show,editorFunctions,type SourceHints,type Program,type Type,type DatasetSymbol,type ModelCheckPort, type CheckOptions} from '@local/dari-core';
+import {analyze,show,editorFunctions,type SourceHints,type Program,type Type,type DatasetSymbol,type ModelCheckPort, type CheckOptions} from '@local/dari-core';
 import {builtinTypes,contextSelectors,builtinComponents,commonAttributes,tokenize,Fault,type Token} from '@local/dari-core';
 import type {Integration} from '../integration.ts';
 import {offsetAt,positionAt,rangeAt,type Position} from './protocol.ts';
@@ -61,7 +61,10 @@ export class LanguageServer {
  constructor(integration:Integration={},notify:(method:string,params:unknown)=>void=()=>{}){this.integrationRef=integration;this.notify=notify;}
  private analyzeSource(source:string):ReturnType<NonNullable<Integration['analyzeProgram']>>{
   if(this.integration.analyzeProgram)return this.integration.analyzeProgram(source);
-  return analyze(source,this.integration.checker,this.integration.options);
+  if(this.integration.checker||this.integration.checkProgram)return {diagnostics:[{
+   at:0,stage:'model',code:'missing-program-analyzer',message:'Model integration requires analyzeProgram for editor support',
+  }]};
+  return analyze(source,undefined,this.integration.options);
  }
  private analyze(doc:Document){
   doc.program=undefined;doc.partialTypes=undefined;doc.sourceHints=undefined;doc.entries=[];
@@ -156,19 +159,9 @@ export class LanguageServer {
     const hints=alias&&doc.sourceHints.get(alias.at);
     if(hints)return {isIncomplete:false,items:at>hints.stop?[]:hints.fields.filter(h=>h.label.startsWith(partial)).map(h=>({...h,kind:5}))};
    }
-   const proof=known||doc.sourceHints?undefined:this.analyzeSource(repaired);
+   const proof=known||this.integration.analyzeProgram||this.integration.checker||this.integration.checkProgram?undefined:this.analyzeSource(repaired);
    const ref=proof?.program?.references.find(r=>r.at===start);
    let type=known??ref?.type??typeOf({...doc,program:proof?.program,partialTypes:proof?.partialTypes},path[0],at);
-   if(!type&&!doc.sourceHints&&path.length===1&&this.integration.checker){
-    const alias=declaration(doc,path[0],at);
-    if(alias)try{
-     const query=parse(repaired,[]).find(d=>d.value?.k==='query'&&d.value.at<=start&&start<=d.value.end);
-     if(query){
-      const hints=sourceMemberHints(query.value,alias.at,this.integration.checker,show);
-      return {isIncomplete:false,items:hints.filter(h=>h.label.startsWith(partial)).map(h=>({...h,kind:5}))};
-     }
-    }catch(error){if(!(error instanceof Fault))throw error;}
-   }
    if(!ref)for(const part of path.slice(1))type=type?.fields?.[part];
    return {isIncomplete:!type,items:Object.entries(type?.fields??{}).filter(([name])=>name.startsWith(partial)).map(([label,t])=>({label,kind:5,detail:show(t)}))};
   }
