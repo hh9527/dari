@@ -1,7 +1,7 @@
 import type {Column} from './frontend.ts';
 import {contextSelectors,SourceOffsets,type Type} from '@local/dari-core';
 
-export type Step={at:number;end:number;action:'Calendar'|{Projection:Column[] }|{Convert:number}|{ScaleRight:number}|{Bucket:string}|{ZonedBucket:string}};
+export type Step={at:number;end:number;action:'Calendar'|{Lookup:string}|{Projection:Column[] }|{Convert:number}|{ScaleRight:number}|{Bucket:string}|{ZonedBucket:string}};
 export type Declaration={symbol:{at:number};references:{at:number;target:number|null}[]};
 type Node = any;
 type Attribute = {name:string,at:number,value:Node};
@@ -35,6 +35,12 @@ export function decodeOperations(source:string,operations:unknown[],bindings:Dec
             const action=actions.get(key);
             if(action){
                 if(action==='Calendar')node.calendarFunction=true;
+                else if('Lookup' in action){
+                    let entries=result.get(action.Lookup);
+                    while(entries?.k==='ref')entries=result.get(entries.path[0]);
+                    if(entries?.k!=='array')throw Error('Missing compiled lookup entries');
+                    node.args[1]=entries;
+                }
                 else if('Projection' in action){
                     const input=schema(action.Projection),projection=node.args[1];
                     const output=input.fields?.[projection.path[0]];

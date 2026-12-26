@@ -1,5 +1,6 @@
 import type {Node,Program,Type} from '@local/dari-core';
 
+export type LabelPlan={field:string;source:string|null;key_column:string;columns:string[];same_viewport:boolean};
 type Fields=Record<string,Type>;
 type Format={time_zone?:Node;date_style?:string};
 const durationMs:Record<string,number>={milliseconds:1,seconds:1000,minutes:60000,hours:3600000,days:86400000};
@@ -18,7 +19,7 @@ function applyScales(fields:Fields,scales:Record<string,{factor:number;unit:stri
 }
 
 /** 将 Telora 已解析的展示配置写回各棵运行时树。绑定和查询证据由调用方准备。 */
-export function prepareFigures(program:Program):void {
+export function prepareFigures(program:Program,plans:ReadonlyMap<number,LabelPlan[]>):void {
  const {bindings,types,host}=program;
  function config(node:Node):Node {
   while(node.k==='ref'&&node.path.length===1){
@@ -77,20 +78,17 @@ export function prepareFigures(program:Program):void {
   return {...(time_zone?{time_zone}:{}),...(date_style?{date_style:option(date_style).variant}:{})};
  }
 
- function label(field:Node,dataName:string){
+ function label(field:Node,at:number){
   const expression=field.value;
   const unwrap=expression.k==='call'&&expression.name==='unwrap_or';
   const fallback=unwrap?expression.args[1]:undefined;
   const lookup=unwrap?expression.args[0]:expression;
-  const [,entries,selection]=lookup.args;
-  const name=entries.k==='ref'&&entries.path.length===1?entries.path[0]:undefined;
-  const type=name?bindings.get(name)?.type:undefined;
-  if(type?.kind==='table'||type?.kind==='viewport'){
-   const keyColumn=type.inner?.fields?.value?'value':field.name;
-   const labelColumns=selection?option(selection):['label'];
-   return {entries,fallback,keyColumn,labelColumns,...(name===dataName&&type.kind==='viewport'?{sameViewport:true}:{})};
-  }
-  return {entries:config(entries),fallback};
+  const entries=lookup.args[1];
+  const plan=plans.get(at)?.find(p=>p.field===field.name);
+  if(!plan)throw Error('Missing compiled label plan for '+field.name);
+  if(plan.source===null)return {entries:config(entries),fallback};
+  return {entries:{...entries,path:[plan.source]},fallback,keyColumn:plan.key_column,
+   labelColumns:plan.columns,...(plan.same_viewport?{sameViewport:true}:{})};
  }
 
  function figure(node:Node,attrs:Record<string,Node>){
@@ -108,7 +106,7 @@ export function prepareFigures(program:Program):void {
     }]));
    }else if(name==='value_labels'){
     const labels:Node[]=config(value).fields;
-    node.checkedValueLabels=Object.fromEntries(labels.map(f=>[f.name,label(f,dataName)]));
+    node.checkedValueLabels=Object.fromEntries(labels.map(f=>[f.name,label(f,node.at)]));
     spec.value_labels=Object.fromEntries(labels.map(f=>[f.name,{entries:[]}]));
    }else spec[name]=option(value,fields);
   }

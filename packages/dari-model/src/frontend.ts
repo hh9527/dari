@@ -2,14 +2,14 @@ import {bindQueryResult,builtinTypes,componentContract,DiagnosticFailure,SourceO
  type CheckOptions,type Diagnostic,type Program,type Type,type Node} from '@local/dari-core';
 import type {openModel,CompiledQuery,Outcome} from './telora-model.ts';
 import {decodeOperations,type Step,type Declaration} from './frontend-operations.ts';
-import {prepareFigures} from './frontend-figures.ts';
+import {prepareFigures,type LabelPlan} from './frontend-figures.ts';
 
 type Bridge=Awaited<ReturnType<typeof openModel>>;
 type Query=Omit<CompiledQuery,'type'>&{evidence:CompiledQuery['type']};
 type Scalar={logical:string;storage:string;nullable:boolean;measure?:Parameters<Bridge['withMeasure']>[1]};
 export type Column={name:string;scalar:Scalar};
 type External={name:string;logical:string;nullable:boolean};
-type Inference={scalar:Scalar|null;steps:Step[];components:{at:number;inputs:{source:string|null;scalar:Scalar|null}[]}[];name:string;role:string;logical:string;nullable:boolean;fields:External[];record:Column[]|null;
+type Inference={list:{Atom:Scalar}|{Record:Column[]}|null;scalar:Scalar|null;steps:Step[];components:{at:number;inputs:{source:string|null;scalar:Scalar|null;labels:LabelPlan[]}[]}[];name:string;role:string;logical:string;nullable:boolean;fields:External[];record:Column[]|null;
  declared:{Atom?:Scalar;Schema?:Column[];OptionalRow?:Column[];Table?:Column[]}|null;
  shape:{source:string;kind:string;columns:Column[];bounds:{min_rows:number;max_rows:number}}|null};
 type Analysis={parsed:{contract_id:string;bindings:Declaration[];inferences:Inference[]};operations:unknown[]|null;
@@ -54,11 +54,15 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
  }
  // A broken draft has no executable operations. Expose only completed
  // declaration types for editor lookups, never an executable partial Program.
+ function arrayType(element:NonNullable<Inference['list']>):Type {
+  return {kind:'array',inner:'Atom' in element?scalar(element.Atom):schema(element.Record)};
+ }
  if(failed){
   const invalid=new Set(diagnostics.filter(d=>d.severity==='error').map(d=>d.asset));
   for(const d of values.values()){
    if(invalid.has(d.name))continue;
-   if(d.scalar)editorTypes!.set(d.name,scalar(d.scalar));
+   if(d.list)editorTypes!.set(d.name,arrayType(d.list));
+   else if(d.scalar)editorTypes!.set(d.name,scalar(d.scalar));
    else if(d.record)editorTypes!.set(d.name,schema(d.record));
    else if(d.shape){
     const row=schema(d.shape.columns),kind=d.shape.kind;
@@ -97,7 +101,10 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
  // complete pivot plans actually consumed by a table in this program.
  const selected=new Map<number,string>();
  const presentationTypes=new Map<number,Type>();
+ const labelPlans=new Map<number,LabelPlan[]>();
  for(const d of values.values())for(const c of d.components){
+  const labels=c.inputs.flatMap(i=>i.labels);
+  if(labels.length)labelPlans.set(offsets.toChars({start:c.at,end:c.at})!.start,labels);
   const input=c.inputs.find(i=>i.scalar)?.scalar;
   if(input)presentationTypes.set(offsets.toChars({start:c.at,end:c.at})!.start,scalar(input));
   const key=c.inputs.find(i=>i.source?.endsWith('#complete'))?.source;
@@ -147,6 +154,7 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
    kind='tree';type={kind:d.role==='AnswerDecl'?'answer':d.role==='ReportDecl'?'report':'content'};
   }else if(alias)type=alias.type;
   else if(ast.k==='context')type={kind:'schema',fields:Object.fromEntries(ast.fields.map((f:Node)=>[f.name,f.resolvedType]))};
+  else if(d.list)type=arrayType(d.list);
   else if(d.record)type=schema(d.record);
   else if(d.shape){
    const {columns,bounds,kind:container}=d.shape;
@@ -163,6 +171,6 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
   p.bindings.set(name,{ast,kind,type,result,parameters:[],pivot:type.evidence?.pivot,viewport:type.evidence?.viewport,
    hasBoundaryTie:alias?.hasBoundaryTie});
  }
- prepareFigures(p);
+ prepareFigures(p,labelPlans);
  return p;
 }

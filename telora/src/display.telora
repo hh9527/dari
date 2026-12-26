@@ -60,7 +60,8 @@ def selector: Fn(CstTree,CstNode) -> String = fn(t,node) {
     if kind(n) == "FieldAccess" && kind(parts[0]) == "Current" {label(t,parts[1])}
     else if kind(n) == "Literal" {text(t,n,"column selector")} else {fail!("expected a column selector")}
 };
-type Input = struct {tree:CstTree, row:q::Shape, component:String, resolve:Fn(CstNode) -> Option(q::Shape)};
+pub type ConstantCheck = Fn(CstNode) -> (CheckedExpression(Int),String);
+type Input = struct {constant:ConstantCheck,tree:CstTree, row:q::Shape, component:String, resolve:Fn(CstNode) -> Option(q::Shape)};
 type Entry = struct {key:String,value:CstNode};
 type Options = Array(Entry);
 def has: Fn(Array(String),String) -> Bool = fn(keys,key) {array::any(keys,fn(k) {k == key})};
@@ -135,7 +136,26 @@ def mapping: Fn(Input,CstNode,Bool) -> String = fn(ctx,node,number) {
     let c = column(ctx.row,key);
     if number && !numeric(c) {fail!(`numeric mapping \{key} requires Int or Float storage`)} else {key}
 };
-def lookup: Fn(Input,String,CstNode) -> () = fn(ctx,key,node) {
+# Both scalar and presentation lookups require a finite function. The
+# consumer decides whether the codomain must specifically be String.
+pub def lookup_type: Fn(CstTree,CstNode,CheckedExpression(Int),ConstantCheck) -> CheckedExpression(Int) = fn(t,source,target,constant) {
+    let pairs = array::map(items(t,source,"lookup entries"),fn(item) {
+        if kind(item) != "Object" {fail!("lookup entries require value and label")} else { () };
+        let pair = record(t,item,"lookup entry",["value","label"]);
+        let (key,id) = constant(needed(pair,"value","lookup entry"));
+        let (output,_) = constant(needed(pair,"label","lookup entry"));
+        if key.logical != target.logical || key.storage != target.storage {fail!("incompatible label key type")} else { () };
+        (id,output)
+    });
+    unique(array::map(pairs,fn(p) {p.0}),"lookup key");
+    let result = pairs[0].1;
+    if array::any(pairs,fn(p) {p.1.logical != result.logical || p.1.storage != result.storage}) {
+        fail!("lookup labels must have the same type")
+    } else {result <~ {nullable:True}}
+};
+
+pub type LabelPlan = struct {field:String,source:Option(String),key_column:String,columns:Array(String),same_viewport:Bool};
+def lookup: Fn(Input,String,CstNode) -> LabelPlan = fn(ctx,key,node) {
     let t = ctx.tree;
     let expr = bare(node);
     let n = if kind(expr) == "Pipeline" {
@@ -163,20 +183,9 @@ def lookup: Fn(Input,String,CstNode) -> () = fn(ctx,key,node) {
     match (ctx.resolve)(source) {
         None => {
             if array::length(args) != offset+1 {fail!("label columns require a table")} else { () };
-            let keys = array::map(items(t,source,"lookup entries"),fn(item) {
-                let pair = record(t,item,"lookup entry",["value","label"]);
-                let value = config(t,needed(pair,"value","lookup entry"));
-                let caption = text(t,needed(pair,"label","lookup entry"),"lookup label");
-                let raw = label(t,value);
-                if kind(value) == "Literal" {
-                    let quoted = string::starts_with(par::token_text(t,par::child_token_indices(t,value)[0]),"\"");
-                    let logical = if quoted {"String"} else if string::contains(raw,".") {"Float"} else {"Int"};
-                    if logical != target.logical {fail!("incompatible label key type")} else {raw}
-                } else if kind(value) == "PathName" && (has(["True","False"],raw) || string::contains(raw,"::")) {raw}
-                else if kind(value) == "Call" || kind(value) == "Unary" {raw}
-                else {fail!("lookup keys require static scalars")}
-            });
-            unique(keys,"lookup key")
+            let output = lookup_type(t,source,target,ctx.constant);
+            if output.logical != "String" {fail!("display labels require String")} else { () };
+            {field:key,source:None,key_column:"value",columns:[],same_viewport:False}.ty!(LabelPlan)
         },
         Some(labels) => {
             if labels.source != ctx.row.source { require(labels,ctx.component,"labels") } else { () };
@@ -188,7 +197,9 @@ def lookup: Fn(Input,String,CstNode) -> () = fn(ctx,key,node) {
             };
             if array::any(names,fn(name) {column(labels,name).scalar.logical != "String"}) {
                 fail!("labels require String columns")
-            } else { () }
+            } else { () };
+            {field:key,source:Some(labels.source),key_column:source_key,columns:names,
+                same_viewport:labels.kind == "viewport" && labels.source == ctx.row.source}.ty!(LabelPlan)
         },
     }
 };
@@ -380,8 +391,8 @@ def scale: Fn(Input,q::ResultColumn,CstNode) -> () = fn(ctx,c,n) {
     let factor = number(ctx.tree,needed(opts,"factor","scale"),"scale factor");
     if factor <= 0.0 {fail!("scale requires a positive factor")} else { () }
 };
-pub def validate: Fn(CstTree,CstNode,q::Shape,String,Fn(CstNode) -> Option(q::Shape),ZoneCheck) -> () = fn(tree,element,row,component,resolve,zone) {
-    let ctx:Input = {tree,row,component,resolve};
+pub def validate: Fn(CstTree,CstNode,q::Shape,String,Fn(CstNode) -> Option(q::Shape),ZoneCheck,ConstantCheck) -> Array(LabelPlan) = fn(tree,element,row,component,resolve,zone,constant) {
+    let ctx:Input = {tree,row,component,resolve,constant};
     let attrs = entries(tree,par::child_nodes_named(grammar,element,"Attribute"),"attribute");
     if component == "NetworkGraph" {
         let nodes = needed(attrs,"nodes",component);
@@ -406,11 +417,11 @@ pub def validate: Fn(CstTree,CstNode,q::Shape,String,Fn(CstNode) -> Option(q::Sh
     let labels = match get(opts,"value_labels") {
         Some(n) => record(tree,n,"value_labels",[]),None => [],
     };
-    array::fold(["labels","formats","scales","value_labels"],(),fn(acc,key) {
+    array::flat_map(["labels","formats","scales","value_labels"],fn(key) {
         let fields = if key == "value_labels" {labels} else {
             match get(opts,key) {Some(n) => record(tree,n,key,[]),None => []}
         };
-        array::fold(fields,(),fn(prev,f) {
+        array::flat_map(fields,fn(f) {
             let col = column(row,f.key);
             match row.bounds.pivot {
                 Some(p) => if component == "Table" && f.key != p.index && !(key == "value_labels" && f.key == p.columns) {
@@ -419,11 +430,11 @@ pub def validate: Fn(CstTree,CstNode,q::Shape,String,Fn(CstNode) -> Option(q::Sh
                 None => (),
             };
             match key {
-                "labels" => {let caption = nonempty(tree,f.value,"Table label"); ()},
-                "formats" => format(tree,col.scalar,f.value,zone),
-                "scales" => if get(labels,f.key) != None {fail!("scales and value_labels conflict")} else {scale(ctx,col,f.value)},
+                "labels" => {let caption = nonempty(tree,f.value,"Table label"); []},
+                "formats" => {format(tree,col.scalar,f.value,zone); []},
+                "scales" => if get(labels,f.key) != None {fail!("scales and value_labels conflict")} else {scale(ctx,col,f.value); []},
                 _ => if component != "Table" && !has(targets,f.key) {fail!("value_labels requires a category or series field")}
-                    else {lookup(ctx,f.key,f.value)},
+                    else {[lookup(ctx,f.key,f.value)]},
             }
         })
     })
