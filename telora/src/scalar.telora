@@ -21,9 +21,9 @@ use std::string as string;
 type Scalar = proof::CheckedExpression(Int);
 type Environment = Array((Int,Scalar));
 pub type ExternalField = struct { name:String, logical:String, nullable:Bool };
-pub type Guard = struct { at:Int, resolved:Bool, errors:Array(String) };
+pub type Guard = struct { at:Int, end:Int, resolved:Bool, errors:Array(String) };
 pub type InputType = struct {at:Int,logical:String,nullable:Bool,source:Option(String)};
-pub type Component = struct {name:String,at:Int,inputs:Array(InputType),errors:Array(String)};
+pub type Component = struct {name:String,at:Int,end:Int,inputs:Array(InputType),errors:Array(String)};
 type Check = enum {Condition(Guard),Element(Component)};
 pub type Inference = struct {
     declared:Option(Declared),role:String, components:Array(Component),
@@ -213,7 +213,8 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
         let local = array::fold(par::child_nodes_named(grammar,node,"Local"),env,fn(scope,binding) {
             let parts = par::child_nodes(binding);
             if array::length(parts) != 2 { scope } else { match infer(ctx,scope,parts[1]) {
-                Some(t) => array::push(scope,(par::node_trimmed_span(tree,parts[0]).0,t)), None => scope,
+                Some(t) => array::push(scope,(par::node_trimmed_span(tree,parts[0]).0,t)),
+                None => if ctx.complete {fail!(`cannot infer local binding \{text(tree,parts[0])}`)} else {scope},
             } }
         });
         infer(ctx,local,children[count-1])
@@ -235,6 +236,12 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
             else { match infer(ctx,env,entry.1) { Some(t) => [t], None => [] } }
         });
         if name == "map_opt" { mapped(ctx,args,at) }
+        else if name == "is_empty" && array::length(args) == 1 && inferred == [] {
+            match relation(ctx,args[0]) {
+                Some(row) => if row.kind == "table" {Some(builtin(at,"Bool"))} else {fail!("is_empty requires a table or range")},
+                None => None,
+            }
+        }
         else if array::length(inferred) != array::length(args) { None }
         else if name == "time_bucket" { Some(bucket_type(tree,at,args,inferred)) }
         else if name == "round" { round_type(ctx,at,args,inferred) }
@@ -323,6 +330,10 @@ def element: Fn(Context,Environment,CstNode,Bool) -> Component = fn(ctx,env,node
     let tree = ctx.tree;
     let at = par::node_trimmed_span(tree,node).0;
     let name = text(tree,par::child_nodes(node)[0]);
+    let end = match par::first_child_named(grammar,node,"Children") {
+        Some(children) => par::node_trimmed_span(tree,children).0,
+        None => par::node_trimmed_span(tree,node).1,
+    };
     let checked = reports::with_diagnostics(fn(n:CstNode) {
         components::validate(tree,n,top);
         array::flat_map(par::child_nodes_named(grammar,n,"Attribute"),fn(attr) {
@@ -357,8 +368,8 @@ def element: Fn(Context,Environment,CstNode,Bool) -> Component = fn(ctx,env,node
         })
     })(node);
     match checked {
-        Ok((inputs,_)) => {name,at,inputs,errors:[]}.ty!(Component),
-        Err(ds) => {name,at,inputs:[],errors:array::map(ds,fn(d) {d.message})}.ty!(Component),
+        Ok((inputs,_)) => {name,at,end,inputs,errors:[]}.ty!(Component),
+        Err(ds) => {name,at,end,inputs:[],errors:array::map(ds,fn(d) {d.message})}.ty!(Component),
     }
 };
 
@@ -372,7 +383,7 @@ def visit: Fn(Context,Environment,TreeNodes,Bool) -> Array(Check) = fn(ctx,env,s
         },
         TreeNode::Conditional(parts) => {
             let (condition,pattern,yes,no) = parts;
-            let at = par::node_trimmed_span(ctx.tree,condition).0;
+            let (at,end) = par::node_trimmed_span(ctx.tree,condition);
             let row = match par::first_child_named(grammar,condition,"Expr") {
                 Some(expr) => relation(ctx,expr), None => None,
             };
@@ -406,9 +417,9 @@ def visit: Fn(Context,Environment,TreeNodes,Bool) -> Array(Check) = fn(ctx,env,s
                 _ => env,
             };
             let status = match checked {
-                Ok((Some(_),_)) => {at,resolved:True,errors:[]}.ty!(Guard),
-                Ok(_) => {at,resolved:row != None,errors:[]}.ty!(Guard),
-                Err(ds) => {at,resolved:False,errors:array::map(ds,fn(d) { d.message })}.ty!(Guard),
+                Ok((Some(_),_)) => {at,end,resolved:True,errors:[]}.ty!(Guard),
+                Ok(_) => {at,end,resolved:row != None,errors:[]}.ty!(Guard),
+                Err(ds) => {at,end,resolved:False,errors:array::map(ds,fn(d) { d.message })}.ty!(Guard),
             };
             array::concat([[Check::Condition(status)],visit(branch_ctx,branch_scope,yes,False),visit(ctx,env,no,False)])
         },

@@ -1,3 +1,4 @@
+mod findings;
 mod components;
 mod display;
 pub mod program;
@@ -59,11 +60,14 @@ pub def parse: Fn(publication::PublishedModel, String) -> Parsed = fn(model, sou
 };
 
 pub type Input = struct {source:String,dialect:Dialect};
-pub type Analysis = struct {parsed:Parsed,batch:Option(q::ProgramResult),diagnostics:Array(reports::Diagnostic)};
+pub type Analysis = struct {issues:Array(findings::Issue),parsed:Parsed,batch:Option(q::ProgramResult),diagnostics:Array(reports::Diagnostic)};
 pub def queries: Fn(publication::PublishedModel,Input) -> Analysis = fn(model,input) {
     let tree = par::parse_grammar(grammar,input.source);
     let parsed = inspect(model,tree);
-    let empty:Analysis = {parsed,batch:None,diagnostics:[]};
+    let issues = if parsed.errors != [] { array::map(parsed.errors,fn(e) {
+        findings::error("syntax",`expected \{e.expected}, got \{e.actual}`,e.start_byte,e.end_byte,None)
+    }) } else {findings::binding_errors(tree,parsed.bindings)};
+    let empty:Analysis = {parsed,batch:None,diagnostics:[],issues};
     if parsed.errors != [] || array::any(parsed.bindings,fn(d) {d.problems != []}) {empty} else {
         let env = array::flat_map(parsed.inferences,fn(d) {
             # A range owns its endpoint slots. Exporting them again shifts literal bindings.
@@ -80,9 +84,11 @@ pub def queries: Fn(publication::PublishedModel,Input) -> Analysis = fn(model,in
             Ok((batch,ds)) => {
                 let outcomes = array::concat([batch.queries,batch.variants]);
                 let inferences = analyze(model,tree,parsed.bindings,outcomes,True);
-                empty <~ {parsed:parsed <~ {inferences},batch:Some(batch),diagnostics:ds}
+                let issues = array::concat([array::map(ds,fn(d) {findings::model_issue(d,None,0,tree.root.end)}),
+                    findings::collect(tree,parsed.bindings,inferences,batch)]);
+                empty <~ {parsed:parsed <~ {inferences},batch:Some(batch),diagnostics:ds,issues}
             },
-            Err(ds) => empty <~ {diagnostics:ds},
+            Err(ds) => empty <~ {diagnostics:ds,issues:array::map(ds,fn(d) {findings::model_issue(d,None,0,tree.root.end)})},
         }
     }
 };

@@ -1,0 +1,95 @@
+use crate::binding::{Declaration};
+use crate::scalar::{Inference};
+use ontology::surface_query as q;
+use std::array as array;
+use std::parser::{CstTree};
+use std::parser as par;
+use crate::syntax::{grammar};
+use std::diagnostics as reports;
+
+# Keep byte offsets through every compiler stage. Only a host that consumes
+# UTF-16 positions needs to translate them, once against the original source.
+pub type Issue = struct {
+    code:String, message:String, start_byte:Int, end_byte:Int,
+    asset:Option(String), severity:reports::Severity, suggestion:Option(String)
+};
+pub def error: Fn(String,String,Int,Int,Option(String)) -> Issue = fn(code,message,start_byte,end_byte,asset) {
+    {code,message,start_byte,end_byte,asset,severity:reports::Severity::Error,suggestion:None}
+};
+def site: Fn(CstTree,Int,String,String,String) -> Issue = fn(tree,at,name,code,message) {
+    let stop = match array::find(tree.tokens,fn(tok) { tok.start == at }) {
+        Some(tok) => tok.end, None => at,
+    };
+    error(code,message,at,stop,Some(name))
+};
+pub def binding_errors: Fn(CstTree,Array(Declaration)) -> Array(Issue) = fn(tree,bindings) {
+    array::flat_map(bindings,fn(d) { array::map(d.problems,fn(p) {
+        site(tree,p.at,d.symbol.name,p.code,`\{p.code}: \{p.name}`)
+    }) })
+};
+pub def model_issue: Fn(reports::Diagnostic,Option(String),Int,Int) -> Issue = fn(d,asset,start,stop) {
+    let span = match array::find(d.locs,fn(loc) {loc.source == "<input>"}) {
+        Some(loc) => (loc.start.offset,loc.end.offset), None => (start,stop),
+    };
+    error("model-capability",d.message,span.0,span.1,asset) <~ {severity:d.severity}
+};
+
+type Progress = struct {failed:Array(Int), issues:Array(Issue)};
+pub def collect: Fn(CstTree,Array(Declaration),Array(Inference),q::ProgramResult) -> Array(Issue) = fn(tree,bindings,values,batch) {
+    let roots = par::child_nodes_named(grammar,tree.root,"Declaration");
+    let initial:Progress = {failed:[],issues:[]};
+    array::fold(array::enumerate(values),initial,fn(acc,item) {
+        let d = item.1;
+        let decl = bindings[item.0];
+        let source = array::find(batch.queries,fn(o) {o.name == d.name});
+        let depends = fn(start:Int,stop:Int) {array::any(decl.references,fn(r) {
+            r.at >= start && r.at < stop && array::any(acc.failed,fn(at) { r.target == Some(at) })
+        })};
+        let upstream = depends(0,tree.root.end);
+        let blocked = upstream || match source {Some(o) => o.blocked != [], None => False};
+        let issues = if blocked && d.logical != Some("TreeNodes") {[]} else {
+            let span = fn() {
+                let node = par::child_nodes(roots[item.0])[0];
+                match par::first_child_named(grammar,node,"Expr") {
+                    Some(expr) => par::node_trimmed_span(tree,expr), None => par::node_trimmed_span(tree,node),
+                }
+            };
+            let report = fn(code:String,message:String) {
+                let (start,stop) = span();
+                error(code,message,start,stop,Some(d.name))
+            };
+            let local = array::map(d.errors,fn(message) {report("declaration-type",message)});
+            let guards = array::flat_map(d.guards,fn(g) {
+                let issue = fn(message:String) {error("condition-type",message,g.at,g.end,Some(d.name))};
+                if upstream && depends(g.at,g.end) {[]}
+                else if !g.resolved && g.errors == [] { [issue("cannot infer tree condition")] }
+                else {array::map(g.errors,issue)}
+            });
+            let elements = array::flat_map(d.components,fn(c) {
+                if upstream && depends(c.at,c.end) {[]} else {
+                    array::map(c.errors,fn(message) {site(tree,c.at,d.name,"component-type",message)})
+                }
+            });
+            let query = match source {
+                Some(o) => {
+                    let ds = array::map(o.diagnostics,fn(x) {
+                        let (start,stop) = span();
+                        model_issue(x,Some(d.name),start,stop)
+                    });
+                    match o.result {
+                        None => ds,
+                        Some(r) => array::concat([ds,array::map(r.warnings,fn(w) {
+                            error(w.code,w.message,w.at,w.end,Some(d.name)) <~ {severity:reports::Severity::Warning,suggestion:Some(w.suggestion)}
+                        })]),
+                    }
+                },
+                None => if d.logical == None && local == [] {
+                    [report("unresolved-type",`cannot infer the type of \{d.name}`)]
+                } else {[]},
+            };
+            array::concat([query,local,guards,elements])
+        };
+        let failed = blocked || array::any(issues,fn(issue) {issue.severity == reports::Severity::Error});
+        {failed:if failed {array::push(acc.failed,d.at)} else {acc.failed},issues:array::concat([acc.issues,issues])}.ty!(Progress)
+    }).issues
+};
