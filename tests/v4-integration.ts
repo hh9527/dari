@@ -433,10 +433,10 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                     CREATE VIEW V_SITE AS SELECT 1 SITE_ID, 'HQ' NAME;
                     CREATE VIEW EntNetworkElementView AS SELECT 2 id, 'Router' name, NULL ipAddress, 1 projectId, NULL refParentSubnet;
                     CREATE VIEW HuaweiStorageDevice AS SELECT 3 id, 'Array' name, NULL ipAddress, NULL projectId, 1 parentResId;
-                    CREATE TABLE EnterpriseFrame(name, tenantId, unifiedRunningStatus, refParentNE);
-                    CREATE TABLE SYS_Chassis(name, tenantId, unifiedRunningStatus, parentResId);
-                    INSERT INTO EnterpriseFrame VALUES ('A','T',1,2), ('B','T',1,NULL), ('C','T',5,2);
-                    INSERT INTO SYS_Chassis VALUES ('D','T',1,3), ('E','T',1,99), ('F','T',NULL,3);
+                    CREATE TABLE EnterpriseFrame(frameDn TEXT PRIMARY KEY, name, tenantId, unifiedRunningStatus, refParentNE);
+                    CREATE TABLE SYS_Chassis(id TEXT PRIMARY KEY, name, tenantId, unifiedRunningStatus, parentResId);
+                    INSERT INTO EnterpriseFrame VALUES ('1','A','T',1,2), ('2','B','T',1,NULL), ('3','C','T',5,2);
+                    INSERT INTO SYS_Chassis VALUES ('1','D','T',1,3), ('2','E','T',1,99), ('3','F','T',NULL,3);
                 `);
                 const rows = db.prepare(frames.sql).all(...frames.bindings);
                 assert.deepEqual(rows.map(r => [r.name,r.device,r.site,r.tenant,r.status]), [

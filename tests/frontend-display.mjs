@@ -1,6 +1,8 @@
+import {testQueryDiagnostics} from './frontend-diagnostics.mjs';
 import assert from 'node:assert/strict';
 
 export function testDisplay(prove) {
+  testQueryDiagnostics(prove);
   const rows = 'data rows = table([{name:"A", group_id:"S", count:1, rate:2.5}]);';
   const labels = 'data names = table([{value:"A", label:"甲", detail:"一", rank:1}]);';
   function check(figure, expected, declarations = rows) {
