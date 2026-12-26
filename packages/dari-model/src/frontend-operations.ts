@@ -1,5 +1,6 @@
 import {calendarFunctions,contextSelectors,SourceOffsets,type Type} from '@local/dari-core';
 
+export type Step={at:number;end:number;action:'Calendar'|{Convert:number}|{ScaleRight:number}|{Bucket:string}|{ZonedBucket:string}};
 type Node = any;
 type Attribute = {name:string,at:number,value:Node};
 type TreeNode = {Text:string}
@@ -7,7 +8,8 @@ type TreeNode = {Text:string}
     | {Branch:{at:number,pattern:string|null,test:Node,yes:TreeNode[],no:TreeNode[]}};
 type Binding = {name:string,at:number,operation:{Query:string}|{ValueExpr:Node}|{Tree:TreeNode[]}};
 
-export function decodeOperations(source:string,operations:unknown[],types:Map<string,Type>,offsets:SourceOffsets):Map<string,Node>{
+export function decodeOperations(source:string,operations:unknown[],types:Map<string,Type>,offsets:SourceOffsets,steps:Step[]):Map<string,Node>{
+    const actions=new Map(steps.map(s=>[`${s.at}:${s.end}`,s.action]));
     const offset=(at:number)=>{
         if(at===0)return 0;
         const span=offsets.toChars({start:at,end:at});
@@ -25,10 +27,18 @@ export function decodeOperations(source:string,operations:unknown[],types:Map<st
         if(node.k==='call'&&Object.hasOwn(calendarFunctions,node.name)&&!['is_empty','contains'].includes(node.name)){
             node.calendarFunction=true;
         }
-        if(node.k==='call'&&node.name==='time_bucket'){
-            const unit=node.args[1].enumVariant.name;
-            if(node.args.length===3)node.calendarBucketUnit=unit;
-            else node.utcBucketUnit=unit;
+        if(node.k==='call'||node.k==='binary'){
+            const key=`${raw.sourceStart??raw.at}:${raw.end}`;
+            const action=actions.get(key);
+            if(action){
+                if(action==='Calendar')node.calendarFunction=true;
+                else if('Convert' in action)node.conversionFactor=action.Convert;
+                else if('ScaleRight' in action)node.rightScale=action.ScaleRight;
+                else if('Bucket' in action)node.utcBucketUnit=action.Bucket;
+                else if('ZonedBucket' in action)node.calendarBucketUnit=action.ZonedBucket;
+                else throw Error('Unknown compiled scalar operation');
+                actions.delete(key);
+            }
         }
         if(node.k==='context'){
             for(const field of node.fields){
@@ -75,5 +85,6 @@ export function decodeOperations(source:string,operations:unknown[],types:Map<st
             result.set(name,{k:'tree',at:offset(at),root:sequence.length===1?sequence[0]:{k:'sequence',children:sequence,at:offset(at)}});
         }else throw Error(`Invalid Telora operation for ${name}`);
     }
+    if(actions.size)throw Error('Unmatched compiled scalar operation '+actions.keys().next().value);
     return result;
 }

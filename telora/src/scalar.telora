@@ -9,6 +9,7 @@ use ontology::publication::{PublishedModel};
 use ontology::typed_expression as proof;
 use ontology::type_capabilities as capabilities;
 use ontology::quantity::{Calculation};
+use ontology::quantity as quantity;
 use ontology::typed_expression::{ExpressionOperator as Op};
 use std::array as array;
 use std::json as json;
@@ -17,15 +18,28 @@ use std::parser as par;
 use std::parser::{CstTree,CstNode};
 use std::string as string;
 
-# The plan for a scalar expression is its source site. No SQL is emitted.
-type Scalar = proof::CheckedExpression(Int);
+# Runtime choices are computed with operand types, including nested expressions.
+# References inherit the type but never re-emit their producer's instructions.
+pub type Action = enum { Calendar, Convert(Float), ScaleRight(Float), Bucket(String), ZonedBucket(String) };
+pub type Step = struct {at:Int,end:Int,action:Action};
+type Plan = struct {at:Int,steps:Array(Step)};
+type Scalar = proof::CheckedExpression(Plan);
+type ColumnType = proof::CheckedExpression(Int);
+def site: Fn(Int) -> Plan = fn(at) { {at,steps:[]} };
+def from_column: Fn(ColumnType) -> Scalar = fn(t) {
+    {plan:site(t.plan),logical:t.logical,storage:t.storage,nullable:t.nullable,encoding:t.encoding,measure:t.measure}
+};
+def column_type: Fn(Scalar) -> ColumnType = fn(t) {
+    {plan:t.plan.at,logical:t.logical,storage:t.storage,nullable:t.nullable,encoding:t.encoding,measure:t.measure}
+};
 type Environment = Array((Int,Scalar));
 pub type ExternalField = struct { name:String, logical:String, nullable:Bool };
-pub type Guard = struct { at:Int, end:Int, resolved:Bool, errors:Array(String) };
-pub type InputType = struct {at:Int,logical:String,nullable:Bool,source:Option(String)};
+pub type Guard = struct { steps:Array(Step), at:Int, end:Int, resolved:Bool, errors:Array(String) };
+pub type InputType = struct {scalar:Option(ColumnType),at:Int,logical:String,nullable:Bool,source:Option(String)};
 pub type Component = struct {name:String,at:Int,end:Int,inputs:Array(InputType),errors:Array(String)};
 type Check = enum {Condition(Guard),Element(Component)};
 pub type Inference = struct {
+    scalar:Option(ColumnType),steps:Array(Step),
     declared:Option(Declared),role:String, components:Array(Component),
     name:String, record:Option(Array(q::ResultColumn)), shape:Option(q::Shape), fields:Array(ExternalField), guards:Array(Guard),
     at:Int, logical:Option(String), nullable:Option(Bool), errors:Array(String),
@@ -45,7 +59,7 @@ def text: Fn(CstTree,CstNode) -> String = fn(tree,n) {
     string::join(array::map(par::all_token_indices(tree,n),fn(i) { par::token_text(tree,i) }),"")
 };
 def scalar: Fn(Int,String,ResultType) -> Scalar = fn(plan,logical,storage) {
-    {plan,logical,storage,nullable:False,encoding:None,measure:None}.ty!(Scalar)
+    {plan:site(plan),logical,storage,nullable:False,encoding:None,measure:None}.ty!(Scalar)
 };
 def primitive: Fn(Scalar) -> Bool = fn(x) { x.logical == "Int" || x.logical == "Float" };
 def operation: Fn(String) -> Option(Op) = fn(name) {
@@ -65,7 +79,7 @@ def operation: Fn(String) -> Option(Op) = fn(name) {
 def named_scalar: Fn(Context,Int,String) -> Option(Scalar) = fn(ctx,at,name) {
     match array::find(ctx.prior,fn(d) { d.role == "TypeDecl" && d.name == name }) {
         Some(d) => match d.declared {
-            Some(Declared::Atom(t)) => Some(t <~ {plan:at}), _ => None,
+            Some(Declared::Atom(t)) => Some(t <~ {plan:site(at)}), _ => None,
         },
         None => match array::find(ctx.model.type_symbols,fn(t) {t.name == name}) {
             Some(t) => Some(scalar(at,t.logical,t.storage)), None => None,
@@ -110,9 +124,9 @@ def construct: Fn(Context,Int,String,Array(Scalar)) -> Option(Scalar) = fn(ctx,a
 
 def ordinary: Fn(Context,Int,String,Array(Scalar)) -> Option(Scalar) = fn(ctx,at,name,args) {
     if name == "-" && array::length(args) == 1 {
-        if !primitive(args[0]) && args[0].logical != "Duration" { fail!("unary minus requires a number") } else { Some(args[0] <~ {plan:at}) }
+        if !primitive(args[0]) && args[0].logical != "Duration" { fail!("unary minus requires a number") } else { Some(args[0] <~ {plan:site(at)}) }
     } else { match operation(name) {
-        Some(op) => Some(proof::infer_scalar(op,args,ctx.model.scalar_types,at)),
+        Some(op) => Some(from_column(proof::infer_scalar(op,array::map(args,column_type),ctx.model.scalar_types,at))),
         None => match array::find(ctx.model.units,fn(u) { u.name == name }) {
             None => construct(ctx,at,name,args),
             Some(unit) => {
@@ -141,7 +155,7 @@ def member: Fn(q::Shape,String,Int,Bool) -> Scalar = fn(row,key,at,lift) {
     if row.kind == "into_one" || lift {
         match array::find(row.columns,fn(c) { c.name == key }) {
             None => fail!(`unknown result column \{key}`),
-            Some(c) => c.scalar <~ {plan:at,nullable:lift || c.scalar.nullable},
+            Some(c) => from_column(c.scalar) <~ {plan:site(at),nullable:lift || c.scalar.nullable},
         }
     } else if key == "has_boundary_tie" && (row.kind == "table" || (row.kind == "into_opt" && row.boundary_tie)) {
         builtin(at,"Bool")
@@ -178,7 +192,7 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
         else { match array::find(ctx.declaration.references,fn(r) { r.at == at }) {
             None => symbolic_value(ctx,at,name),
             Some(r) => match array::find(env,fn(entry) { Some(entry.0) == r.target }) {
-                Some(entry) => Some(entry.1 <~ {plan:at}), None => None,
+                Some(entry) => Some(entry.1 <~ {plan:site(at)}), None => None,
             },
         } }
     } else if tag == "FieldAccess" && count == 2 {
@@ -186,7 +200,7 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
         let source = unwrap_node(children[0]);
         match infer(ctx,env,children[0]) {
             Some(base) => match endpoint(base.logical) {
-                Some(point) => if key == "start" || key == "end" { Some(builtin(at,point) <~ {nullable:base.nullable}) }
+                Some(point) => if key == "start" || key == "end" { Some(builtin(at,point) <~ {nullable:base.nullable,plan:base.plan}) }
                     else { fail!(`unknown range field \{key}`) },
                 None => fail!(`\{base.logical} has no field \{key}`),
             },
@@ -201,12 +215,41 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
                     } else { match d.record {
                         None => None,
                         Some(columns) => match array::find(columns,fn(c) { c.name == key }) {
-                            Some(c) => Some(c.scalar <~ {plan:at}),
+                            Some(c) => Some(from_column(c.scalar) <~ {plan:site(at)}),
                             None => fail!(`unknown record field \{key}`),
                         },
                     } },
                 },
             },
+        }
+    } else if tag == "Macro" && count == 2 {
+        let callee = unwrap_node(children[0]);
+        let postfix = kind(callee) == "FieldAccess";
+        let parts = par::child_nodes(callee);
+        let name = text(tree,if postfix {parts[1]} else {callee});
+        let args = par::child_nodes(children[1]);
+        let args = if postfix {array::concat([[parts[0]],args])} else {args};
+        if name != "convert" {None} else if array::length(args) != 2 || kind(unwrap_node(args[1])) != "PathName" {
+            fail!("convert! requires a quantity and a target unit")
+        } else {
+            let unit = text(tree,unwrap_node(args[1]));
+            if !array::any(ctx.model.units,fn(u) {u.name == unit && u.base == "Float"}) {
+                fail!("convert! requires a published floating-point target unit")
+            } else { () };
+            match infer(ctx,env,args[0]) {
+                None => None,
+                Some(x) => {
+                    let result = proof::infer_scalar(Op::ConvertUnit(unit),[column_type(x)],ctx.model.scalar_types,at);
+                    let factor = match (proof::source_quant(x.measure,x.logical,x.storage),quantity::parse_quant(unit)) {
+                        (Some(a),Some(b)) => match quantity::conversion_factor(a,b) {
+                            Some(f) => f, None => fail!("incompatible conversion"),
+                        }, _ => fail!("missing conversion unit"),
+                    };
+                    let end = par::node_trimmed_span(tree,node).1;
+                    let steps = array::push(x.plan.steps,{at,end,action:Action::Convert(factor)}.ty!(Step));
+                    Some(from_column(result) <~ {logical:unit,plan:{at,steps}.ty!(Plan)})
+                },
+            }
         }
     } else if tag == "ContextExpr" { fail!("context! must directly initialize a data declaration") }
     else if tag == "Block" && count > 0 {
@@ -217,7 +260,13 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
                 None => if ctx.complete {fail!(`cannot infer local binding \{text(tree,parts[0])}`)} else {scope},
             } }
         });
-        infer(ctx,local,children[count-1])
+        match infer(ctx,local,children[count-1]) {
+            Some(t) => {
+                let extra = array::slice(local,array::length(env),array::length(local));
+                let steps = array::concat([array::flat_map(extra,fn(b) {b.1.plan.steps}),t.plan.steps]);
+                Some(t <~ {plan:{at,steps}.ty!(Plan)})
+            }, None => None,
+        }
     } else if (tag == "Expr" || tag == "Parenthesized" || tag == "Argument") && count == 1 {
         infer(ctx,env,children[0])
     } else if tag == "Binary" || tag == "Unary" || tag == "Call" || tag == "Pipeline" {
@@ -235,7 +284,7 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
             if name == "time_window" && entry.0 == 2 { [window_options(tree,entry.1)] }
             else { match infer(ctx,env,entry.1) { Some(t) => [t], None => [] } }
         });
-        if name == "map_opt" { mapped(ctx,args,at) }
+        let result = if name == "map_opt" { mapped(ctx,args,at) }
         else if name == "is_empty" && array::length(args) == 1 && inferred == [] {
             match relation(ctx,args[0]) {
                 Some(row) => if row.kind == "table" {Some(builtin(at,"Bool"))} else {fail!("is_empty requires a table or range")},
@@ -245,7 +294,28 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
         else if array::length(inferred) != array::length(args) { None }
         else if name == "time_bucket" { Some(bucket_type(tree,at,args,inferred)) }
         else if name == "round" { round_type(ctx,at,args,inferred) }
-        else { apply(ctx,at,name,inferred) }
+        else { apply(ctx,at,name,inferred) };
+        match result {
+            None => None,
+            Some(t) => {
+                let action = if name == "time_bucket" {
+                    let unit = string::split(text(tree,unwrap_node(args[1])),"::")[1];
+                    Some(if array::length(args) == 3 {Action::ZonedBucket(unit)} else {Action::Bucket(unit)})
+                } else if (name == "is_empty" || name == "contains") && inferred != [] && endpoint(inferred[0].logical) != None {
+                    Some(Action::Calendar)
+                } else if (name == "ratio" || proof::comparison_filter_op(name) != None) && array::length(inferred) == 2 {
+                    let unit = fn(x:Scalar) {proof::source_quant(x.measure,x.logical,x.storage)};
+                    match (unit(inferred[0]),unit(inferred[1])) {
+                        (Some(a),Some(b)) => if a == b {None} else {match quantity::conversion_factor(b,a) {Some(f) => Some(Action::ScaleRight(f)),None => fail!("incompatible quantities")}},
+                        _ => None,
+                    }
+                } else {None};
+                let steps = array::flat_map(inferred,fn(x) {x.plan.steps});
+                let end = par::node_trimmed_span(tree,node).1;
+                let steps = match action {Some(a) => array::push(steps,{at,end,action:a}.ty!(Step)),None => steps};
+                Some(t <~ {plan:{at,steps}.ty!(Plan)})
+            },
+        }
     } else { None }
 };
 
@@ -260,10 +330,11 @@ def field_value: Fn(Context,Environment,Array(CstNode)) -> Option(Scalar) = fn(c
     }
 };
 
-def record_columns: Fn(Context,Environment,CstNode) -> Option(Array(q::ResultColumn)) = fn(ctx,env,expr) {
+type RecordPlan = struct {columns:Array(q::ResultColumn),steps:Array(Step)};
+def record_columns: Fn(Context,Environment,CstNode) -> Option(RecordPlan) = fn(ctx,env,expr) {
     let node = unwrap_node(expr);
     if kind(node) != "Object" {
-        match bound(ctx,node) { Some(d) => d.record, None => None }
+        match bound(ctx,node) { Some(d) => match d.record {Some(columns) => Some({columns,steps:[]}.ty!(RecordPlan)),None => None}, None => None }
     } else {
         let fields = par::child_nodes(node);
         let names = array::map(fields,fn(f) { key_name(ctx.tree,par::child_nodes(f)[0]) });
@@ -271,14 +342,14 @@ def record_columns: Fn(Context,Environment,CstNode) -> Option(Array(q::ResultCol
             let name = names[entry.0];
             if array::length(array::filter(names,fn(n) { n == name })) > 1 { fail!(`duplicate record field \{name}`) } else { () };
             match field_value(ctx,env,par::child_nodes(entry.1)) {
-                None => [], Some(t) => [{name,scalar:t,cardinality:None}.ty!(q::ResultColumn)],
+                None => [], Some(t) => [({name,scalar:column_type(t),cardinality:None}.ty!(q::ResultColumn),t.plan.steps)],
             }
         });
-        if array::length(fields) == array::length(columns) { Some(columns) } else { None }
+        if array::length(fields) == array::length(columns) { Some({columns:array::map(columns,fn(c) {c.0}),steps:array::flat_map(columns,fn(c) {c.1})}.ty!(RecordPlan)) } else { None }
     }
 };
 
-def local_table: Fn(Context,Environment,CstNode,Option(Declared)) -> q::Shape = fn(ctx,env,call,annotation) {
+def local_table: Fn(Context,Environment,CstNode,Option(Declared)) -> (q::Shape,Array(Step)) = fn(ctx,env,call,annotation) {
     let args = par::child_nodes(par::child_nodes(call)[1]);
     if array::length(args) != 1 || kind(unwrap_node(args[0])) != "List" {fail!("table requires a list of rows")} else { () };
     let rows = par::child_nodes(unwrap_node(args[0]));
@@ -288,10 +359,11 @@ def local_table: Fn(Context,Environment,CstNode,Option(Declared)) -> q::Shape = 
         Some(_) => fail!("table annotation requires Table(Schema)"),
         None => if count == 0 {fail!("cannot infer schema of an empty table")} else {[]},
     };
-    let columns = array::fold(array::enumerate(rows),schema,fn(prior,entry) {
-        let row = match record_columns(ctx,env,entry.1) {
-            Some(cols) => cols, None => fail!("expected a record with scalar fields in table"),
-        };
+    let plans = array::map(rows,fn(row) {match record_columns(ctx,env,row) {
+        Some(plan) => plan, None => fail!("expected a record with scalar fields in table"),
+    }});
+    let columns = array::fold(array::enumerate(plans),schema,fn(prior,entry) {
+        let row = entry.1.columns;
         if entry.0 == 0 && annotation == None { row } else {
             if array::length(row) != array::length(prior) {fail!("inconsistent table width")} else { () };
             array::map(prior,fn(c) {
@@ -330,12 +402,12 @@ def local_table: Fn(Context,Environment,CstNode,Option(Declared)) -> q::Shape = 
             }
         });
         let size = array::length(domain.0)+domain.1;
-        let variants = enum_members(ctx,c.scalar);
+        let variants = enum_members(ctx,from_column(c.scalar));
         let finite = array::length(variants)+if c.scalar.nullable {1} else {0};
         c <~ {cardinality:Some(if variants != [] && finite < size {finite} else {size})}
     });
     let bounds:q::Bounds = {min_rows:Some(count),max_rows:Some(count),pivot:None,pivot_column_bound:None,pivot_index_bound:None};
-    {source:ctx.declaration.symbol.name,kind:"table",columns,bounds,boundary_tie:False}
+    ({source:ctx.declaration.symbol.name,kind:"table",columns,bounds,boundary_tie:False}.ty!(q::Shape),array::flat_map(plans,fn(p) {p.steps}))
 };
 
 def display_input: Fn(Context,q::Shape,String,String) -> q::Shape = fn(ctx,row,name,key) {
@@ -369,14 +441,14 @@ def element: Fn(Context,Environment,CstNode,Bool) -> Component = fn(ctx,env,node
             if name == "UseValue" && key == "ref" {
                 match infer(ctx,env,expr) {
                     Some(t) => if endpoint(t.logical) != None {fail!("UseValue requires a scalar")} else {
-                        [{at:site,logical:t.logical,nullable:t.nullable,source:None}.ty!(InputType)]
+                        [{scalar:Some(column_type(t)),at:site,logical:t.logical,nullable:t.nullable,source:None}.ty!(InputType)]
                     },
                     None => fail!("UseValue requires a proved scalar reference"),
                 }
             } else if name == "UseReport" && key == "ref" {
                 match bound(ctx,expr) {
                     Some(d) => if d.role == "ReportDecl" && d.logical == Some("TreeNodes") && d.errors == [] {
-                        [{at:site,logical:"Report",nullable:False,source:Some(d.name)}.ty!(InputType)]
+                        [{scalar:None,at:site,logical:"Report",nullable:False,source:Some(d.name)}.ty!(InputType)]
                     } else {fail!("UseReport requires a report declaration")},
                     None => fail!("missing report declaration"),
                 }
@@ -386,7 +458,7 @@ def element: Fn(Context,Environment,CstNode,Bool) -> Component = fn(ctx,env,node
                     Some(row) => {
                         let selected = display_input(ctx,row,name,key);
                         if key == "data" {display::validate(tree,n,selected,name,fn(site:CstNode) {relation(ctx,site)})} else { () };
-                        [{at:site,logical:selected.kind,nullable:False,source:Some(selected.source)}.ty!(InputType)]
+                        [{scalar:None,at:site,logical:selected.kind,nullable:False,source:Some(selected.source)}.ty!(InputType)]
                     },
                 }
             } else {[]}
@@ -431,7 +503,7 @@ def visit: Fn(Context,Environment,TreeNodes,Bool) -> Array(Check) = fn(ctx,env,s
             })(condition);
             let branch_ctx = match (pattern,checked,row) {
                 (Some(site),Ok(_),Some(r)) => {
-                    let local:Inference = {declared:None,role:"Pattern",record:None,components:[],name:text(ctx.tree,site),at:par::node_trimmed_span(ctx.tree,site).0,
+                    let local:Inference = {scalar:None,steps:[],declared:None,role:"Pattern",record:None,components:[],name:text(ctx.tree,site),at:par::node_trimmed_span(ctx.tree,site).0,
                         shape:Some(r <~ {kind:"into_one"}),logical:Some("Schema"),nullable:Some(False),fields:[],guards:[],errors:[]};
                     ctx <~ {prior:array::push(ctx.prior,local)}
                 },
@@ -442,9 +514,9 @@ def visit: Fn(Context,Environment,TreeNodes,Bool) -> Array(Check) = fn(ctx,env,s
                 _ => env,
             };
             let status = match checked {
-                Ok((Some(_),_)) => {at,end,resolved:True,errors:[]}.ty!(Guard),
-                Ok(_) => {at,end,resolved:row != None,errors:[]}.ty!(Guard),
-                Err(ds) => {at,end,resolved:False,errors:array::map(ds,fn(d) { d.message })}.ty!(Guard),
+                Ok((Some(t),_)) => {steps:t.plan.steps,at,end,resolved:True,errors:[]}.ty!(Guard),
+                Ok(_) => {steps:[],at,end,resolved:row != None,errors:[]}.ty!(Guard),
+                Err(ds) => {steps:[],at,end,resolved:False,errors:array::map(ds,fn(d) { d.message })}.ty!(Guard),
             };
             array::concat([[Check::Condition(status)],visit(branch_ctx,branch_scope,yes,False),visit(ctx,env,no,False)])
         },
@@ -460,7 +532,7 @@ def tree_value: Fn(CstNode) -> Option(TreeNodes) = fn(node) {
     } else { None }
 };
 
-def result_shape: Fn(Context,Environment,CstNode,Option(Declared)) -> Option(q::Shape) = fn(ctx,env,expr,annotation) {
+def result_shape: Fn(Context,Environment,CstNode,Option(Declared)) -> Option((q::Shape,Array(Step))) = fn(ctx,env,expr,annotation) {
     let n = unwrap_node(expr);
     let children = par::child_nodes(n);
     let pipe = kind(n) == "Pipeline" && array::length(children) == 2;
@@ -481,14 +553,15 @@ def result_shape: Fn(Context,Environment,CstNode,Option(Declared)) -> Option(q::
                     }
                 }
             } else {None};
-        match key {
+        let shape = match key {
             None => relation(ctx,n),
             Some(id) => match array::find(ctx.outcomes,fn(o) {o.name == id}) {
                 None => None,
                 Some(o) => if o.result == None && string::contains(id,"#") {fail!("row conversion lacks the required cardinality proof")}
                     else {q::shape(o,ctx.model.units)},
             },
-        }
+        };
+        match shape {Some(r) => Some((r,[].ty!(Array(Step)))),None => None}
     }
 };
 
@@ -527,7 +600,7 @@ def declared_type: Fn(Context,CstNode) -> Declared = fn(ctx,node) {
                 let key = key_name(ctx.tree,pair[0]);
                 if array::any(cols,fn(c) {c.name == key}) { fail!(`duplicate schema field \{key}`) } else { () };
                 match declared_type(ctx,pair[1]) {
-                    Declared::Atom(t) => array::push(cols,{name:key,scalar:t,cardinality:None}.ty!(q::ResultColumn)),
+                    Declared::Atom(t) => array::push(cols,{name:key,scalar:column_type(t),cardinality:None}.ty!(q::ResultColumn)),
                     _ => fail!("Schema fields require logical scalars"),
                 }
             }))
@@ -591,7 +664,7 @@ pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),
         let ctx = {model,tree,declaration:d,prior:acc.1,outcomes,complete}.ty!(Context);
         let role = d.symbol.kind;
         let expected = if role == "ReportDecl" {"Report"} else if role == "AnswerDecl" {"Answer"} else {""};
-        let empty:Inference = {name,role,declared:None,components:[],record:None,shape:None,fields:[],at,logical:None,nullable:None,errors:[],guards:[]};
+        let empty:Inference = {scalar:None,steps:[],name,role,declared:None,components:[],record:None,shape:None,fields:[],at,logical:None,nullable:None,errors:[],guards:[]};
         let result = match tree_value(roots[entry.0]) {
             Some(items) => {
                 let checks = visit(ctx,acc.0,items,expected != "");
@@ -601,7 +674,7 @@ pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),
                     match items.items[0] {TreeNode::Element(pair) => text(tree,par::child_nodes(pair.0)[0]), _ => ""}
                 };
                 let errors = if complete && expected != "" && root != expected {[`expected one \{expected} root`]} else {[]};
-                empty <~ {logical:Some("TreeNodes"),nullable:Some(False),components,guards,errors}
+                empty <~ {steps:array::flat_map(guards,fn(g) {g.steps}),logical:Some("TreeNodes"),nullable:Some(False),components,guards,errors}
             },
             None => if complete && expected != "" {empty <~ {errors:[`expected tree! with a \{expected} root`]}} else {empty},
         };
@@ -641,7 +714,7 @@ pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),
                             match annotation {
                                 Some(Declared::Schema(columns)) => Some((None,result <~ {
                                     logical:Some("Schema"),nullable:Some(False),record:Some(columns),
-                                    fields:array::flat_map(columns,fn(c) { exported(`\{name}.\{c.name}`,c.scalar) })
+                                    fields:array::flat_map(columns,fn(c) { exported(`\{name}.\{c.name}`,from_column(c.scalar)) })
                                 })),
                                 _ => fail!("input() requires an explicit Schema type annotation"),
                             }
@@ -650,17 +723,17 @@ pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),
                                 logical:Some("Context"),nullable:Some(False),fields:context_fields(tree,node,name)
                             })),
                             None => match result_shape(ctx,acc.0,expr,annotation) {
-                                Some(row) => if row.kind == "into_scalar" {
-                                    let t = row.columns[0].scalar <~ {plan:at};
+                                Some((row,steps)) => if row.kind == "into_scalar" {
+                                    let t = from_column(row.columns[0].scalar) <~ {plan:site(at)};
                                     Some((Some(t),result <~ {logical:Some(t.logical),nullable:Some(t.nullable),fields:exported(name,t)}))
                                 } else {
                                     let logical = if row.kind == "viewport" {"Viewport"} else if row.kind == "table" {"Table"} else {"Schema"};
-                                    Some((None,result <~ {shape:Some(row),logical:Some(logical),nullable:Some(row.kind == "into_opt")}))
+                                    Some((None,result <~ {steps,shape:Some(row),logical:Some(logical),nullable:Some(row.kind == "into_opt")}))
                                 },
                                 None => match record_columns(ctx,acc.0,expr) {
-                                    Some(columns) => Some((None,result <~ {
-                                        logical:Some("Schema"),nullable:Some(False),record:Some(columns),
-                                        fields:array::flat_map(columns,fn(c) { exported(`\{name}.\{c.name}`,c.scalar) })
+                                    Some(plan) => Some((None,result <~ {
+                                        steps:plan.steps,logical:Some("Schema"),nullable:Some(False),record:Some(plan.columns),
+                                        fields:array::flat_map(plan.columns,fn(c) { exported(`\{name}.\{c.name}`,from_column(c.scalar)) })
                                     })),
                                     None => match infer(ctx,acc.0,expr) {
                                         None => None,
@@ -683,7 +756,7 @@ pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),
             }
         })(roots[entry.0]);
         match checked {
-            Ok((Some((Some(t),info)),_)) => (array::push(acc.0,(at,t)),array::push(acc.1,info)),
+            Ok((Some((Some(t),info)),_)) => (array::push(acc.0,(at,t <~ {plan:site(at)})),array::push(acc.1,info <~ {scalar:Some(column_type(t)),steps:t.plan.steps})),
             Ok((Some((None,info)),_)) => (acc.0,array::push(acc.1,info)),
             Ok(_) => (acc.0,array::push(acc.1,result)),
             Err(ds) => (acc.0,array::push(acc.1,result <~ {errors:array::map(ds,fn(diagnostic) { diagnostic.message })})),
@@ -888,6 +961,6 @@ def round_type: Fn(Context,Int,Array(CstNode),Array(Scalar)) -> Option(Scalar) =
         let caps = capabilities::infer_for_measure(x.measure,x.logical,x.storage,ctx.model.scalar_types);
         if !caps.numeric { fail!("round requires a numeric value") }
         else if !capabilities::permits(caps,Calculation::Round) { fail!(`\{x.logical} does not support round`) }
-        else { Some(x <~ {plan:at}) }
+        else { Some(x <~ {plan:site(at)}) }
     }
 };

@@ -1,7 +1,7 @@
 import {bindQueryResult,builtinTypes,componentContract,DiagnosticFailure,SourceOffsets,optional,MAX_RESULT_ROWS,
  type CheckOptions,type Diagnostic,type Program,type Type,type Node} from '@local/dari-core';
 import type {openModel,CompiledQuery,Outcome} from './telora-model.ts';
-import {decodeOperations} from './frontend-operations.ts';
+import {decodeOperations,type Step} from './frontend-operations.ts';
 import {prepareFigures} from './frontend-figures.ts';
 
 type Bridge=Awaited<ReturnType<typeof openModel>>;
@@ -9,7 +9,7 @@ type Query=Omit<CompiledQuery,'type'>&{evidence:CompiledQuery['type']};
 type Scalar={logical:string;storage:string;nullable:boolean;measure?:Parameters<Bridge['withMeasure']>[1]};
 type Column={name:string;scalar:Scalar};
 type External={name:string;logical:string;nullable:boolean};
-type Inference={components:{at:number;inputs:{source:string|null}[]}[];name:string;role:string;logical:string;nullable:boolean;fields:External[];record:Column[]|null;
+type Inference={scalar:Scalar|null;steps:Step[];components:{at:number;inputs:{source:string|null;scalar:Scalar|null}[]}[];name:string;role:string;logical:string;nullable:boolean;fields:External[];record:Column[]|null;
  declared:{Atom?:Scalar;Schema?:Column[];OptionalRow?:Column[];Table?:Column[]}|null;
  shape:{source:string;kind:string;columns:Column[];bounds:{min_rows:number;max_rows:number}}|null};
 type Analysis={parsed:{contract_id:string;inferences:Inference[]};operations:unknown[]|null;
@@ -50,7 +50,7 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
   else if(OptionalRow)types.set(d.name,optional(schema(OptionalRow)));
   else if(Table)types.set(d.name,{kind:'table',inner:schema(Table)});
  }
- const nodes=decodeOperations(source,operations,types,offsets);
+ const nodes=decodeOperations(source,operations,types,offsets,parsed.inferences.flatMap(d=>d.steps));
  const p:Program={...settings,types,bindings:new Map(),source,answer:'answer',treeNodes:[],references:[],warnings:diagnostics,
   modelContractId:model.contractId,modelImplementationId:model.implementationId};
  const environment=new Map(parsed.inferences.flatMap(d=>d.fields.map(f=>[f.name,f] as const)));
@@ -78,7 +78,10 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
  // The compiler records the selected proof variant per consumer. Only load
  // complete pivot plans actually consumed by a table in this program.
  const selected=new Map<number,string>();
+ const presentationTypes=new Map<number,Type>();
  for(const d of values.values())for(const c of d.components){
+  const input=c.inputs.find(i=>i.scalar)?.scalar;
+  if(input)presentationTypes.set(offsets.toChars({start:c.at,end:c.at})!.start,scalar(input));
   const key=c.inputs.find(i=>i.source?.endsWith('#complete'))?.source;
   if(key)selected.set(offsets.toChars({start:c.at,end:c.at})!.start,key);
  }
@@ -88,6 +91,11 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
    if(key==='resolvedType'||key==='enumVariant')continue;
    if(Array.isArray(child))child.forEach(hydrate);
    else if(child&&typeof child==='object')hydrate(child as Node);
+  }
+  if(node.k==='element'&&node.name==='UseValue'){
+   const type=presentationTypes.get(node.at);
+   if(!type)throw Error('Missing scalar presentation type');
+   node.attrs.find((a:Node)=>a.name==='ref').value.resolvedType=type;
   }
   if(fragment&&node.k==='element')p.treeNodes.push({at:node.at,name:node.name,contract:componentContract(node.name,p.host),
    attributes:node.attrs.map((a:Node)=>({at:a.at,name:a.name}))});
@@ -110,7 +118,6 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
    if(!output)throw Error('Missing compiled optional projection');
    projection.checkedType={kind:'projection',input,output};
   }
-  if(['contains','is_empty'].includes(node.name)&&first?.kind==='range')node.calendarFunction=true;
  }
  for(const [name,ast] of nodes){
   const d=values.get(name)!;
@@ -141,7 +148,8 @@ export function frontendProgram(source:string,bridge:Bridge,settings:CheckOption
    }else if(container==='into_opt')type=optional(element);
    else if(container==='into_one')type=element;
    else throw Error('Unrecognized value container '+container);
-  }else type=scalar({logical:d.logical,nullable:d.nullable,storage:''});
+  }else if(d.scalar)type=scalar(d.scalar);
+  else throw Error('Missing scalar type for '+name);
   if(kind==='value')ast.resolvedType=type;
   p.bindings.set(name,{ast,kind,type,result,parameters:[],pivot:type.evidence?.pivot,viewport:type.evidence?.viewport,
    hasBoundaryTie:alias?.hasBoundaryTie});

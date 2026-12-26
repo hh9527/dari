@@ -78,6 +78,18 @@ def walk: Fn(CstTree, CstNode, State) -> State = fn(tree, node, state) {
                 } else { reference(state,s,False) }
             },
         }
+    } else if tag == "Macro" && array::length(children) == 2 && !state.scope.query {
+        let callee = children[0];
+        let postfix = kind(callee) == "FieldAccess";
+        let name = if postfix {par::child_nodes(callee)[1]} else {callee};
+        let bound = if postfix {walk(tree,callee,state)} else {state};
+        let args = par::child_nodes(children[1]);
+        let target = if postfix {0} else {1};
+        array::fold(array::enumerate(args),bound,fn(acc,arg) {
+            if spelling(tree,name) == "convert" && arg.0 == target {
+                reference(acc,symbol(tree,arg.1,"Type"),True)
+            } else {walk(tree,arg.1,acc)}
+        })
     } else if tag == "Conditional" {
         let pattern = par::first_child_named(grammar,node,"PatternName");
         array::fold(children,state,fn(acc,child) {
