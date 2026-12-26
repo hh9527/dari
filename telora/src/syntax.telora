@@ -1,0 +1,66 @@
+use std::lexer::{Re, lit, chars, not_chars, seq as concat};
+use std::parser as par;
+use std::parser::{n_tok as t, n_ref as r, n_seq as seq, n_choice as choice, n_rule as rule,
+    n_tok_any as one, n_expect as expect, n_pratt as pratt, n_prefix as prefix,
+    n_infix_left as left, n_postfix as postfix};
+
+def digits: Re = chars("0-9").plus();
+def quoted: Re = concat([lit("\""), not_chars("\"\\\r\n").or(concat([lit("\\"),not_chars("\r\n")])).star(), lit("\"")]);
+
+pub def grammar: par::CompiledGrammar = par::define_grammar({
+    name: "dari", error_token: "Error", trivia: ["Space", "Comment"],
+    root_node: "Program", error_node: "ErrorNode",
+    lex_rules: par::lex_concat([
+        par::lex_lits("Code", [
+            ("Data","data"),("Type","type"),("Report","report"),("Answer","answer"),
+            ("Query","query"),("Tree","tree"),("Context","context"),("As","as"),
+            ("Do","do"),("Let","let"),("If","if"),("Else","else"),("In","in"),("NotIn","not_in"),
+            ("L","("),("R",")"),("LB","{"),("RB","}"),("LS","["),("RS","]"),
+            ("Semi",";"),("Comma",","),("Colon",":"),("Path","::"),("Dot","."),("Dollar","$"),
+            ("Eq","="),("Bang","!"),("Arrow","->"),("Pipe","|>"),("Optional","?"),("Amp","&"),
+            ("Or","||"),("And","&&"),("Equal","=="),("Ne","!="),("Le","<="),("Ge",">="),
+            ("Lt","<"),("Gt",">"),("Plus","+"),("Minus","-"),("Mul","*"),("Div","/"),("Mod","%")]),
+        par::lex_rules_in("Code", [
+            ("Space",chars(" \t\r\n").plus()),("Comment",concat([lit("#"),not_chars("\n").star()])),
+            ("Num",concat([digits,concat([lit("."),digits]).opt()])),("String",quoted),
+            ("Id",concat([chars("A-Za-z_"),chars("A-Za-z0-9_").star()]))])]),
+    parser_rules: [
+        rule("Program", r("Declaration").many_until([])),
+        rule("Declaration",seq([choice([
+            seq([t("Data"),r("Name"),seq([t("Colon"),r("TypeExpr")]).opt(),expect("Eq"),r("Expr").req()]).node("DataDecl"),
+            seq([t("Type"),r("Name"),expect("Eq"),r("TypeExpr").req()]).node("TypeDecl"),
+            seq([t("Report"),r("Name"),expect("Eq"),r("Expr").req()]).node("ReportDecl"),
+            seq([t("Answer"),r("Expr").req()]).node("AnswerDecl")]),expect("Semi")])),
+        rule("Name",one(["Id","Data","Type","Report","Answer","Query","Tree","Context","As","Let","If","Else","In","NotIn"])),
+        rule("PathName",seq([r("Name"),seq([t("Path"),r("Name")]).many()])),
+        rule("TypeExpr",seq([r("TypeAtom"),seq([t("Amp"),r("TypeAtom").req()]).many()])),
+        rule("TypeAtom",seq([r("PathName"),choice([r("TypeField").sep_by_trailing("Comma").delim("LB","RB"),r("TypeExpr")]).delim("L","R").opt()])),
+        rule("TypeField",seq([r("Key"),expect("Colon"),r("TypeExpr")])),
+        rule("Key",choice([r("Name"),t("String")])),
+        rule("Object",r("Field").sep_by_trailing("Comma").delim("LB","RB")),
+        rule("Field",seq([r("Key"),seq([t("Colon"),r("Expr").req()]).opt()])),
+        rule("Args",r("Argument").sep_by_trailing("Comma").delim("L","R")),
+        rule("Argument",seq([r("Expr"),seq([t("As"),r("Name")]).opt()])),
+        rule("Expr",pratt({
+            atom: choice([
+                seq([t("Query"),t("Bang"),seq([r("Expr"),t("Semi").opt()]).delim("LB","RB")]).try().node("QueryExpr"),
+                seq([t("Tree"),t("Bang"),r("Element").delim("LB","RB")]).try().node("TreeExpr"),
+                seq([t("Context"),t("Bang"),r("Object")]).try().node("ContextExpr"),
+                seq([t("Do"),seq([r("Local").many(),r("Expr"),t("Semi").opt()]).delim("LB","RB")]).node("Block"),
+                seq([r("PathName"),seq([t("LS"),t("Num"),t("RS")]).try().node("Index").many()]),one(["String","Num","Dollar"]),r("Object"),
+                r("Expr").sep_by_trailing("Comma").delim("LS","RS").node("List"),r("Expr").delim("L","R")]),
+            prefix: [prefix(80,"Minus","Unary"),prefix(80,"Bang","Unary"),prefix(80,"Optional","OptionalTrait")],
+            infix: [left(5,"Pipe","Pipeline"),left(10,"Or","Binary"),left(20,"And","Binary"),
+                left(30,"Equal","Binary"),left(30,"Ne","Binary"),left(30,"In","Binary"),left(30,"NotIn","Binary"),
+                left(40,"Lt","Binary"),left(40,"Le","Binary"),left(40,"Gt","Binary"),left(40,"Ge","Binary"),
+                left(50,"Plus","Binary"),left(50,"Minus","Binary"),left(60,"Mul","Binary"),left(60,"Div","Binary"),left(60,"Mod","Binary")],
+            postfix: [postfix(90,seq([t("Dot"),r("Name"),t("Optional").opt()]),"FieldAccess"),
+                postfix(90,seq([t("Arrow"),r("Name")]),"Navigate"),postfix(90,r("Args"),"Call"),
+                postfix(90,seq([t("Bang"),r("Args")]),"Macro")]})),
+        rule("Local",seq([t("Let"),r("Name"),expect("Eq"),r("Expr"),expect("Semi")])),
+        rule("Element",seq([r("Name"),r("Attribute").sep_by_trailing("Comma").delim("L","R").opt(),r("Children").opt()])),
+        rule("Attribute",seq([r("Name"),expect("Eq"),r("Expr").req()])),
+        rule("Children",choice([r("Conditional"),t("String"),r("Element")]).sep_by_trailing("Comma").delim("LS","RS")),
+        rule("Conditional",seq([t("If"),seq([t("Let"),r("Name"),r("Name").delim("L","R"),expect("Eq")]).opt(),r("Expr"),r("Children"),expect("Else"),r("Children")])),
+    ],
+});
