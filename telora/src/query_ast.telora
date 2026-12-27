@@ -171,6 +171,8 @@ def expression: Fn(SyntaxNode,Mode) -> Value = fn(node,mode) {
     else if tag == NodeKind::Parenthesized {
         let group = required(ParenthesizedNode::cast(n));
         scalar(required(group.expr()).syntax())
+    } else if tag == NodeKind::Current {
+        ast("current",at,stop,[])
     } else if tag == NodeKind::PathName {
         let name = n.non_trivia_text();
         match name {
@@ -206,7 +208,7 @@ def expression: Fn(SyntaxNode,Mode) -> Value = fn(node,mode) {
         let nav = required(NavigateNode::cast(n));
         let receiver = bare(required(nav.base()));
         let role = required(nav.name());
-        let base = if kind(receiver) == NodeKind::Current { ast("current",receiver.span().0,receiver.span().1,[]) } else { scalar(receiver) };
+        let base = scalar(receiver);
         ast("nav",required(nav.arrow_tok()).span().0,stop,[("base",base),("role",Value::String(role.non_trivia_text())),
             ("roleAt",Value::Int(role.span().0)),("sourceStart",Value::Int(at))])
     } else if tag == NodeKind::FieldAccess {
