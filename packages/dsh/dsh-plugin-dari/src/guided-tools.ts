@@ -76,6 +76,9 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         if(item.kind==='UnionSet'||item.kind==='UnionTrait'){
           for(const id of item.facts.datasets)relatedDatasets.add(id);
         }
+        if(item.kind==='UnionSet'){
+          for(const trait of item.facts.traits??[])for(const id of trait.datasets)relatedDatasets.add(id);
+        }
         if(item.kind==='UnionSet'||item.kind==='UnionSetRelation'){
           for(const relation of item.facts.relations??[]){
             relatedDatasets.add(relation.peer);
@@ -100,6 +103,9 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         const datasetSymbol=(id:string)=>(contracts[id] as {dataset?:string}|undefined)?.dataset??id;
         if(item.kind==='UnionSet'||item.kind==='UnionTrait'){
           item.facts.datasetSymbols=item.facts.datasets.map(datasetSymbol);
+          if(item.kind==='UnionSet'){
+            for(const trait of item.facts.traits??[])trait.datasetSymbols=trait.datasets.map(datasetSymbol);
+          }
           if(item.facts.attributes)item.facts.attributeSymbols=Object.fromEntries(
             Object.entries(item.facts.attributes).map(([name,ids])=>[name,(ids as string[]).map(datasetSymbol)]));
         }

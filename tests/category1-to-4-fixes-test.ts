@@ -286,21 +286,21 @@ try {
       data win=rolling_range(ctx.now,days(7));
       data complete=time_window(ctx.now,TimeZone("UTC"),{unit:TimeUnit::Hour,count:24,mode:WindowMode::Complete});
       data rows=query! {from(ic::CURRENT_ALARM as k)
-        |> filter(in_range(k.occur_utc,win))
+        |> filter(in_range(k.occurred_at,win))
         |> filter(deny_none(in_range(k.acknowledge_utc,win)))
-        |> group_by({hour:time_bucket(k.occur_utc,BucketUnit::Hour)})
+        |> group_by({hour:time_bucket(k.occurred_at,BucketUnit::Hour)})
         |> project({hour:$.hour,n:count()}) |> order_by(asc($.hour)) |> top(24)};
       data utc=query! {from(ic::NETWORK_DEVICE_KPI as k)
         |> filter(in_range($.ts,complete))
         |> group_by({hour:time_bucket(k.ts,BucketUnit::Hour)})
         |> project({hour:$.hour,n:count()}) |> order_by(asc($.hour)) |> top(24)};
       data projected=query! {from(ic::CURRENT_ALARM as k)
-        |> project({hour:time_bucket(k.occur_utc,BucketUnit::Hour),ts:k.occur_utc})
+        |> project({hour:time_bucket(k.occurred_at,BucketUnit::Hour),ts:k.occurred_at})
         |> order_by(asc($.hour)) |> top(24)};
       answer tree! {Answer [LineChart(data=rows,spec={x:$.hour,value:$.n}),Table(data=utc),Table(data=projected)]};`;
     assert.throws(()=>compile(timeSource.replace('in_range($.ts,complete)','in_range($.res_id,complete)')),/requires an Instant column/);
-    assert.throws(()=>compile(timeSource.replace('hour:time_bucket(k.occur_utc,BucketUnit::Hour),ts:',
-      'hour:time_bucket(k.occur_utc,BucketUnit::Hour,123),ts:')),/external TimeZone/);
+    assert.throws(()=>compile(timeSource.replace('hour:time_bucket(k.occurred_at,BucketUnit::Hour),ts:',
+      'hour:time_bucket(k.occurred_at,BucketUnit::Hour,123),ts:')),/external TimeZone/);
     assert.throws(()=>compile(`data bad=query! {from(ic::NETWORK_DEVICE_KPI as k)
       |> project({hour:time_bucket($.res_id,BucketUnit::Hour)}) |> top(1)};
       answer tree! {Answer [Table(data=bad)]};`),/requires an Instant/);
@@ -321,7 +321,7 @@ try {
     }
     const raw=projected.intent.source.inputs[0].steps.find((s:Ast)=>s.kind==='project').body.fields;
     assert.equal(raw.length,1);
-    assert.equal(raw[0].value.member,'occur_utc');
+    assert.equal(raw[0].value.member,'occurred_at');
     const projectedHour=projected.intent.steps.find((s:Ast)=>s.kind==='project').body.fields[0].value;
     assert.equal(projectedHour.value.name,raw[0].name);
     assert.equal(projectedHour.kind,'utc_bucket');

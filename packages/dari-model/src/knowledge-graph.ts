@@ -1,6 +1,9 @@
 import type {PolymorphicReference} from "./reference-contracts.ts";
 import type { UnionSet as UnionContract, Subset } from '../../dari-core/src/model.ts';
-export type UnionSet = UnionContract & {description?:string};
+export type UnionSet = UnionContract & {
+  description?:string;
+  traitCoverage?:{symbol:string;member:string;datasets:string[]}[];
+};
 export type { Subset };
 import { isRecord } from './host.ts';
 import type { KnowledgeNode } from './host.ts';

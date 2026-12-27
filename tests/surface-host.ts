@@ -171,14 +171,14 @@ try{
   |> include_empty() |> order_by(desc($.n))};
  answer tree! {Answer [Table(data=rows)]};`;
  check(enums,live.checker,live.options);
- assert.throws(()=>check(enums.replace('count_if(a.cleared == ic::AlarmCleared::Uncleared)','max(a.occur_utc)'),live.checker,live.options),/include_empty/);
+ assert.throws(()=>check(enums.replace('count_if(a.cleared == ic::AlarmCleared::Uncleared)','max(a.occurred_at)'),live.checker,live.options),/include_empty/);
  const forged=structuredClone(proofs);
  forged.resolutions[0][1].queries[1].exports[0].name='target';
  const forgedHost=await createIntegration({proofs:forged,sqlite});
  try{assert.throws(()=>check(source,forgedHost.checker,forgedHost.options),/Invalid query export/);}
  finally{await forgedHost.close();}
  const time=`data ctx=context! {now:Context::Now};
- data rows=query! {from(ic::CURRENT_ALARM as a) |> filter(a.occur_utc < ctx.now) |> count()};
+ data rows=query! {from(ic::CURRENT_ALARM as a) |> filter(a.occurred_at < ctx.now) |> count()};
  answer tree! {Answer [UseValue(ref=rows)]};`;
  const timestamp=check(time,live.checker,live.options).bindings.get('rows')!;
  assert.deepEqual(timestamp.parameters![0].path,['ctx','now']);

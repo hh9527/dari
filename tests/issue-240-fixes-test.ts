@@ -39,14 +39,14 @@ try {
  const datasetReceipt=renderInfo({}, {data:{items:[{
   kind:'Dataset',id:'datasets/alarm',
   dari:{symbol:'ic::Alarm',dimensions:[
-   {name:'occurred_at',keys:['occur_utc'],temporal:true,nullable_keys:[],description:'告警发生时间'},
+   {name:'cleared_at',keys:['clear_utc'],temporal:true,nullable_keys:[],description:'告警清除时间'},
    {name:'severity',keys:['severity'],temporal:false,nullable_keys:[],description:'严重级别'},
   ]},
   facts:{kind:'Event',grain:['id']},
  }]}} as Parameters<typeof renderInfo>[1]);
  const text=datasetReceipt[0].text;
- assert.match(text,/time_dimension occur_utc \(dim: occurred_at\)/);
- assert.doesNotMatch(text,/time_dimension occurred_at \[/);
+ assert.match(text,/time_dimension clear_utc \(dim: cleared_at\)/);
+ assert.doesNotMatch(text,/time_dimension cleared_at \[/);
  assert.match(text,/`dimension severity`/);
 }
 

@@ -68,6 +68,11 @@ export function readUnionSets(value:unknown,hasDataset:(id:string)=>boolean):Map
     }
     if(members&&datasets.some(id=>!members.some(member=>member.dataset===id)))
       throw Error('Missing implementation for a named union member');
+    const coverage=declaration.traitCoverage;
+    if(coverage!==undefined&&(!Array.isArray(coverage)||coverage.some(t=>
+      !isRecord(t)||typeof t.symbol!=='string'||typeof t.member!=='string'||
+      !Array.isArray(t.datasets)||!t.datasets.length||t.datasets.some(id=>typeof id!=='string'||!hasDataset(id)))))
+      throw Error('Invalid published union trait coverage');
     const identityKeys=declaration.identityKeys??[];
     const subjectKeys=declaration.subjectKeys??[];
     const subjectAttributes=declaration.subjectAttributes??[];
@@ -118,6 +123,7 @@ export function readUnionSets(value:unknown,hasDataset:(id:string)=>boolean):Map
       throw Error('Duplicate abstract dataset union member list '+declaration.all);
     unions.set(declaration.id,{
       id:declaration.id, names:declaration.names, datasets,
+      ...(Array.isArray(coverage)?{traitCoverage:coverage}:{}),
       ...(typeof declaration.description==='string'?{description:declaration.description}:{}),
       ...(typeof declaration.all==='string'?{all:declaration.all}:{}),
       ...(typeof declaration.rowType==='string'?{rowType:declaration.rowType}:{}),

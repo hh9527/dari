@@ -138,7 +138,7 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
         ...(union.subjectAttributes?.length?{subjectAttributes:union.subjectAttributes}:{}),
         ...(union.subjectKeys?.length?{subjectKeys:union.subjectKeys}:{}),
         ...(union.identityKeys?.length?{identityKeys:union.identityKeys}:{}),
-        traits:unionTraits({...union,members}).map(t=>({...t,datasets:t.datasets.map(dataset=>'datasets/'+encodePart(dataset))})),
+        traits:(union.traitCoverage??[]).map(t=>({...t,datasets:t.datasets.map(id=>'datasets/'+encodePart(id))})),
         datasets:union.datasets.map(dataset=>'datasets/'+encodePart(dataset)),
         ...(union.relations?.length?{relations:unionRelationFacts(union)}:{}),
         ...(members?.some(member=>member.constants?.length)?{

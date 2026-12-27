@@ -30,7 +30,7 @@ const artifact=process.argv[2]??new URL('../../lab-ontology/dist/ontology_ic.was
         data window = rolling_range(ctx.now, days(7));
         data hit = query! {
           from(ic::CURRENT_ALARM as a)
-          |> filter(in_range(a.occur_utc, window))
+          |> filter(in_range(a.occurred_at, window))
           |> connect(deny_none(a->main_device) as d)
           |> group_by(d)
           |> project({device_id: d.device_id, device: d.name, kind: d.resource_domain, alarms: count()})
@@ -95,13 +95,13 @@ const artifact=process.argv[2]??new URL('../../lab-ontology/dist/ontology_ic.was
         data window = rolling_range(ctx.now, days(7));
         data n = query! {
           from(ic::CURRENT_ALARM as a)
-          |> filter(in_range(a.occur_utc, window))
+          |> filter(in_range(a.occurred_at, window))
           |> filter(exists(a->main_device as d, d.resource_domain == ic::ResourceDomain::NetworkDevice))
           |> count()
         };
         data m = query! {
           from(ic::CURRENT_ALARM as a)
-          |> filter(in_range(a.occur_utc, window))
+          |> filter(in_range(a.occurred_at, window))
           |> filter(!exists(a->main_device))
           |> count()
         };
@@ -129,7 +129,7 @@ const artifact=process.argv[2]??new URL('../../lab-ontology/dist/ontology_ic.was
         data window = rolling_range(ctx.now, days(7));
         data rows = query! {
           from(ic::CURRENT_ALARM as a)
-          |> filter(in_range(a.occur_utc, window))
+          |> filter(in_range(a.occurred_at, window))
           |> connect(deny_none(a->main_device) as d)
           |> filter(d.resource_domain == ic::ResourceDomain::NetworkDevice)
           |> project({csn: a.alarm_sequence_number})

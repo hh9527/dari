@@ -8,7 +8,7 @@
 
 DARI 用有类型、有上界的流水线组织数据与展现。type 定义类型，data 声明可缓存节点，节点引用建立 DAG。let 命名节点内的计划片段和表达式。执行从 answer 按需展开，query! 组织模型查询，tree! 编排展现。
 
-query! 由模型适配器执行，结果每次运行按节点缓存。每个实际执行的远端阶段必须证明最多 500 行，普通表格和折线图最多 500 行，透视表和其余图表最多 110 行。
+`query!` 声明远端关系计划。只供其他查询组合的中间关系可保留全量。执行从 `answer` 按需取得结果，模型适配器无需先把中间关系读回宿主。见下文「完整输入上的关系组合」。
 
 关系处理遵循有类型约束的 SQL 语义。query! 内 let 使用不可变、按声明顺序的词法作用域，支持同名 shadow：先在旧作用域中求右侧的类型与计划，再发布新绑定。新绑定可以有不同 Schema，已绑定的分支仍引用原来的计划。project 从输入成员推导输出 Schema，以绑定的名称引用结果列，没有凭空出现的行变量。单输入 project 可根据成员引用确定输入，多输入必须显式声明 join 或模型 Relation。先筛选源行再聚合与先聚合再筛选结果是不同计划，编译器保留作者表达的顺序。
 
@@ -30,8 +30,8 @@ data rows = query! {
 ```text
 data topname = query! {
     let a = from(demo::current_alarm);
-    let selected = a |> filter(a.occur_utc >= wins[0].start.epoch_millis
-        && a.occur_utc < wins[1].end.epoch_millis);
+    let selected = a |> filter(a.occurred_at >= wins[0].start.epoch_millis
+        && a.occurred_at < wins[1].end.epoch_millis);
     let output = project({name:selected.alarm_name,cnt:selected.alarm_count});
     output |> order_by(desc(output.cnt)) |> top(10)
 };
@@ -159,7 +159,9 @@ query! 的 top(n) 产生 Table(S)，fit_to_view() 产生 Viewport(S)。into_opt(
 
 行数上界沿计划传播：映射与筛选不扩大输入上界，连接采用乘积上界，左连接计入缺行保留，无分组聚合至多一行，take 取输入上界与参数的较小值。映射、筛选和 take 保留内部排序键；分组与聚合使旧顺序失效。连续两次 order_by 明确报错，多个排序条件放在同一次调用，例如 `order_by(desc(output.rank), asc(output.name))`，按参数顺序依次破除并列；take 后的 order_by 是独立重排。SQL 的内部排序列不会交付给作者，子查询别名使用阶段编号。
 
-每个顶层 query! 数据节点必须证明不超过 500 行；普通表格和折线图最多 500 行，透视表和其余图表最多 110 行。已知输入上界时不强制重复 take。into_opt 改变容器类型，不能继续应用表算子。group_by 产生待投影的分组契约，只接受 project 消费；重复分组会给出分组诊断，不伪装成投影位置错误。
+物化指把远端结果读回宿主。普通表在这个边界须证明至多 100 行，已有上界时无需再加 `top`。长清单可以排序后用 `fit_to_view()` 分页，视口限制单次取回的行数。静态展示还须满足组件的列数、序列数和类型要求。
+
+into_opt 改变容器类型，不能继续应用表算子。group_by 产生待投影的分组契约，只接受 project 消费；重复分组会给出分组诊断，不伪装成投影位置错误。
 
 `rows |> top_per(rows, desc(rows.ts), 1)` 对模型节点按主体键或身份键排名，对投影结果按唯一完整非空身份排名。远端明细或聚合投影后可以接 `top_per`。取每台设备最新采样时，先过滤无效采样，投影设备标识、采样时间、业务排序键和所需值，再按设备分区、采样时间降序取一条，最后全局排序和限行。例如投影包含设备 ID、日期和度量的日聚合后，使用 `daily |> top_per({device: daily.device_id}, desc(daily.rate), 1, asc(daily.day)) |> order_by(desc(daily.rate)) |> top(5, asc(daily.device_id))`。分区键和排序键引用当前投影的列。分区内的条数限制作用于每个分区，末尾的全局排序配合 `top(N)` 或 `fit_to_view()` 控制远端边界。`top_per` 的结果可继续筛选、投影、分组或再次按当前列分区。最终返回的表仍须满足远端行数上界。
 
@@ -184,13 +186,36 @@ if let Some(name) = value 在 tree! 分支中收窄 Option(T) 为 T。name 只�
 
 ## 完整输入上的关系组合
 
-每个顶层 query! 节点在 check 时必须证明至多 500 行，包括未使用的查询。普通表格和折线图最多 500 行，透视表和其余图表最多 110 行，并满足组件类型与空数据规则。
+### 复用筛选结果
+
+把公共筛选写成一个顶层 `data`，后续 `query!` 可直接消费这段关系。下面假设 `demo::EVENT` 的 `active` 是非空布尔字段，`id` 是可排序的唯一键。`total` 统计全部命中行，`first` 只取其中按 ID 排序的前十行。
+
+```dari
+data active = query! {
+    from(demo::EVENT as e) |> filter(e.active == True)
+};
+data total = query! { active |> count() };
+data first = query! {
+    from(active as b)
+    |> project({id: b.id})
+    |> order_by(asc($.id)) |> top(10)
+};
+answer tree! { Answer [UseValue(ref = total), Table(data = first)] };
+```
+
+每个 `query!` 都有独立作用域。`active` 是关系名，`e` 只在声明 `active` 的查询内有效。
+
+- 未投影的关系只有一个节点时，`active |> project({id: $.id})` 和 `from(active as b) |> project({id: b.id})` 读取同一成员。直接接管道时用 `$`，不能用 `active.id` 或沿用 `e.id`。
+- 未投影的关系含多个节点时，可用 `count()` 统计连接后的行数。一条源记录匹配多行时，每个匹配行都计入。整行没有唯一的成员来源，不能用 `as b` 给它指定一个端点，也不能用 `$.id` 猜测来源。需要字段时，在上游用各节点别名 `project`，下游用 `$.列名`。
+- `project` 决定可见列，不会自动触发物化。放在公共查询中的 `top` 会限制所有下游分支的输入。只想限制展示行数时，把它放到展示分支。
+
+检查器仍会检查所有声明。显式标注结果类型、被查询外的表达式或组件读取、或没有后续查询消费的声明，都要满足独立结果的要求。未投影的关系不能直接交给 `Table`。要返回明细，先投影所需列，再证明行数上界或使用视口。未被 `answer` 需要的结果不会执行。
 
 有限标量包含文本 contains/not_contains/starts_with/ends_with、IPv4 in_subnet/not_in_subnet、整数余数和可选行 map_opt 投影。表常量通过 table([...]) 构造；空表需 Table(Schema) 注解。模型参数仍由模型生成 codec 解析；query! 对发布了相应网段筛选能力的 IPv4 维度支持 in_subnet 和 not_in_subnet，CIDR 字符串字面量由模型在检查时验证。
 
 ### 关系绑定与管道组合
 
-先前用 `data selected = query! { ... };` 定义的普通远端表可直接在后续 `query!` 内作为管道输入或关联对象。只供远端组合时，计划保留完整结果与身份。显式的排序和限行仍然生效。交给表格或取值时另行检查返回上界。
+后续查询还可以用普通关系计划作为 `connect` 或 `exists` 的参照输入。需要展示同一批数据时，将 `fit_to_view()` 或 `pivot()` 放到独立的展示分支。
 
 let 和后置 .as! 声明关系绑定。模型节点和派生结果可按完整身份匹配。左侧允许使用模型发布的可空所属对象引用。连接的空值策略决定未匹配行的保留与排除。完整键逐项相等才匹配，任一分量为空时 `exists` 为假，`!exists` 为真。用 `connect(deny_none(right))` 取右列，用 `filter(exists(right))` 或 `filter(!exists(right))` 按完整身份筛选。跨端点用 `connect(deny_none(Relation), right)` 或 `filter(exists(Relation, right))`。
 
@@ -297,7 +322,7 @@ answer tree! { Answer [
 | connect(allow_none(right)) | 完整身份，右键非空且唯一 | 保留全部左行，新增右列为 Option(T) |
 | group_by | Table(S)，分组键有效 | 分组计划，由 project 定义聚合结果 |
 | order_by | 字段具有比较能力 | 保留 Schema 和上界，建立排序契约 |
-| top(n[, ...tie_breakers]) | 已有排序或至多一行，n 为 1..500 | Table(S)，上界为原上界与 n 的较小值，探测第 n + 1 行边界并列并提供 has_boundary_tie |
+| top(n[, ...tie_breakers]) | 已有排序或至多一行，n 为正整数字面量，物化时检查结果上界 | Table(S)，上界为原上界与 n 的较小值，探测第 n + 1 行边界并列并提供 has_boundary_tie |
 | fit_to_view() | 已有排序或至多一行 | Viewport(S)，交给展示组件自动适配（Table 在 Answer 前 10 条、在 Report 前 20 条，图表前 100 条），附精确 total_count |
 | into_opt() | 已证明至多一行 | Option(S)，至多一行 |
 | into_one() | 已证明恰好一行 | S，单行记录 |
