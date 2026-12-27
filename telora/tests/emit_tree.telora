@@ -1,0 +1,131 @@
+use crate::binding as binding;
+use crate::emit_tree as emit_tree;
+use crate::js as js;
+use crate::output as output;
+use crate::scalar as scalar;
+use crate::syntax as syntax;
+use std::array as array;
+use std::dict as dict;
+use std::json as json;
+use std::string as string;
+use std::test as test;
+use std::value::{Value};
+
+def compile_with: Fn(String,Array(scalar::Component)) -> Array(js::Node) = fn(source,components) {
+    let tree = syntax::parse(source);
+    if tree.errors != [] {fail!("invalid fixture",tree.errors)} else { () };
+    let b = output::lower(tree,binding::bind(tree),[])[0];
+    let items = match b.operation {output::Operation::Tree(ns) => ns,_ => fail!("expected tree")};
+    let inference = {name:b.name,role:b.role,at:b.at,list:None,scalar:None,steps:[],declared:None,components,
+        record:None,shape:None,fields:[],guards:[],logical:Some("TreeNodes"),nullable:Some(False),errors:[]}.ty!(scalar::Inference);
+    emit_tree::emit(b,items,{inference,locals:[],viewports:[]}.ty!(js::Context))
+};
+
+def compile: Fn(String) -> Array(js::Node) = fn(source) {compile_with(source,[])};
+
+def find: Fn(Array(js::Node),String) -> js::Node = fn(nodes,id) {
+    match array::find(nodes,fn(n) {n.id == id}) {Some(n) => n,None => fail!("missing node",id)}
+};
+
+pub def conditional: test::Test = test::should_ok(fn() {
+    let ns = compile(`answer tree! { Answer [if flag ["yes", "ok"] else []] };`);
+    let choice = find(ns,"answer#0#0");
+    let edges = Value::Object(dict::from_pairs(choice.extra));
+    let expected = json::parse(`{"input":"answer#0#0#input","yes":"answer#0#0#yes","no":"answer#0#0#no"}`).unwrap!();
+    let root = find(ns,"answer");
+    if choice.kind != "if" || choice.expr.depends != [] || edges != expected || root.expr.depends != [choice.id] ||
+        !string::contains(root.expr.code,"...") || find(ns,"answer#0#0#no").expr.code != "[]" ||
+        find(ns,"answer#0#0#yes").expr.code != `["yes","ok"]` {fail!("conditional sequence",ns)} else { () }
+});
+
+pub def nested_slots: test::Test = test::should_ok(fn() {
+    let ns = compile(`answer tree! { Answer [if let Some(r) = outer [
+      if let Some(r) = inner [UseValue(ref=r.x)] else [UseValue(ref=r.y)]
+    ] else [UseValue(ref=other)]] };`);
+    let outer = find(ns,"answer#0#0");
+    let inner = find(ns,"answer#0#0#yes#0");
+    let edges = Value::Object(dict::from_pairs(outer.extra));
+    let expected = json::parse(`{"input":"answer#0#0#input","some":{"bind":"answer#0#0#bind","root":"answer#0#0#yes"},"none":{"root":"answer#0#0#no"}}`).unwrap!();
+    if outer.kind != "match" || inner.kind != "match" || edges != expected ||
+        find(ns,"answer#0#0#yes#0#yes").expr.reads != ["local.answer#0#0#yes#0#bind"] ||
+        find(ns,"answer#0#0#yes#0#no").expr.reads != ["local.answer#0#0#bind"] ||
+        find(ns,"answer#0#0#no").expr.depends != ["other"] || find(ns,"answer#0#0#no").expr.reads != [] ||
+        find(ns,"answer").expr.depends != [outer.id] {fail!("branch isolation",ns)} else { () }
+});
+
+def figure: Fn(String,Int,String,String) -> scalar::Component = fn(name,at,source,logical) {
+    let data = {at,logical,nullable:False,scalar:None,source:Some(source),labels:[],zoom:False}.ty!(scalar::InputType);
+    {at,end:at,name,inputs:[data],errors:[],error_spans:[]}
+};
+
+pub def chosen_variant: test::Test = test::should_ok(fn() {
+    let ns = compile_with(`answer tree! { Answer [Table(data=rows)] };`,[figure("Table",23,"rows#complete","table")]);
+    let root = find(ns,"answer");
+    if root.expr.depends != ["rows#complete"] || array::length(ns) != 1 {fail!("wrong display variant")} else { () }
+});
+
+pub def independent_views: test::Test = test::should_ok(fn() {
+    let source = `answer tree! { Answer [Table(data=rows), LineChart(data=rows, spec={x:$.ts})] };`;
+    let ns = compile_with(source,[figure("Table",23,"rows","viewport"),figure("LineChart",41,"rows","viewport")]);
+    let data = js::node("rows","query",0,js::dep("window"),[("plan",Value::String("rows"))]);
+    let requests = array::map(["answer#0#0#page","answer#0#1#page"],fn(id) {
+        emit_tree::viewport(find(ns,id),data,{default_limit:20,max_limit:37,has_overview:False,business_pivot:None})
+    });
+    let views = emit_tree::views(requests);
+    let window = fn(key:String) {js::get(js::get(js::get(views,key),"state"),"windowSize")};
+    if js::get(window("answer#0#0"),"initial") != Value::Int(10) ||
+        js::get(window("answer#0#1"),"initial") != Value::Int(37) ||
+        js::get(window("answer#0#1"),"max") != Value::Int(37) ||
+        find(ns,"answer").expr.depends != ["answer#0#0#page","answer#0#1#page"] ||
+        array::any(requests,fn(n) {n.expr.depends != ["window"] || n.expr.reads != ["state.offset","state.windowSize"]}) {
+        fail!("viewport contract",views)
+    } else { () }
+});
+
+pub def paths: test::Test = test::should_ok(fn() {
+    let src = `answer tree! { Answer [if on [p ["a"]] else [p ["b"]], hr] };`;
+    let nodes = compile(src);
+    let check = fn(id:String,view:String) {
+        let code = find(nodes,id).expr.code;
+        if !string::contains(code,js::quote(view)) {fail!("unstable view path",code)} else { () }
+    };
+    check("answer#0#0#yes","answer#0#0#yes#0");
+    check("answer#0#0#no","answer#0#0#no#0");
+    check("answer","answer#0#1");
+    if nodes != compile(src) {fail!("nondeterministic tree")} else { () }
+});
+
+pub def reference_labels: test::Test = test::should_ok(fn() {
+    let ns = compile(`answer tree! { Answer [if let Some(r) = row [UseValue(ref=(r).ts)] else []] };`);
+    let yes = find(ns,"answer#0#0#yes").expr;
+    if !string::contains(yes.code,`refPath:["r","ts"]`) || yes.reads != ["local.answer#0#0#bind"] {
+        fail!("source label must survive local binding",yes)
+    } else { () }
+});
+
+pub def same_page_labels: test::Test = test::should_ok(fn() {
+    let c = figure("Table",23,"rows","viewport");
+    let entry = c.inputs[0];
+    let input = entry <~ {labels:[{field:"id",source:Some("rows"),key_column:"id",columns:["title"],same_viewport:True}]};
+    let ns = compile_with(`answer tree! { Answer [Table(data=rows,spec={
+        value_labels:{id:$.id.lookup!(rows,["title"]) |> unwrap_or("other")}
+    })] };`,[c <~ {inputs:[input]}]);
+    let root = find(ns,"answer").expr;
+    if root.depends != ["answer#0#0#page"] || !string::contains(root.code,`fallback:"other"`) ||
+        !string::contains(root.code,`labelColumns:["title"]`) {fail!("unexpected label demand",root)} else { () }
+});
+
+pub def overview_window: test::Test = test::should_ok(fn() {
+    let query = js::node("rows","query",0,js::merge("",[]),[("plan",Value::String("rows"))]);
+    let maximum = fn(proven:Bool,available:Bool) {
+        let chart = figure("LineChart",23,"rows","viewport");
+        let proof = chart <~ {inputs:[chart.inputs[0] <~ {zoom:proven}]};
+        let nodes = compile_with(`answer tree! { Answer [LineChart(data=rows,spec=cfg)] };`,[proof]);
+        let req = find(nodes,"answer#0#0#page");
+        let node = emit_tree::viewport(req,query,{default_limit:10,max_limit:100,has_overview:available,business_pivot:None});
+        let state = js::get(js::get(emit_tree::views([node]),"answer#0#0"),"state");
+        js::get(js::get(state,"windowSize"),"max")
+    };
+    if maximum(True,True) != Value::Int(9007199254740991) || maximum(False,True) != Value::Int(100) ||
+        maximum(True,False) != Value::Int(100) {fail!("zoom requires component and query evidence")} else { () }
+});

@@ -2,7 +2,8 @@ import {fixtureProgram} from '../packages/dari-core/src/testing/model.ts';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { check, resolve } from '@local/dari-core';
+import { check } from '@local/dari-core';
+import {compile,resolve,closeTestModel} from './support.ts';
 import {openModel} from './legacy-model.ts';
 import {dariHost} from '@local/dari-model';
 
@@ -155,7 +156,7 @@ try {
   `, bridge.model, contextOptions), /does not accept max_rows/);
 
   // 2. Self-data value_labels with Viewport (fit_to_view), Option(String), and repeated consistent keys
-  const selfLabelProg = check(`
+  const selfLabelProg = compile(`
     data rows = query! {
       from(ic::NETWORK_DEVICE as d)
       |> project({ id: d.id, name: d.name, ip: d.ip_address })
@@ -170,7 +171,7 @@ try {
         })
       ]
     };
-  `, bridge.model, { host: dariHost });
+  `);
   assert.ok(selfLabelProg);
 
   const mockSelfModel = {
@@ -248,3 +249,5 @@ try {
 } finally {
   await bridge.close();
 }
+
+await closeTestModel();

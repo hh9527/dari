@@ -1,3 +1,4 @@
+import {compile as compileLocal,resolve as resolveLocal,closeTestModel,testExecutor} from './support.ts';
 import {fixtureProgram} from '../packages/dari-core/src/testing/model.ts';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -15,7 +16,7 @@ import {renderInfo} from '../packages/dari-model/src/info-receipt.ts';
 import type {SemanticGraph} from '../packages/dari-model/src/knowledge-graph.ts';
 
 const evalExpr = async (expr: string) =>
-  (await resolve(check(`data x = ${expr}; answer tree! { Answer [UseValue(ref = x)] };`))).values.x;
+  (await resolveLocal(compileLocal(`data x = ${expr}; answer tree! { Answer [UseValue(ref = x)] };`))).values.x;
 
 // 1. at_time: HH:MM, HH:MM:SS, DST transition, invalid time rejection
 assert.equal(
@@ -116,7 +117,11 @@ answer tree! {
   ]
 };
 `;
-const pivotRes = await resolve(check(pivotSrc, model), {}, {model});
+check(pivotSrc,model);
+const pivotProgram=compileLocal(pivotSrc.replace('Sample as s','ic::NETWORK_DEVICE_KPI as s')
+ .replace('s.id,','s.device_name,').replace('s.hour, port: s.port','s.device_name, port: s.parent_id')
+ .replace('sum(s.rate)','count()').replace('|> pivot(', '|> order_by(asc($.hour)) |> top(8) |> pivot('));
+const pivotRes=await resolveLocal(pivotProgram,{}, {model:{...testExecutor,execute:model.execute}});
 assert.match(pivotRes.answer, /\| 06:00 \| 42 \|/);
 assert.match(pivotRes.answer, /\| hour \| Port-1 \|/);
 
@@ -206,7 +211,7 @@ assert.match(renderInfo({}, {data: {items: [{id: 'ic::MB', kind: 'Type', facts: 
 {
   const durationExpr = await evalExpr('days(2) + hours(3) - minutes(30)');
   assert.equal(durationExpr, (2 * 86400 + 3 * 3600 - 30 * 60) * 1000);
-  const durHtml = (await resolve(check(`
+  const durHtml = (await resolveLocal(compileLocal(`
     data d1 = days(7);
     data d2 = minutes(90);
     data d0 = milliseconds(0);
@@ -232,8 +237,8 @@ assert.match(renderInfo({}, {data: {items: [{id: 'ic::MB', kind: 'Type', facts: 
   assert.equal(await evalExpr('Ratio(0.8) == Percent(80)'), true);
   assert.equal(await evalExpr('Percent(98) > Ratio(0.95)'), true);
   assert.equal(await evalExpr('ratio(GB(1), MB(500))'), 2);
-  await assert.rejects(() => evalExpr('Percent(80) == MB(80)'), /Cannot compare/);
-  await assert.rejects(() => evalExpr('Percent(50) + Ratio(0.2)'), /does not allow Add/);
+  await assert.rejects(() => evalExpr('Percent(80) == MB(80)'), /cannot compare Percent with MB: incompatible dimensional families/);
+  await assert.rejects(() => evalExpr('Percent(50) + Ratio(0.2)'), /Percent does not support [+] in arithmetic/);
   await assert.rejects(() => evalExpr('MB(500) + GB(1)'), /unit|compatible|type/i);
 
 }
@@ -263,7 +268,8 @@ try {
     function compile(source:string){
       integration.bridge.startProofs();
       try {
-        const program=check(source,integration.checker,integration.options);
+        check(source,integration.checker,integration.options);
+        const program=integration.checkProgram(source);
         const requests=integration.bridge.proofs().resolutions;
         assert.equal(requests.length,1);
         const [key,result]=requests[0];
@@ -273,7 +279,7 @@ try {
         return {program,proofs,displays};
       } finally {integration.bridge.resetProofs();}
     }
-    const run=(program:ReturnType<typeof check>)=>resolve(program,{}, {model:integration.executor,
+    const run=(program:ReturnType<typeof integration.checkProgram>)=>resolve(program,{}, {model:integration.executor,
       contextContractId:integration.options.contextContractId,context:{epochMillis:end,timeZone:'Asia/Shanghai'}});
     const timeSource=`
       data ctx=context! {now:Context::Now};
@@ -353,3 +359,5 @@ try {
 } finally {rmSync(directory,{recursive:true,force:true});}
 
 console.log('Categories 1-4 core & model fixes passed');
+
+await closeTestModel();

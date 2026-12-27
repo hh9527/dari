@@ -41,6 +41,21 @@ data topname = query! {
 
 宿主可将 contextContractId 与检查结果绑定，执行时必须携带相同身份；输入和 context 不接受 Schema 未声明的字段。上下文字段及身份由集成方声明。
 
+`input()` 的 `Schema` 字段可以声明为记录或可空记录。普通路径可以逐层读取非空记录，如 `params.key.id`。`map_opt` 从可空记录开始选择标量字段。下面的 `selected` 类型是 `Option(Int)`，当 `item`、`nested` 或 `value` 为空时返回空值，数值 `0` 会保留。
+
+```dari
+type Leaf = Schema({value: Option(Int)});
+type Item = Schema({nested: Option(Leaf)});
+type Payload = Schema({item: Option(Item)});
+data request: Payload = input();
+data selected = map_opt(request.item, $.nested?.value);
+answer tree! { Answer [UseValue(ref = selected)] };
+```
+
+`?` 紧跟可空字段。把上例改成 `$.nested.value` 会因跨过可空记录而被拒绝。若将 `nested` 声明为非空 `Leaf`，则应写 `$.nested.value`。
+
+关系行仍只接受标量列。`Table(Payload)`、`table([request])` 和在 `query!` 中直接投影 `request.item` 都会被拒绝。需要用嵌套输入参与查询时，先用独立的 `data` 声明取得标量，再按模型的参数类型和可空性规则使用。
+
 ## 证明契约
 
 模型通过 check_type 证明 query!，返回输出 Schema、上界和已验证的参数化计划。模型不支持的组合在相关算子位置报错。运行时绑定参数、执行已证明的计划并检查结果。交付上界与计算成本分别由模型和后端约束。

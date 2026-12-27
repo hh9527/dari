@@ -1,5 +1,5 @@
 // Migration oracle for the old TypeScript checker. Never imported by published packages.
-import {canonicalIntent,ModelCheckFailure,type ModelCheckPort,type InputOrigin,type Node} from '@local/dari-core';
+import {builtinTypes,canonicalIntent,ModelCheckFailure,type ModelCheckPort,type InputOrigin,type Node} from '@local/dari-core';
 import {buildModelSession,openModelSession,type WireTemplate,type QueryExternal,type Outcome,type CompiledQuery} from '../packages/dari-model/src/telora-model.ts';
 import {integrateModel,configuration} from '../packages/dari-model/src/dari-integration.ts';
 import type {ModelDialect} from '../packages/dari-model/src/dialect.ts';
@@ -48,7 +48,15 @@ function attachLegacy(session:Awaited<ReturnType<typeof buildModelSession>>){
         const response:{accepted:boolean;queries:Outcome<CompiledQuery>[];variants:Outcome<CompiledQuery>[]}=resolve('compile_program',input,origins);
         if(response.queries.length!==program.queries.length)
             throw Error('Incomplete program proof');
-        const environment=[...program.environment];
+        // Legacy fixtures describe parameters by logical name only. Supply the
+        // verified environment locally without changing the recorded request.
+        const environment:QueryExternal[]=program.environment.map(entry=>{
+            const {logical}=entry;
+            const storage=contract.types.find(t=>t.logical===logical)?.storage??logical;
+            const type=entry.type??builtinTypes[logical]??model.quantityTypes?.[logical]??
+                bridge.decodeScalar({...entry,storage});
+            return {...entry,type};
+        });
         const queries=response.queries.map((item,index)=>{
             if(item.name!==program.queries[index].name)throw Error('Unexpected program declaration');
             const result=item.result?verifyQuery(item.result,environment):undefined;
@@ -66,7 +74,8 @@ function attachLegacy(session:Awaited<ReturnType<typeof buildModelSession>>){
                 const alias=program.projections?.some(p=>p.source===item.name&&p.optional===lift&&
                     (p.member===member&&p.name===name||!lift&&!p.member&&path(p.name)===name));
                 if(!direct&&!alias)throw Error('Invalid query export path');
-                environment.push({name,logical:col.logical,nullable:lift||col.nullable});
+                environment.push({name,logical:col.logical,nullable:lift||col.nullable,
+                    type:bridge.decodeScalar({...col,storage:col.type,nullable:!!col.nullable})});
             }
             return {...item,result};
         });

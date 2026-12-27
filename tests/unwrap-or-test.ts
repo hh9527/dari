@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {check,show} from '../packages/dari-core/src/compiler.ts';
-import {resolve} from './support.ts';
+import {closeTestModel,checkSummary,compile,resolve} from './support.ts';
 const db=new DatabaseSync(':memory:');
 let calls=0;
-const host={contractId:'unwrap-test',components:[],reportStyle:'',checkFigure(){},renderFigure(){return {kind:'table' as const,content:''};},functions:{fallback:{check(){return {kind:'scalar',name:'Int'};},run(){calls++;return 7;}}}};
 try{
- for(const expr of ['request.n |> unwrap_or(fallback())']){
-  const program=check(`data request:Schema({n:Option(Int)})=input();data prepared={n:${expr}};answer tree! {Answer [UseValue(ref=prepared.n)]};`,undefined,{host});
+ for(const expr of ['request.n |> unwrap_or(3 + 4)']){
+  const program=compile(`data request:Schema({n:Option(Int)})=input();data prepared={n:${expr}};answer tree! {Answer [UseValue(ref=prepared.n)]};`);
+  const execution=program.execution!;
+  program.execution={...execution,invoke(id,ix){
+   const pure=ix.pure as typeof import('../packages/dari-core/src/pure.ts').pure;
+   return execution.invoke(id,{...ix,pure:{...pure,binary(...args:Parameters<typeof pure.binary>){calls++;return pure.binary(...args);}}});
+  }};
   calls=0;assert.equal((await resolve(program,{request:{n:42}})).answer,'*42*');assert.equal(calls,0);
   assert.equal((await resolve(program,{request:{n:null}})).answer,'*7*');assert.equal(calls,1);
  }
@@ -30,10 +34,12 @@ data certain = True && False;
 data negated = !request.a;
 answer tree! { Answer [UseValue(ref = both), UseValue(ref = either), UseValue(ref = negated)] };
 `;
-const logic = check(logicSource);
-assert.equal(show(logic.bindings.get('both')!.type),'Option(Bool)');
-assert.equal(show(logic.bindings.get('certain')!.type),'Bool');
-assert.equal(show(logic.bindings.get('negated')!.type),'Option(Bool)');
+const {declarations}=checkSummary(logicSource);
+const logic = compile(logicSource);
+assert.equal(show(declarations.get('both')!.type),'Option(Bool)');
+assert.equal(show(declarations.get('certain')!.type),'Bool');
+assert.equal(logic.bindings.has('certain'),false);
+assert.equal(show(declarations.get('negated')!.type),'Option(Bool)');
 const logicDb = new DatabaseSync(':memory:');
 try {
  for (const a of [null, true, false]) {
@@ -55,9 +61,10 @@ data request: Schema({a: Option(String), b: Option(String)}) = input();
 data selected: Option(String) = request.a |> or(request.b);
 answer tree! { Answer [UseValue(ref = selected)] };
 `;
-const fallback = check(fallbackSource);
+const fallback = compile(fallbackSource);
 for (const [a,b,selected] of [['left','right','left'],['','right',''],[null,'right','right'],[null,null,null]]) {
  assert.equal((await resolve(fallback,{request:{a,b}})).values.selected,selected);
 }
 assert.throws(()=>check(fallbackSource.replace('or(request.b)','or("default")')),/fallback requires Option\(String\)/);
 assert.throws(()=>check(fallbackSource.replace('b: Option(String)','b: Option(Int)')),/fallback requires Option\(String\); got Option\(Int\)/);
+await closeTestModel();

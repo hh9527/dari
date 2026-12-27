@@ -1,26 +1,31 @@
-import {builtinTypes,instantWireCodec,type Program,type HostPort,type ValueCodec} from '@local/dari-core';
+import {createHash} from 'node:crypto';
+import {builtinTypes,instantWireCodec,type Binding,type RuntimeProgram,type Program,type HostPort,type Type,type ValueCodec} from '@local/dari-core';
 import {primaryCodecs} from '@local/dari-core/codecs';
 import {makeCodec,type CodecDescriptors} from './codec-descriptors.ts';
+import {loadArtifact,validateArtifact} from './artifact-loader.ts';
 import type {ModelDialect} from './dialect.ts';
+import type {CompiledQuery} from './telora-model.ts';
 
+type Execution=RuntimeProgram['execution'];
+export type Plan=Pick<CompiledQuery,'plan'|'parameters'|'constants'|'dependencies'>;
+type Manifest<P>={version:1;type_names:string[];contract_id:string;dialect:ModelDialect;root:'answer';nodes:Execution['manifest']['nodes'];
+ plans:Record<string,P>;views:Record<string,{state:Record<string,{kind:'int';initial:number;min:number;max?:number}>}>};
+export type EmitterArtifact={manifest:Manifest<{batch:string}>;executable:string};
+export type Generated={manifest:Manifest<Plan>;executable:string};
 type CodecRef = {builtin:string} | {descriptor:CodecDescriptors['codecs'][number]};
-// This is a structured-clone graph on a private worker channel. References
-// are keyed by object identity so a user record cannot impersonate a codec.
-export type CompiledProgram = {
- version:1;
- dialect:ModelDialect;
- hostContractId:string;
- modelContractId:string;
- modelImplementationId:string;
- contextContractId:string;
- source:string;
- answer:string;
- warnings:Program['warnings'];
- bindings:Map<string,unknown>;
- types:Map<string,unknown>;
- codecs:Map<object,CodecRef>;
- enums:Set<object>;
- dictionaries:Set<object>;
+type Descriptor=Omit<Type,'fields'|'inner'|'meanResult'|'input'|'output'|'codec'>&{
+ fields?:Record<string,number>;inner?:number;meanResult?:number;input?:number;output?:number;
+ codec?:CodecRef;operations?:ValueCodec['operations'];
+};
+export type Statement<T>={checked:Plan['plan'];constants:Map<number,unknown>;parameterTypes:Map<number,T>};
+type Slot<T>=Omit<Binding,'ast'|'parameters'|'result'|'type'|'modelPlan'>&{at:number;owner:string;type:T;
+ result?:Omit<NonNullable<Binding['result']>,'element'>&{element:T};planId?:string;parameterTypes?:Map<number,T>};
+type Presentation<T>={owner:string;at:number;name:string;resolvedType?:T};
+type Slots<T>={bindings:Map<string,Slot<T>>;presentation:Map<number,Presentation<T>>;types:Map<string,T>};
+type Contracts={modelContractId:string;modelImplementationId:string;contextContractId:string;answer:string;warnings:Program['warnings']};
+export type Layout=Slots<Type>&Contracts&{source:string;host:HostPort};
+export type CompiledProgram=Generated&Slots<number>&Contracts&{
+ format:'dari-js';version:2;dialect:ModelDialect;hostContractId:string;sourceDigest:string;integrity:string;descriptors:Descriptor[];
 };
 
 function builtins(host:HostPort){
@@ -32,75 +37,100 @@ function builtins(host:HostPort){
  return codecs;
 }
 
-export function packProgram(p:Program,dialect:ModelDialect,descriptors:CodecDescriptors,modelCodecs:Record<string,ValueCodec>):CompiledProgram {
- if(!p.host||!p.modelContractId||!p.modelImplementationId||!p.contextContractId)throw Error('Missing program contracts');
- const refs=new Map<ValueCodec,CodecRef>();
- for(const [builtin,codec] of builtins(p.host))refs.set(codec,{builtin});
- for(const {key,codec} of descriptors.types)refs.set(modelCodecs[key],{descriptor:descriptors.codecs[codec]});
- const codecs=new Map<object,CodecRef>(),enums=new Set<object>(),dictionaries=new Set<object>();
- const seen=new Map<object,unknown>(),calls=new Set<string>();
- function copy(value:any):any {
-  if(typeof value==='function'||typeof value==='symbol')throw Error('Unexpected capability in compiled program');
-  if(value===null||typeof value!=='object')return value;
-  if(seen.has(value))return seen.get(value);
-  if(value instanceof Map){
-   const result=new Map();seen.set(value,result);
-   for(const [k,v] of value)result.set(copy(k),copy(v));
-   return result;
-  }
-  if(Array.isArray(value)){
-   const result:unknown[]=[];seen.set(value,result);
-   for(const v of value)result.push(copy(v));
-   return result;
-  }
-  if(Object.getPrototypeOf(value)!==Object.prototype&&Object.getPrototypeOf(value)!==null)throw Error('Unsupported compiled value');
-  const result=Object.create(null);seen.set(value,result);
-  if(Object.getPrototypeOf(value)===null)dictionaries.add(result);
-  if(value.k==='call')calls.add(value.name);
-  if(value[Symbol.for('dari.enum')]===true)enums.add(result);
-  // Measured types and Instant wire encodings may wrap a base codec.
-  if(typeof value.parse==='function'&&typeof value.decode==='function'&&typeof value.encode==='function'){
-   const ref=refs.get(value)??[...refs].find(([c])=>c.parse===value.parse&&c.decode===value.decode&&c.encode===value.encode)?.[1];
-   if(!ref)throw Error('Unregistered runtime codec');
-   codecs.set(result,ref);
-   if(value.operations)result.operations=copy(value.operations);
-   return result;
-  }
-  for(const [key,v] of Object.entries(value))result[key]=copy(v);
-  return result;
- }
- const bindings=copy(p.bindings);
- // Only constructors called by this program need name lookup at runtime.
- const types=new Map<string,unknown>();
- for(const name of calls)if(p.types.has(name))types.set(name,copy(p.types.get(name)));
- return {version:1,dialect,hostContractId:p.host.contractId,modelContractId:p.modelContractId,
-  modelImplementationId:p.modelImplementationId,contextContractId:p.contextContractId,
-  source:p.source,answer:p.answer,warnings:p.warnings,bindings,types,codecs,enums,dictionaries};
+const digest=(s:string)=>createHash('sha256').update(s).digest('hex');
+// Origin is restricted to the private compiler channel. The digest detects
+// corruption in transit, including changes to physical bindings or contracts.
+function checksum(data:Omit<CompiledProgram,'integrity'>){
+ return digest(JSON.stringify(data,(_,value)=>value instanceof Map?[...value]:value));
 }
 
-export function loadProgram(input:CompiledProgram,source:string,dialect:ModelDialect,implementationId:string,host:HostPort,contextContractId:string):Program {
- if(input.version!==1||input.source!==source||input.dialect!==dialect||input.hostContractId!==host.contractId||
-    input.contextContractId!==contextContractId||input.modelImplementationId!==implementationId||!input.modelContractId)
+function mapFields<T,U>(fields:Record<string,T>,map:(value:T)=>U){
+ return Object.fromEntries(Object.entries(fields).map(([key,value])=>[key,map(value)]));
+}
+function mapSlots<T,U>(layout:Slots<T>,map:(value:T)=>U):Slots<U>{
+ const bindings=new Map<string,Slot<U>>();
+ for(const [name,{type,result,parameterTypes,...slot}] of layout.bindings){
+  bindings.set(name,{...slot,type:map(type),result:result&&{...result,element:map(result.element)},
+   parameterTypes:parameterTypes&&new Map([...parameterTypes].map(([i,t])=>[i,map(t)]))});
+ }
+ const presentation=new Map<number,Presentation<U>>();
+ for(const [at,{resolvedType,...meta}] of layout.presentation){
+  presentation.set(at,{...meta,resolvedType:resolvedType===undefined?undefined:map(resolvedType)});
+ }
+ return {bindings,presentation,types:new Map([...layout.types].map(([name,t])=>[name,map(t)]))};
+}
+
+// All edges in the flat descriptor table point backwards. No compiler objects,
+// source expressions or object-identity registrations cross the worker channel.
+export function sealArtifact(layout:Layout,generated:Generated,dialect:ModelDialect,descriptors:CodecDescriptors,modelCodecs:Record<string,ValueCodec>):CompiledProgram {
+ const {host,source,modelContractId,modelImplementationId,contextContractId,answer,warnings}=layout;
+ validateArtifact(generated,{contract_id:modelContractId,dialect});
+ const refs=new Map<ValueCodec,CodecRef>();
+ for(const [builtin,codec] of builtins(host))refs.set(codec,{builtin});
+ for(const {key,codec} of descriptors.types)refs.set(modelCodecs[key],{descriptor:descriptors.codecs[codec]});
+ const table:Descriptor[]=[],ids=new Map<Type,number>();
+ function describe(t:Type):number {
+  const known=ids.get(t);if(known!==undefined)return known;
+  const {codec,inner,fields,meanResult,input,output,...base}=t;
+  const d:Descriptor={...base,fields:fields&&mapFields(fields,describe),inner:inner&&describe(inner),
+   meanResult:meanResult&&describe(meanResult),input:input&&describe(input),output:output&&describe(output)};
+  if(codec){
+   d.codec=refs.get(codec)??[...refs].find(([c])=>c.parse===codec.parse&&c.decode===codec.decode&&c.encode===codec.encode)?.[1];
+   if(!d.codec)throw Error('Unregistered runtime codec '+t.name);
+   d.operations=codec.operations;
+  }
+  const id=table.push(d)-1;ids.set(t,id);return id;
+ }
+ const slots=mapSlots(layout,describe);
+ const data:Omit<CompiledProgram,'integrity'>={format:'dari-js',version:2,...generated,dialect,hostContractId:host.contractId,
+  modelContractId,modelImplementationId,contextContractId,sourceDigest:digest(source),answer,warnings,...slots,descriptors:table};
+ return {...data,integrity:checksum(data)};
+}
+
+export type ActiveProgram=Omit<RuntimeProgram,'statement'>&Pick<Layout,'warnings'>&{statement(id:string):Statement<Type>};
+// Both preview and execution use the loader's immutable physical plan. Slots
+// retain only the compiler's parameter codecs and a reference to that plan.
+export function activate(layout:Layout,execution:Execution,sourceDigest=digest(layout.source)):ActiveProgram {
+ const plans=execution.manifest.plans as Readonly<Record<string,Plan>>;
+ for(const [id,{plan}] of Object.entries(plans)){
+  const b=layout.bindings.get(id);
+  if(b?.planId!==id||!b.parameterTypes||plan.receipt?.contractId!==layout.modelContractId||
+     plan.receipt.inputDigest!==b.type.evidence?.inputDigest)throw Error('Invalid query receipt '+id);
+ }
+ for(const b of layout.bindings.values())if(b.kind==='model'&&(!b.planId||!Object.hasOwn(plans,b.planId)))throw Error('Missing query plan '+b.owner);
+ function statement(id:string):Statement<Type>{
+  const parameterTypes=layout.bindings.get(id)?.parameterTypes;
+  if(!parameterTypes||!Object.hasOwn(plans,id))throw Error('Undeclared query plan '+id);
+  const {plan:checked,constants:literals}=plans[id];
+  const constants=new Map(literals.map(({index,value,factor})=>[index,factor==null?value:Number(value)*factor]));
+  return {checked,constants,parameterTypes};
+ }
+ return {...layout,sourceDigest,execution,statement};
+}
+export function openArtifact(input:CompiledProgram,source:string|undefined,dialect:ModelDialect,implementationId:string,host:HostPort,contextContractId:string):ActiveProgram {
+ if(input.format!=='dari-js'||input.version!==2||typeof input.sourceDigest!=='string'||!/^[a-f0-9]{64}$/.test(input.sourceDigest)||
+    (source!==undefined&&input.sourceDigest!==digest(source))||input.dialect!==dialect||input.hostContractId!==host.contractId||
+    input.contextContractId!==contextContractId||input.modelImplementationId!==implementationId||!input.modelContractId||input.modelContractId!==input.manifest.contract_id)
   throw Error('Compiled program does not match source or execution contracts');
- for(const binding of input.bindings.values()){
-  const {kind,modelPlan}=binding as {kind:string;modelPlan?:{checked?:{receipt?:{contractId?:string}}}};
-  if(kind==='model'&&modelPlan?.checked?.receipt?.contractId!==input.modelContractId)
-   throw Error('Query receipt does not match execution contracts');
+ const {integrity,...p}=structuredClone(input);
+ if(integrity!==checksum(p))throw Error('Compiled program integrity mismatch for execution contracts');
+ const execution=loadArtifact(p,{contract_id:p.modelContractId,dialect});
+ const known=builtins(host),table:Type[]=[];
+ function type(id:number):Type {
+  if(!Number.isSafeInteger(id)||id<0||id>=table.length)throw Error('Invalid runtime type descriptor');
+  return table[id];
  }
- // Viewport requests can share one cached artifact. Never attach functions
- // or mutable execution state to that artifact, including on failed loads.
- const p=structuredClone(input);
- for(const dict of p.dictionaries)Object.setPrototypeOf(dict,null);
- const known=builtins(host);
- for(const [target,ref] of p.codecs){
-  const codec='builtin' in ref?known.get(ref.builtin):makeCodec(ref.descriptor,primaryCodecs);
-  if(!codec)throw Error('Unknown runtime codec');
-  const operations=(target as ValueCodec).operations;
-  Object.assign(target,codec,operations?{operations}:{});
+ const child=(id?:number)=>id===undefined?undefined:type(id);
+ for(const {codec:ref,operations,fields,inner,input,output,meanResult,...base} of p.descriptors){
+  const t:Type={...base,fields:fields&&mapFields(fields,type),inner:child(inner),input:child(input),output:child(output),meanResult:child(meanResult)};
+  if(ref){
+   const codec='builtin' in ref?known.get(ref.builtin):makeCodec(ref.descriptor,primaryCodecs);
+   if(!codec)throw Error('Unknown runtime codec');
+   t.codec=operations?{...codec,operations}:codec;
+  }
+  table.push(t);
  }
- for(const value of p.enums)Object.defineProperty(value,Symbol.for('dari.enum'),{value:true});
- if((p.bindings.get(p.answer) as {type?:{kind:string}})?.type?.kind!=='answer')throw Error('Missing checked answer');
- return {source,answer:p.answer,bindings:p.bindings as Program['bindings'],types:p.types as Program['types'],
-  modelContractId:p.modelContractId,modelImplementationId:implementationId,contextContractId,host,
-  references:[],treeNodes:[],warnings:p.warnings};
+ const slots=mapSlots(p,type);
+ if(slots.bindings.get(p.answer)?.type.kind!=='answer'||p.answer!==execution.manifest.root)throw Error('Missing checked answer');
+ return activate({source:source??'',answer:p.answer,...slots,modelContractId:p.modelContractId,modelImplementationId:implementationId,contextContractId,host,warnings:p.warnings},execution,p.sourceDigest);
 }

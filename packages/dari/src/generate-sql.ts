@@ -20,15 +20,14 @@ function files(args:string[]) {
 }
 
 async function exportSql(integration:Integration, source:string, context:Context, inputs:Record<string,unknown>) {
-    const program = integration.checkProgram(source);
+    const {program, queries:plans} = integration.previewProgram(source);
     const evaluate = queryParameters(program,inputs,context);
     const sections:string[] = [];
     const queries = [];
-    for (const [name,binding] of program.bindings) {
-        if (binding.kind !== 'model') continue;
-        const parameters = await evaluate(binding.parameters!);
-        for (const total of binding.includeTotal ? [false,true] : [false]) {
-            const {sql,bindings,bindingTypes} = integration.prepare(binding.modelPlan,parameters,total);
+    for (const {id:name,at,plan,includeTotal} of plans) {
+        const parameters = await evaluate(name);
+        for (const total of includeTotal ? [false,true] : [false]) {
+            const {sql,bindings,bindingTypes} = integration.prepare(plan,parameters,total);
             const label = total ? name+'.total' : name;
             const slots:Record<string,unknown> = {};
             const deferred:number[] = [];
@@ -43,7 +42,7 @@ async function exportSql(integration:Integration, source:string, context:Context
                     slots[position] = {type,value};
                 }
             });
-            const line = source.slice(0,binding.ast.at).split('\n').length;
+            const line = source.slice(0,at).split('\n').length;
             queries.push({name:label,line,deferred});
             sections.push(`--- data ${label}\n${sql}\n--- bindings: ${JSON.stringify(slots)}\n`);
         }

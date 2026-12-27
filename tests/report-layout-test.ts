@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { check, resolve } from '../packages/dari-core/src/index.ts';
+import {closeTestModel,compile,resolve} from './support.ts';
+import {check} from '../packages/dari-core/src/index.ts';
 import { dariHost } from '../packages/dari-model/src/dari-host.ts';
 import { readReportPage } from '../packages/dari-model/src/report-archive.ts';
 
@@ -40,7 +41,7 @@ const textNodes = (svg: string): string[] =>
       ]
     };
   `;
-  const prog = check(src, undefined, { host: dariHost });
+  const prog = compile(src);
   const out = await resolve(prog, {}, { interactiveAnswer: true });
   const repHtml = out.artifacts['rep.html'];
   const repSvg = repHtml.match(/<svg\b[\s\S]*?<\/svg>/)?.[0] ?? '';
@@ -86,7 +87,7 @@ const textNodes = (svg: string): string[] =>
       ]
     };
   `;
-  const prog = check(src, undefined, { host: dariHost });
+  const prog = compile(src);
   const out = await resolve(prog, {}, {});
   const svg = out.artifacts['chart_1.svg'];
   assert.ok(!textNodes(svg).includes('120台'), 'explicit labels: false should hide end value labels');
@@ -123,7 +124,8 @@ const textNodes = (svg: string): string[] =>
     };
     answer tree! { Answer [UseReport(ref = rep)] };
   `;
-  const prog = check(src, undefined, { host: pctHost });
+  const prog = compile(src);
+  prog.host=pctHost;
   const out = await resolve(prog, {}, {});
   const repHtml = out.artifacts['rep.html'];
   assert.ok(repHtml.includes('29.62%'));
@@ -170,7 +172,7 @@ const textNodes = (svg: string): string[] =>
       ]
     };
   `;
-  const prog = check(src, undefined, { host: dariHost });
+  const prog = compile(src);
 
   const repOut = await resolve(prog, {}, {});
   const repHtml = repOut.artifacts['rep.html'];
@@ -226,7 +228,7 @@ console.log('Report layout tests passed: SVG title suppression, horizontal wrapp
   `;
 
   for (const mode of ['portrait', 'landscape'] as const) {
-    const out = await resolve(check(paginatedSrc(mode), undefined, { host: dariHost }), {}, {});
+    const out = await resolve(compile(paginatedSrc(mode)), {}, {});
     const repHtml = out.artifacts['rep.html'];
     assert.ok(repHtml.includes(`class="report-deck report-page-${mode}"`), `${mode} deck class`);
     assert.ok(repHtml.includes(`size: A4 ${mode}`), `${mode} @page size`);
@@ -242,7 +244,7 @@ console.log('Report layout tests passed: SVG title suppression, horizontal wrapp
   }
 
   // Explicit scroll mode matches default unpaginated layout
-  const scrollOut = await resolve(check(paginatedSrc('scroll'), undefined, { host: dariHost }), {}, {});
+  const scrollOut = await resolve(compile(paginatedSrc('scroll')), {}, {});
   const scrollHtml = scrollOut.artifacts['rep.html'];
   assert.ok(scrollHtml.includes('class="report-sheet"'));
   assert.ok(!scrollHtml.includes('class="report-deck'));
@@ -255,3 +257,4 @@ console.log('Report layout tests passed: SVG title suppression, horizontal wrapp
   );
   console.log('Report page modes tests passed: scroll/portrait/landscape, top-level hr pagination, nested hr preservation, validation');
 }
+await closeTestModel();

@@ -1,8 +1,10 @@
+import {DeliveryRegistry} from './deliveries.ts';
+export {DeliveryRegistry};
 import {createInterface} from 'node:readline';
 import {createHash} from 'node:crypto';
-import {checkSource} from './integration.ts';
-import {show,type Program} from '@local/dari-core';
-import {resolve,resolveWidgetViewport,validateClientTimeZone} from '@local/dari-core';
+import {checkSource,compileSource} from './integration.ts';
+import {show,type RuntimeProgram} from '@local/dari-core';
+import {resolve,createDelivery,validateClientTimeZone} from '@local/dari-core';
 import {renderDiagnostics} from '@local/dari-core';
 import {loadIntegration,argumentsOf} from './load-integration.ts';
 export async function runService(argv:string[]=process.argv.slice(2),makeIntegration?:(flags:Record<string,string>)=>Promise<import('./integration.ts').Integration>):Promise<void>{
@@ -27,30 +29,59 @@ export async function runService(argv:string[]=process.argv.slice(2),makeIntegra
     if(abiTimeout)break;
    }
   }
- }finally{await integration?.close?.();}
+ }finally{handle?.dispose();await integration?.close?.();}
 }
 
-export function createServiceHandler(integration:import('./integration.ts').Integration,loaded?:Program){
- const programs=new Map<string,Program>();
- return async (request:any)=>{
-   let result:unknown;
-   if(request.method==='inspect'){
-    if(!integration.inspect)throw Error('Integration does not provide inspect');result=await integration.inspect(request.input);
-   }else if(['check','resolve','viewport'].includes(request.method)){
-    if(typeof request.source!=='string'||Buffer.byteLength(request.source)>262144)throw Error('Expected source up to 256 KiB');
-    const key=createHash('sha256').update(JSON.stringify([request.source,integration.checker?.contractId,integration.checker?.implementationId,integration.options?.host?.contractId,integration.options?.contextContractId])).digest('hex');
-    if(loaded&&(loaded.source!==request.source||request.method==='check'))throw Error('Unexpected request for loaded program');
-    let p=loaded??programs.get(key);
-    if(!p){p=checkSource(integration,request.source);if(programs.size>=8)programs.delete(programs.keys().next().value!);programs.set(key,p);}
-    if(request.method==='check' && Object.hasOwn(request,'context'))validateClientTimeZone(p,request.context,request.clientTimeZoneStatus,request.contextPhase==='submit'?'submit':'check');
-    if(request.method==='check')result={types:[...p.bindings].filter(([,b])=>!b.internal).map(([name,b])=>({name,type:show(b.type),...(b.kind==='model'?{maxRows:b.result?.maxRows,keyColumns:b.result?.keyColumns}: {})})),warnings:p.warnings.length?renderDiagnostics(p.source,p.warnings,'Warnings'):undefined};
-    else if(request.method==='viewport'){
-     result=await resolveWidgetViewport(p,request.inputs??{},{widgetId:request.widgetId,offset:request.offset,windowSize:request.windowSize,tableStatistics:false,model:integration.executor,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextContractId:request.contextContractId});
-    }else{
-     const run=await resolve(p,request.inputs??{},{tableStatistics:request.tableStatistics===true,interactiveAnswer:request.interactiveAnswer===true,model:integration.executor,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextContractId:request.contextContractId});
-     result={answer:run.answer,artifacts:run.artifacts,queries:run.queries,dataDocument:run.dataDocument,deliveryId:run.deliveryId,...(request.interactiveAnswer===true?{answerHtml:run.answerHtml,answerWidgets:run.answerWidgets}:{})};
-    }
-   }else throw Error('Unknown DARI service method');
-   return result;
- };
+export function createServiceHandler(integration:import('./integration.ts').Integration,loaded?:RuntimeProgram,registry?:DeliveryRegistry,release?:()=>void){
+ const programs=new Map<string,RuntimeProgram>();
+ const summaries=new Map<string,ReturnType<typeof checkSource>>();
+ const deliveries=registry??new DeliveryRegistry();
+ async function handle(request:any){
+  if(request.method==='viewport')return deliveries.update(request);
+  if(request.method==='release'){deliveries.release(request.deliveryId);return {released:true};}
+  if(request.method==='inspect'){
+   if(!integration.inspect)throw Error('Integration does not provide inspect');
+   return integration.inspect(request.input);
+  }
+  if(request.method!=='resolve'&&request.method!=='check')throw Error('Unknown DARI service method');
+  if(Object.hasOwn(request,'artifact'))throw Error('Service requests cannot supply compiled artifacts');
+  if(loaded&&request.method!=='resolve')throw Error('Unexpected request for loaded program');
+  const {source}=request;
+  if(!loaded||source!==undefined){
+   if(typeof source!=='string'||Buffer.byteLength(source)>262144)throw Error('Expected source up to 256 KiB');
+  }
+  let p=loaded;
+  if(!p){
+   const key=createHash('sha256').update(JSON.stringify([source,integration.checker?.contractId,integration.checker?.implementationId,integration.options?.host?.contractId,integration.options?.contextContractId])).digest('hex');
+   if(request.method==='check'){
+    // Reuse only static analysis. Time-zone policy is checked for each caller.
+    const summary=summaries.get(key)??checkSource(integration,source);
+    summaries.delete(key);
+    if(summaries.size>=8)summaries.delete(summaries.keys().next().value!);
+    summaries.set(key,summary);
+    if(Object.hasOwn(request,'context'))validateClientTimeZone(summary,request.context,request.clientTimeZoneStatus,request.contextPhase==='submit'?'submit':'check');
+    return {types:[...summary.declarations].filter(([,b])=>!b.internal).map(([name,b])=>({name,type:show(b.type),maxRows:b.maxRows,keyColumns:b.keyColumns})),warnings:summary.warnings.length?renderDiagnostics(summary.source,summary.warnings,'Warnings'):undefined};
+   }
+   p=programs.get(key);
+   if(!p){p=compileSource(integration,source);if(programs.size>=8)programs.delete(programs.keys().next().value!);programs.set(key,p);}
+  }
+  if((request.sourceDigest!==undefined&&request.sourceDigest!==p.sourceDigest)||
+     (source!==undefined&&createHash('sha256').update(source).digest('hex')!==p.sourceDigest))throw Error('DARI source digest mismatch');
+  const inputs=structuredClone(request.inputs??{});
+  const execution={tableStatistics:request.tableStatistics===true,model:integration.executor,context:structuredClone(request.context),clientTimeZoneStatus:request.clientTimeZoneStatus,contextContractId:request.contextContractId};
+  const session=request.interactiveAnswer===true?createDelivery(p,inputs,execution):undefined;
+  let retained=false;
+  try{
+   const run=session?await session.renderAnswer():await resolve(p,inputs,execution);
+   const result={answer:run.answer,artifacts:run.artifacts,queries:run.queries,dataDocument:run.dataDocument,deliveryId:run.deliveryId};
+   if(!session)return result;
+   const {answerTree,answerWidgets:widgets}=run;
+   if(!Array.isArray(answerTree)||!Array.isArray(widgets)||typeof run.answerHtml!=='string')throw Error('Missing structured answer');
+   const active=widgets.some(w=>w.interactive==='viewport');
+   const answerWidgets=active?deliveries.open(run.deliveryId,session,widgets,p.execution.manifest.views,release):widgets;
+   retained=active;
+   return {...result,answerHtml:run.answerHtml,answerTree,answerWidgets};
+  }finally{if(!retained)session?.dispose();}
+ }
+ return Object.assign(handle,{dispose(){programs.clear();summaries.clear();if(!registry)deliveries.dispose();}});
 }

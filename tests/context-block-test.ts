@@ -1,19 +1,20 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {check} from '../packages/dari-core/src/compiler.ts';
-import {resolve} from './support.ts';
+import {closeTestModel,compile,resolve} from './support.ts';
 import {sharedTypes} from '../packages/dari-core/src/shared-types.ts';
 const db=new DatabaseSync(':memory:');
 const contextType={kind:'schema',fields:{epochMillis:sharedTypes.Instant,timeZone:{kind:'option',inner:{kind:'scalar',name:'String'}}}};
 const source=`data ctx = context! { now: Context::Now, tz: Context::ClientTz };
 data again = context! { instant: Context::Now };
-data result = do {
+data count = do {
  let offset = 2;
  let shifted = do { let n = offset + 3; n * 2 };
- {first: ctx.now, second: again.instant, zone: ctx.tz, count: shifted}
+ shifted
 };
+data result = {first: ctx.now, second: again.instant, zone: ctx.tz, count: count};
 answer tree! { Answer [UseValue(ref = result.first), UseValue(ref = result.second), UseValue(ref = result.zone), UseValue(ref = result.count)] };`;
-const program=check(source,undefined,{contextType});
+const program=compile(source);
 assert.equal(program.bindings.get('ctx')!.type.fields!.tz.name,'TimeZone');
 assert.equal(program.bindings.get('result')!.type.fields!.count.name,'Int');
 let captures=0;
@@ -22,7 +23,7 @@ assert.deepEqual((await resolve(program,{},execution)).values.result,{first:1000
 assert.equal(captures,1);
 assert.deepEqual((await resolve(program,{},execution)).values.result,{first:2000,second:2000,zone:'Asia/Shanghai',count:10});
 assert.equal(captures,2);
-const onlyNow=check('data c=context! { t: Context::Now }; answer tree! {Answer [UseValue(ref =c.t)]};',undefined,{contextType});
+const onlyNow=compile('data c=context! { t: Context::Now }; answer tree! {Answer [UseValue(ref =c.t)]};');
 assert.equal((await resolve(onlyNow,{}, {context:{epochMillis:1,timeZone:null}})).values.c.t,1);
 await assert.rejects(()=>resolve(program,{}, {context:{epochMillis:1,timeZone:null}}),/L1:.*Missing client time zone for Context::ClientTz/);
 await assert.rejects(()=>resolve(program,{}, {context:{epochMillis:1,timeZone:'Mars/Olympus'}}),/L1:.*Invalid client time zone for Context::ClientTz/);
@@ -38,3 +39,4 @@ for(const [expression,expected] of [
 assert.throws(()=>check('data x=do {let inner=1;inner};data y=inner;answer tree! {Answer []};'),/Unknown binding inner/);
 db.close();
 console.log('Context selection and pure do blocks passed');
+await closeTestModel();

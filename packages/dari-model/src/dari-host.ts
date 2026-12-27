@@ -33,7 +33,7 @@ function chartInput(raw:Record<string,unknown>,names=chartNames):Record<string,u
  }
  return result;
 }
-function presentationSpec(raw:Record<string,unknown>,name:string,fields:Record<string,Type>):Record<string,unknown>{
+function presentationSpec(raw:Record<string,unknown>,name:string,fields:Record<string,Type>,checking:boolean):Record<string,unknown>{
  raw={...raw};
  const formats=(raw.formats??{}) as Record<string,TimeFormat>;
  if(!formats||typeof formats!=='object'||Array.isArray(formats))throw Error('formats requires field names mapped to time formats');
@@ -43,7 +43,7 @@ function presentationSpec(raw:Record<string,unknown>,name:string,fields:Record<s
  let axisType:unknown;
  if(name==='LineChart'||name==='AreaChart'){
   const type=fields[String(raw.x)],role=timeSemantic(type),numeric=['Int','Float'].includes(storage(type??scalar('String')));
-  const mode=raw.x_axis===undefined?(role==='Instant'?'time':numeric?'value':'category'):enumOption(raw.x_axis,'Axis',['Time','Category','Value'],true);
+  const mode=raw.x_axis===undefined?(role==='Instant'?'time':numeric?'value':'category'):enumOption(raw.x_axis,'Axis',['Time','Category','Value'],checking);
   if(mode==='time'&&role!=='Instant')throw Error('Axis::Time requires Instant; a LocalDate or String encoding is not a time axis');
   if(mode==='value'&&!numeric)throw Error('Axis::Value requires a numeric x field');
   axisType=mode==='time'?'EpochMillis':mode==='value'?storage(type!):'String';
@@ -55,18 +55,21 @@ function presentationSpec(raw:Record<string,unknown>,name:string,fields:Record<s
   if(raw.stack!==undefined)throw Error('StackedBarChart uses mode: StackMode::Absolute or StackMode::Percent; other bar charts are parallel');
   if(raw.category===undefined)throw Error(name+' requires category: $.field');
   raw.x=raw.category;delete raw.category;
-  raw.orientation=raw.orientation===undefined?'vertical':enumOption(raw.orientation,'Orientation',orientations,true);
+  raw.orientation=raw.orientation===undefined?'vertical':enumOption(raw.orientation,'Orientation',orientations,checking);
   if(name==='MultiBarChart'){
    if(!Array.isArray(raw.metrics)||raw.series!==undefined||raw.value!==undefined)throw Error('MultiBarChart requires metrics: [{value: $.field, label: "...", unit: "..."}]; each column keeps its business type');
    raw.series=raw.metrics;delete raw.metrics;
   }else if(Array.isArray(raw.series)||raw.metrics!==undefined)throw Error(name+' requires long-table series: $.group and value: $.metric; independent columns use MultiBarChart');
   if(name==='StackedBarChart'){
-   const mode=raw.mode===undefined?'absolute':enumOption(raw.mode,'StackMode',stackModes,true);
+   const mode=raw.mode===undefined?'absolute':enumOption(raw.mode,'StackMode',stackModes,checking);
    raw.stack=mode==='absolute'?'total':'percent';delete raw.mode;
   }else if(raw.mode!==undefined)throw Error('Only StackedBarChart accepts mode');
  }
  const axis=axisType;precision(raw.precision);const spec=chartInput(raw);if(axis!==undefined)spec.x_type=axis;delete spec.precision;
- if(raw.stack!==undefined&&!barNames.has(name)){const value=raw.stack as any;if(!value||value[Symbol.for('dari.enum')]!==true||value.enum!=='Stack'||!stackVariants.includes(value.variant))throw Error('stack requires Stack::None, Stack::Total or Stack::Percent');if(value.variant==='None')delete spec.stack;else spec.stack=value.variant==='Total'?'total':'percent';}
+ if(raw.stack!==undefined&&!barNames.has(name)){
+  const stack=enumOption(raw.stack,'Stack',stackVariants,checking);
+  if(stack==='none')delete spec.stack;else spec.stack=stack;
+ }
  return spec;
 }
 function stacking(raw:Record<string,unknown>,fields:Record<string,Type>){
@@ -232,7 +235,7 @@ const componentContracts:Record<string,ComponentContract>=Object.fromEntries(Obj
 const host={
  contractId:'dari-host/v8',types:{Orientation:closedEnum('Orientation',orientations),StackMode:closedEnum('StackMode',stackModes),Stack:stackType,Axis:closedEnum('Axis',['Time','Category','Value']),TimeUnit:closedEnum('TimeUnit',timeUnits),WindowMode:closedEnum('WindowMode',windowModes)},formatValue,componentContracts,components:Object.keys(COMPONENT_KINDS),reportStyle:REPORT_STYLE,cleanChartSvg,
  reportHtml(text:string,artifacts:Record<string,string>){return renderMarkdown(text,()=>{throw Error('Unexpected report fence');},(alt,href)=>{const svg=artifacts[href];if(!svg)throw Error('Missing report figure '+href);return '<figure>'+cleanChartSvg(svg)+'</figure>';});},
- checkFigure(name:string,spec:Record<string,unknown>,fields:Record<string,Type>,nodes?:Record<string,Type>){const normalized=presentationSpec(spec,name,fields);stacking(normalized,fields);const wide=wideSeries(name,normalized,fields);const checked=validate(name,wide.spec,wide.fields);
+ checkFigure(name:string,spec:Record<string,unknown>,fields:Record<string,Type>,nodes?:Record<string,Type>){const normalized=presentationSpec(spec,name,fields,true);stacking(normalized,fields);const wide=wideSeries(name,normalized,fields);const checked=validate(name,wide.spec,wide.fields);
   if(spec.value_labels&&checked.kind!=='table'){
    const parsed=parseChartSpec(checked);if('error'in parsed)throw Error(parsed.error);
    const chart=parsed.spec;
@@ -244,7 +247,7 @@ const host={
    }
   }if(name==='NetworkGraph'&&(!nodes?.id||!nodes.depth&&!(nodes.x&&nodes.y)))throw Error('NetworkGraph requires a nodes table with id and depth or x/y');if(name!=='NetworkGraph'&&nodes)throw Error('Only NetworkGraph accepts nodes');},
  renderFigure(name:string,raw:Record<string,unknown>,rows:Record<string,unknown>[],fields:Record<string,Type>,nodes?:Record<string,unknown>[],options?:FigureRenderOptions){
-  const normalized=presentationSpec(raw,name,fields);stacking(normalized,fields);const wide=wideSeries(name,normalized,fields,rows);
+  const normalized=presentationSpec(raw,name,fields,false);stacking(normalized,fields);const wide=wideSeries(name,normalized,fields,rows);
   const spec=validate(name,wide.spec,wide.fields);
   const labels=Object.fromEntries(Object.entries((raw.value_labels??{}) as Record<string,{entries:[unknown,string][];fallback?:string}>).map(([key,mapping])=>[key,{...mapping,entries:new Map(mapping.entries)}]));
   const label=(key:string,value:unknown)=>Object.hasOwn(labels,key)?labels[key].entries.get(value)??labels[key].fallback:undefined;

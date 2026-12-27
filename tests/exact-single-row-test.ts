@@ -2,7 +2,7 @@ import {rowFixture} from './surface-fixture.ts';
 import assert from 'node:assert/strict';
 import {check} from '../packages/dari-core/src/compiler.ts';
 import {DiagnosticFailure} from '../packages/dari-core/src/diagnostics.ts';
-import {resolve} from '../packages/dari-core/src/runtime.ts';
+import {compile,resolve,closeTestModel,testExecutor} from './support.ts';
 import {ModelCheckFailure,type ModelCheckPort,type ModelExecutionPort} from '../packages/dari-core/src/model.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
 
@@ -144,21 +144,21 @@ function makeExec(rowsByTag: (plan: any) => Record<string, any>[]): ModelExecuti
  };
 }
 
-// 1. Terminal scalar count(), count($.col), count_distinct($.col) -> Int
+// 1. Terminal scalar count(), non-null column count, count_distinct($.col) -> Int
 {
- const prog = check(`
-  data n_all = query! { from(demo::DeviceKpi) |> count() };
-  data n_col = query! { from(demo::DeviceKpi) |> count($.device_id) };
-  data n_dist = query! { from(demo::DeviceKpi) |> count_distinct($.device_id) };
+ const prog = compile(`
+  data n_all = query! { from(ic::NETWORK_DEVICE_KPI) |> count() };
+  data n_col = query! { from(ic::NETWORK_DEVICE_KPI) |> filter(is_some($.cpu_usage)) |> count() };
+  data n_dist = query! { from(ic::NETWORK_DEVICE_KPI) |> count_distinct($.res_id) };
   answer tree! { Answer [ p [ UseValue(ref = n_all), " / ", UseValue(ref = n_col), " / ", UseValue(ref = n_dist) ] ] };
- `, exactModel);
+ `);
  assert.equal(prog.bindings.get('n_all')?.type.name, 'Int');
  assert.equal(prog.bindings.get('n_col')?.type.name, 'Int');
  assert.equal(prog.bindings.get('n_dist')?.type.name, 'Int');
 
  const res = await resolve(prog, {}, {
   model: {
-   ...exactModel,
+   ...testExecutor,
    execute: () => ({rows: [{count: 42}], columns: [{name: 'count', type: 'Int', nullable: false}], max_rows: 1})
   }
  });
@@ -169,23 +169,23 @@ function makeExec(rowsByTag: (plan: any) => Record<string, any>[]): ModelExecuti
 
 // 2. group_by({}) |> project({ total: count(), avg_cpu: avg($.cpu_usage) }) |> into_one() -> Schema
 {
- const prog = check(`
+ const prog = compile(`
   data summary = query! {
-   from(demo::DeviceKpi) |> group_by({}) |> project({
+   from(ic::NETWORK_DEVICE_KPI as k) |> group_by({}) |> project({
     total: count(),
-    avg_cpu: avg($.cpu_usage)
+    avg_cpu: avg(k.cpu_usage)
    }) |> into_one()
   };
   data total = summary.total;
   answer tree! { Answer [ p [ UseValue(ref = summary.total), " ", UseValue(ref = total), " ", UseValue(ref = summary.avg_cpu) ] ] };
- `, exactModel);
+ `);
  assert.equal(prog.bindings.get('summary')?.type.kind, 'schema');
  assert.equal(prog.bindings.get('summary')?.type.fields?.total?.name, 'Int');
  assert.equal(prog.bindings.get('summary')?.type.fields?.avg_cpu?.kind, 'option');
 
  const res = await resolve(prog, {}, {
   model: {
-   ...exactModel,
+   ...testExecutor,
    execute: () => ({
     rows: [{total: 5, avg_cpu: null}],
     columns: [{name: 'total', type: 'Int', nullable: false}, {name: 'avg_cpu', type: 'Float', nullable: true}],
@@ -199,20 +199,20 @@ function makeExec(rowsByTag: (plan: any) => Record<string, any>[]): ModelExecuti
 
 // 3. Standalone rows |> into_one() outside query!
 {
- const prog = check(`
+ const prog = compile(`
   data tbl = query! {
-   from(demo::DeviceKpi) |> group_by({}) |> project({ n: count() })
+   from(ic::NETWORK_DEVICE_KPI) |> group_by({}) |> project({ n: count() })
   };
   data row = tbl |> into_one();
   data n = row.n;
   answer tree! { Answer [ p [ UseValue(ref = n) ] ] };
- `, exactModel);
+ `);
  assert.equal(prog.bindings.get('row')?.type.kind, 'schema');
  assert.equal(prog.bindings.get('n')?.type.name, 'Int');
 
  let executions=0;
  const res = await resolve(prog, {}, {
-  model: makeExec(() => {executions++;return [{n: 7}];})
+  model: {...testExecutor,execute:makeExec(() => {executions++;return [{n: 7}];}).execute}
  });
  assert.equal(executions,1);
  assert.equal(res.values.n, 7);
@@ -241,17 +241,21 @@ assert.throws(
 
 // 6. Runtime contract violation: model returns 0 rows despite claiming minRows=1, maxRows=1
 {
- const prog = check(`
-  data summary = query! { from(demo::DeviceKpi) |> group_by({}) |> project({ n: count() }) |> into_one() };
+ const prog = compile(`
+  data summary = query! { from(ic::NETWORK_DEVICE_KPI) |> group_by({}) |> project({ n: count() }) |> into_one() };
   answer tree! { Answer [ UseValue(ref = summary.n) ] };
- `, exactModel);
+ `);
+ assert.equal(prog.bindings.get("summary")!.result!.minRows,1);
+ assert.equal(prog.bindings.get("summary")!.result!.maxRows,1);
  await assert.rejects(
   () => resolve(prog, {}, {
    model: {
-    ...exactModel,
+    ...testExecutor,
     execute: () => ({rows: [], columns: [{name: 'n', type: 'Int', nullable: false}], max_rows: 1})
    }
   }),
-  /contradicts published exact single-row contract/
+  /contradicts published minimum row count: summary/
  );
 }
+
+await closeTestModel();

@@ -1,3 +1,5 @@
+import {loadArtifact} from '../packages/dari-model/src/artifact-loader.ts';
+import {pure} from '../packages/dari-core/src/pure.ts';
 import assert from 'node:assert/strict';
 
 function testRecovery(prove) {
@@ -7,7 +9,7 @@ function testRecovery(prove) {
     const before = head + broken;
     const source = before + token + (token ? ' data tail=ok;' : '');
     const result = prove(source);
-    assert.equal(result.operations,null);
+    assert.equal(result.artifact,null);
     assert.equal(result.parsed.text,source);
     assert.deepEqual(result.parsed.bindings.map(d=>d.symbol.name),token ? ['ok','tail'] : ['ok']);
     assert.ok(result.issues.length);
@@ -30,7 +32,7 @@ function testRecovery(prove) {
   const scan = 'from(ic::NETWORK_DEVICE as d)';
   for (const draft of ['from(',scan.slice(0,-1),scan,`${scan} |>`,`${scan} |> project(`,`${scan} |> filter(d.name == )};`]) {
     const partial = prove(head+'data rows=query! {'+draft);
-    assert.equal(partial.operations,null);
+    assert.equal(partial.artifact,null);
     assert.deepEqual(partial.parsed.bindings.map(d=>d.symbol.name),['ok']);
     assert.ok(partial.issues.length && partial.issues.every(i=>i.code==='syntax'),draft);
     assert.deepEqual(partial.hints.map(h=>h.source.dataset),draft.startsWith(scan) ? ['ic::NETWORK_DEVICE'] : []);
@@ -39,12 +41,26 @@ function testRecovery(prove) {
 
 function testExpressionScopes(prove) {
   const source = 'data a=1+2*3; data b=8-3-2; data c=(1+2)*3;';
-  const result = prove(source);
+  const fragment = prove(source);
+  assert.deepEqual(fragment.issues,[]);
+  assert.equal(fragment.artifact,null);
+  const result = prove(source+' answer tree! {Answer [UseValue(ref=a),UseValue(ref=b),UseValue(ref=c)]};');
   assert.deepEqual(result.issues,[]);
-  const [a,b,c] = result.operations.map(binding=>binding.operation.ValueExpr);
-  assert.deepEqual([a.op,a.right.op,b.op,b.left.op,c.op,c.left.op],['+','*','-','-','*','+']);
-  assert.equal(source.slice(a.right.at,a.right.end),'2*3');
-  assert.equal(source.slice(b.left.at,b.left.end),'8-3');
+  const module = loadArtifact(result.artifact);
+  const invoke = (name,binary) => module.invoke(name,{values:{},local:{},context:{},inputs:{},state:{},pure:{binary}});
+  // Observe the actual operand tree before reduction, including associativity.
+  const trace = (op,left,right) => [op,left,right];
+  assert.deepEqual(['a','b','c'].map(id=>invoke(id,trace)),[
+    ['+',1,['*',2,3]],['-',['-',8,3],2],['*',['+',1,2],3],
+  ]);
+  assert.deepEqual(['a','b','c'].map(id=>invoke(id,pure.binary)),[7,3,9]);
+  // Plain arithmetic has no runtime action. Use checked conversion steps to
+  // verify the right and left subexpression spans independently of JS text.
+  const located = '# 中文🧭\r\ndata a=MB(1)==convert!(GB(2*3),MB); data b=convert!(MB(8-3),GB)==GB(2);';
+  const checked = prove(located);
+  assert.deepEqual(checked.issues,[]);
+  assert.deepEqual(checked.parsed.inferences.flatMap(d=>d.steps.map(({at,end})=>
+    Buffer.from(located).subarray(at,end).toString())),['convert!(GB(2*3),MB)','convert!(MB(8-3),GB)']);
 
   const branch = 'answer tree! {Answer [if let Some(r)=r [UseValue(ref=r)] else [UseValue(ref=r)],UseValue(ref=r)]};';
   const scoped = prove('data r=1/2; '+branch);

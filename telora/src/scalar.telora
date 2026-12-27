@@ -38,7 +38,7 @@ def column_type: Fn(Scalar) -> ColumnType = fn(t) {
 type Environment = Array((Int,Scalar));
 pub type ExternalField = struct { name:String, logical:String, nullable:Bool, known:Option(Int) };
 pub type Guard = struct { steps:Array(Step), at:Int, end:Int, resolved:Bool, errors:Array(String) };
-pub type InputType = struct {labels:Array(display::LabelPlan),scalar:Option(ColumnType),at:Int,logical:String,nullable:Bool,source:Option(String)};
+pub type InputType = struct {zoom:Bool,labels:Array(display::LabelPlan),scalar:Option(ColumnType),at:Int,logical:String,nullable:Bool,source:Option(String)};
 pub type Component = struct {name:String,at:Int,end:Int,inputs:Array(InputType),errors:Array(String),error_spans:Array((Int,Int))};
 type Check = enum {Condition(Guard),Element(Component)};
 pub type ListElement = enum {Atom(ColumnType), Record(Array(q::ResultColumn))};
@@ -166,19 +166,73 @@ def member: Fn(q::Shape,String,Int,Bool) -> Scalar = fn(row,key,at,lift) {
     else if key == "total_count" || (key == "fetched_count" && row.kind == "table") {builtin(at,"Int")}
     else {fail!(`cannot read \{key} directly from \{row.kind}`)}
 };
+# A selector is rooted at $, not at another declaration. The optional
+# marker follows the selected key and unwraps that field before the next step.
+def selector: Fn(CstTree,CstNode) -> Array((String,Bool)) = fn(tree,n) {
+    if kind(n) == NodeKind::Current {[]}
+    else if kind(n) == NodeKind::Macro {fail!("Unknown macro in map_opt selector")}
+    else if kind(n) != NodeKind::FieldAccess {fail!("map_opt requires $.field")}
+    else {
+        let field = ex::access(tree,n);
+        array::push(selector(tree,field.base),(text(tree,field.name),field.optional))
+    }
+};
+def projected: Fn(Declared,String,Bool) -> Declared = fn(receiver,key,optional) {
+    let selected = match receiver {
+        Declared::OptionalRow(_) => fail!(`Cannot project \{key} on Option`),
+        Declared::Nested(row) if row.nullable => fail!(`Cannot project \{key} on Option`),
+        Declared::Atom(t) if t.nullable => fail!(`Cannot project \{key} on Option`),
+        Declared::Nested(row) => match array::find(row.fields,fn(f) {f.0 == key}) {
+            Some(f) => f.1, None => fail!(`Unknown field \{key}`),
+        },
+        Declared::Schema(cols) => match array::find(cols,fn(c) {c.name == key}) {
+            Some(c) => Declared::Atom(from_column(c.scalar)), None => fail!(`Unknown field \{key}`),
+        },
+        _ => fail!(`Cannot project \{key} on scalar`),
+    };
+    if !optional {selected} else {match selected {
+        Declared::OptionalRow(cols) => Declared::Schema(cols),
+        Declared::Nested(row) if row.nullable => Declared::Nested(row <~ {nullable:False}),
+        Declared::Atom(t) if t.nullable => Declared::Atom(t <~ {nullable:False}),
+        _ => fail!(`\{key}? requires Option`),
+    }}
+};
+def input_type: Fn(Context,CstNode) -> Option(Declared) = fn(ctx,node) {
+    let n = bare(node);
+    if kind(n) == NodeKind::FieldAccess {
+        let field = ex::access(ctx.tree,n);
+        if field.optional {fail!("optional path requires a projection")} else { () };
+        match input_type(ctx,field.base) {
+            Some(t) => Some(projected(t,text(ctx.tree,field.name),field.optional)), None => None,
+        }
+    } else {match bound(ctx,n) {Some(d) if d.role == "DataDecl" => d.declared,_ => None}}
+};
 def mapped: Fn(Context,Environment,Array(CstNode),Int,Int) -> Option(Scalar) = fn(ctx,env,args,at,end) {
     if array::length(args) != 2 {fail!("map_opt requires a row and $.field")} else { () };
-    let projection = bare(args[1]);
-    if kind(projection) != NodeKind::FieldAccess {fail!("map_opt requires $.field")} else { () };
-    let field = ex::access(ctx.tree,projection);
-    if kind(field.base) != NodeKind::Current {fail!("map_opt requires $.field")} else { () };
-    if field.optional {fail!("map_opt requires a direct field selection")} else { () };
-    match result_shape(ctx,env,args[0],None) {
-        Some((row,steps)) => {
-            let output = member(row,text(ctx.tree,field.name),at,True);
-            let step:Step = {at,end,action:Action::Projection(row.columns)};
-            Some(output <~ {plan:{at,steps:array::push(steps,step),known:None}.ty!(Plan)})
-        }, None => None,
+    let path = selector(ctx.tree,bare(args[1]));
+    if path == [] {fail!("map_opt requires $.field")} else { () };
+    match input_type(ctx,args[0]) {
+        Some(t) => {
+            let root = match t {
+                Declared::OptionalRow(cols) => Declared::Schema(cols),
+                Declared::Nested(row) if row.nullable => Declared::Nested(row <~ {nullable:False}),
+                _ => fail!("map_opt requires an optional row"),
+            };
+            match array::fold(path,root,fn(receiver,p) {projected(receiver,p.0,p.1)}) {
+                Declared::Atom(value) => Some(value <~ {nullable:True,plan:site(at)}),
+                _ => fail!("map_opt requires a scalar result"),
+            }
+        },
+        None => match result_shape(ctx,env,args[0],None) {
+            Some((row,steps)) => {
+                # Model result columns are scalar. Preserve result-specific
+                # diagnostics, cardinality proofs and the projection step.
+                if array::length(path) != 1 || path[0].1 {fail!("map_opt requires a direct field selection")} else { () };
+                let output = member(row,path[0].0,at,True);
+                let step:Step = {at,end,action:Action::Projection(row.columns)};
+                Some(output <~ {plan:{at,steps:array::push(steps,step),known:None}.ty!(Plan)})
+            }, None => None,
+        },
     }
 };
 
@@ -245,27 +299,31 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
         let field = ex::access(tree,node);
         let key = text(tree,field.name);
         let source = bare(field.base);
-        match infer(ctx,env,source) {
-            Some(base) => match endpoint(base.logical) {
-                Some(point) => if key == "start" || key == "end" { Some(builtin(at,point) <~ {nullable:base.nullable,plan:base.plan}) }
-                    else { fail!(`unknown range field \{key}`) },
-                None => fail!(`\{base.logical} has no field \{key}`),
-            },
-            None => match bound(ctx,source) {
-                None => None,
-                Some(d) => match d.shape {
-                    Some(row) => Some(member(row,key,at,False)),
-                    None => if d.logical == Some("Context") {
-                        match array::find(d.fields,fn(f) { f.name == `\{d.name}.\{key}` }) {
-                            Some(f) => Some(builtin(at,f.logical)), None => fail!(`unknown context field \{key}`),
-                        }
-                    } else { match d.record {
-                        None => None,
-                        Some(columns) => match array::find(columns,fn(c) { c.name == key }) {
-                            Some(c) => Some(from_column(c.scalar) <~ {plan:site(at)}),
-                            None => fail!(`unknown record field \{key}`),
-                        },
-                    } },
+        match input_type(ctx,node) {
+            Some(Declared::Atom(t)) => Some(t <~ {plan:site(at)}),
+            Some(_) => None,
+            None => match infer(ctx,env,source) {
+                Some(base) => match endpoint(base.logical) {
+                    Some(point) => if key == "start" || key == "end" { Some(builtin(at,point) <~ {nullable:base.nullable,plan:base.plan}) }
+                        else { fail!(`unknown range field \{key}`) },
+                    None => fail!(`\{base.logical} has no field \{key}`),
+                },
+                None => match bound(ctx,source) {
+                    None => None,
+                    Some(d) => match d.shape {
+                        Some(row) => Some(member(row,key,at,False)),
+                        None => if d.logical == Some("Context") {
+                            match array::find(d.fields,fn(f) { f.name == `\{d.name}.\{key}` }) {
+                                Some(f) => Some(builtin(at,f.logical)), None => fail!(`unknown context field \{key}`),
+                            }
+                        } else { match d.record {
+                            None => None,
+                            Some(columns) => match array::find(columns,fn(c) { c.name == key }) {
+                                Some(c) => Some(from_column(c.scalar) <~ {plan:site(at)}),
+                                None => fail!(`unknown record field \{key}`),
+                            },
+                        } },
+                    },
                 },
             },
         }
@@ -314,14 +372,24 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
     } else if tag == NodeKind::ContextExpr { fail!("context! must directly initialize a data declaration") }
     else if tag == NodeKind::Block {
         let block = required(BlockNode::cast(ex::view(tree,node)));
-        let local = array::fold(block.locals(),env,fn(scope,binding) {
+        # Table aliases retain the original shape and query source. Bind by
+        # declaration position so shadowing stays local to this block.
+        let (local,prior) = array::fold(block.locals(),(env,ctx.prior),fn(scope,binding) {
             let name = required(binding.name());
-            match infer(ctx,scope,required(binding.expr()).syntax().node) {
-                Some(t) => array::push(scope,(name.span().0,t)),
-                None => if ctx.complete {fail!(`cannot infer local binding \{name.non_trivia_text()}`)} else {scope},
+            let expr = required(binding.expr()).syntax().node;
+            let inner = ctx <~ {prior:scope.1};
+            match infer(inner,scope.0,expr) {
+                Some(t) => (array::push(scope.0,(name.span().0,t)),scope.1),
+                None => match bound(inner,expr) {
+                    Some(d) if d.shape != None => {
+                        let alias = d <~ {name:name.non_trivia_text(),at:name.span().0};
+                        (scope.0,array::push(scope.1,alias))
+                    },
+                    _ => if ctx.complete {fail!(`cannot infer local binding \{name.non_trivia_text()}`)} else {scope},
+                },
             }
         });
-        match infer(ctx,local,required(block.expr()).syntax().node) {
+        match infer(ctx <~ {prior},local,required(block.expr()).syntax().node) {
             Some(t) => {
                 let extra = array::slice(local,array::length(env),array::length(local));
                 let steps = array::concat([array::flat_map(extra,fn(b) {b.1.plan.steps}),t.plan.steps]);
@@ -405,7 +473,7 @@ type RecordPlan = struct {columns:Array(q::ResultColumn),steps:Array(Step)};
 def record_columns: Fn(Context,Environment,CstNode) -> Option(RecordPlan) = fn(ctx,env,expr) {
     let node = bare(expr);
     if kind(node) != NodeKind::Object {
-        match bound(ctx,node) { Some(d) => match d.record {Some(columns) => Some({columns,steps:[]}.ty!(RecordPlan)),None => None}, None => None }
+        match bound(ctx,node) { Some(d) if !is_nested(d.declared) && d.nullable == Some(False) => match d.record {Some(columns) => Some({columns,steps:[]}.ty!(RecordPlan)),None => None}, _ => None }
     } else {
         let fields = ex::fields(ctx.tree,node);
         let names = array::map(fields,fn(f) { key_name(ctx.tree,f.key) });
@@ -545,14 +613,14 @@ def element: Fn(Context,Environment,CstNode,Bool) -> Component = fn(ctx,env,node
                 if name == "UseValue" && key == "ref" {
                     match infer(ctx,env,expr) {
                         Some(t) => if endpoint(t.logical) != None {fail!("UseValue requires a scalar")} else {
-                            [{scalar:Some(column_type(t)),at:site,logical:t.logical,nullable:t.nullable,source:None,labels:[]}.ty!(InputType)]
+                            [{scalar:Some(column_type(t)),at:site,logical:t.logical,nullable:t.nullable,source:None,labels:[],zoom:False}.ty!(InputType)]
                         },
                         None => fail!("UseValue requires a proved scalar reference"),
                     }
                 } else if name == "UseReport" && key == "ref" {
                     match bound(ctx,expr) {
                         Some(d) => if d.role == "ReportDecl" && d.logical == Some("TreeNodes") && d.errors == [] {
-                            [{scalar:None,at:site,logical:"Report",nullable:False,source:Some(d.name),labels:[]}.ty!(InputType)]
+                            [{scalar:None,at:site,logical:"Report",nullable:False,source:Some(d.name),labels:[],zoom:False}.ty!(InputType)]
                         } else {fail!("UseReport requires a report declaration")},
                         None => fail!("missing report declaration"),
                     }
@@ -561,8 +629,14 @@ def element: Fn(Context,Environment,CstNode,Bool) -> Component = fn(ctx,env,node
                         None => fail!("missing table evidence for figure"),
                         Some(row) => {
                             let selected = display_input(ctx,row,name,key);
-                            let labels = if key == "data" {display::validate(tree,n,selected,name,fn(site:CstNode) {relation(ctx,site)},zone,constant_check(ctx,env))} else {[]};
-                            [{scalar:None,at:site,logical:selected.kind,nullable:False,source:Some(selected.source),labels}.ty!(InputType)]
+                            let (labels,zoom) = if key == "data" {
+                                let overview = if selected.kind == "viewport" {
+                                    let outcome = required(array::find(ctx.outcomes,fn(o) {o.name == selected.source}));
+                                    required(outcome.result).proof.checked.overview
+                                } else {None};
+                                display::validate(tree,n,selected,name,fn(site:CstNode) {relation(ctx,site)},zone,constant_check(ctx,env),overview)
+                            } else {([],False)};
+                            [{scalar:None,at:site,logical:selected.kind,nullable:False,source:Some(selected.source),labels,zoom}.ty!(InputType)]
                         },
                     }
                 } else {[]}
@@ -680,7 +754,14 @@ def result_shape: Fn(Context,Environment,CstNode,Option(Declared)) -> Option((q:
 
 # Schema columns carry the same scalar contracts as projections. An annotation
 # constrains an inferred value without supplying row bounds or other evidence.
-pub type Declared = enum { Atom(Scalar), Schema(Array(q::ResultColumn)), OptionalRow(Array(q::ResultColumn)), Table(Array(q::ResultColumn)) };
+pub type NestedSchema = struct {fields:Array((String,Declared)),nullable:Bool};
+pub type Declared = enum { Nested(NestedSchema), Atom(Scalar), Schema(Array(q::ResultColumn)), OptionalRow(Array(q::ResultColumn)), Table(Array(q::ResultColumn)) };
+
+def scalar_fields: Fn(Array((String,Declared))) -> Array(q::ResultColumn) = fn(fields) {
+    array::flat_map(fields,fn(f) {match f.1 {
+        Declared::Atom(t) => [{name:f.0,scalar:column_type(t),cardinality:None}.ty!(q::ResultColumn)], _ => [],
+    }})
+};
 
 def declared_type: Fn(Context,CstNode) -> Declared = fn(ctx,node) {
     let sn = ex::view(ctx.tree,node);
@@ -710,14 +791,15 @@ def declared_type: Fn(Context,CstNode) -> Declared = fn(ctx,node) {
         let fields = atom.type_fields();
         if name == "Schema" {
             if inner != None || atom.lb_tok() == None { fail!("Schema requires a field record") } else { () };
-            Declared::Schema(array::fold(fields,[].ty!(Array(q::ResultColumn)),fn(cols,f) {
+            let members = array::fold(fields,[].ty!(Array((String,Declared))),fn(cols,f) {
                 let key = key_name(ctx.tree,required(f.key()).syntax().node);
-                if array::any(cols,fn(c) {c.name == key}) { fail!(`duplicate schema field \{key}`) } else { () };
-                match declared_type(ctx,required(f.type_expr()).syntax().node) {
-                    Declared::Atom(t) => array::push(cols,{name:key,scalar:column_type(t),cardinality:None}.ty!(q::ResultColumn)),
-                    _ => fail!("Schema fields require logical scalars"),
-                }
-            }))
+                if array::any(cols,fn(c) {c.0 == key}) { fail!(`duplicate schema field \{key}`) } else { () };
+                let t = declared_type(ctx,required(f.type_expr()).syntax().node);
+                match t {Declared::Table(_) => fail!("Schema fields cannot be tables"), _ => array::push(cols,(key,t))}
+            });
+            let columns = scalar_fields(members);
+            if array::length(columns) == array::length(members) {Declared::Schema(columns)}
+            else {Declared::Nested({fields:members,nullable:False}.ty!(NestedSchema))}
         } else { match inner {
             Some(expr) => match (name,declared_type(ctx,expr.syntax().node)) {
                 ("struct",Declared::Atom(t)) => if ctx.declaration.symbol.kind != "TypeDecl" || t.nullable ||
@@ -725,6 +807,7 @@ def declared_type: Fn(Context,CstNode) -> Declared = fn(ctx,node) {
                     fail!("newtype requires scalar storage")
                 } else { Declared::Atom(scalar(at,ctx.declaration.symbol.name,t.storage)) },
                 ("Table",Declared::Schema(cols)) => Declared::Table(cols),
+                ("Option",Declared::Nested(row)) if !row.nullable => Declared::Nested(row <~ {nullable:True}),
                 ("Option",Declared::Schema(cols)) => Declared::OptionalRow(cols),
                 ("Option",Declared::Atom(t)) => if t.nullable {fail!("nested Option is not supported")} else {Declared::Atom(t <~ {nullable:True})},
                 _ => fail!(`invalid type constructor \{name}`),
@@ -752,19 +835,34 @@ def declared_type: Fn(Context,CstNode) -> Declared = fn(ctx,node) {
     }
 };
 
+# Only scalar siblings are SQL parameter candidates. Never treat this
+# subset as the entire row for a table, list, or annotation check.
+def input_record: Fn(Inference,Declared) -> Inference = fn(result,t) {
+    let (nullable,columns) = match t {
+        Declared::Nested(row) => (row.nullable,scalar_fields(row.fields)),
+        Declared::OptionalRow(cols) => (True,cols),
+        Declared::Schema(cols) => (False,cols),
+        _ => fail!("expected input record"),
+    };
+    result <~ {declared:Some(t),logical:Some("Schema"),nullable:Some(nullable),record:Some(columns),
+        fields:if nullable {[]} else {array::flat_map(columns,fn(c) { exported(`\{result.name}.\{c.name}`,from_column(c.scalar)) })}}
+};
+
 def accepts_columns: Fn(Array(q::ResultColumn),Array(q::ResultColumn)) -> Bool = fn(expected,actual) {
     array::length(expected) == array::length(actual) && array::all(expected,fn(e) {
         array::any(actual,fn(a) { a.name == e.name && a.scalar.logical == e.scalar.logical && a.scalar.nullable == e.scalar.nullable })
     })
 };
 
+def is_nested: Fn(Option(Declared)) -> Bool = fn(t) {match t {Some(Declared::Nested(_)) => True,_ => False}};
 def accepts: Fn(Declared,Inference) -> Bool = fn(wanted,info) {
     let columns = match info.shape { Some(s) => s.columns, None => match info.record { Some(cols) => cols, None => [] } };
     match wanted {
         Declared::Atom(t) => (info.logical == Some(t.logical) || (t.logical == "Float" && info.logical == Some("Int"))) &&
             (t.nullable || info.nullable == Some(False)),
-        Declared::Schema(cols) => info.logical == Some("Schema") && info.nullable == Some(False) && accepts_columns(cols,columns),
-        Declared::OptionalRow(cols) => info.logical == Some("Schema") && accepts_columns(cols,columns),
+        Declared::Nested(_) => info.declared == Some(wanted),
+        Declared::Schema(cols) => !is_nested(info.declared) && info.logical == Some("Schema") && info.nullable == Some(False) && accepts_columns(cols,columns),
+        Declared::OptionalRow(cols) => !is_nested(info.declared) && info.logical == Some("Schema") && accepts_columns(cols,columns),
         Declared::Table(cols) => info.logical == Some("Table") && accepts_columns(cols,columns),
     }
 };
@@ -819,8 +917,17 @@ pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),
                             let call = ex::invocation(tree,raw);
                             if call.name == "input" {Some(call.args)} else {None}
                         } else {None};
+                        let input_member = input_type(ctx,raw);
                         let alias = match bound(ctx,raw) {Some(d) => d.list,None => None};
-                        if kind(raw) == NodeKind::List || alias != None {
+                        if input_member != None {
+                            match required(input_member) {
+                                Declared::Atom(t) => {
+                                    let value = t <~ {plan:site(at)};
+                                    Some((Some(value),result <~ {logical:Some(value.logical),nullable:Some(value.nullable),fields:exported(name,value)}))
+                                },
+                                row => Some((None.ty!(Option(Scalar)),input_record(result,row))),
+                            }
+                        } else if kind(raw) == NodeKind::List || alias != None {
                             let (inner,steps) = match alias {Some(t) => (t,[]),None => list_plan(ctx,acc.0,raw)};
                             Some((None.ty!(Option(Scalar)),result <~ {steps,list:Some(inner),logical:Some("Array"),nullable:Some(False)}))
                         } else if kind(raw) == NodeKind::PathName && text(tree,raw) == "None" {
@@ -838,6 +945,7 @@ pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),
                         } else if input_args != None {
                             if required(input_args) != [] {fail!("input() accepts no arguments")} else { () };
                             match annotation {
+                                Some(Declared::Nested(row)) if !row.nullable => Some((None,input_record(result,required(annotation)))),
                                 Some(Declared::Schema(columns)) => Some((None,result <~ {
                                     logical:Some("Schema"),nullable:Some(False),record:Some(columns),
                                     fields:array::flat_map(columns,fn(c) { exported(`\{name}.\{c.name}`,from_column(c.scalar)) })

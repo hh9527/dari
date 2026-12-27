@@ -12,9 +12,9 @@ const source = (rank = '') => `data grid=query! {from(ic::NETWORK_DEVICE_KPI as 
   |> project({hour:$.hour,device:$.device,rate:${rank==='sum'?'count()':'avg(k.cpu_usage)'}})
   |> pivot({index:$.hour,columns:$.device,values:$.rate,max_columns:${rank?2:12}
     ${rank?`,rank_columns:[desc(${rank}($.rate)),asc($.device)]`:''}})
-}; answer tree! {Answer []};`;
+}; data rows=grid.fetched_count; answer tree! {Answer [p [UseValue(ref=rows)]]};`;
 function statement(rank = '') {
-    const plan = host.checkProgram(source(rank)).bindings.get('grid')!.modelPlan;
+    const plan = host.checkProgram(source(rank)).statement('grid');
     const {sql,bindings} = host.prepare(plan,[]);
     assert.deepEqual(bindings,[]);
     return sql;

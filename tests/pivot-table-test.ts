@@ -1,9 +1,10 @@
+import {compile,resolve as render,closeTestModel,testExecutor} from './support.ts';
 import {fixtureProgram} from '../packages/dari-core/src/testing/model.ts';
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 import {openModel} from './legacy-model.ts';
 import {reply,type Ast} from './surface-fixture.ts';
-import {ModelCheckFailure, analyze, check, resolve, instantWireCodec, sharedTypes, type ModelPort} from '../packages/dari-core/src/index.ts';
+import {ModelCheckFailure, analyze, check, instantWireCodec, sharedTypes, type ModelPort} from '../packages/dari-core/src/index.ts';
 import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 
 const type = {kind:'scalar',name:'Int'};
@@ -135,9 +136,27 @@ assert.doesNotThrow(()=>check(tableOnly,closedDeviceModel(14),{host:dariHost}));
 columnFailure(tableOnly,closedDeviceModel(15),14);
 columnFailure(unbounded.replace(',max_columns:10',''),closedDeviceModel(12),10);
 assert.equal(calls,0);
-const program=check(source,model,{host:dariHost});
+function compilePivot(text:string,dated=false){
+ const axis=dated?'k.ts':'k.alarm_sequence_number';
+ const dataset=dated?'ic::NETWORK_DEVICE_KPI':'ic::CURRENT_ALARM';
+ const key=dated?'k.device_name':'k.alarm_name';
+ const selected=Array.from({length:10},(_,i)=>`${key} == "d${i}"`).join(' || ');
+ return compile(text.replace(/from\(Sample[\s\S]*?\|> pivot/,`from(${dataset} as k)
+  |> filter(${selected})
+  |> group_by({hour:${axis},device:${key}})
+  |> project({hour:$.hour,device:$.device,rate:count()})
+  |> order_by(asc($.hour)) |> top(100)
+  |> pivot`));
+}
+function renderPivot(program:ReturnType<typeof compile>,fixture:ModelPort){
+ return render(program,{}, {model:{...testExecutor,async execute({checked}:any){
+  const result=await fixture.execute(checked.pivot,[]);
+  return {...result,columns:checked.columns,max_rows:checked.pivot.max_rows};
+ }}});
+}
+const program=compilePivot(source);
 {
- const run=()=>resolve(program,{},{model});
+ const run=()=>renderPivot(program,model);
  payload=Array.from({length:48},(_,hour)=>({
   index:hour,cells:Array.from({length:10},(_,device)=>['d'+device,hour*100+device])
  }));
@@ -180,7 +199,7 @@ const program=check(source,model,{host:dariHost});
  const dated='data day_format = {time_zone: TimeZone("Asia/Shanghai"), date_style: DateStyle::Date};\n'+source
   .replace('UseReport(ref=overview),LineChart', 'UseReport(ref=overview),Table(data=hourly),LineChart')
   .replaceAll('data=hourly)', 'data=hourly, spec={formats:{hour:day_format}})');
- const formatted=await resolve(check(dated,dateModel,{host:dariHost}),{},{model:dateModel});
+ const formatted=await renderPivot(compilePivot(dated,true),dateModel);
  assert.match(formatted.artifacts['overview.html'],/<td>2026-12-06<\/td><td>7<\/td>/);
  assert.match(formatted.answer,/\| 2026-12-06 \| 7 \|/);
  assert.match(formatted.dataDocument,/hour,d0\n2026-12-06,7/);
@@ -194,9 +213,11 @@ const program=check(source,model,{host:dariHost});
 {
  const long=source.replace('Table(data=hourly)','LineChart(data=hourly),Table(data=hourly)');
  payload=Array.from({length:100},(_,index)=>({index,cells:[['d0',index]]}));
- const result=await resolve(check(long,model,{host:dariHost}),{},{model});
+ const result=await renderPivot(compilePivot(long),model);
  assert.equal(result.values.hourly.length,100);
 }
 
 payload=Array.from({length:11},(_,index)=>({index,cells:[['d'+index,index]]}));
-await assert.rejects(()=>resolve(program,{},{model}),/Pivot columns exceed max_columns/);
+await assert.rejects(()=>renderPivot(program,model),/Pivot columns exceed max_columns/);
+
+await closeTestModel();

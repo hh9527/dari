@@ -5,7 +5,7 @@ import {readUnionSets} from './abstract-dataset-unions.ts';
 import {isWasmGcArtifact} from './service-metadata.ts';
 import {readSubsets} from './virtual-subdatasets.ts';
 import {modelErrorText,ModelCheckFailure,type InputOrigin} from '@local/dari-core';
-import {DeferredParameter,instantWireCodec,buildSharedQuantityTypes,sharedTypes,show,storage,type PublishedQuantityUnit} from '@local/dari-core';
+import {unwrapOption,DeferredParameter,instantWireCodec,buildSharedQuantityTypes,sharedTypes,show,storage,type PublishedQuantityUnit} from '@local/dari-core';
 import {Worker} from 'node:worker_threads';
 import {accessSync,readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -17,20 +17,21 @@ import {primaryCodecs} from '@local/dari-core/codecs';
 import type {ModelDialect} from './dialect.ts';
 import type {UqlResultColumn} from './uql-executor.ts';
 
+export type WireScalar={logical:string;storage:string;nullable:boolean;measure?:WireMeasure|null};
 type WireMeasure={metric:string;quant:string|Record<string,unknown>;calculations?:string[]|null};
 type WireMember={id:string;symbol:string;kind:'dimension'|'measure';logical:string;storage:string;nullable:boolean;observation?:boolean;latest?:boolean;sum_source?:string|null;measure?:WireMeasure|null}&Partial<import("../../dari-core/src/model.ts").MemberCapabilities>;
 type WireDataset={id:string;symbol:string;row_type?:string|null;identity_keys?:string[]|null;grain_keys?:string[]|null;identity_attributes?:string[]|null;identity_targets?:IdentityTarget[];identity_lifts?:IdentityLift[];dimensions?:GroupingDimension[];members:WireMember[]};
 type Fragment={sql:string;bindings?:any[]|null};
 type Statement=Fragment&{prefix?:Fragment[]|null};
 export type WireTemplate=Statement&{ordering?:{key:string;direction:'asc'|'desc'}[];result_evidence?:import('../../dari-core/src/model.ts').ColumnEvidence[];result_kind?:import('../../dari-core/src/model.ts').ResultKind;pivot_column_bound?:number|null;pivot_index_bound?:number|null;pivot_packed?:boolean|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;viewport?:import('../../dari-core/src/model.ts').ViewportContract|null;overview_prefix?:Fragment[]|null;overview_sql?:string|null;overview_pivot_packed?:boolean|null;overview_numeric_cols?:string[]|null;overview_axis_cols?:string[]|null;boundary_tie?:{limit:number;keys:string[];display_keys:string[]}|null;container:'table'|'option'|'viewport';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(UqlResultColumn&{logical:string;measure?:WireMeasure|null})[];min_rows?:number|null;max_rows:number|null;key_columns?:string[]|null};
-export type QueryExternal={name:string;logical:string;nullable:boolean;value?:unknown};
+export type QueryExternal={name:string;logical:string;nullable:boolean;value?:unknown;type?:Type};
 export type Outcome<T>={exports:{name:string;column:number;lift:boolean}[];name:string;diagnostics:import('@local/dari-core').ModelDiagnostic[];blocked:string[];result:T|null};
 export type CompiledQuery={
     type:Pick<WireTemplate,'ordering'|'boundary_tie'|'columns'|'min_rows'|'max_rows'|'key_columns'|'result_evidence'|'container'|'receipt'|'result_kind'|'viewport'|'pivot'|'pivot_index_bound'|'pivot_column_bound'>;
     plan:WireTemplate;
     intent:{steps:{id:string}[]};
     dependencies:string[];
-    parameters:{name:string;field?:'start'|'end'|null;logical:string}[];
+    parameters:{name:string;field:'start'|'end'|null;logical:string}[];
     constants:{index:number;logical:string;value:unknown;factor?:number|null}[];
     warnings?:{at:number;end:number;code:string;message:string;suggestion:string}[];
     references:{at:number;alias:string;dataset:string;member?:string|null}[];
@@ -44,6 +45,8 @@ export class ModelAbiTimeout extends Error {
 }
 
 type ModelStats = {requests:number;checkMs:number[];contractMs:number;timeout?:ModelAbiTimeout};
+// Keep one full reference run in order. requests remains the lifetime count.
+const checkSampleLimit=256;
 
 export async function openModel(artifact:string,dialect:ModelDialect='Sqlite'){
     return (await openModelSession(artifact,dialect)).bridge;
@@ -199,6 +202,13 @@ async function parseContractModel(
             measure:{metric:measure.metric,quant:measure.quant},
         };
     }
+    // Model columns and scalar results use the same physical codec, including
+    // when a row is projected into a local optional value.
+    function decodeScalar({logical,storage,nullable,measure}:WireScalar,local?:ReadonlyMap<string,Type>):Type{
+        const base=local?.get(logical)??business(logical,storage);
+        const value=withMeasure(base,measure);
+        return nullable&&value.kind!=='option'?{kind:'option',inner:value}:value;
+    }
     const datasets:Record<string,DatasetSymbol>=Object.create(null);
     const datasetIds=new Set(contract.datasets.map(dataset=>dataset.id));
     const subsets=resolvedVirtualSubDatasets===undefined?undefined:readSubsets(resolvedVirtualSubDatasets,id=>datasetIds.has(id));
@@ -280,7 +290,7 @@ async function parseContractModel(
             model.relations![symbol]={id:symbol,symbol,kind:'relation',from,to,...(path.fromRole?{fromRole:path.fromRole}:{}),...(path.toRole?{toRole:path.toRole}:{}),fromCardinality:'Many0',toCardinality:'Many0',paths};
         }
     }
-    return {model,codecs,business,typesByLogical,withMeasure,resolvedVirtualSubDatasets,resolvedAbstractDatasetUnions,resolvedRelationPaths};
+    return {model,codecs,business,decodeScalar,resolvedVirtualSubDatasets,resolvedAbstractDatasetUnions,resolvedRelationPaths};
 }
 
 export async function fetchWasmGcKnowledge(artifact:string):Promise<WasmGcKnowledgePayload>{
@@ -366,7 +376,7 @@ export async function buildModelSession(request:RequestModel,implementationId:st
     const {model,codecs,resolvedVirtualSubDatasets,resolvedAbstractDatasetUnions,resolvedRelationPaths}=parsed;
     function checkedShape(checked:WireTemplate,encoded:{constants:Map<number,unknown>;parameterTypes:Map<number,Type>}):import('../../dari-core/src/model.ts').CheckedIntent {
         const fields:Record<string,Type>=Object.create(null);
-        for(const c of checked.columns){const t=parsed.withMeasure(parsed.business(c.logical,c.type),c.measure);fields[c.name]=c.nullable?{kind:'option',inner:t}:t;}
+        for(const c of checked.columns)fields[c.name]=parsed.decodeScalar({...c,storage:c.type,nullable:!!c.nullable});
         const keyColumns=checked.key_columns??undefined;
         if(keyColumns&&(new Set(keyColumns).size!==keyColumns.length||keyColumns.some(name=>!Object.hasOwn(fields,name))))throw Error('Invalid model result key');
         const columns=checked.result_evidence;
@@ -410,10 +420,9 @@ export async function buildModelSession(request:RequestModel,implementationId:st
                 continue;
             }
             if(logical!==entry.logical)throw Error('Inconsistent query parameter type');
-            const scalar=parsed.typesByLogical.get(logical)??(Object.hasOwn(primaryCodecs,logical)
-                ?parsed.business(logical,logical):model.quantityTypes?.[logical]);
-            if(!scalar)throw Error('Unknown compile_program parameter type '+logical);
-            parameterTypes.set(index,nullable?{kind:'option',inner:scalar}:scalar);
+            const scalar=entry.type;
+            if(!scalar)throw Error('Missing parameter descriptor '+name);
+            parameterTypes.set(index,nullable&&scalar.kind!=='option'?{kind:'option',inner:scalar}:scalar);
             if(value!==undefined)constants.set(index,value);
         }
         for(const {index,logical,value,factor} of literals){
@@ -428,7 +437,11 @@ export async function buildModelSession(request:RequestModel,implementationId:st
     function frontend(source:string,fragment=false){
         const start=performance.now();
         try{return request('ontology/model',{method:fragment?'dari.queries':'dari.compile',input:{source,dialect}});}
-        finally{stats.checkMs.push(performance.now()-start);}
+        finally{
+            const samples=stats.checkMs;
+            samples.push(performance.now()-start);
+            if(samples.length>checkSampleLimit)samples.splice(0,samples.length-checkSampleLimit);
+        }
     }
     function loadQuery(result:Omit<CompiledQuery,'type'>&{evidence:CompiledQuery['type']},environment:QueryExternal[]){
         const verified=verifyQuery({...result,type:result.evidence},environment);
@@ -436,7 +449,7 @@ export async function buildModelSession(request:RequestModel,implementationId:st
         return checkedShape({...checked,...verified.type},{constants,parameterTypes});
     }
     const bridge={model,bind,stats,contract,codecs,frontend,loadQuery,
-        typesByLogical:parsed.typesByLogical,withMeasure:parsed.withMeasure,
+        decodeScalar:parsed.decodeScalar,dialect,
         close};
     return {bridge,request,implementationId,dialect,verifyQuery,checkedShape,
         resolvedVirtualSubDatasets,resolvedAbstractDatasetUnions,resolvedRelationPaths};
@@ -522,7 +535,7 @@ export function createBinder(dialect:ModelDialect){
                     return dialect==='Postgres'?'$'+bindings.length:'?';
                 }
                 if(type?.kind==='option')type=type.inner;
-                const unwrapped=value?.tag==='None'?null:value?.tag==='Some'?value.value:value;
+                const unwrapped=unwrapOption(value);
                 let encoded=unwrapped;
                 if(parameter!==undefined&&unwrapped!==null&&type?.codec){
                     try{

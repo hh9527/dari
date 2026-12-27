@@ -1,5 +1,3 @@
-import {fixtureProgram} from '../packages/dari-core/src/testing/model.ts';
-import {reply,type Ast} from './surface-fixture.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -50,48 +48,35 @@ console.log('UQL 执行器：空路径、工厂契约与 read/close 校验');
 
 // 异步并发与 SQLite async worker 回归测试
 import {DatabaseSync} from 'node:sqlite';
-import {check, resolve, type ModelPort} from '../packages/dari-core/src/index.ts';
+import {resolve} from '../packages/dari-core/src/index.ts';
+import {createIntegration} from '../packages/dari-model/src/dari-integration.ts';
 import {openSqlite} from '../packages/dari-model/src/sqlite-executor.ts';
 
 {
   let inFlight = 0;
   let peakInFlight = 0;
-  const asyncModel: ModelPort = {
-    contractId: 'async-uql-v1',
-    implementationId: 'async-uql-v1',
-    datasets: {
-      'demo::Item': {
-        kind: 'dataset', id: 'item', symbol: 'demo::Item',
-        members: {id: {symbol: 'id', kind: 'dimension', id: 'id', owner: 'item', type: {kind: 'scalar', name: 'String'}}},
-      },
-    },
-    compileProgram:fixtureProgram,
-    compileSurface(ast) {
-      assert.deepEqual(ast.steps.map((s:Ast)=>s.name),['project','order_by','top']);
-      const limit=ast.steps.at(-1).args[0].value;
-      assert.equal(limit,1);
-      return reply('async-uql-v1',ast,{
-        element: {kind: 'schema', fields: {id: {kind: 'scalar', name: 'String'}}},
-        container: 'table', minRows: 0, maxRows: limit,
-        plan: {},
-      });
-    },
-    async execute() {
+  const host=await createIntegration({model:process.argv[2]??new URL('../../../dist/dari_ic.wasm',import.meta.url).pathname,dialect:'Uql',uql:{
+    async read(page) {
+      assert.equal(page.max_rows,1);
+      assert.match(page.sql,/ORDER BY/i);
       inFlight++;
       peakInFlight = Math.max(peakInFlight, inFlight);
       await new Promise(r => setTimeout(r, 40));
       inFlight--;
-      return {rows: [{id: 'ok'}], columns: [{name: 'id', type: 'String', nullable: false}], max_rows: 1};
-    },
-  };
-  const prog = check('data r = query! { from(demo::Item as x) |> project({id: x.id}) |> order_by(asc($.id)) |> top(1) }; answer tree! { Answer [Table(data = r)] };', asyncModel);
+      return {rows:[{id:'ok'}]};
+    },async close(){}
+  }});
+  try {
+  const prog = host.checkProgram('data r = query! { from(ic::NETWORK_DEVICE as x) |> project({id: x.id}) |> order_by(asc($.id)) |> top(1) }; answer tree! { Answer [Table(data = r)] };');
+  const options={model:host.executor,contextContractId:host.options.contextContractId};
   const [a, b] = await Promise.all([
-    resolve(prog, {}, {model: asyncModel}),
-    resolve(prog, {}, {model: asyncModel}),
+    resolve(prog, {}, options),
+    resolve(prog, {}, options),
   ]);
   assert.match(a.answer, /ok/);
   assert.match(b.answer, /ok/);
   assert.ok(peakInFlight >= 2, 'Expected concurrent async execute() calls to overlap, got peak=' + peakInFlight);
+  }finally{await host.close();}
   console.log('异步执行契约：并发 resolve() 可重叠执行（peak=' + peakInFlight + '）');
 }
 

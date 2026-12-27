@@ -1,8 +1,9 @@
 import {DiagnosticFailure} from '@local/dari-core';
-import {frontendProgram} from './frontend.ts';
-import {readFileSync} from 'node:fs';
-import {packProgram,loadProgram,type CompiledProgram} from './program.ts';
-import type {SourceHints,ModelCheckPort,ModelExecutionPort,Type,BoundaryTieResult,SqlRow,OverviewBucket,OverviewStat} from '@local/dari-core';
+import {frontendProgram,type AnalysisLayout} from './frontend.ts';
+import {closeSync,fstatSync,openSync,readFileSync,type BigIntStats} from 'node:fs';
+import {loadArtifact,validateArtifact} from './artifact-loader.ts';
+import {activate,sealArtifact,openArtifact,type ActiveProgram,type Generated,type CompiledProgram} from './program.ts';
+import type {Program,SourceHints,ModelCheckPort,ModelExecutionPort,Type,BoundaryTieResult,SqlRow,OverviewBucket,OverviewStat} from '@local/dari-core';
 import {openPostgres,type PostgresExecutor} from './postgres-executor.ts';
 import {openSqlite,type SqliteExecutor} from './sqlite-executor.ts';
 import {openModel,createBinder,modelImplementationId} from './telora-model.ts';
@@ -11,6 +12,7 @@ import type {UqlExecutor,UqlQuery,UqlResultColumn} from './uql-executor.ts';
 import {dariHost} from './dari-host.ts';
 import {infoContracts} from './dari-info-contract.ts';
 /** Trusted integration loaded by the independent DARI service/LSP, never by draft source. */
+export type ProgramSummary=Pick<Program,'source'|'types'|'references'|'treeNodes'|'warnings'>&{clientTimeZones:readonly {asset:string;at:number}[];declarations:Map<string,{type:Type;internal?:boolean;maxRows?:number;keyColumns?:readonly string[]}>};
 type Options={model?:string;database?:string;postgres?:string;postgresEnv?:string;checkOnly?:boolean;dialect?:ModelDialect;uql?:UqlExecutor;sqlite?:SqliteExecutor;postgresExecutor?:PostgresExecutor};
 export async function createIntegration(options:Options){
  if(!options.model)throw Error('DARI ontology integration requires model');
@@ -23,20 +25,65 @@ export function integrateModel(options:Options,{dialect,connectionString}:Return
  const execution=executionPorts(options,dialect,connectionString,checker);
  const scalar=(name:string):Type=>({kind:'scalar',name});
  const settings={host:dariHost,contextContractId:'dari-context/v2',contextType:{kind:'schema',fields:{now:scalar('Instant'),epochMillis:scalar('Instant'),timeZone:{kind:'option',inner:scalar('String')}}}};
- function checkProgram(source:string){
-  if(typeof source!=='string'||Buffer.byteLength(source)>262144)throw Error('Expected source up to 256 KiB');
-  return frontendProgram(source,bridge,settings);
+ function summary({source,bindings,types,references,treeNodes,warnings}:AnalysisLayout,generated?:Generated):ProgramSummary{
+  const declarations=new Map([...bindings].map(([name,{type,internal,result}])=>[name,{type,internal,maxRows:result?.maxRows,keyColumns:result?.keyColumns}]));
+  const clientTimeZones=Object.entries(generated?.manifest.nodes??{}).flatMap(([asset,node])=>
+   node.reads.includes('context.ClientTz')?[{asset,at:bindings.get(asset)?.at??0}]:[]);
+  return {source,clientTimeZones,declarations,types,references,treeNodes,warnings};
  }
- return {...execution,checker,checkProgram,modelAbiTimeout:()=>bridge.stats.timeout?.modelAbiOperation,
+ function checked(source:string){
+  if(typeof source!=='string'||Buffer.byteLength(source)>262144)throw Error('Expected source up to 256 KiB');
+  const {program,generated}=frontendProgram(source,bridge,settings);
+  if(!generated)throw Error('Missing generated program');
+  return {program,generated};
+ }
+ function runtimeLayout({references,treeNodes,types,...layout}:AnalysisLayout,generated:Generated){
+  const used=new Map<string,Type>();
+  const names=generated.manifest.type_names;
+  if(!Array.isArray(names)||names.some(name=>typeof name!=='string'))throw Error('Invalid runtime type names');
+  for(const name of names){
+   const type=types.get(name);
+   if(type?.kind==='nominal')used.set(name,type);
+  }
+  const {nodes,plans}=generated.manifest;
+  const bindings=new Map([...layout.bindings].filter(([id,b])=>b.kind==='model'?Object.hasOwn(plans,id):Object.hasOwn(nodes,id)));
+  // A total-only demand still uses the source's viewport metadata and cache key.
+  for(const id of Object.keys(plans)){
+   const slot=bindings.get(id)!;
+   if(!bindings.has(slot.owner))bindings.set(slot.owner,slot);
+  }
+  const presentation=new Map([...layout.presentation].filter(([,c])=>Object.hasOwn(nodes,c.owner)));
+  return {...layout,bindings,presentation,types:used};
+ }
+ function checkProgram(source:string):ActiveProgram{
+  const {program,generated}=checked(source);
+  return activate(runtimeLayout(program,generated),loadArtifact(generated,{contract_id:checker.contractId,dialect}));
+ }
+ function compileWithSummary(source:string){
+  const {program,generated}=checked(source);
+  return {artifact:sealArtifact(runtimeLayout(program,generated),generated,dialect,bridge.contract.codec_descriptors,bridge.codecs),summary:summary(program,generated)};
+ }
+ return {...execution,checker,checkProgram,compileWithSummary,checkSummary(source:string){
+  const {program,generated}=checked(source);
+  validateArtifact(generated,{contract_id:checker.contractId,dialect});
+  return summary(program,generated);
+ },previewProgram(source:string){
+  const program=checkProgram(source);
+  const queries=Object.keys(program.execution!.manifest.plans).map(id=>{
+   const binding=program.bindings.get(id)!;
+   return {id,at:binding.at,plan:program.statement(id),includeTotal:!!binding.includeTotal};
+  });
+  return {program,queries};
+ },modelAbiTimeout:()=>bridge.stats.timeout?.modelAbiOperation,
   analyzeProgram(source:string){
    if(typeof source!=='string'||Buffer.byteLength(source)>262144)throw Error('Expected source up to 256 KiB');
    const partialTypes=new Map<string,Type>(),sourceHints:SourceHints=new Map();
-   try{return {program:frontendProgram(source,bridge,settings,partialTypes,sourceHints),sourceHints,diagnostics:[]};}
-   catch(error){if(error instanceof DiagnosticFailure)return {diagnostics:error.diagnostics,partialTypes,sourceHints};throw error;}
+   try{
+    const {program,generated}=frontendProgram(source,bridge,settings,partialTypes,sourceHints);
+    return {summary:summary(program,generated),sourceHints,diagnostics:[]};
+   }catch(error){if(error instanceof DiagnosticFailure)return {diagnostics:error.diagnostics,partialTypes,sourceHints};throw error;}
   },
-  compile(source:string){
-   return packProgram(checkProgram(source),dialect,bridge.contract.codec_descriptors,bridge.codecs);
-  },
+  compile(source:string){return compileWithSummary(source).artifact;},
   bridge:{stats:bridge.stats},options:settings,inspect:(points:unknown)=>{
   if(!Array.isArray(points))throw Error('inspect expects a list of knowledge points');return infoContracts(bridge.model,points);
  },close:async()=>{await Promise.all([execution.close(),bridge.close()]);}};
@@ -51,13 +98,55 @@ export function configuration(options:Options){
  return {dialect,connectionString};
 }
 
+// Per isolate, cache only digests. Reopen even on hits to check access and
+// bind the version to the same descriptor used for reading on a miss.
+const modelIds=new Map<string,string>();
+const modelIdLimit=16;
+function fileVersion(s:BigIntStats,dialect:ModelDialect){
+ return [dialect,s.dev,s.ino,s.birthtimeNs,s.size,s.mtimeNs,s.ctimeNs].join(':');
+}
+function fileImplementationId(path:string,dialect:ModelDialect){
+ const fd=openSync(path,'r');
+ try{
+  const stat=fstatSync(fd,{bigint:true});
+  if(!stat.isFile())throw Error('Expected a regular model file');
+  const key=fileVersion(stat,dialect);
+  // Do not memoize within the current timestamp tick, even on filesystems
+  // with one-second ctime granularity. mtime alone can be restored by a writer.
+  const stable=stat.ino!==0n&&stat.ctimeNs>0n&&stat.ctimeNs/1000000n+1000n<BigInt(Date.now());
+  if(stable){
+   const hit=modelIds.get(key);
+   if(hit!==undefined){
+    modelIds.delete(key);
+    modelIds.set(key,hit);
+    return hit;
+   }
+  }
+  const bytes=readFileSync(fd);
+  if(BigInt(bytes.length)!==stat.size||fileVersion(fstatSync(fd,{bigint:true}),dialect)!==key)
+   throw Error('Model file changed while reading');
+  const id=modelImplementationId(bytes,dialect);
+  if(stable){
+   if(modelIds.size>=modelIdLimit)modelIds.delete(modelIds.keys().next().value!);
+   modelIds.set(key,id);
+  }
+  return id;
+ }finally{closeSync(fd);}
+}
+
 // Only internal worker messages supply compiled programs. Never interpret a
 // client-provided service request as a plan or as a codec registration.
-export function createExecution(options:Options,artifact:CompiledProgram,source:string,implementationId?:string){
+export function createExecution(options:Options,artifact:CompiledProgram,source?:string,implementationId?:string){
  const {dialect,connectionString}=configuration(options);
- if(!implementationId&&!options.model)throw Error('Execution requires a model identity');
- implementationId??=modelImplementationId(readFileSync(options.model!),dialect);
- const program=loadProgram(artifact,source,dialect,implementationId,dariHost,'dari-context/v2');
+ // A pathless caller must supply a trusted identity from its compiler.
+ // Neither an explicit ID nor the artifact may override a configured file.
+ if(options.model!==undefined){
+  const actual=fileImplementationId(options.model,dialect);
+  if(implementationId!==undefined&&implementationId!==actual)throw Error('Model implementation identity mismatch');
+  implementationId=actual;
+ }
+ if(!implementationId)throw Error('Execution requires a model identity');
+ const program=openArtifact(artifact,source,dialect,implementationId,dariHost,'dari-context/v2');
  const identity={contractId:program.modelContractId!,implementationId};
  return {...executionPorts(options,dialect,connectionString,identity),program};
 }

@@ -8,7 +8,7 @@ export { renderEchartsSvg } from '@local/dari-model';
 export { renderMarkdown } from '@local/dari-model';
 
 import { parentPort, workerData } from 'node:worker_threads';
-import { createServiceHandler, runService } from '@local/dari/service';
+import { createServiceHandler, runService, DeliveryRegistry } from '@local/dari/service';
 import { createIntegration, createExecution, installWebHydration, ModelAbiTimeout } from '@local/dari-model';
 import { createKnowledge } from '@local/dari-model';
 import { loadUqlExecutor } from '@local/dari-model';
@@ -125,6 +125,15 @@ if (parentPort && workerData?.dariModelWorker === true) {
   const port = parentPort;
   let integration: Awaited<ReturnType<typeof createIntegration>> | undefined;
   let handle: ReturnType<typeof createServiceHandler> | undefined;
+  // Each compiler worker owns one fixed model and dialect.
+  const cache = new Map<string, ReturnType<NonNullable<typeof integration>['compileWithSummary']>>();
+  function prepare(source: string) {
+    const compiled = cache.get(source) ?? integration!.compileWithSummary(source);
+    cache.delete(source);
+    if (cache.size >= 8) cache.delete(cache.keys().next().value!);
+    cache.set(source, compiled);
+    return compiled;
+  }
   port.on('message', async ({id, request}) => {
     try {
       integration ??= await createIntegration({
@@ -133,10 +142,10 @@ if (parentPort && workerData?.dariModelWorker === true) {
         dialect: workerData.dialect,
         checkOnly: true,
       });
-      handle ??= createServiceHandler(integration);
+      handle ??= createServiceHandler({...integration, checkSummary: source => prepare(source).summary});
       if (request.method !== 'check' && request.method !== 'inspect' && request.method !== 'prepare') throw Error('Invalid model worker method');
       if (request.method === 'prepare') {
-        const artifact = integration.compile(request.source);
+        const artifact = prepare(request.source).artifact;
         port.postMessage({id, result: artifact});
       } else {
         port.postMessage({id, result: await handle(request)});
@@ -150,23 +159,45 @@ if (parentPort && workerData?.dariModelWorker === true) {
 
 if (parentPort && workerData?.dariExecutionWorker === true) {
   const port = parentPort;
+  const deliveries = new DeliveryRegistry();
+  port.once('close', () => deliveries.dispose());
   port.on('message', async ({request}) => {
     try {
-      if (request.method !== 'resolve' && request.method !== 'viewport') throw Error('Invalid execution worker method');
+      if (request.method === 'viewport') {
+        port.postMessage({result: await deliveries.update(request)});
+        return;
+      }
+      if (request.method === 'release') {
+        deliveries.release(request.deliveryId);
+        port.postMessage({result: {released:true}});
+        return;
+      }
+      if (request.method !== 'resolve') throw Error('Invalid execution worker method');
+      // Only this private worker port accepts compiler artifacts. The service
+      // receives an already validated program and execution parameters.
+      const {artifact, source, sourceDigest, model, database, ...run} = request;
+      if (!artifact || typeof artifact !== 'object') throw Error('Missing compiled program');
+      if (sourceDigest !== undefined && sourceDigest !== artifact.sourceDigest) throw Error('DARI source digest mismatch');
+      if (source !== undefined && (typeof source !== 'string' || Buffer.byteLength(source) > 262144)) throw Error('Invalid debug source');
+      if (run.contextContractId !== 'dari-context/v2') throw Error('Context contract changed; check the plan again');
       const integration = createExecution({
-        model: request.model,
-        database: request.database,
+        model, database,
         postgresEnv: workerData.postgresEnv,
         dialect: workerData.dialect,
-        uql: await loadUqlExecutor(workerData.uqlExecutor, { model: request.model }),
-      }, request.artifact, request.source);
+        uql: await loadUqlExecutor(workerData.uqlExecutor, {model}),
+      }, artifact, source);
+      const close = () => void integration.close().catch(error => console.error('DARI execution close failed', error));
+      let retained: string | undefined;
       try {
-        const result = await createServiceHandler(integration, integration.program)(request);
-        await integration.close();
+        const result = await createServiceHandler(integration, integration.program, deliveries, close)(run);
+        if (result && typeof result === 'object' && 'answerWidgets' in result && Array.isArray(result.answerWidgets) &&
+            result.answerWidgets.some(w => w.interactive === 'viewport') && 'deliveryId' in result && typeof result.deliveryId === 'string') retained = result.deliveryId;
         port.postMessage({result});
       } catch (error) {
-        await integration.close();
+        if (retained) deliveries.release(retained);
         throw error;
+      } finally {
+        if (!retained) close();
       }
     } catch (error) {
       port.postMessage({error: error instanceof Error ? error.message : String(error)});

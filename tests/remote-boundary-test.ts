@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 import {DiagnosticFailure} from '../packages/dari-core/src/diagnostics.ts';
 import {check,type Type} from '../packages/dari-core/src/compiler.ts';
-import {resolve} from '../packages/dari-core/src/runtime.ts';
+import {compile,resolve,closeTestModel,testExecutor} from './support.ts';
 import {reply,located,type Ast} from './surface-fixture.ts';
 import {ModelCheckFailure,type ModelDiagnostic,storage,type ModelPort,type DatasetSymbol,type ResultColumn} from '../packages/dari-core/src/model.ts';
 import type {SqlRow} from '../packages/dari-core/src/database.ts';
@@ -53,7 +53,27 @@ function fixture(rows:SqlRow[]){
  };
 
  model.compileSurface=rowFixture(model.compileSurface!);
- const run=(source:string)=>resolve(check(source,model),{},{model});
+ // The production model owns the executable, demand graph and row bounds.
+ // Only the remote decoder fixture has the synthetic Phase codec and mixed clocks.
+ function run(source:string,port=model){
+  const union=source.includes('data rows=');
+  const key=union?'rows':source.includes('data src=')?'src':'raw';
+  const fixture=check(source,port,{host:dariHost}).bindings.get(key)!;
+  const ic=source.replaceAll('demo::DeviceBase','ic::AbstractDevice')
+   .replace('ic::AbstractDevice::ALL','ic::ALL_DEVICES').replace('demo::Phase::Up','ic::ResourceDomain::NetworkDevice')
+   .replace('a.kind != excluded','a.resource_domain != excluded')
+   .replaceAll('demo::Device','ic::NETWORK_DEVICE').replaceAll('demo::Second','ic::SERVER_DEVICE')
+   .replace('a.id == "A"','a.name == "A"').replace('b.n == 1','b.name == "B"')
+   .replace('id:merged.id','id:merged.name').replace(/:(?:a\.)(?:optional_phase|id|rate|phase|active|clock|epoch|n)\b/g,':a.name');
+  const program=compile(ic);
+  for(const binding of program.bindings.values())if(binding.kind==='model'&&binding.result){
+   assert.equal(binding.result.maxRows,fixture.result!.maxRows);
+   assert.deepEqual(Object.keys(binding.result.element.fields!),Object.keys(fixture.result!.element.fields!));
+   binding.result={...binding.result,element:fixture.result!.element};
+  }
+  return resolve(program,{}, {model:{...testExecutor,execute:(_plan:unknown,parameters:unknown[],total?:boolean)=>
+   port.execute(fixture.modelPlan,parameters,total)}});
+ }
 
  return {model,trace,run};
 }
@@ -65,8 +85,7 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
  for(const [population,expected] of [[[],{tag:'None'}],[[sample('A')],{tag:'Some',value:{id:'A'}}]] as const){
   const f=fixture([...population]);
 
-   const checked=check(ranked+choose,f.model);
-   assert.deepEqual((await resolve(checked,{},{model:f.model})).values.raw,expected);
+   assert.deepEqual((await f.run(ranked+choose)).values.raw,expected);
    assert.equal(f.trace.calls,1);
    for(const conversion of ['src |> into_opt()', 'into_opt(src)']){
     const table=(count:number)=>remote(count,'id:a.id').replace('data raw','data src')+'data raw='+conversion+';'+choose;
@@ -126,8 +145,8 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
 {
  const f=fixture(Array.from({length:100},(_,i)=>sample(String(i))));
   assert.throws(()=>check(remote(101)+answer('"unused"'),f.model),/100|bound/);
-  const full=check(remote(100,'id:a.id')+answer('Table(data=raw)'),f.model,{host:dariHost});
-  assert.equal((await resolve(full,{},{model:f.model})).values.raw.length,100);
+  const full=remote(100,'id:a.id')+answer('Table(data=raw)');
+  assert.equal((await f.run(full)).values.raw.length,100);
   assert.equal(check(remote(50)+answer('Table(data=raw)'),f.model).bindings.get('raw')?.result?.maxRows,50);
 }
 {
@@ -136,7 +155,7 @@ const answer=(body:string)=>'answer tree! {Answer ['+body+']};';
   const invalid={...f.model,async execute(...args:Parameters<typeof f.model.execute>){
    const result=await f.model.execute(...args);result.rows[0].epoch='wrong';return result;
   }};
-  await assert.rejects(()=>resolve(check(source,invalid),{},{model:invalid}),/Instant/);
+  await assert.rejects(()=>f.run(source,invalid),/Instant/);
   const single=remote(1,'id:a.id').replace('top(1)','top(1) |> into_opt()')+answer('if let Some(row)=raw [UseValue(ref=row.id)] else ["empty"]');assert.match((await f.run(single)).answer,/a/);
 }
 {
@@ -336,3 +355,5 @@ try{
  assert.equal(inc.value.right.index,0);
  assert.deepEqual(rename.body.fields,[{name:'score',value:{kind:'output',name:'incremented'}}]);
 }finally{bridge.close();}
+
+await closeTestModel();

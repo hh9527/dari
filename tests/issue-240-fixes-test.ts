@@ -4,12 +4,12 @@ import {analyze,check,resolve} from '../packages/dari-core/src/index.ts';
 import {renderInfo} from '../packages/dari-model/src/info-receipt.ts';
 import {routePoints} from '../packages/dari-model/src/point-navigation.ts';
 import {openModel} from './legacy-model.ts';
-import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 import type {SemanticGraph} from '../packages/dari-model/src/knowledge-graph.ts';
 import {valueEntries} from '../packages/dsh/dsh-plugin-dari/src/value-entries.ts';
 
 import {artifact,surfaceTestModel} from './surface-test-model.ts';
-import {createIntegration} from './legacy-model.ts';
+import {createIntegration} from '../packages/dari-model/src/dari-integration.ts';
+import {closeTestModel,compile as compileLocal,resolve as resolveLocal} from './support.ts';
 const {model,compile,captured,close}=await surfaceTestModel();
 try {
 // 1. compiler.ts forwards projected text predicates into wire Calls
@@ -100,20 +100,68 @@ try {
  db.exec(`CREATE TABLE EntNetworkElementView(id TEXT PRIMARY KEY);
   WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<25)
   INSERT INTO EntNetworkElementView SELECT CAST(i AS TEXT) FROM ids`);
+ const statements:{sql:string;bindings:unknown[]}[]=[];
  const host=await createIntegration({model:artifact,sqlite:{
   async read(page,count){
    const rows=db.prepare(page.sql).all(...page.bindings as SQLInputValue[]);
    const total=count?Number(Object.values(db.prepare(count.sql).get(...count.bindings as SQLInputValue[])!)[0]):undefined;
+   statements.push(page);
+   if(count)statements.push(count);
    return {rows,total};
   },async close(){db.close();}
  }});
  try {
- const checked=check(src,host.checker,host.options);
+ const checked=host.checkProgram(src);
  const out=await resolve(checked,{},{model:host.executor,contextContractId:host.options.contextContractId});
  assert.equal(out.values.local_total,3);
  assert.equal(out.values.local_fetched,3);
  assert.equal(out.values.alias_total,3);
  assert.equal(out.values.viewed_total,25);
+ const widgetSql=statements.splice(0);
+ assert.equal(widgetSql.length,3,'ranked query, shared viewport page and count');
+ const localView=host.checkProgram(src.replace('= viewed_alias.total_count;', '= do { let t = viewed_alias; t.total_count };'));
+ const withWidget=await resolve(localView,{},{model:host.executor,contextContractId:host.options.contextContractId});
+ assert.equal(withWidget.values.viewed_total,25);
+ assert.deepEqual(statements,widgetSql);
+ const chained=host.checkProgram(src.replace('t.total_count','let u = t; let n = u.total_count; n + 1'));
+ const next=await resolve(chained,{},{model:host.executor,contextContractId:host.options.contextContractId});
+ assert.equal(next.values.local_total,4);
+ assert.throws(()=>host.checkProgram(src.replace('t.total_count','t.id')),/cannot read id directly from table/);
+ assert.throws(()=>host.checkProgram(src.replace('let t = ranked;', 'let t = 1;')),/Int has no field total_count/);
+ // Isolate the viewport from ranked and any table widget. Each resolve
+ // must run exactly one page and one count, even with several aliases.
+ const viewport=`data viewed = query! {
+  from(ic::NETWORK_DEVICE as d)
+   |> project({id: d.id}) |> order_by(asc($.id)) |> fit_to_view()
+ }; data viewed_alias = viewed;`;
+ let directSql:typeof statements|undefined;
+ for(const expr of [
+  'viewed.total_count',
+  'viewed_alias.total_count',
+  'do { let t = viewed; t.total_count }',
+  'do { let t = viewed_alias; let u = t; u.total_count }',
+  'do { let t = viewed; let n = t.total_count; n + viewed.total_count - t.total_count }',
+ ]){
+  statements.length=0;
+  const program=host.checkProgram(`${viewport} data n = ${expr}; answer tree! { Answer [UseValue(ref=n)] };`);
+  const result=await resolve(program,{},{model:host.executor,contextContractId:host.options.contextContractId});
+  assert.equal(result.values.n,25,expr);
+  assert.equal(statements.length,2,expr);
+  assert.match(statements[0].sql,/limit \? offset \?/i,expr);
+  assert.match(statements[1].sql,/count\s*\(/i,expr);
+  directSql??=[...statements];
+  assert.deepEqual(statements,directSql,expr);
+ }
+ // A local table shadowing the viewport must not request its total.
+ statements.length=0;
+ const shadowed=host.checkProgram(`${viewport}
+  data ranked = query! { from(ic::NETWORK_DEVICE as d)
+   |> project({id: d.id}) |> order_by(asc($.id)) |> top(3) };
+  data n = do { let viewed = ranked; viewed.total_count };
+  answer tree! { Answer [UseValue(ref=n)] };`);
+ const shadow=await resolve(shadowed,{},{model:host.executor,contextContractId:host.options.contextContractId});
+ assert.equal(shadow.values.n,3);
+ assert.equal(statements.length,1);
  } finally {await host.close();}
 }
 
@@ -260,7 +308,7 @@ try {
    };
    answer tree! { Answer [Table(data = top5)] };
   `;
-  const compiledD6=check(d6PeerAvg,bridge.model,{host:dariHost,contextType:{kind:'schema',fields:{epochMillis:{kind:'scalar',name:'Instant'},timeZone:{kind:'option',inner:{kind:'scalar',name:'String'}}}},contextContractId:'ctx'});
+  const compiledD6=compileLocal(d6PeerAvg);
   assert.ok(compiledD6);
   // An optional join still requires a bounded result.
   const unionAllowNone=analyze(`data u = query! {
@@ -286,10 +334,9 @@ try {
   data e = rolling_range(ctx.now, days(7)).end;
   answer tree! { Answer [UseValue(ref = s), " -> ", UseValue(ref = e)] };
  `;
- const ctxSchema={kind:'schema' as const,fields:{epochMillis:{kind:'scalar' as const,name:'Instant'},timeZone:{kind:'option' as const,inner:{kind:'scalar' as const,name:'String'}}}};
- const compiledPost=check(postFieldSrc,ctxModel,{host:dariHost,contextType:ctxSchema,contextContractId:'c1'});
+ const compiledPost=compileLocal(postFieldSrc);
  const nowMs=Date.parse('2026-12-19T12:00:00Z');
- const outPost=await resolve(compiledPost,{},{model:ctxModel,contextContractId:'c1',context:{epochMillis:nowMs,timeZone:'Asia/Shanghai'}});
+ const outPost=await resolveLocal(compiledPost,{},{context:{epochMillis:nowMs,timeZone:'Asia/Shanghai'}});
  assert.equal(outPost.values.s,Date.parse('2026-12-18T16:00:00Z'));
  assert.equal(outPost.values.e,nowMs);
 
@@ -327,3 +374,4 @@ try {
 console.log('Issue #240 Batch 1 + Batch 2 fixes (projected text ops, info receipt, route expansion, local total_count, diagnostics & spans) passed');
 
 } finally {await close();}
+await closeTestModel();

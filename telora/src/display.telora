@@ -9,6 +9,7 @@ use std::string as string;
 use ontology::intent::{ResultType};
 use ontology::typed_expression::{CheckedExpression};
 use ontology::surface_query as q;
+use ontology::protocol_wire::{OverviewSpec};
 
 # Presentation limits consume only bounds in the result type. SQL and the
 # producing pipeline are deliberately outside this interface.
@@ -300,7 +301,16 @@ def instant: Fn(CheckedExpression(Int)) -> Bool = fn(c) {
     let s = c.storage;
     c.logical == "Instant" || s == ResultType::EpochMillis || s == ResultType::DateTimeUtc || s == ResultType::DateTime
 };
-def chart: Fn(Input,Options) -> Array(String) = fn(ctx,opts) {
+# Use the resolved chart mapping, including pivot defaults. A query may
+# provide overview buckets for a different metric than this component uses.
+def zoom: Fn(Option(OverviewSpec),String,String,String) -> Bool = fn(overview,component,x,value) {
+    match overview {
+        None => False,
+        Some(spec) => line(component) && has(spec.numeric_cols,value) &&
+            (has(spec.axis_cols,x) || has(spec.numeric_cols,x)),
+    }
+};
+def chart: Fn(Input,Options,Option(OverviewSpec)) -> (Array(String),Bool) = fn(ctx,opts,overview) {
     let t = ctx.tree;
     let c = ctx.component;
     let axis = fn(key:String,default_key:String,required:Bool,number:Bool) {
@@ -321,7 +331,7 @@ def chart: Fn(Input,Options) -> Array(String) = fn(ctx,opts) {
     let wide = if c == "MultiBarChart" {Some(needed(opts,"metrics",c))} else {
         match get(opts,"series") {Some(n) => if kind(config(t,n)) == NodeKind::List {Some(n)} else {None},None => None}
     };
-    let series = match wide {
+    let (series,metric_key) = match wide {
         Some(list) => {
             if (c != "MultiBarChart" && c != "LineChart") || get(opts,"value") != None || get(opts,"second") != None || defaults.1 != "" {
                 fail!("invalid wide series mapping")
@@ -329,13 +339,13 @@ def chart: Fn(Input,Options) -> Array(String) = fn(ctx,opts) {
             let metrics = array::map(items(t,list,"metrics"),fn(n) {metric(ctx,n,True)});
             unique(array::map(metrics,fn(m) {m.0}),"metric column");
             unique(array::map(metrics,fn(m) {m.1}),"metric label");
-            if array::any(metrics,fn(m) {m.2 != metrics[0].2}) {fail!("metric units must agree")} else {""}
+            if array::any(metrics,fn(m) {m.2 != metrics[0].2}) {fail!("metric units must agree")} else {("","")}
         },
         None => {
             let edge = c == "NetworkGraph" || c == "Sankey";
             let value = axis("value",defaults.2,!edge,True);
             let size = axis("size","",False,True);
-            axis("series",defaults.1,edge || has(["GroupedBarChart","StackedBarChart","Heatmap","RadarChart"],c),False)
+            (axis("series",defaults.1,edge || has(["GroupedBarChart","StackedBarChart","Heatmap","RadarChart"],c),False),value)
         },
     };
     if line(c) && series != "" && ctx.row.bounds.pivot == None {
@@ -345,9 +355,10 @@ def chart: Fn(Input,Options) -> Array(String) = fn(ctx,opts) {
         } else { () }
     } else { () };
     let categorical = !line(c) || mode == "Axis::Category" || (mode == "" && !instant(column(ctx.row,x).scalar) && !numeric(column(ctx.row,x)));
-    if bar(c) || line(c) || c == "PieChart" || c == "Heatmap" {
+    let targets = if bar(c) || line(c) || c == "PieChart" || c == "Heatmap" {
         if categorical {[x,series]} else {[series]}
-    } else {[]}
+    } else {[]};
+    (targets,zoom(overview,c,x,metric_key))
 };
 
 def table: Fn(Input,Options) -> () = fn(ctx,opts) {
@@ -384,7 +395,7 @@ def scale: Fn(Input,q::ResultColumn,CstNode) -> () = fn(ctx,c,n) {
     let factor = number(ctx.tree,needed(opts,"factor","scale"),"scale factor");
     if factor <= 0.0 {fail!("scale requires a positive factor")} else { () }
 };
-pub def validate: Fn(CstTree,CstNode,q::Shape,String,Fn(CstNode) -> Option(q::Shape),ZoneCheck,ConstantCheck) -> Array(LabelPlan) = fn(tree,element,row,component,resolve,zone,constant) {
+pub def validate: Fn(CstTree,CstNode,q::Shape,String,Fn(CstNode) -> Option(q::Shape),ZoneCheck,ConstantCheck,Option(OverviewSpec)) -> (Array(LabelPlan),Bool) = fn(tree,element,row,component,resolve,zone,constant,overview) {
     let ctx:Input = {tree,row,component,resolve,constant};
     let attrs = entries(array::map(ex::element(tree,element).attributes(),fn(a) {
         {key:required(a.name()).non_trivia_text(),value:bare(required(a.expr()).syntax().node)}.ty!(Entry)
@@ -408,11 +419,11 @@ pub def validate: Fn(CstTree,CstNode,q::Shape,String,Fn(CstNode) -> Option(q::Sh
     array::fold(opts,(),fn(acc,e) {
         if !allowed(ctx,e.key) {fail!(`unknown \{component} option \{e.key}`)} else {presentation(ctx,e)}
     });
-    let targets = if component == "Table" {table(ctx,opts); []} else {chart(ctx,opts)};
+    let (targets,can_zoom) = if component == "Table" {table(ctx,opts); ([],False)} else {chart(ctx,opts,overview)};
     let labels = match get(opts,"value_labels") {
         Some(n) => record(tree,n,"value_labels",[]),None => [],
     };
-    array::flat_map(["labels","formats","scales","value_labels"],fn(key) {
+    let plans = array::flat_map(["labels","formats","scales","value_labels"],fn(key) {
         let fields = if key == "value_labels" {labels} else {
             match get(opts,key) {Some(n) => record(tree,n,key,[]),None => []}
         };
@@ -432,5 +443,6 @@ pub def validate: Fn(CstTree,CstNode,q::Shape,String,Fn(CstNode) -> Option(q::Sh
                     else {[lookup(ctx,f.key,f.value)]},
             }
         })
-    })
+    });
+    (plans,can_zoom)
 };

@@ -12,10 +12,13 @@ export function testDisplay(prove) {
     const detail = `${figure}\n${JSON.stringify(errors)}`;
     if (expected) {
       assert.ok(errors.some(issue => issue.code === 'component-type' && expected.test(issue.message)), detail);
-      assert.equal(result.operations, null, detail);
+      assert.equal(result.artifact, null, detail);
     } else {
       assert.deepEqual(errors, [], detail);
-      assert.ok(result.operations, detail);
+      const {manifest,executable} = result.artifact;
+      assert.equal(manifest.root,'answer',detail);
+      assert.equal(manifest.nodes[manifest.root].kind,'tree',detail);
+      assert.ok(typeof executable==='string' && executable.length>0,detail);
     }
   }
   const table = spec => `Table(data=rows,spec={${spec}})`;

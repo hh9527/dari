@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {check,show} from '../packages/dari-core/src/compiler.ts';
-import {resolve} from './support.ts';
+import {closeTestModel,compile,resolve} from './support.ts';
 import {DiagnosticFailure} from '../packages/dari-core/src/diagnostics.ts';
 const source=`data rows:Schema({device:Option(String),port:String})=input();
 data labeled={
@@ -18,6 +18,7 @@ assert.throws(()=>check(source),error=>{
  }
  return true;
 });
-const fixed=check(source.replaceAll('rows.port |> unwrap_or("未命名端口")','rows.port'));
+const fixed=compile(source.replaceAll('rows.port |> unwrap_or("未命名端口")','rows.port'));
 assert.equal(show(fixed.bindings.get('labeled')!.type),'Schema({label: String, port: String})');
 assert.equal((await resolve(fixed,{rows:{device:null,port:'PON-1'}})).values.labeled.label,'未登记设备 / PON-1');
+await closeTestModel();

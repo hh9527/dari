@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {PassThrough} from 'node:stream';
+import {localSummary} from '../packages/dari/src/integration.ts';
 import {LanguageServer} from '../packages/dari/src/lsp/server.ts';
 import {serveLsp} from '../packages/dari/src/lsp/transport.ts';
 import {positionAt} from '../packages/dari/src/lsp/protocol.ts';
@@ -14,7 +15,8 @@ function fixtureIntegration(checker:ModelCheckPort){
    const alias=value?.k==='query'?value.start?.args?.at(-1):undefined;
    if(alias?.k==='bind')sourceHints.set(alias.nameAt,{stop:value.end,fields:sourceMemberHints(value,alias.nameAt,checker,show)});
   }
-  return {...analyze(source,checker),sourceHints};
+  const {program,diagnostics}=analyze(source,checker);
+  return {summary:program&&localSummary(program),diagnostics,sourceHints};
  }};
 }
 const notifications:any[]=[];

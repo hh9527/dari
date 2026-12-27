@@ -103,7 +103,7 @@ try {
       ]
     };
   `;
-  const p1 = check(singleSrc, integration.checker, integration.options);
+  const p1 = integration.checkProgram(singleSrc);
   const r1 = await resolve(p1, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
   const w1 = r1.answerWidgets![0];
   assert.equal(w1.component, 'chart');
@@ -182,7 +182,7 @@ try {
   }
   columnFailure(unranked,undefined);
   const bounded = unranked.replace(/filter\(.*\)/, 'filter(k.res_id == ic::NetworkDeviceById("dev-1") || k.res_id == ic::NetworkDeviceById("dev-2"))');
-  const boundedPlan = check(bounded, {
+  check(bounded, {
     ...integration.checker,
     compileProgram:observeProgram(integration.checker,result=>{
       const checked = result.shape;
@@ -191,6 +191,7 @@ try {
       return result;
     }),
   }, integration.options);
+  const boundedPlan=integration.checkProgram(bounded);
   const boundedResult = await resolve(boundedPlan, {}, {
     model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true,
   });
@@ -198,17 +199,24 @@ try {
   assert.deepEqual(boundedSeries.map(item => item.name).sort(), ['dev-1', 'dev-2']);
   const tooMany = bounded.replace('"dev-2"))', '"dev-2") || k.res_id == ic::NetworkDeviceById("dev-3"))');
   columnFailure(tooMany,3);
-  const overflow = check(unranked, {
-    ...integration.checker,
-    compileProgram:observeProgram(integration.checker,result=>{
-      const shape={...result.shape,pivotColumnBound:2};
-      return {...result,shape};
-    }),
-  }, integration.options);
-  await assert.rejects(
-    resolve(overflow, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true }),
-    { message: /^SubmitFailed\n[\s\S]*L2:19 \[series\]: Pivot (?:overview )?columns exceed max_columns \(2\)[\s\S]*修复建议：.*rank_columns/ }
-  );
+  // A valid two-device proof with an inconsistent executor must fail at runtime.
+  const {openSqlite}=await import('../packages/dari-model/src/sqlite-executor.ts');
+  const sqlite=openSqlite(dbPath);
+  try {
+    const inconsistent=await createIntegration({model:wasmPath,sqlite:{
+      async read(page,count){
+        const result=await sqlite.read(page,count);
+        for(const row of result.rows)if('column_count' in row)row.column_count=3;
+        return result;
+      },close:()=>sqlite.close()
+    }});
+    try {
+      await assert.rejects(
+        resolve(boundedPlan, {}, { model: inconsistent.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true }),
+        { message: /^SubmitFailed\n[\s\S]*L2:10 \[series\]: Pivot (?:overview )?columns exceed max_columns \(2\)[\s\S]*修复建议：.*rank_columns/ }
+      );
+    }finally{await inconsistent.close();}
+  }finally{await sqlite.close();}
   const priority = '[desc(window_measure($.cpu)), asc($.dev)]';
   const rankedQuery = (limit?:number) => `query! {
       from(ic::NETWORK_DEVICE_KPI as k)
@@ -220,11 +228,12 @@ try {
   const range = 'data window = rolling_range(Instant("2026-12-11T00:00:00Z"), days(10));';
   const plain = `${range} data series = ${rankedQuery(12)}};
     answer tree! { Answer [LineChart(data = series), Table(data = series)] };`;
-  const compile = (source:string) => check(source, integration.checker, integration.options);
+  const compile = integration.checkProgram;
+  const checkStatic=(source:string)=>check(source,integration.checker,integration.options);
   const render = (program:ReturnType<typeof compile>) => resolve(program, {}, {
     model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true,
   });
-  assert.throws(() => compile(plain), /Pivot requires a proven column bound within max_columns \(10\)/);
+  assert.throws(() => checkStatic(plain), /Pivot requires a proven column bound within max_columns \(10\)/);
   const conflicting = 'fit_to_view({columns: [desc(first_last_decline($.cpu)), asc($.dev)]})';
   const [conflict] = analyze(plain.replace('};\n    answer', `|> ${conflicting}};\n    answer`),integration.checker,integration.options).diagnostics;
   assert.equal(conflict.stage,'model');
@@ -232,11 +241,11 @@ try {
   assert.match(conflict.message,/same order/);
   const adaptiveSource = `${range} data series = ${rankedQuery()} |> fit_to_view({columns: ${priority}})};
     answer tree! { Answer [LineChart(data = series)] };`;
-  assert.throws(()=>compile(singleSrc.replace('fit_to_view()',`fit_to_view({columns: ${priority}})`)),/columns requires pivot/);
-  assert.throws(()=>compile(adaptiveSource.replace('asc($.dev)','asc($.ts)')),/ascending column key/);
-  assert.throws(()=>compile(adaptiveSource.replace('window_measure($.cpu)','window_measure($.ts)')),/score the pivot value/);
-  assert.throws(()=>compile(adaptiveSource.replace('window_measure','sum')),/additive numeric metric/);
-  assert.throws(()=>compile(adaptiveSource.replace('LineChart(data = series)','Table(data = series)')),/proven column bound/);
+  assert.throws(()=>checkStatic(singleSrc.replace('fit_to_view()',`fit_to_view({columns: ${priority}})`)),/columns requires pivot/);
+  assert.throws(()=>checkStatic(adaptiveSource.replace('asc($.dev)','asc($.ts)')),/ascending column key/);
+  assert.throws(()=>checkStatic(adaptiveSource.replace('window_measure($.cpu)','window_measure($.ts)')),/score the pivot value/);
+  assert.throws(()=>checkStatic(adaptiveSource.replace('window_measure','sum')),/additive numeric metric/);
+  assert.throws(()=>checkStatic(adaptiveSource.replace('LineChart(data = series)','Table(data = series)')),/proven column bound/);
   const full = await render(compile(plain.replace('LineChart(data = series), ', '')));
   assert.match(full.answerWidgets![0].summary!, /13 列/);
   const rankedView = (businessLimit?:number, tableFirst=false) => {
@@ -253,7 +262,7 @@ try {
     assert.equal(series.viewPriority,true);
     assert.equal(series.businessSeriesLimit,businessLimit);
     if(businessLimit!==undefined){
-      const complete=program.bindings.get('series#table')!;
+      const complete=program.bindings.get('series#complete')!;
       assert.equal(complete.pivot?.max_columns,businessLimit);
       assert.equal(complete.pivot?.rank_columns,series.pivot?.rank_columns);
       assert.equal(complete.viewport,undefined);
@@ -272,7 +281,7 @@ try {
   const adaptive = await rankedView();
   assert.match(adaptive.answerWidgets![0].summary!, /共 80 条序列，按全窗度量降序显示前 10 条/);
   assert.match(adaptive.dataDocument, /共 80 条序列/);
-  const p2 = check(pivotSrc, integration.checker, integration.options);
+  const p2 = integration.checkProgram(pivotSrc);
   const r2 = await resolve(p2, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
   const w2 = r2.answerWidgets![0];
   assert.equal(w2.hasOverview, true);
@@ -318,7 +327,7 @@ try {
       ]
     };
   `;
-  const p3 = check(negSrc, integration.checker, integration.options);
+  const p3 = integration.checkProgram(negSrc);
   const r3 = await resolve(p3, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
   const w3 = r3.answerWidgets![0];
   assert.equal(w3.offset, 50);
@@ -350,7 +359,7 @@ try {
       ]
     };
   `;
-  const p4 = check(barSrc, integration.checker, integration.options);
+  const p4 = integration.checkProgram(barSrc);
   const r4 = await resolve(p4, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
   const w4 = r4.answerWidgets![0];
   assert.equal(w4.hasOverview, true);
@@ -407,7 +416,7 @@ try {
       ]
     };
   `;
-  const p7 = check(emptySrc, integration.checker, integration.options);
+  const p7 = integration.checkProgram(emptySrc);
   const r7 = await resolve(p7, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
   const w7 = r7.answerWidgets![0];
   assert.equal(w7.total, 0);
@@ -430,7 +439,7 @@ try {
       ]
     };
   `;
-  const p8 = check(catLineSrc, integration.checker, integration.options);
+  const p8 = integration.checkProgram(catLineSrc);
   const r8 = await resolve(p8, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
   const w8 = r8.answerWidgets![0];
   assert.equal(Boolean(w8.hasOverview), false);
@@ -465,7 +474,7 @@ try {
       ]
     };
   `;
-  const p9 = check(catBarSrc, integration.checker, integration.options);
+  const p9 = integration.checkProgram(catBarSrc);
   const r9 = await resolve(p9, {}, { model: integration.executor, contextContractId: integration.options.contextContractId, interactiveAnswer: true });
   const w9 = r9.answerWidgets![0];
   assert.equal(w9.hasOverview, true);

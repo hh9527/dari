@@ -9,7 +9,7 @@ import { check, resolve, analyze, type ModelPort, type DatasetSymbol } from '../
 import {reply,type Ast} from './surface-fixture.ts';
 import {createIntegration} from './legacy-model.ts';
 import {openModel} from './legacy-model.ts';
-import { dariHost } from '../packages/dari-model/src/dari-host.ts';
+import {createIntegration as createHost} from '../packages/dari-model/src/dari-integration.ts';
 
 // 1. Fixture tests for compiler, runtime, Table/Chart annotations, Option alias, and rejections
 const ds: DatasetSymbol = {
@@ -58,30 +58,7 @@ function makeFixtureModel(rows: { id: string; grp: string; a: number; b: number 
         plan:{fields,limit,orderKeys,checkTie,sortTerms:[...order,...ties],id:filter?.right.value},
       });
     },
-    execute(plan: any) {
-      const { fields, sortTerms, orderKeys, checkTie } = plan;
-      const data = rows.filter(row=>plan.id===undefined||row.id===plan.id);
-      if (sortTerms.length) {
-        data.sort((x: any, y: any) => {
-          for (const t of sortTerms) {
-            const k = t.args[0].path[0];
-            const cmp = x[k] < y[k] ? -1 : x[k] > y[k] ? 1 : 0;
-            if (cmp !== 0) return t.name === 'desc' ? -cmp : cmp;
-          }
-          return x.id.localeCompare(y.id);
-        });
-      }
-      const limit = plan.limit ?? data.length;
-      const tied = checkTie && data.length > limit && orderKeys.every((k: string) => data[limit - 1][k] === data[limit][k]);
-      const sliced = data.slice(0, limit).map(r => Object.fromEntries(Object.keys(fields).map(k => [k, (r as any)[k]])));
-      const columns = Object.entries(fields).map(([name, t]: any) => ({ name, type: t.name, nullable: false }));
-      return {
-        rows: sliced, columns, max_rows: limit,
-        ...(checkTie
-          ? { boundaryTie: { tied, rank: limit, keys: orderKeys } }
-          : {}),
-      };
-    },
+    execute(){assert.fail('Static diagnostics must not execute queries');},
   };
   return model;
 }
@@ -97,20 +74,20 @@ const sampleRows = [
   const model = makeFixtureModel(sampleRows);
   const src = `
     data tied = query! {
-      from(demo::Score as s)
-      |> project({ id: s.id, a: s.a, b: s.b })
+      from(ic::NETWORK_DEVICE_KPI as s)
+      |> project({ id: s.device_name, a: s.cpu_usage, b: s.memory_usage })
       |> order_by(desc($.a))
       |> top(2, asc($.id))
     };
     data multi_untied = query! {
-      from(demo::Score as s)
-      |> project({ id: s.id, a: s.a, b: s.b })
+      from(ic::NETWORK_DEVICE_KPI as s)
+      |> project({ id: s.device_name, a: s.cpu_usage, b: s.memory_usage })
       |> order_by(desc($.a), desc($.b))
       |> top(2, asc($.id))
     };
     data best = query! {
-      from(demo::Score as s)
-      |> project({ id: s.id, a: s.a })
+      from(ic::NETWORK_DEVICE_KPI as s)
+      |> project({ id: s.device_name, a: s.cpu_usage })
       |> order_by(desc($.a))
       |> top(1, asc($.id))
       |> into_opt()
@@ -128,8 +105,16 @@ const sampleRows = [
       BarChart(data = multi_untied, spec = { title: "无并列柱图", category: $.id, value: $.a }),
     ] };
   `;
-  const prog = check(src, model, { host: dariHost });
-  const out = await resolve(prog, {}, { model });
+  const db=new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE NetworkDeviceKPI(deviceName TEXT, cpuUsage REAL, memUsage REAL)');
+  const insert=db.prepare('INSERT INTO NetworkDeviceKPI VALUES(?,?,?)');
+  for(const row of [...sampleRows].reverse())insert.run(row.id,row.a,row.b);
+  const host=await createHost({model:process.argv[2]??new URL('../../../dist/dari_ic.wasm',import.meta.url).pathname,sqlite:{
+    async read(page){return {rows:db.prepare(page.sql).all(...page.bindings as import('node:sqlite').SQLInputValue[])};},async close(){}
+  }});
+  try {
+  const prog=host.checkProgram(src);
+  const out=await resolve(prog,{}, {model:host.executor,contextContractId:host.options.contextContractId});
   assert.ok(out.answer.includes('TIED'));
   assert.ok(out.answer.includes('MULTI_CLEAN'));
   assert.ok(out.answer.includes('BEST_TIED'));
@@ -146,6 +131,7 @@ const sampleRows = [
   assert.equal(out.values.tied.length, 2);
   assert.deepEqual(out.values.tied.map((r: any) => r.id), ['d1', 'd2']);
 
+  }finally{await host.close();db.close();}
   assert.throws(() => check(`data r = query! { from(demo::Score as s) |> project({ id: s.id, a: s.a }) |> order_by(desc($.a)) |> fit_to_view() }; answer tree! { Answer [UseValue(ref = r.has_boundary_tie)] };`, model), /has_boundary_tie is only available on top\(N\)/);
   assert.throws(() => check(`data r = query! { from(demo::Score as s) |> filter(s.id == "d1") |> project({ id: s.id }) |> into_opt() }; answer tree! { Answer [UseValue(ref = r.has_boundary_tie)] };`, model), /has_boundary_tie is only available on Table or top\(1\)/);
 }
@@ -280,7 +266,7 @@ if (existsSync(wasmPath)) {
           Table(data = downstream, spec = { title: "下游引用 Top 2" }),
         ] };
       `;
-      const checked = check(e2eSrc, integration.checker, integration.options);
+      const checked = integration.checkProgram(e2eSrc);
       const out = await resolve(checked, {}, { model: integration.executor, host: integration.options.host, contextContractId: integration.options.contextContractId });
       assert.ok(out.answer.includes('T2_TIED'));
       assert.ok(out.answer.includes('TH_TIED'));

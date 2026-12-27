@@ -1,9 +1,9 @@
-import assert from 'node:assert/strict';
-import {check,resolve} from '@local/dari-core';
-import {DatabaseSync} from 'node:sqlite';
-import {TIME_WINDOW_UNITS} from '../../../dari-model/src/time-windows.ts';
 import {dariHost} from '../../../dari-model/src/dari-host.ts';
-import {timeWindows,timeWindowOptions} from '@local/dari-model';
+import assert from 'node:assert/strict';
+import {resolve} from '@local/dari-core';
+import {fileURLToPath} from 'node:url';
+import {TIME_WINDOW_UNITS} from '../../../dari-model/src/time-windows.ts';
+import {createIntegration,timeWindows,timeWindowOptions} from '@local/dari-model';
 const context = (at:string, zone='Asia/Shanghai') => ({utc:{epochMillis:Date.parse(at)},tz:{client:{id:zone}}});
 const ctx = context('2026-10-19T11:41:03.456+08:00');
 let checks = 0;
@@ -66,31 +66,30 @@ await assert.rejects(run({unit:'day',count:3,mode:'current'},context('2011-12-31
 const fold=await run({unit:'day',count:1,mode:'rolling'},context('2026-11-02T01:30:00-05:00','America/New_York'));
 assert.equal(fold[0].start.rfc3339,'2026-11-01T01:30:00-04:00');
 
-const db = new DatabaseSync(':memory:');
+const model=process.argv[2] ?? fileURLToPath(new URL('../../../../../../dist/dari_ic.wasm',import.meta.url));
+const integration=await createIntegration({model,dialect:'Sqlite',checkOnly:true});
 try {
   for (const unit of TIME_WINDOW_UNITS) {
     for (const mode of ['Complete','Current','Rolling']) {
+      // The model exposes time_window. Compare both bounds with the host's individual windows.
+      const windows = dariHost.functions.time_windows.run([1792381263456,'Asia/Shanghai',{unit,count:2,mode}]);
       const source = `
-        data windows = time_windows(
-          instant_from_epoch_millis(1792381263456),
-          TimeZone("Asia/Shanghai"),
-          {unit: TimeUnit::${unit}, count: 2, mode: WindowMode::${mode}}
-        );
-        data end = windows[1].end;
         data span = time_window(
           instant_from_epoch_millis(1792381263456),
           TimeZone("Asia/Shanghai"),
           {unit: TimeUnit::${unit}, count: 2, mode: WindowMode::${mode}}
         );
-        data same_end = end == span.end;
-        answer tree! { Answer [UseValue(ref = end), UseValue(ref = same_end)] };
+        data start = span.start;
+        data end = span.end;
+        answer tree! { Answer [UseValue(ref = end), UseValue(ref = start)] };
       `;
-      const resolved = await resolve(check(source,undefined,{host:dariHost}));
-      assert.equal(resolved.values.same_end, true);
+      const resolved = await resolve(integration.checkProgram(source),{}, {model:integration.executor,contextContractId:'dari-context/v2'});
+      assert.equal(resolved.values.start, windows[0].start);
+      assert.equal(resolved.values.end, windows[1].end);
     }
   }
 } finally {
-  db.close();
+  await integration.close();
 }
 
 const hours = await run({unit:'hour',count:2,mode:'current'},

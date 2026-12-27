@@ -1,3 +1,6 @@
+import type {PresentationNode} from '@local/dari-core';
+import {serveDelivery,expired} from './delivery-channel.ts';
+import {createHash} from 'node:crypto';
 import {availableParallelism} from 'node:os';
 import {ExecutionPool} from './execution-pool.ts';
 import {PluginWorker,logModelAbiTimeout,type ModelToolCall} from './plugin-worker.ts';
@@ -14,6 +17,23 @@ import {resolveDialect} from './dialect.ts';
 import {buildDeliverableHtml,loadOrCreateDeliveryKey} from './delivery-html.ts';
 import {DARI_REPORT_PATH} from './web-hydration.ts';
 
+
+// Resolve only attachment references issued by this delivery. Ordinary links
+// and strings in the author's text never participate in filename mapping.
+function publishTree(tree:PresentationNode[],paths:ReadonlyMap<string,string>):PresentationNode[]{
+ function publish(node:PresentationNode):PresentationNode{
+  if(typeof node==='string')return node;
+  const {kind,props,children}=node;
+  const key=kind==='UseReport'?'href':kind==='Image'||(kind==='Widget'&&props?.src!==undefined)?'src':undefined;
+  if(key){
+   const file=props?.[key],url=file&&paths.get(file);
+   if(!url)throw Error('Unknown presentation attachment');
+   return {...node,props:{...props,[key]:url}};
+  }
+  return children?{...node,children:children.map(publish)}:node;
+ }
+ return tree.map(publish);
+}
 
 export function createDariTools(options:{config:PluginConfig['dari'];interactiveAnswer?:boolean;deliveryKey?:Buffer;knowledge:Knowledge;timeContext:TimeContext;attachments?:()=>AttachmentsService|undefined}){
  const interactiveAnswer=options.interactiveAnswer===true;
@@ -45,7 +65,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];interactive
   const child=spawn(process.execPath,args,{stdio:['pipe','pipe','pipe'],detached:true,env});
   let stderr='',sequence=0;const pending=new Map<number,{resolve:(v:any)=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>;toolCall?:ModelToolCall}>();
   const stop=()=>{if(child.pid)try{process.kill(-child.pid,'SIGTERM');}catch(e){if((e as NodeJS.ErrnoException).code!=='ESRCH')throw e;}};
-  const fail=(error:Error)=>{for(const p of pending.values()){clearTimeout(p.timer);p.reject(error);}pending.clear();if(workers.get(workerKey)===w)workers.delete(workerKey);};
+  const fail=(error:Error)=>{for(const p of pending.values()){clearTimeout(p.timer);p.reject(error);}pending.clear();if(w)disconnect(w);if(workers.get(workerKey)===w)workers.delete(workerKey);};
   child.stderr.on('data',chunk=>{stderr=(stderr+chunk).slice(-6000);});
   child.stdin.on('error',fail);child.on('error',fail);child.on('exit',code=>fail(Error('DARI service exited '+code+': '+stderr)));
   createInterface({input:child.stdout}).on('line',line=>{
@@ -97,22 +117,40 @@ export function createDariTools(options:{config:PluginConfig['dari'];interactive
   ((postgresEnv||dialect==='Uql')?8:Math.min(4,availableParallelism()));
  if(!Number.isSafeInteger(maxConcurrentExecutions)||maxConcurrentExecutions<1||maxConcurrentExecutions>100)
   throw Error('DARI maxConcurrentExecutions must be between 1 and 100');
- const execution=new ExecutionPool(maxConcurrentExecutions,
-  onClose=>new PluginWorker('',remote,onClose,true));
+ type Owner={request(value:unknown):Promise<any>};
+ const routes=new Map<string,{owner:Owner;stop:()=>void}>();
+ function release(id:string,owner:Owner){
+  const route=routes.get(id);
+  if(route?.owner===owner){routes.delete(id);route.stop();}
+  void Promise.resolve().then(()=>owner.request({method:'release',deliveryId:id})).catch(()=>{});
+ }
+ function disconnect(owner:Owner){
+  for(const [id,route] of routes)if(route.owner===owner){routes.delete(id);route.stop();}
+ }
+ const execution=new ExecutionPool(maxConcurrentExecutions,onClose=>{
+  const owner=new PluginWorker('',remote,()=>{disconnect(owner);onClose();},true);
+  return {close:()=>owner.close(),async request(request,signal){
+   signal?.throwIfAborted();
+   // Retain the response even on cancellation so unpublished sessions can be released.
+   return {owner,result:await owner.request(request)};
+  }};
+ });
  const submitQueues=new Map<string,Promise<unknown>>();
  let pendingSubmits=0;
- function submit(env:ReturnType<typeof environment>,request:{source:string;method:string;context:unknown;clientTimeZoneStatus:unknown},signal?:AbortSignal,toolCall?:ModelToolCall){
-  if(options.config?.service)return worker(env.entry.settings.dataFile??'',env.entry.settings.model).request(request,toolCall);
+ function submit(env:ReturnType<typeof environment>,request:{source:string;sourceDigest:string;method:string;context:unknown;clientTimeZoneStatus:unknown},signal?:AbortSignal,toolCall?:ModelToolCall){
+  if(options.config?.service){const owner=worker(env.entry.settings.dataFile??'',env.entry.settings.model);return owner.request(request,toolCall).then(result=>({result,owner}));}
   signal?.throwIfAborted();
   if(closed||pendingSubmits>=maxConcurrentExecutions+32)throw Error('DARI submit queue is unavailable');
   pendingSubmits++;
   const previous=submitQueues.get(env.key);
   const task=(previous?.catch(()=>{})??Promise.resolve()).then(async()=>{
    signal?.throwIfAborted();
-   const artifact=await modelRequest(env.entry,{method:'prepare',source:request.source},signal,toolCall);
+   const {source,...run}=request;
+   const artifact=await modelRequest(env.entry,{method:'prepare',source},signal,toolCall);
+   if(artifact?.sourceDigest!==run.sourceDigest)throw Error('DARI source digest mismatch');
    signal?.throwIfAborted();
    if(closed)throw Error('DARI tools disposed');
-   return execution.request({...request,artifact,model:env.entry.settings.model,database:needsDataFile?env.entry.settings.dataFile:undefined},signal);
+   return execution.request({...run,artifact,model:env.entry.settings.model,database:needsDataFile?env.entry.settings.dataFile:undefined},signal);
   }).finally(()=>{
    pendingSubmits--;
    if(submitQueues.get(env.key)===task)submitQueues.delete(env.key);
@@ -149,8 +187,13 @@ export function createDariTools(options:{config:PluginConfig['dari'];interactive
    const env=environment(exec);
    if(!env.entry.settings.dataFile&&needsDataFile)throw Error('DARI requires the workspace dataFile');
    if(env.entry.settings.requireRunApproval)throw Error('DARI execution is unavailable when requireRunApproval is enabled');
-   const request={method,tableStatistics:true,interactiveAnswer,source:source(env.entry.root,args.src_path),context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus,contextContractId:'dari-context/v2'};
-   const result=await submit(env,request,exec.signal,toolCall);
+   const draft=source(env.entry.root,args.src_path);
+   const sourceDigest=createHash('sha256').update(draft).digest('hex');
+   const request={method,tableStatistics:true,interactiveAnswer,source:draft,sourceDigest,context:env.context,clientTimeZoneStatus:env.clientTimeZoneStatus,contextContractId:'dari-context/v2'};
+   const {result,owner}=await submit(env,request,exec.signal,toolCall);
+   const active=Array.isArray(result.answerWidgets)&&result.answerWidgets.some((w:any)=>w.interactive==='viewport');
+   let published=false;
+   try{
    exec.signal?.throwIfAborted();
    if(typeof result.dataDocument!=='string'||typeof result.deliveryId!=='string')throw Error('DARI service must provide deliveryId and dataDocument');
    const links=new Map<string,string>(),fileUrls=new Map<string,string>(),apiPaths=new Map<string,string>(),artifacts=result.artifacts as Record<string,string>;
@@ -159,19 +202,20 @@ export function createDariTools(options:{config:PluginConfig['dari'];interactive
    for(const [name,content]of Object.entries(artifacts))if(name.endsWith('.html')){let html=content;for(const [file,url]of links)html=html.replaceAll('src="'+file+'"','src="'+url.replaceAll('&','&amp;').replaceAll('"','&quot;')+'"');await publish(name,html);}
    const agent=exec.agent as {inject?:(message:unknown)=>void}|undefined;
    const deliveryId=result.deliveryId;
-   if(interactiveAnswer&&typeof result.answerHtml==='string'){
+   if(interactiveAnswer){
+    if(typeof result.answerHtml!=='string'||!Array.isArray(result.answerTree)||!Array.isArray(result.answerWidgets))throw Error('Missing structured answer');
+    const tree=publishTree(result.answerTree,apiPaths);
     let answerHtml=result.answerHtml as string;
     for(const [file,apiPath]of apiPaths){
      const safe=apiPath.replaceAll('&','&amp;').replaceAll('"','&quot;');
      answerHtml=answerHtml.replaceAll('src="'+file+'"','src="'+safe+'"').replaceAll('href="'+file+'"','href="'+safe+'"');
     }
     if(typeof agent?.inject!=='function'){
-     let answer=result.answer as string;for(const [file,url]of links)answer=answer.replaceAll(']('+file+')',']('+url+')');
      return {text:'Answer delivery unavailable; forward the following HTML verbatim:\n\n'+answerHtml};
     }
     const deliverableHtml=buildDeliverableHtml({
      answerHtml,
-     source:request.source,
+     sourceDigest,
      deliveryId,
      sessionId:exec.agent!.session!.id!,
      workspaceRoot:env.entry.root,
@@ -179,17 +223,30 @@ export function createDariTools(options:{config:PluginConfig['dari'];interactive
      clientTimeZoneStatus:env.clientTimeZoneStatus,
      contextContractId:'dari-context/v2',
      model:{modelHash:env.entry.modelHash},
-     widgets:Array.isArray(result.answerWidgets)?result.answerWidgets:[],
+     tree,widgets:result.answerWidgets,
      secretKey:deliveryKey(),
     });
     await publish(deliveryId+'-data.md',result.dataDocument);
     const savedAnswer=await publish(deliveryId+'-answer.html',deliverableHtml);
+    if(active){
+     const stop=await serveDelivery(deliveryKey(),deliveryId,msg=>{
+      const route=routes.get(deliveryId);
+      if(closed||!route||route.owner!==owner)throw Error(expired);
+      routes.delete(deliveryId);routes.set(deliveryId,route);
+      return owner.request(msg);
+     });
+     if(closed){stop();throw Error(expired);}
+     if(routes.size>=32){const [id,route]=routes.entries().next().value!;release(id,route.owner);}
+     routes.set(deliveryId,{owner,stop});
+    }
+    exec.signal?.throwIfAborted();
     const messageId=deliveryId;
     agent.inject({
      id:messageId,role:'user',
-     source:{kind:'push-to-user',label:'dari',format:'html',href:fileUrls.get(deliveryId+'-answer.html')!,attachmentRef:savedAnswer,wsPath:'/api/dari/ws'},
+     source:{kind:'push-to-user',label:'dari',format:'html',presentationVersion:2,deliveryId,sessionId:exec.agent!.session!.id!,href:fileUrls.get(deliveryId+'-answer.html')!,attachmentRef:savedAnswer,wsPath:'/api/dari/ws'},
      content:[{type:'text',text:'Answer delivered: '+deliveryId}],
     });
+    published=true;
     return {text:'Succeed\n-------\n- answer message: '+messageId+'\nAnswer 已展示，无需复述。本次交付已完成，空结果同样有效。请勿改稿或追加核查。\n\n'+result.dataDocument};
    }
    let answer=result.answer as string;for(const [file,url]of links)answer=answer.replaceAll(']('+file+')',']('+url+')');
@@ -198,6 +255,7 @@ export function createDariTools(options:{config:PluginConfig['dari'];interactive
    await publish(deliveryId+'-answer.md',answer);
    const messageId=deliveryId;agent.inject({id:messageId,role:'user',source:{kind:'push-to-user',label:'dari',href:fileUrls.get(deliveryId+'-answer.md')!},content:[{type:'text',text:'Answer delivered: '+deliveryId}]});
    return {text:'Succeed\n-------\n- answer message: '+messageId+'\nAnswer 已展示，无需复述。本次交付已完成，空结果同样有效。请勿改稿或追加核查。\n\n'+result.dataDocument};
+  }finally{if(active&&!published)release(result.deliveryId,owner);}
   }
  })),{
   name:'dari_renew_context',description:pathUsage+' Start a fresh context time snapshot for this session. Subsequent dari_submit reads current data with the fresh snapshot.',parameters:pathParameters,output,
@@ -206,5 +264,5 @@ export function createDariTools(options:{config:PluginConfig['dari'];interactive
  return {tools,async infoContracts(points:any[],exec:ToolExec,toolCall?:ModelToolCall){
   exec.signal?.throwIfAborted();const entry=options.knowledge.ensureWorkspace(exec);
   const result=await modelRequest(entry,{method:'inspect',input:points},exec.signal,toolCall);exec.signal?.throwIfAborted();return result;
- },dispose(){closed=true;for(const model of models.values())model.close();execution.close();for(const {child}of workers.values()){child.stdin.end();const timer=setTimeout(()=>{if(child.pid)try{process.kill(-child.pid,'SIGTERM');}catch{}},2000);timer.unref();child.once('exit',()=>clearTimeout(timer));}workers.clear();contexts.clear();}};
+ },dispose(){closed=true;for(const route of routes.values())route.stop();routes.clear();for(const model of models.values())model.close();execution.close();for(const {child}of workers.values()){child.stdin.end();const timer=setTimeout(()=>{if(child.pid)try{process.kill(-child.pid,'SIGTERM');}catch{}},2000);timer.unref();child.once('exit',()=>clearTimeout(timer));}workers.clear();contexts.clear();}};
 }

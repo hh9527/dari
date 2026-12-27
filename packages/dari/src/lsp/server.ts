@@ -1,11 +1,11 @@
-import {analyze,show,editorFunctions,type Diagnostic,type SourceHints,type Program,type Type,type DatasetSymbol,type ModelCheckPort, type CheckOptions} from '@local/dari-core';
+import {analyze,show,editorFunctions,type Diagnostic,type SourceHints,type Type,type DatasetSymbol,type ModelCheckPort, type CheckOptions} from '@local/dari-core';
 import {builtinTypes,contextSelectors,builtinComponents,commonAttributes,tokenize,Fault,type Token} from '@local/dari-core';
-import type {Integration} from '../integration.ts';
+import {localSummary,type Integration,type EditorSummary} from '../integration.ts';
 import {offsetAt,positionAt,rangeAt,type Position} from './protocol.ts';
 import {formatType,renderDataHover,renderHover,renderTypeHover,trimText,type HoverContent} from './hover.ts';
 
 type Entry={name:string;at:number;end:number;visible:number;scope:number;scopeEnd:number;kind:string};
-type Document={uri:string;text:string;version:number;program?:Program;partialTypes?:Map<string,Type>;sourceHints?:SourceHints;entries:Entry[]};
+type Document={uri:string;text:string;version:number;summary?:EditorSummary;partialTypes?:Map<string,Type>;sourceHints?:SourceHints;entries:Entry[]};
 function datasetType(model:ModelCheckPort,dataset:DatasetSymbol){
  const subset=model.virtualSubDatasets?.get(dataset.id);
  if(subset){
@@ -43,10 +43,10 @@ function visible(doc:Document,at:number){return doc.entries.filter(e=>(e.scope==
 function declaration(doc:Document,name:string,at:number){return visible(doc,at).filter(e=>e.name===name).sort((a,b)=>b.scope-a.scope||b.at-a.at)[0];}
 function typeOf(doc:Document,name:string,at:number):Type|undefined {
  const symbol=declaration(doc,name,at);
- if(symbol?.scope===0)return doc.program?.bindings.get(name)?.type??doc.program?.types.get(name)??doc.partialTypes?.get(name);
- const checked=doc.program?.references.find(r=>r.at===symbol?.at&&r.path[0]===name);
+ if(symbol?.scope===0)return doc.summary?.declarations.get(name)?.type??doc.summary?.types.get(name)??doc.partialTypes?.get(name);
+ const checked=doc.summary?.references.find(r=>r.at===symbol?.at&&r.path[0]===name);
  if(checked)return checked.rootType;
- const refs=doc.program?.references.filter(r=>r.path[0]===name&&(!symbol||r.at>=symbol.visible&&r.at<=symbol.scopeEnd)&&declaration(doc,name,r.at)?.at===symbol?.at)??[];
+ const refs=doc.summary?.references.filter(r=>r.path[0]===name&&(!symbol||r.at>=symbol.visible&&r.at<=symbol.scopeEnd)&&declaration(doc,name,r.at)?.at===symbol?.at)??[];
  return refs.find(r=>r.at>=at)?.rootType??refs.at(-1)?.rootType;
 }
 
@@ -61,17 +61,19 @@ export class LanguageServer {
  constructor(integration:Integration={},notify:(method:string,params:unknown)=>void=()=>{}){this.integrationRef=integration;this.notify=notify;}
  private analyzeSource(source:string):ReturnType<NonNullable<Integration['analyzeProgram']>>{
   if(this.integration.analyzeProgram)return this.integration.analyzeProgram(source);
-  if(this.integration.checker||this.integration.checkProgram)return {diagnostics:[{
+  if(this.integration.checker||this.integration.checkSummary||this.integration.checkProgram)return {diagnostics:[{
    at:0,stage:'model',code:'missing-program-analyzer',message:'Model integration requires analyzeProgram for editor support',
   }]};
-  return analyze(source,undefined,this.integration.options);
+  // A workspace without a model can still describe local declarations.
+  const {program,diagnostics}=analyze(source,undefined,this.integration.options);
+  return {diagnostics,summary:program&&localSummary(program)};
  }
  private analyze(doc:Document){
-  doc.program=undefined;doc.partialTypes=undefined;doc.sourceHints=undefined;doc.entries=[];
+  doc.summary=undefined;doc.partialTypes=undefined;doc.sourceHints=undefined;doc.entries=[];
   if(Buffer.byteLength(doc.text)>262144){this.notify('textDocument/publishDiagnostics',{uri:doc.uri,version:doc.version,diagnostics:[{range:rangeAt(doc.text,0,1),severity:1,source:'dari',message:'Document exceeds 256 KiB'}]});return;}
-  const result=this.analyzeSource(doc.text);doc.program=result.program;doc.partialTypes=result.partialTypes;doc.sourceHints=result.sourceHints;doc.entries=entries(doc.text);
-  const findings:Diagnostic[]=[...result.diagnostics,...result.program?.warnings??[]];
-  this.notify('textDocument/publishDiagnostics',{uri:doc.uri,version:doc.version,diagnostics:findings.map(d=>({range:d.range??rangeAt(doc.text,d.at,d.end!==undefined?d.end-d.at:wordAt(doc.text,d.at).end-d.at||1),severity:d.severity==='warning'||d.code==='model-unavailable'||result.program?.warnings.includes(d)?2:1,source:'dari',code:d.code??d.stage,...(d.related?{data:{modelLocations:d.related}}:{}),message:[d.message,d.reason&&'原因：'+d.reason,d.suggestion&&'修复建议：'+d.suggestion].filter(Boolean).join('\n')}))});
+  const result=this.analyzeSource(doc.text);doc.summary=result.summary;doc.partialTypes=result.partialTypes;doc.sourceHints=result.sourceHints;doc.entries=entries(doc.text);
+  const findings:Diagnostic[]=[...result.diagnostics,...result.summary?.warnings??[]];
+  this.notify('textDocument/publishDiagnostics',{uri:doc.uri,version:doc.version,diagnostics:findings.map(d=>({range:d.range??rangeAt(doc.text,d.at,d.end!==undefined?d.end-d.at:wordAt(doc.text,d.at).end-d.at||1),severity:d.severity==='warning'||d.code==='model-unavailable'||result.summary?.warnings.includes(d)?2:1,source:'dari',code:d.code??d.stage,...(d.related?{data:{modelLocations:d.related}}:{}),message:[d.message,d.reason&&'原因：'+d.reason,d.suggestion&&'修复建议：'+d.suggestion].filter(Boolean).join('\n')}))});
  }
  handle(method:string,params:any):unknown {
   if(method==='initialize')return {capabilities:{positionEncoding:'utf-16',textDocumentSync:{openClose:true,change:2},completionProvider:{triggerCharacters:['.',':','$']},hoverProvider:true,definitionProvider:true,documentSymbolProvider:true},serverInfo:{name:'dari',version:'0.1.0'}};
@@ -92,7 +94,7 @@ export class LanguageServer {
    const word=wordAt(doc.text,at);
    const range=rangeAt(doc.text,word.start,word.end-word.start);
    const reply=(content:HoverContent)=>({contents:renderHover(content),range});
-   for(const node of doc.program?.treeNodes??[]){
+   for(const node of doc.summary?.treeNodes??[]){
     if(node.at===word.start&&node.name===word.name&&node.contract){
      const c=node.contract,attrs={...c.attributes,...commonAttributes};
      const signature=node.name+'('+Object.entries(c.attributes).map(([key,a])=>key+(a.required?'':'?')).join(', ')+')';
@@ -102,10 +104,10 @@ export class LanguageServer {
     const attr=node.attributes.find(a=>a.at===word.start&&a.name===word.name),contract=attr&&(node.contract?.attributes[attr.name]??commonAttributes[attr.name]);
     if(attr&&contract)return reply({signature:node.name+'.'+attr.name,type:formatType(attr.type??contract.type),description:(contract.required?'必填 · ':'可选 · ')+trimText(contract.description)});
    }
-   const ref=doc.program?.references.find(r=>r.at<=word.start&&r.at+(r.path.join('.').length)>=word.end);
+   const ref=doc.summary?.references.find(r=>r.at<=word.start&&r.at+(r.path.join('.').length)>=word.end);
    const type=ref?(word.start===ref.at?ref.rootType:ref.type):typeOf(doc,word.name,at);
    const model=this.integration.checker,dataset=model?.datasets[word.name];
-   const types=new Map([...Object.entries(builtinTypes),...Object.entries(this.integration.options?.host?.types??{}),...Object.entries(model?.types??{}),...doc.program?.types??[]]);
+   const types=new Map([...Object.entries(builtinTypes),...Object.entries(this.integration.options?.host?.types??{}),...Object.entries(model?.types??{}),...doc.summary?.types??[]]);
    const published=types.get(word.name),split=word.name.lastIndexOf('::'),enumName=word.name.slice(0,split),member=word.name.slice(split+2),enumType=split>=0?types.get(enumName):undefined;
    const context=Object.hasOwn(contextSelectors,word.name)?contextSelectors[word.name]:undefined;
    if(context)return reply({signature:word.name,type:formatType(context.type),description:context.description});
@@ -130,11 +132,11 @@ export class LanguageServer {
    return null;
   }
   if(method==='textDocument/definition'){
-   const word=wordAt(doc.text,at),ref=doc.program?.references.find(r=>r.at<=word.start&&r.at+r.path.join('.').length>=word.end);
+   const word=wordAt(doc.text,at),ref=doc.summary?.references.find(r=>r.at<=word.start&&r.at+r.path.join('.').length>=word.end);
    const external=this.integration.symbols?.[ref?.symbol??word.name];if(external)return external;
    const symbol=declaration(doc,word.name,word.start);return symbol?{uri:doc.uri,range:rangeAt(doc.text,symbol.at,symbol.end-symbol.at)}:null;
   }
-  if(method==='textDocument/documentSymbol')return doc.entries.filter(e=>e.scope===0).map(e=>({name:e.name,kind:e.kind==='type'?5:13,detail:doc.program?.bindings.get(e.name)?show(doc.program.bindings.get(e.name)!.type):e.kind,range:rangeAt(doc.text,e.at,e.end-e.at),selectionRange:rangeAt(doc.text,e.at,e.end-e.at)}));
+  if(method==='textDocument/documentSymbol')return doc.entries.filter(e=>e.scope===0).map(e=>({name:e.name,kind:e.kind==='type'?5:13,detail:doc.summary?.declarations.get(e.name)?show(doc.summary.declarations.get(e.name)!.type):e.kind,range:rangeAt(doc.text,e.at,e.end-e.at),selectionRange:rangeAt(doc.text,e.at,e.end-e.at)}));
   return undefined;
  }
  private complete(doc:Document,at:number){
@@ -145,7 +147,7 @@ export class LanguageServer {
    const opens:number[]=[];for(let i=0;i<tokens.length;i++){if(tokens[i].text==='(')opens.push(i);if(tokens[i].text===')')opens.pop();}
    const start=opens.at(-1);let data:string|undefined;
    if(start!==undefined)for(let i=start+1;i<tokens.length-2;i++)if(tokens[i].text==='data'&&tokens[i+1].text==='='&&tokens[i+2].kind==='id'){data=tokens[i+2].text;break;}
-   const row=data?(doc.program?.bindings.get(data)?.type??doc.partialTypes?.get(data))?.inner:undefined;
+   const row=data?(doc.summary?.declarations.get(data)?.type??doc.partialTypes?.get(data))?.inner:undefined;
    return {isIncomplete:!row,items:Object.entries(row?.fields??{}).filter(([name])=>name.startsWith(selector[1])).map(([label,t])=>({label,kind:5,detail:show(t)}))};
   }
   const match=/([A-Za-z_][A-Za-z_0-9]*)(?:\.([A-Za-z_][A-Za-z_0-9]*))*\.([A-Za-z_0-9]*)$/.exec(prefix);
@@ -159,9 +161,9 @@ export class LanguageServer {
     const hints=alias&&doc.sourceHints.get(alias.at);
     if(hints)return {isIncomplete:false,items:at>hints.stop?[]:hints.fields.filter(h=>h.label.startsWith(partial)).map(h=>({...h,kind:5}))};
    }
-   const proof=known||this.integration.analyzeProgram||this.integration.checker||this.integration.checkProgram?undefined:this.analyzeSource(repaired);
-   const ref=proof?.program?.references.find(r=>r.at===start);
-   let type=known??ref?.type??typeOf({...doc,program:proof?.program,partialTypes:proof?.partialTypes},path[0],at);
+   const proof=known||this.integration.analyzeProgram||this.integration.checker||this.integration.checkSummary||this.integration.checkProgram?undefined:this.analyzeSource(repaired);
+   const ref=proof?.summary?.references.find(r=>r.at===start);
+   let type=known??ref?.type??typeOf({...doc,summary:proof?.summary,partialTypes:proof?.partialTypes},path[0],at);
    if(!ref)for(const part of path.slice(1))type=type?.fields?.[part];
    return {isIncomplete:!type,items:Object.entries(type?.fields??{}).filter(([name])=>name.startsWith(partial)).map(([label,t])=>({label,kind:5,detail:show(t)}))};
   }
@@ -180,7 +182,7 @@ export class LanguageServer {
   Object.keys(model?.relations??{}).forEach(name=>add(name,6,'Relation'));
   add('Context',9,'context! 选择器命名空间');
   for(const [name,c]of Object.entries(contextSelectors))add(name,20,show(c.type));
-  const types=new Map([...Object.entries(builtinTypes),...Object.entries(this.integration.options?.host?.types??{}),...Object.entries(model?.types??{}),...doc.program?.types??[]]);
+  const types=new Map([...Object.entries(builtinTypes),...Object.entries(this.integration.options?.host?.types??{}),...Object.entries(model?.types??{}),...doc.summary?.types??[]]);
   for(const [name,type]of types){add(name,7,show(type));type.codec?.variants?.forEach(v=>add(name+'::'+v,20));}
   return {isIncomplete:false,items:[...items.values()]};
  }

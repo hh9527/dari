@@ -1,3 +1,6 @@
+export type {PresentationNode,TablePayload} from './presentation.ts';
+export {unwrapOption} from './pure.ts';
+export type {RuntimeProgram} from './scheduler.ts';
 export {calendarFunctions} from './calendar.ts';
 export {bindQueryResult} from "../../../../lab-ontology/query/src/compiler.ts";
 /** Alias and scope boundaries in the editor's UTF-16 snapshot. */
@@ -5,7 +8,7 @@ export type SourceHints=Map<number,{stop:number;fields:{label:string;detail?:str
 export {sourceMemberHints} from "../../../../lab-ontology/query/src/surface.ts";
 export {editorFunctions,builtinTypes,contextSelectors,check,analyze,show,same,optional,present,projectionType} from './compiler.ts';
 export type {Type,Program,Binding,CheckOptions,CheckedReference} from './compiler.ts';
-export {resolve,resolveWidgetViewport,resolveTableViewport,queryParameters,DeferredParameter,validateClientTimeZone} from './runtime.ts';
+export {createDelivery,resolve,resolveWidgetViewport,resolveTableViewport,queryParameters,DeferredParameter,validateClientTimeZone} from './runtime.ts';
 export type {AnswerWidgetMeta,WidgetViewportSliceResult,TableViewportSliceResult} from './runtime.ts';
 export type {DatabasePort,SqlRow} from './database.ts';
 export type {ModelPort,ModelCheckPort,ModelExecutionPort,DatasetSymbol,MemberSymbol,RelationSymbol,CheckedIntent,ModelShape,ProofReceipt,RemoteResult,ValueCodec,ViewportContract,ViewportSlice,OverviewBucket,OverviewStat,BoundaryTieContract,BoundaryTieResult} from './model.ts';

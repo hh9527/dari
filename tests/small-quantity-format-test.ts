@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { check, resolve } from '../packages/dari-core/src/index.ts';
+import {closeTestModel,compile,resolve} from './support.ts';
 import { formatValue as coreFormatValue } from '../packages/dari-core/src/format.ts';
 import { formatValue as modelFormatValue } from '../packages/dari-model/src/display-values.ts';
-import { dariHost } from '../packages/dari-model/src/dari-host.ts';
 
 const gbpsType = {
   kind: 'nominal',
@@ -55,7 +54,7 @@ for (const [val, prec, expected] of vectors) {
       ]
     };
   `;
-  const prog = check(src, undefined, { host: dariHost });
+  const prog = compile(src);
   const out = await resolve(prog, {}, { interactiveAnswer: true });
 
   assert.ok(out.answerHtml.includes('>0.0048Gbit/s<'), 'UseValue should display 0.0048Gbit/s');
@@ -74,3 +73,4 @@ for (const [val, prec, expected] of vectors) {
 }
 
 console.log('Small quantity formatting tests passed: adaptive default digits, explicit precision, zero/noise, UseValue/Table/BarChart/dataDocument');
+await closeTestModel();
