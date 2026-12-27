@@ -12,7 +12,7 @@ import {parse,Fault,type FaultDetails,type Node} from './syntax.ts';
 import {presentationLimit,MAX_RESULT_ROWS,MAX_PIVOT_COLUMNS} from './plan.ts';
 import type {HostPort} from './host.ts';
 export const editorFunctions=[
- 'from','from_union!','union_all!','project','filter','filter_in!','group_by','order_by','asc','desc',
+ 'from','from_union!','project','filter','filter_in!','group_by','order_by','asc','desc',
  'nth','top','into_opt','into_one','fit_to_view','connect','exists','pair',
  'distinct','top_per','wide_per','truncate_per','pivot','include_empty',
  'input','table','count','count_distinct','count_if','sum','avg','min','max','lookup!','convert!','unwrap_or','or',

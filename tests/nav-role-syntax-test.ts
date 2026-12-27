@@ -47,13 +47,12 @@ try {
  assert.deepEqual(prog.warnings, []);
 }
 
-// 4. Inline union_all! branches + as binding
+// 4. Member-specific filters have local aliases and preserve the union binding.
 {
  const prog = compile(`
-  union_all!(ic::AbstractDevice, [
-   from(ic::NETWORK_DEVICE as h) |> filter(h.name == "A"),
-   from(ic::SERVER_DEVICE as s) |> filter(s.name == "B")
-  ] as u)
+  from_union!(ic::AbstractDevice, [ic::NETWORK_DEVICE, ic::SERVER_DEVICE] as u)
+   |> filter_in!(ic::NETWORK_DEVICE as h, h.name == "A")
+   |> filter_in!(ic::SERVER_DEVICE as s, s.name == "B")
    |> project({id: u.device_id, name: u.name})
    |> order_by(asc($.id)) |> top(5)
  `);

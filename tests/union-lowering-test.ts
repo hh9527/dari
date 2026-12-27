@@ -5,7 +5,7 @@ import { dariHost } from '../packages/dari-model/src/dari-host.ts';
 
 // End-to-end verification of model-side AbstractUnion lowering (no JS abstract-union.ts).
 // Covers fit_to_view(), distinct(), pivot(), single-branch constant pruning,
-// inline union_all! branch filters, reverse exists / !exists, selectUniquePeer,
+// member filters, reverse exists / !exists, selectUniquePeer,
 // union count(), and incoming optional joins across Sqlite and Uql dialects.
 const artifact=process.argv[2]??new URL('../../lab-ontology/dist/ontology_ic.wasm', import.meta.url).pathname;
 {
@@ -111,13 +111,12 @@ const artifact=process.argv[2]??new URL('../../lab-ontology/dist/ontology_ic.was
         answer tree! { Answer [UseValue(ref = n), " / ", UseValue(ref = m), " / ", UseValue(ref = all_dev)] };
       `, bridge.model, contextOptions));
 
-      // 7. Inline union_all! with member-specific branchFilters + fit_to_view()
+      // 7. Member selection with independent predicates + fit_to_view()
       assert.ok(check(`
         data rows = query! {
-          union_all!(ic::AbstractDevice, [
-            from(ic::NETWORK_DEVICE as n) |> filter(contains(n.name, "SW")),
-            from(ic::STORAGE_DEVICE as s) |> filter(contains(s.name, "存储"))
-          ] as d)
+          from_union!(ic::AbstractDevice, [ic::NETWORK_DEVICE, ic::STORAGE_DEVICE] as d)
+          |> filter_in!(ic::NETWORK_DEVICE as n, contains(n.name, "SW"))
+          |> filter_in!(ic::STORAGE_DEVICE as s, contains(s.name, "存储"))
           |> project({id: d.device_id, name: d.name, kind: d.resource_domain})
           |> order_by(asc($.kind), asc($.id)) |> fit_to_view()
         };

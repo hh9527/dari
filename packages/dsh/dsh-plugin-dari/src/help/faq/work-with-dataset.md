@@ -17,17 +17,17 @@ from(demo::A_ACTIVE as active)
 from(demo::ALL_BASES as rows)
 ```
 
-`Base` 决定公共行类型，`ALL` 给出模型发布的候选范围。也可用 `from_union!(demo::Base, [demo::A, demo::B] as rows)` 指定互斥成员。父集与其子集范围重叠。
+`Base` 决定公共行类型，`ALL_BASES` 给出模型发布的候选范围。也可用 `from_union!(demo::Base, [demo::A, demo::B] as rows)` 指定互斥成员。父集与其子集范围重叠。
 
-需要按能力自动选择成员时，在公共类型上加 Trait。假设 `WithParts` 提供 `parts`，`WithSensors` 提供 `sensors`。
+需要按能力自动选择成员时，在公共类型上加 Trait。假设 `WithParts` 提供 `parts`。
 
 ```dari
-from_union!(demo::Base + demo::WithParts + ?demo::WithSensors,
+from_union!(demo::Base + demo::WithParts,
             [demo::A, demo::B] as rows)
-|> project({id: rows.id, parts: count(rows.parts), sensors: count(rows.sensors)})
+|> project({id: rows.id, parts: count(rows.parts)})
 ```
 
-显式列表与 `ALL` 使用相同规则。多个必选能力取交集，交集为空时检查失败。`?` 保留缺少该能力的成员，其计数为空。具备能力但没有子项时计数为零。
+显式列表与 `ALL_BASES` 使用相同规则。多个必选能力取交集，交集为空时检查失败。具备能力但没有子项时计数为零。
 
 ## 只在部分成员内筛选，用 `from_union!` 接 `filter_in!`
 
@@ -39,10 +39,6 @@ from_union!(demo::Base, demo::ALL_BASES as rows)
 ```
 
 在投影、排名前调用。目标须命中当前联合范围内的成员。假设 A 的 `active` 为 Bool。第一步只在 A 内保留活跃行。第二步只对实现 `WithParts` 的成员要求存在部件。域外保留，重叠范围须同时满足两个条件。`a` 和 `p` 仅在各自的谓词内有效，之后仍用 `rows`。若要排除所有未实现能力的成员，才把 `+ demo::WithParts` 加到公共类型上。公共条件用 `filter`。
-
-## 仅合并独立关系时用 `union_all!`
-
-例如两个分支已分别排名，使用 `union_all!(demo::Base, [left, right])` 对齐到公共行类型。合并保留重复行，逐分支检查必选 Trait。
 
 ## 要给每行补上关联对象的字段，用 `connect`
 

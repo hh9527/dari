@@ -6,7 +6,7 @@ import {isDeepStrictEqual} from 'node:util';
 import type {RenderBlock} from './host.ts';
 import type {readPoints} from './point-knowledge.ts';
 
-const scopedFilter = '公共条件用 `filter`。分域条件优先在 `from_union!` 后接 `filter_in!(Dataset as x, predicate)` 或 `filter_in!(Trait as x, predicate)`。在投影、排名前调用。域内筛选，域外保留。局部别名 `x` 仅在本次谓词内有效。连续调用时重叠范围的条件叠加。仅合并独立关系时用 `union_all!`。见 `ops::filter_in!`。';
+const scopedFilter = '公共条件用 `filter`。分域条件在 `from_union!` 后接 `filter_in!(Dataset as x, predicate)` 或 `filter_in!(Trait as x, predicate)`。在投影、排名前调用。域内筛选，域外保留。局部别名 `x` 仅在本次谓词内有效。连续调用时重叠范围的条件叠加。见 `ops::filter_in!`。';
 
 function dimensionLabel(dimension: GroupingDimension) {
   const prefix=dimension.temporal?'time_dimension ':'dimension ';
@@ -127,7 +127,7 @@ ${manual.body}`);
         '分域筛选 '+traits.map(({symbol})=>'`filter_in!('+symbol+' as x, predicate)`').join('、'),
         scopedFilter,
         '逐行投影 `count(d.'+item.facts.member+')`，无关联项时返回 0。',
-        ...traits.map(({symbol})=>'`+ '+symbol+'` 在 `from_union!` 中筛选实现成员，在 `union_all!` 中逐分支检查。`+ ?'+symbol+'` 保留缺少能力的成员，其计数为空。')].join('\n'));
+        ...traits.map(({symbol})=>'`+ '+symbol+'` 在 `from_union!` 中选取实现该能力的成员。')].join('\n'));
       continue;
     }
     if(item.kind==='UnionSet'||item.kind==='UnionSetRelation'){

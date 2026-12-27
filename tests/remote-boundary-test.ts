@@ -191,21 +191,18 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
    const traits:Ast[]=row.traits;
    if(new Set(traits.map(t=>t.path[0])).size!==traits.length)throw Error('Duplicate union constraint');
    const members=selection.value;
-   if(ast.start.name==='from_union!'){
-    if(members.k==='ref')assert.equal(members.path[0],union.all);
-    else {
-     if(!members.items.length)throw Error('Expected nonempty static Dataset list');
-     assert.deepEqual(members.items.map((m:Ast)=>f.model.datasets[m.path[0]].id),union.datasets);
-    }
-   }else{
-    assert.equal(ast.start.name,'union_all!');
-    assert.equal(members.items.length,2);
-    for(const [index,branch] of members.items.entries()){
-     const binding=branch.start.args[0];
-     const source=f.model.datasets[binding.value.path[0]];
-     assert.equal(source.id,union.datasets[index]);
-     assert.deepEqual(branch.steps.map((s:Ast)=>s.name),['filter']);
-     const [pred]=branch.steps[0].args;
+   assert.equal(ast.start.name,'from_union!');
+   if(members.k==='ref')assert.equal(members.path[0],union.all);
+   else {
+    if(!members.items.length)throw Error('Expected nonempty static Dataset list');
+    assert.deepEqual(members.items.map((m:Ast)=>f.model.datasets[m.path[0]].id),union.datasets);
+   }
+   if(selection.name==='merged'){
+    assert.equal(ast.steps.length,5);
+    for(const [index,step] of ast.steps.slice(0,2).entries()){
+     assert.equal(step.name,'filter_in!');
+     const [binding,pred]=step.args;
+     assert.equal(f.model.datasets[binding.value.path[0]].id,union.datasets[index]);
      assert.equal(pred.k,'binary');assert.equal(pred.op,'==');
      assert.deepEqual(pred.left.path,[binding.name,index===0?'id':'n']);
      assert.equal(pred.right.value,index===0?'A':1);
@@ -253,7 +250,9 @@ console.log('Remote boundary: opaque non-SQL execution, lazy acquisition, orderi
   const dynamic='data excluded=demo::Phase::Up;'+source(all).replace('|> project','|> filter(a.kind != excluded) |> project');
   assert.deepEqual((await f.run(dynamic)).values.rows,[{id:'A'},{id:'B'}]);
   const filtered=`data rows=query! {
-   union_all!(demo::DeviceBase, [from(demo::Device as a) |> filter(a.id == "A"), from(demo::Second as b) |> filter(b.n == 1)] as merged)
+   from_union!(demo::DeviceBase, [demo::Device, demo::Second] as merged)
+    |> filter_in!(demo::Device as a, a.id == "A")
+    |> filter_in!(demo::Second as b, b.n == 1)
     |> project({id:merged.id})
     |> order_by(asc($.id)) |> top(2)
   };`+answer('Table(data=rows)');

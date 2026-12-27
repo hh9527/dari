@@ -70,15 +70,13 @@ answer tree! { Answer [UseValue(ref = selected)] };
 
 抽象集合发布完整行身份时，`group_by(node)` 按其全部身份列归并，附加 Trait 保留该身份。跨多值关联统计根记录数可对完整单列根键使用 `count_distinct`。已证明至多一行的表可在表达式中使用 `map_opt(rows |> into_opt(), $.field)`。
 
-`from_union!(Type + TraitA + ?TraitB, [A, B])` 从候选数据集中选择实现全部必选能力的成员。命名清单与展开后的列表等价。若没有成员满足要求，检查失败。`union_all!(Type + TraitA, [a, b])` 逐分支检查，任何分支缺少必选能力都会报错。
+`from_union!(Type + TraitA, [A, B] as d)` 从候选数据集中选择实现全部必选能力的成员。命名清单与展开后的列表等价。若没有成员满足要求，检查失败。
 
-两个入口都可用 `+ ?TraitB` 保留缺少该能力的成员。用 `dari_kg_info` 查看能力及实现成员。若该能力提供集合 `parts`，首次投影可写 `count(d.parts)`。必选能力返回 `Int`，可选能力返回 `Option(Int)`。缺少能力时结果为空，具备能力且集合为空时返回 0。各集合独立计数，保留输入行粒度。
+用 `dari_kg_info` 查看能力及实现成员。若 `TraitA` 提供集合 `parts`，首次投影可写 `count(d.parts)`，返回 `Int`。集合为空时返回 0。各集合独立计数，保留输入行粒度。
 
-远端合并优先用 `from_union!(Type, ALL_ITEMS as d)`。公共条件用 `filter`。成员专有条件用 `filter_in!(Dataset as x, predicate)`，能力范围用 `filter_in!(Trait as x, predicate)`。在投影、排名前调用，目标须命中当前联合范围内的成员。只筛选范围内的行，保留范围外的行。`x` 仅在本次谓词内有效，后续仍用 `d`。连续调用时重叠范围须满足全部适用条件。仅合并独立关系时用 `union_all!(Type, [a, b])`。
+读取联合来源用 `from_union!(Type, ALL_ITEMS as d)`。公共条件用 `filter`。成员专有条件用 `filter_in!(Dataset as x, predicate)`，能力范围用 `filter_in!(Trait as x, predicate)`。在投影、排名前调用，目标须命中当前联合范围内的成员。只筛选范围内的行，保留范围外的行。`x` 仅在本次谓词内有效，后续仍用 `d`。连续调用时重叠范围须满足全部适用条件。
 
-已经对齐的同类型分支可先筛选、排名，再合并。沿必选关系展开后，也可对齐当前端点。合并后通过 `project` 选择公共字段。合并保留重复行，最终可按结果列排序，并用 `top(N)` 排名或 `fit_to_view()` 交给展示组件按视口适配。
-
-合并后可用 `group_by({}) |> project({mean: avg(merged.value)})` 在远端计算整体均值，也可以提供分组键计算各组均值。`avg` 对每组的非空输入行等权计算，保留业务类型的均值结果类型。整组没有有效值时返回 `None`。
+联合来源的公共列 `d.value` 可用 `group_by({}) |> project({mean: avg(d.value)})` 在远端计算整体均值，也可以提供分组键计算各组均值。`avg` 对每组的非空输入行等权计算，保留业务类型的均值结果类型。整组没有有效值时返回 `None`。
 
 远端也可以直接对模型源写 `group_by({key: row.field})`，再用 `project({key: grouped.key, n: count()})` 输出分组列与聚合值。`count()` 统计当前组的输入行数，`count(列)` 统计该列非空的输入行。投影保留完整分组键时，模型检查结果给出 `keyColumns`；`[]` 表示整个结果至多一行。结果键的唯一性和返回行数的上界分别检查。
 
@@ -194,7 +192,7 @@ if let Some(name) = value 在 tree! 分支中收窄 Option(T) 为 T。name 只�
 
 先前用 `data selected = query! { ... };` 定义的普通远端表可直接在后续 `query!` 内作为管道输入或关联对象。只供远端组合时，计划保留完整结果与身份。显式的排序和限行仍然生效。交给表格或取值时另行检查返回上界。
 
-let 和后置 .as! 声明关系绑定。模型节点和派生结果可按完整身份匹配。左侧允许使用模型发布的可空所属对象引用。连接的空值策略决定未匹配行的保留与排除。完整键逐项相等才匹配，任一分量为空时 `exists` 为假，`!exists` 为真。用 `connect(deny_none(right))` 取右列，用 `filter(exists(right))` 或 `filter(!exists(right))` 按完整身份筛选。跨端点用 `connect(deny_none(Relation), right)` 或 `filter(exists(Relation, right))`。合并分支使用 union_all!(Type, [a, b])。
+let 和后置 .as! 声明关系绑定。模型节点和派生结果可按完整身份匹配。左侧允许使用模型发布的可空所属对象引用。连接的空值策略决定未匹配行的保留与排除。完整键逐项相等才匹配，任一分量为空时 `exists` 为假，`!exists` 为真。用 `connect(deny_none(right))` 取右列，用 `filter(exists(right))` 或 `filter(!exists(right))` 按完整身份筛选。跨端点用 `connect(deny_none(Relation), right)` 或 `filter(exists(Relation, right))`。
 
 分组后的行数上界由模型证明。有限键域可为分组数提供上界。
 

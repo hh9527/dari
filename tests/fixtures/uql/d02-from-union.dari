@@ -1,5 +1,5 @@
 data rows = query! {
-    union_all!(ic::AbstractDevice, [from(ic::NETWORK_DEVICE), from(ic::SERVER_DEVICE)])
+    from_union!(ic::AbstractDevice, [ic::NETWORK_DEVICE, ic::SERVER_DEVICE])
     |> project({id: $.device_id, name: $.name})
     |> order_by(asc($.name), asc($.id))
     |> top(20)

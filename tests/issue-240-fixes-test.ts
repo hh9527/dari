@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
-import {analyze,check,resolve} from '../packages/dari-core/src/index.ts';
+import {analyze,check,resolve,DiagnosticFailure} from '../packages/dari-core/src/index.ts';
 import {renderInfo} from '../packages/dari-model/src/info-receipt.ts';
 import {routePoints} from '../packages/dari-model/src/point-navigation.ts';
 import {openModel} from './legacy-model.ts';
@@ -176,7 +176,7 @@ try {
  }; answer tree! { Answer [Table(data = r)] };`,model);
  assert.match(truncErr.diagnostics[0].suggestion??'',/\{key: rows\.col\}/);
 
- // 5b. legacy relation connect & union_all! peer connect diagnostics
+ // 5b. legacy relation connect & model union peer connect diagnostics
  const uProjConnect1=analyze(`data r = query! {
   from(ic::NETWORK_DEVICE) |> project({id: $.id})
    |> connect(ic::relations::PORT_BELONGS_TO_NETWORK_DEVICE)
@@ -186,7 +186,7 @@ try {
 
  // A single aligned branch can retain its endpoint through a renamed key.
  const alignedPeer=`data u = query! {
-  union_all!(ic::AbstractDevice, [from(ic::NETWORK_DEVICE)]) |> project({id: $.device_id})
+  from_union!(ic::AbstractDevice, [ic::NETWORK_DEVICE]) |> project({id: $.device_id})
  };
  data r = query! {
   from(ic::NETWORK_PORT as al) |> connect(al->device, u as d) |> project({id: al.id})
@@ -196,32 +196,26 @@ try {
  const missingKey=analyze(alignedPeer.replace('id: $.device_id','label: $.name'),model);
  assert.equal(missingKey.diagnostics[0].code,'relation-endpoint-mismatch',JSON.stringify(missingKey.diagnostics));
 
- // 5c. Membership preserves the private identity until an explicit projection drops it.
- const unionSource=`data peer = query! {
+ // 5c. Membership and distinct preserve a projected endpoint only with its key.
+ const member=`data peer = query! {
   from(ic::NETWORK_PORT) |> project({device_id: $.parent_device_id})
  };
+ data u = query! {
+  from(ic::NETWORK_DEVICE as a) |> filter(exists(a.id, peer.device_id))
+   |> project({key:a.id}) |> distinct()
+ };
  data r = query! {
-  union_all!(ic::AbstractDevice, [
-   from(ic::NETWORK_DEVICE as a) |> filter(exists(a.id, peer.device_id)) |> distinct(),
-   from(ic::NETWORK_DEVICE)
-  ]) |> project({id: $.id})
+  from(ic::NETWORK_PORT as p) |> connect(p->device, u as d) |> project({id:p.id})
+   |> order_by(asc($.id)) |> top(5)
  }; answer tree! { Answer [Table(data = r)] };`;
- const unknown=analyze(unionSource,model).diagnostics[0];
+ check(member,model);
+ check(member.replace(' |> distinct()', ''),model);
+ const issue=analyze(member.replace('key:a.id','key:a.name'),model).diagnostics[0];
+ assert.equal(issue.code,'relation-endpoint-mismatch');
+ assert.doesNotMatch(issue.suggestion??'',/into_opt|map_opt/);
+ const unknown=analyze(member.replace(' |> distinct()', ' |> project({id: $.id})'),model).diagnostics[0];
  assert.equal(unknown.code,'unknown-projected-column');
  assert.equal(unknown.expression,'$.id');
- const aligned=unionSource.replace('$.id})','$.device_id}) |> order_by(asc($.id)) |> top(5)');
- check(aligned,model);
- check(aligned.replace(' |> distinct()', ''),model);
- check(aligned.replace('distinct()', 'project({key:a.id}) |> distinct()'),model);
- const missing=aligned.replace('distinct()', 'project({key:a.name}) |> distinct()');
- const branch='from(ic::NETWORK_DEVICE as a) |> filter(exists(a.id, peer.device_id)) |> project({key:a.name}) |> distinct()';
- const issue=analyze(missing,model).diagnostics[0];
- assert.equal(issue.code,'union-alignment');
- assert.equal(issue.at,missing.indexOf(branch));
- assert.equal(issue.expression,branch);
- assert.match(issue.reason??'',/ic::AbstractDevice.*完整身份键/);
- assert.match(issue.suggestion??'',/project.*全部身份键.*投影后调用 distinct\(\)/);
- assert.doesNotMatch(issue.suggestion??'',/into_opt|map_opt/);
 
  // 5e. Inlined data plan error keeps original planOwner asset
  const spanReport=analyze(`
@@ -363,12 +357,19 @@ try {
  }; answer tree! { Answer [Table(data = r)] };`,ctxModel);
  assert.equal(selfRefErr.diagnostics[0].code,'unknown-binding');
 
- // 7c. unknown-cast-target suggestion
- const badCastErr=analyze(`data r = query! {
-  union_all!(ic::NETWORK_DEVICE, [from(ic::NETWORK_DEVICE), from(ic::NETWORK_DEVICE)]) |> project({id: $.device_id})
- }; answer tree! { Answer [Table(data = r)] };`,ctxModel);
- assert.equal(badCastErr.diagnostics[0].code,'unknown-cast-target');
- assert.match(badCastErr.diagnostics[0].suggestion??'',/filter\(cond1 \|\| cond2\)/);
+ // 7c. Repeated contributions and independently ranked branches have no general rewrite.
+ for(const branches of ['from(ic::NETWORK_DEVICE), from(ic::NETWORK_DEVICE)',
+   'from(ic::NETWORK_DEVICE as d) |> top_per(d,asc(d.id),1), from(ic::SERVER_DEVICE)']){
+  const old=`data r = query! {
+   union_all!(ic::AbstractDevice, [${branches}]) |> project({id: $.device_id})
+  }; answer tree! { Answer [Table(data = r)] };`;
+  const diagnostic=analyze(old,ctxModel).diagnostics[0];
+  assert.throws(()=>compileLocal(old),(error:unknown)=>error instanceof DiagnosticFailure
+   && error.diagnostics[0].code==='union-all-removed' && error.diagnostics[0].at===old.indexOf('union_all!'));
+  assert.equal(diagnostic.code,'union-all-removed');
+  assert.equal(diagnostic.at,old.indexOf('union_all!'));
+  assert.match(diagnostic.suggestion??'',/from_union!.*filter_in!/);
+ }
 }
 
 console.log('Issue #240 Batch 1 + Batch 2 fixes (projected text ops, info receipt, route expansion, local total_count, diagnostics & spans) passed');

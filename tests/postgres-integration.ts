@@ -21,9 +21,9 @@ scoped.searchParams.set('options', '-c search_path=' + schema);
 const directory = mkdtempSync(join(tmpdir(), 'dari-postgres-'));
 const database = join(directory, 'fixture.sqlite');
 const seed = `CREATE TABLE "ServerDeviceKPI" ("resId" text, "tenantId" text, ts text, "memUsage" double precision);
-INSERT INTO "ServerDeviceKPI" VALUES ('a','t','1',10),('a','t','2',85),('b','t','1',99),('b','t','2',NULL);
+INSERT INTO "ServerDeviceKPI" VALUES ('s1','t','1',10),('s1','t','2',85),('s2','t','1',99),('s2','t','2',NULL);
 CREATE TABLE "PhysicalServerView" (id text, name text, "oriResId" text);
-INSERT INTO "PhysicalServerView" VALUES ('a','A','oa'),('b','B','ob');
+INSERT INTO "PhysicalServerView" VALUES ('s1','Alpha','oa'),('s2','Beta','ob'),('s3','Beta','oc');
 CREATE TABLE "PhysicalServerFan" (id text, "parentResId" text, name text);
 INSERT INTO "PhysicalServerFan" VALUES ('1','oa','F1'),('2','oa','F2'),('3','ob','F3');
 CREATE TABLE "EntNetworkElementView" (id text, name text, "ipAddress" text,
@@ -39,13 +39,16 @@ INSERT INTO "NetworkDeviceKPI" VALUES
     (1, 1, '2026-02-02T01:00:00Z', 40),
     (2, 1, '2026-02-02T01:00:00Z', 60);`;
 
-function source(filter = '', terminal = 'top(4)') {
-    return `data rows = query! {
-        union_all!(ic::AbstractDevice, [from(ic::NETWORK_DEVICE as a) ${filter}, from(ic::NETWORK_DEVICE as b)] as both)
+// Names overlap across domains, but device IDs are globally unique.
+function source(filter = '') {
+    return `data devices = query! {
+        from_union!(ic::AbstractDevice, [ic::NETWORK_DEVICE, ic::SERVER_DEVICE] as both)
+        ${filter}
         |> project({id:both.device_id, Name:both.name})
-        |> order_by(asc($.Name), asc($.id)) |> ${terminal}
     };
-    answer tree! {Answer [Table(data=rows)]};`;
+    data total = query! { devices |> count() };
+    data rows = query! { devices |> order_by(asc($.Name), asc($.id)) |> top(4) };
+    answer tree! {Answer [UseValue(ref=total), Table(data=rows)]};`;
 }
 
 // Swapping the two bound strings changes both the selected rows and their count.
@@ -91,6 +94,26 @@ try {
     await client.query(seed.replace("TIME_TYPE", "timestamptz"));
     integrations.push(await createIntegration({model, database}));
     integrations.push(await createIntegration({model, postgres: scoped.href}));
+    const a = {id:'a', Name:'Alpha'}, server = {id:'s1', Name:'Alpha'};
+    const b = {id:'b', Name:'Beta'}, c = {id:'c', Name:'Beta'}, second = {id:'s2', Name:'Beta'};
+    for (const [draft, total, rows] of [
+        [source(), 6, [a, server, b, c]],
+        [source('|> filter_in!(ic::NETWORK_DEVICE as a, a.name == "Beta" || a.name == "Beta")'), 5, [server, b, c, second]],
+        [source('|> filter_in!(ic::NETWORK_DEVICE as a, in_subnet(a.ip_address_ipv4, "10.4.0.0/16") |> unwrap_or(False))'), 5, [a, server, c, second]],
+    ] as const) {
+        const output = await Promise.all(integrations.map(async integration => {
+            const program = integration.checkProgram(draft);
+            assert.ok(program.bindings.get('rows')?.type.inner?.fields?.Name);
+            const result = await resolve(program, {}, {
+                model: integration.executor,
+                contextContractId: integration.options.contextContractId
+            });
+            assert.equal(result.values.total, total);
+            assert.deepEqual(result.values.rows, rows);
+            return result.answer;
+        }));
+        assert.equal(output[1], output[0]);
+    }
     for (const [draft, expected] of [
         [`data rows=query! {
             from(ic::NETWORK_DEVICE as a)
@@ -115,10 +138,6 @@ try {
             |> order_by(desc($.fan)) |> top(2)
             |> project({fan:$.id,label:$.fan})
         };answer tree! {Answer [Table(data=rows)]};`, /共 3 条，展示 2 条[\s\S]*F3[\s\S]*F2/],
-        [source(), /共 6 条，展示 4 条/],
-        [source('|> filter(a.device_name == "Beta" || a.device_name == "Beta")'), /共 5 条，展示 4 条/],
-        [source('', 'top(4)'), /\| b \| Beta \|/],
-        [source('|> filter(in_subnet(a.device_ip_address_ipv4, "10.4.0.0/16") |> unwrap_or(False))'), /共 5 条，展示 4 条/],
         [membership('semi_join').replace('filter(exists(rhs))','connect(deny_none(rhs))')
             .replace('project({peer:b.id})','group_by(b) |> project({peer:b.id,n:count()})'),
             /共 2 条，展示 1 条[\s\S]*\| b \| Beta \| b \| 1 \|/],
@@ -131,7 +150,6 @@ try {
     ] as const) {
         const output = await Promise.all(integrations.map(async integration => {
             const program = check(draft, integration.checker, integration.options);
-            if(draft.includes('union_all!'))assert.ok(program.bindings.get('rows')?.type.inner?.fields?.Name);
             return (await resolve(program, {}, {
                 model: integration.executor,
                 contextContractId: integration.options.contextContractId
@@ -152,7 +170,7 @@ try {
     assert.deepEqual(pgGrid,sqliteGrid);
     assert.deepEqual(pgGrid,[[[1,1]],[[1,1]]]);
     console.log('PostgreSQL and SQLite agree on UTC grouping and ranked sparse Pivot packing');
-    console.log('SQLite and PostgreSQL agree on union_all, semi_join, anti_join, bindings, duplicate rows, ordering, and counts');
+    console.log('SQLite and PostgreSQL agree on model unions, semi_join, anti_join, bindings, same-name devices, ordering, and counts');
 } finally {
     await Promise.all(integrations.map(integration => integration.close()));
     if (seeded) await client.query('DROP SCHEMA ' + schema + ' CASCADE');

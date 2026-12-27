@@ -26,7 +26,7 @@ assert.equal(declarations[3].value.root.name,'Answer');
 // The standalone parser cannot assume that adjacent host text is lexically valid.
 assert.deepEqual(parseQuery('@'+macro+'@',1),parseQuery(' '+macro,1));
 for(const body of [
- 'union_all!(ic::Device + ?ic::Managed, [from(A as a) |> project({id:a.id}), from(B as b)])',
+ 'from_union!(ic::Device + ?ic::Managed, [A, B] as d) |> filter_in!(A as a, a.id == 1)',
  'pair(from(A as a) |> top(1), from(B as b))',
  'from(A as a) |> project({child: query! { from(B as b) }})',
 ]){
@@ -36,6 +36,7 @@ for(const body of [
  assert.equal(input.slice(parsed.end),' |> unwrap_or(None);');
 }
 for(const [bad,code,token] of [
+ ['query! { union_all!(ic::Device, [from(A), from(B)]) }','union-all-removed','union_all!'],
  ['query! { let x = a; x }','removed-query-let','let'],
  ['query! { from!(A as a) }','unexpected-bang','from'],
  ['query! { from(A as a) |> filter(exists(deny_none(a->ports as p))) }','exists-policy-unsupported','as p'],

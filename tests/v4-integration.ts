@@ -1,3 +1,4 @@
+import {internalUnion} from './internal-union.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -602,9 +603,10 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             |> group_by({cls:d.device_class}) |> project({cls:$.cls,n:count()})
             |> connect(deny_none($->site) as st) |> project({cls:$.cls,sid:st.id,n:$.n})
             |> order_by(asc($.cls)) |> top(5)`), /端点完整身份/,'connect(deny_none($->site) as st)');
-        const directRank = query(`union_all!(ic::AbstractDevice,[from(ic::NETWORK_DEVICE as d)
-            |> top_per(d,asc(d.id),1),from(ic::SERVER_DEVICE)])
-            |> project({name:$.name}) |> order_by(asc($.name)) |> top(5)`);
+        const directRank = query(`from(ic::NETWORK_DEVICE as d)
+            |> top_per(d,asc(d.id),1) |> project({name:d.name}) |> order_by(asc($.name)) |> top(5)`);
+        const internalSql = (intent:unknown) => bridge.bind(bridge.checkWire(JSON.stringify(intent)),[]).sql;
+        assert.match(internalSql(internalUnion('device')),/ROW_NUMBER/i);
         assert.match(statementFor(directRank).sql,/ROW_NUMBER/i);
         const navigationCases = [
             ['from(ic::NETWORK_DEVICE as d)','d','id','slots','id'],
@@ -661,61 +663,47 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                 }
             }
         } finally {snapshot?.close();}
-        const alignSlot = (rank:string,policy:string) => query(`
-            union_all!(ic::AbstractDevice,[
-                from(ic::NETWORK_SLOT as s) ${rank} |> connect(${policy}(s->device) as d),
-                from(ic::SERVER_DEVICE)
-            ]) |> project({name:$.name}) |> order_by(asc($.name)) |> top(5)`);
-        const slotRank = '|> top_per({slot:s.id},asc(s.id),1)';
-        for (const rank of ['',slotRank]) {
-            let submitted = false;
-            const optional = alignSlot(rank,'allow_none');
-            assert.throws(() => check(optional,{...bridge.model,compileProgram(...args) {
-                submitted = true;
-                return bridge.model.compileProgram!(...args);
-            }}), /Union alignment requires a matched endpoint/);
-            assert.equal(submitted,true);
-            // Recover the accepted intent and forge optionality at the proof boundary.
-            check(alignSlot(rank,'deny_none'),{...bridge.model,compileProgram:inspect((response,wire)=>{
-                const branch = wire.source.inputs[0];
-                const scan = rank ? branch.source.inputs[0] : branch;
-                assert.deepEqual(scan.steps.map((s:{kind:string}) => s.kind),
-                    [...(rank ? ['rank_input','top_per'] : []),'connect','cast_as','project']);
-                const edge = scan.steps.at(-3).body.edge;
-                assert.equal(edge.required,true);
-                delete edge.required;
-                edge.allow_missing=true;
-                assert.equal(edge.allow_missing,true);
-                assert.equal(edge.required,undefined);
-                assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /Union alignment requires a matched endpoint/);
-                delete edge.allow_missing;
-                edge.required = true;
+        for (const rank of [false,true]) {
+            const wire = JSON.parse(JSON.stringify(internalUnion(rank?'ranked-slot':'slot')));
+            const sql = internalSql(wire);
+            assert.match(sql,/INNER JOIN/i);
+            assert.match(sql,/UNION ALL/i);
+            if (rank) assert.match(sql,/ROW_NUMBER/i);
+            const branch = wire.source.inputs[0];
+            const scan = rank ? branch.source.inputs[0] : branch;
+            assert.deepEqual(scan.steps.map((s:{kind:string}) => s.kind),
+                [...(rank ? ['rank_input','top_per'] : []),'connect','cast_as','project']);
+            const edge = scan.steps.at(-3).body.edge;
+            assert.equal(edge.required,true);
+            delete edge.required;
+            edge.allow_missing=true;
+            assert.equal(edge.allow_missing,true);
+            assert.equal(edge.required,undefined);
+            assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /Union alignment requires a matched endpoint/);
+            delete edge.allow_missing;
+            edge.required = true;
+            bridge.checkWire(JSON.stringify(wire));
+            if (rank) {
+                // Replay the former client rewrite with only the join mode changed.
+                const [binding,top,connect,cast,project] = scan.steps;
+                scan.source.nodes.push(scan.source.nodes[1]);
+                assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /duplicate ranking node/);
+                scan.source.nodes.pop();
+                scan.steps.push({...binding,id:'duplicate'});
+                assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /duplicate rank_input/);
+                scan.steps.pop();
+                const leaf = {source:{...scan.source,nodes:scan.source.nodes.slice(0,1)},
+                    steps:[{...binding,kind:'project',body:binding.body.projection}]};
+                const left = {source:{kind:'regroup',inputs:[leaf]},steps:[top]};
+                project.body.fields.push({name:'slot_key',value:{kind:'member',node:'node_0',member:'id'}});
+                const right = {source:scan.source,steps:[connect,cast,project]};
+                const body = {keys:[{left:'rank_input_0',right:'slot_key'}],mode:'expand'};
+                branch.source = {kind:'identity_join',inputs:[left,right]};
+                branch.steps.unshift({id:'join',kind:'identity_join',body});
                 bridge.checkWire(JSON.stringify(wire));
-                if (rank) {
-                    // Replay the former client rewrite with only the join mode changed.
-                    const [binding,top,connect,cast,project] = scan.steps;
-                    scan.source.nodes.push(scan.source.nodes[1]);
-                    assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /duplicate ranking node/);
-                    scan.source.nodes.pop();
-                    scan.steps.push({...binding,id:'duplicate'});
-                    assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /duplicate rank_input/);
-                    scan.steps.pop();
-                    const leaf = {source:{...scan.source,nodes:scan.source.nodes.slice(0,1)},
-                        steps:[{...binding,kind:'project',body:binding.body.projection}]};
-                    const left = {source:{kind:'regroup',inputs:[leaf]},steps:[top]};
-                    project.body.fields.push({name:'slot_key',value:{kind:'member',node:'node_0',member:'id'}});
-                    const right = {source:scan.source,steps:[connect,cast,project]};
-                    const body = {keys:[{left:'rank_input_0',right:'slot_key'}],mode:'expand'};
-                    branch.source = {kind:'identity_join',inputs:[left,right]};
-                    branch.steps.unshift({id:'join',kind:'identity_join',body});
-                    bridge.checkWire(JSON.stringify(wire));
-                    body.mode = 'expand_optional';
-                    assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /Union alignment requires a matched endpoint/);
-                }
-                })});
-            const aligned = statementFor(alignSlot(rank,'deny_none'));
-            assert.match(aligned.sql,/INNER JOIN/i);
-            if (rank) assert.match(aligned.sql,/ROW_NUMBER/i);
+                body.mode = 'expand_optional';
+                assert.throws(() => bridge.checkWire(JSON.stringify(wire)), /Union alignment requires a matched endpoint/);
+            }
         }
         const rankedSlots = query(`from(ic::NETWORK_DEVICE as d)
             |> top_per({key:d.name},asc(d.id),1)
@@ -829,11 +817,11 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             try { check(union,replay.model); } finally { await replay.close(); }
 
             bridge.startProofs();
-            for(const source of [siteName,matchedSlot,deviceName,namedDevice,rankedSlots,twice,regrouped,directRank,projectedFans,projectedExists,alignSlot(slotRank,'deny_none')])check(source,bridge.model);
+            for(const source of [siteName,matchedSlot,deviceName,namedDevice,rankedSlots,twice,regrouped,directRank,projectedFans,projectedExists])check(source,bridge.model);
             const groupedReplay=await replayModel(JSON.parse(JSON.stringify(bridge.proofs())));
             bridge.resetProofs();
             try {
-                for(const source of [siteName,matchedSlot,deviceName,namedDevice,rankedSlots,twice,regrouped,directRank,projectedFans,projectedExists,alignSlot(slotRank,'deny_none')])check(source,groupedReplay.model);
+                for(const source of [siteName,matchedSlot,deviceName,namedDevice,rankedSlots,twice,regrouped,directRank,projectedFans,projectedExists])check(source,groupedReplay.model);
             } finally { await groupedReplay.close(); }
 
             const reject = (bad: unknown) => assert.throws(() => bridge.checkWire(JSON.stringify(bad)), ModelCheckFailure);

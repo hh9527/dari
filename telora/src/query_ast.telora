@@ -78,7 +78,7 @@ def union_type: Fn(SyntaxNode) -> Value = fn(node) {
     ref_node(span.0,span.1,base.non_trivia_text(),[("traits",Value::Array(traits))])
 };
 
-type Mode = enum { Scalar, Plan, Branches };
+type Mode = enum { Scalar, Plan };
 type Operation = struct { callee:SyntaxNode, args:Array(ArgumentNode), is_macro:Bool, span:(Int,Int) };
 def operation: Fn(SyntaxNode) -> Operation = fn(n) {
     match kind(n) {
@@ -94,6 +94,13 @@ def operation: Fn(SyntaxNode) -> Operation = fn(n) {
     }
 };
 def call_expression: Fn(Operation) -> Value = fn(op) {
+    # Keep only the source span for the migration diagnostic. The old branch
+    # grammar must not run before Ontology can report the removed macro.
+    if op.is_macro && op.callee.non_trivia_text() == "union_all" {
+        call_node(op.callee.span().0,op.span.1,op.span.0,"union_all!",[])
+    } else { lower_call(op) }
+};
+def lower_call: Fn(Operation) -> Value = fn(op) {
     let postfix = op.is_macro && kind(op.callee) == NodeKind::FieldAccess;
     let target = if postfix {
         let access = required(FieldAccessNode::cast(op.callee));
@@ -104,13 +111,13 @@ def call_expression: Fn(Operation) -> Value = fn(op) {
     };
     let member = target.0;
     let raw = member.non_trivia_text();
-    let union = op.is_macro && !postfix && (raw == "from_union" || raw == "union_all");
+    let union = op.is_macro && !postfix && raw == "from_union";
     let filter_in = op.is_macro && !postfix && raw == "filter_in";
     if op.is_macro && !union && !filter_in && raw != "lookup" && raw != "convert" { fail!("unknown query macro",raw) } else { () };
     if raw == "unwrap_or" || raw == "or" { fail!("use fallback after |>",raw) } else { () };
     let name = if op.is_macro && raw != "lookup" { `\{raw}!` } else { raw };
     if union && array::length(op.args) != 2 { fail!("expected union type and selection") } else { () };
-    let inner = if name == "pair" { Mode::Plan } else if name == "union_all!" { Mode::Branches } else { Mode::Scalar };
+    let inner = if name == "pair" { Mode::Plan } else { Mode::Scalar };
     let values = array::map(array::enumerate(op.args),fn(entry) {
         let arg = entry.1;
         let head = union && entry.0 == 0;
@@ -233,9 +240,8 @@ def expression: Fn(SyntaxNode,Mode) -> Value = fn(node,mode) {
             }
         }
     } else if tag == NodeKind::List {
-        let inner = if mode == Mode::Branches { Mode::Plan } else { Mode::Scalar };
         let entries = required(ListNode::cast(n)).exprs();
-        ast("array",at,stop,[("items",Value::Array(array::map(entries,fn(x) { expression(x.syntax(),inner) })))])
+        ast("array",at,stop,[("items",Value::Array(array::map(entries,fn(x) { expression(x.syntax(),Mode::Scalar) })))])
     } else if tag == NodeKind::Object || tag == NodeKind::ContextExpr {
         let obj = if tag == NodeKind::Object { required(ObjectNode::cast(n)) }
             else { required(required(ContextExprNode::cast(n)).object()) };

@@ -1,3 +1,4 @@
+import {internalUnion} from './internal-union.ts';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {canonicalIntent,check} from '@local/dari-core';
@@ -72,21 +73,25 @@ try{
    |> order_by(asc($.dev),asc($.detail)) |> top(5)`);
   assert.match(sql,/ROW_NUMBER/i);
  }
- const alignment=(branch:string)=>`union_all!(ic::AbstractDevice,[${branch},from(ic::SERVER_DEVICE)])
-  |> project({name:$.name}) |> order_by(asc($.name)) |> top(5)`;
- assert.match(compile(alignment('from(ic::NETWORK_DEVICE as d) |> top_per(d,asc(d.id),1)')).sql,/ROW_NUMBER/i);
- for(const rank of ['', '|> top_per({slot:s.id},asc(s.id),1)']){
-  const body=alignment(`from(ic::NETWORK_SLOT as s) ${rank} |> connect(deny_none(s->device) as d)`);
-  const aligned=compile(body);
+ const lower=(wire:unknown)=>bridge.bind(bridge.checkWire(JSON.stringify(wire)),[]);
+ assert.match(lower(internalUnion('device')).sql,/ROW_NUMBER/i);
+ // Repeated inputs contribute twice, even when each input is individually unique.
+ const repeated=internalUnion('device');
+ repeated.source.inputs[1]=structuredClone(repeated.source.inputs[0]);
+ const bag=lower(repeated);
+ assert.deepEqual(db.prepare(bag.sql).all(...bag.bindings).map(row=>row.name),['A','A','A','A','B','B']);
+ for(const rank of [false,true]){
+  const wire=JSON.parse(JSON.stringify(internalUnion(rank?'ranked-slot':'slot')));
+  const aligned=lower(wire);
   assert.match(aligned.sql,/INNER JOIN/i);
-  assert.throws(()=>compile(body.replace('deny_none','allow_none')),/Union alignment requires a matched endpoint/);
-  const branch=aligned.wire.source.inputs[0];
+  assert.match(aligned.sql,/UNION ALL/i);
+  const branch=wire.source.inputs[0];
   const scan=rank?branch.source.inputs[0]:branch;
   assert.deepEqual(scan.steps.map((s:{kind:string})=>s.kind),[...(rank?['rank_input','top_per']:[]),'connect','cast_as','project']);
   const edge=scan.steps.at(-3).body.edge;
   delete edge.required;
   edge.allow_missing=true;
-  assert.throws(()=>bridge.checkWire(JSON.stringify(aligned.wire)),/Union alignment requires a matched endpoint/);
+  assert.throws(()=>bridge.checkWire(JSON.stringify(wire)),/Union alignment requires a matched endpoint/);
  }
  const devices='data devices=query! {from_union!(ic::AbstractDevice + ic::IsManaged, ic::ALL_DEVICES as d) |> project({id:d.device_id})};';
  const latest='from(ic::DEVICE_MEMORY_SAMPLES as s) |> top_per({device:s.device_id},desc(s.ts),1)';

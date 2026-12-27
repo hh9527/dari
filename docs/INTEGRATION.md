@@ -88,9 +88,9 @@ DSH 为每个模型实例顺序处理校验和计划生成。提交按工作区�
 
 ### 远端转换步骤
 
-集合能力在抽象成员的 `traits` 中以 `[Trait符号, 集合名]` 发布。`cast_as` 的 `body.traits` 和 `body.optional_traits` 分别携带必选和可选能力，投影表达式 `collection_count` 通过 `member` 标识待计数的集合。模型再次检查能力授权和关联基数。
+集合能力在抽象成员的 `traits` 中以 `[Trait符号, 集合名]` 发布。`from_union!` 只接受必选 Trait。投影表达式 `collection_count` 通过 `member` 标识待计数的集合。模型再次检查能力授权和关联基数。
 
-Dari 将 `from_union!` 和 `union_all!` 的模型类型对齐编入远端意图。步骤的 `kind` 为 `cast_as`，`body.target` 为已发布的目标类型符号。模型检查源行是否保有身份、是否授权转换以及字段映射是否有效，返回转换后的结果 Schema、执行计划和覆盖转换步骤的证明回执。转换后的查询分支可参与远端 `union_all`，由模型校验各分支的输出 Schema。
+Dari 将 `from_union!` 的模型类型对齐编入远端意图。步骤的 `kind` 为 `cast_as`，`body.target` 为已发布的目标类型符号。模型检查源行是否保有身份、是否授权转换以及字段映射是否有效，返回转换后的结果 Schema、执行计划和覆盖转换步骤的证明回执。模型校验联合来源中各成员转换后的输出 Schema。
 
 实际使用需要模型实现该步骤。IC 模型的首批转换支持在设备源上筛选后转换到 `ic::AbstractDevice`。结果包含公共列、设备身份和域判别列。
 
@@ -106,7 +106,7 @@ Dari 将 `from_union!` 和 `union_all!` 的模型类型对齐编入远端意图�
 
 `dari_kg_discover` 返回集合的成员范围。`dari_kg_info` 接受集合的知识 ID，并展示已声明的公共属性分别覆盖哪些成员。
 
-优先用 `from_union!` 读取公共行类型。公共条件用 `filter`。下例只要求网络设备名称非空，并在实现 `WithFan` 的成员中只保留有风扇的设备。网络设备同时满足两个条件才保留。两个范围之外的行原样保留。`n` 和 `f` 仅在各自谓词内有效。仅合并独立关系时用 `union_all!`。
+用 `from_union!` 读取公共行类型。公共条件用 `filter`。下例只要求网络设备名称非空，并在实现 `WithFan` 的成员中只保留有风扇的设备。网络设备同时满足两个条件才保留。两个范围之外的行原样保留。`n` 和 `f` 仅在各自谓词内有效。
 
 ```dari
 data matches = query! {
