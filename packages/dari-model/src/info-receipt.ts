@@ -6,6 +6,8 @@ import {isDeepStrictEqual} from 'node:util';
 import type {RenderBlock} from './host.ts';
 import type {readPoints} from './point-knowledge.ts';
 
+const scopedFilter = '公共条件用 `filter`。分域条件优先在 `from_union!` 后接 `filter_in!(Dataset as x, predicate)` 或 `filter_in!(Trait as x, predicate)`。在投影、排名前调用。域内筛选，域外保留。局部别名 `x` 仅在本次谓词内有效。连续调用时重叠范围的条件叠加。仅合并独立关系时用 `union_all!`。见 `ops::filter_in!`。';
+
 function dimensionLabel(dimension: GroupingDimension) {
   const prefix=dimension.temporal?'time_dimension ':'dimension ';
   if(dimension.keys.length===1&&dimension.keys[0]===dimension.name)return prefix+dimension.name;
@@ -63,6 +65,7 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
       if(extra.length)lines.push('另可显式选择的实现 '+extra.map((id:string)=>'`'+id+'`').join('、'));
       for(const scope of c.memberList.scopes??[])lines.push('指定范围 `from_union!('+c.type+', '+scope+')`');
       if(c.memberList.traits?.length)lines.push('可组合的能力 '+c.memberList.traits.map((name:string)=>'`'+name+'`').join('、'));
+      lines.push(scopedFilter);
       lines.push('公共关系覆盖见 `'+c.memberList.symbol+'`');
     }
   }else if(item.kind==='Type'&&c.variants?.length){
@@ -117,11 +120,14 @@ ${manual.body}`);
     const c=item.dari;
     const heading=(item.kind==='Dataset'?c?.dataset:undefined)??item.requestedSymbol??(c?.dataset&&c?.symbol?(c.rowType??c.dataset)+'::'+c.symbol:c?.symbol??c?.typeSymbol??c?.dataset??item.id);
     if(item.kind==='UnionTrait'){
+      const traits:{symbol:string;rowTypes:string[]}[]=item.facts.traits;
       sections.push([`## ${heading} · Trait`,
-        '类型约束 '+item.facts.rowTypes.map((type:string)=>'`'+type+' + '+heading+'`').join('、'),
+        '类型约束 '+traits.flatMap(({symbol,rowTypes})=>rowTypes.map(type=>'`'+type+' + '+symbol+'`')).join('、'),
         '实现成员 '+(item.facts.datasetSymbols??item.facts.datasets).map((id:string)=>'`'+id+'`').join('、'),
+        '分域筛选 '+traits.map(({symbol})=>'`filter_in!('+symbol+' as x, predicate)`').join('、'),
+        scopedFilter,
         '逐行投影 `count(d.'+item.facts.member+')`，无关联项时返回 0。',
-        '`+ '+heading+'` 在 `from_union!` 中筛选实现成员，在 `union_all!` 中逐分支检查。`+ ?'+heading+'` 保留缺少能力的成员，其计数为空。'].join('\n'));
+        ...traits.map(({symbol})=>'`+ '+symbol+'` 在 `from_union!` 中筛选实现成员，在 `union_all!` 中逐分支检查。`+ ?'+symbol+'` 保留缺少能力的成员，其计数为空。')].join('\n'));
       continue;
     }
     if(item.kind==='UnionSet'||item.kind==='UnionSetRelation'){
@@ -172,9 +178,9 @@ ${manual.body}`);
       })]:[];
       sections.push([`## ${heading} · UnionSet`,'',
         ...(item.facts.rowType?['`'+heading+' : UnionSet('+item.facts.rowType+')`','']:[]),
-        item.facts.all
-          ?'全量查询使用 `from('+item.facts.all+' as d)`。选成员或加 Trait 时使用 `from_union!('+item.facts.rowType+', ['+(item.facts.datasetSymbols??item.facts.datasets).slice(0,2).join(', ')+'] as d)`。'
-          :item.facts.attributes?`使用 \`from(${heading} as d)\` 或 \`from_union!(${item.facts.rowType}, ${heading} as d)\` 查询成员。`:'使用成员数据集构造查询。',
+        ...(item.facts.rowType && (item.facts.all || item.facts.attributes)
+          ? ['使用 `from_union!('+item.facts.rowType+', '+(item.facts.all??heading)+' as d)` 查询成员，也可简写为 `from('+(item.facts.all??heading)+' as d)`。', scopedFilter]
+          : ['使用成员数据集构造查询。']),
         ...(item.facts.description?[item.facts.description]:[]),
         ...(item.facts.otherScopes??[]).map((scope:{id:string;description:string})=>'同类型其他范围 `'+scope.id+'` '+scope.description),
         ...(item.facts.referenceKeys?.length&&!item.facts.matches?.length?['所属对象引用 `'+item.facts.referenceKeys.join(' + ')+'`，同一对象可对应多行。']:[]),

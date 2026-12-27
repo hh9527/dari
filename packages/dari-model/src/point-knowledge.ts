@@ -159,6 +159,8 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
     if(implementations.length){
       const datasets=[...new Set(implementations.flatMap(t=>t.datasets))].map(dataset=>'datasets/'+encodePart(dataset));
       items.push({id,kind:'UnionTrait',facts:{member:implementations[0].member,datasets,
+        traits:[...new Set(implementations.map(t=>t.symbol))].map(symbol=>({symbol,
+          rowTypes:[...new Set(implementations.filter(t=>t.symbol===symbol).map(t=>t.rowType).filter(Boolean))]})),
         rowTypes:[...new Set(implementations.map(t=>t.rowType).filter(Boolean))]}});
       continue;
     }

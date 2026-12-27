@@ -105,7 +105,8 @@ def call_expression: Fn(Operation) -> Value = fn(op) {
     let member = target.0;
     let raw = member.non_trivia_text();
     let union = op.is_macro && !postfix && (raw == "from_union" || raw == "union_all");
-    if op.is_macro && !union && raw != "lookup" && raw != "convert" { fail!("unknown query macro",raw) } else { () };
+    let filter_in = op.is_macro && !postfix && raw == "filter_in";
+    if op.is_macro && !union && !filter_in && raw != "lookup" && raw != "convert" { fail!("unknown query macro",raw) } else { () };
     if raw == "unwrap_or" || raw == "or" { fail!("use fallback after |>",raw) } else { () };
     let name = if op.is_macro && raw != "lookup" { `\{raw}!` } else { raw };
     if union && array::length(op.args) != 2 { fail!("expected union type and selection") } else { () };
@@ -117,7 +118,7 @@ def call_expression: Fn(Operation) -> Value = fn(op) {
         let value = if head { union_type(term) } else { expression(term,inner) };
         match arg.name() {
             None => value,
-            Some(alias) => if (!head && union) || name == "from" || name == "connect" || name == "exists" {
+            Some(alias) => if (filter_in && entry.0 == 0) || (!head && union) || name == "from" || name == "connect" || name == "exists" {
                 let span = alias.span();
                 ast("bind",site(value),span.1,[("name",Value::String(alias.non_trivia_text())),("nameAt",Value::Int(span.0)),
                     ("value",value),("sourceStart",Value::Int(arg.span().0))])

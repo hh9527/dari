@@ -106,15 +106,16 @@ Dari 将 `from_union!` 和 `union_all!` 的模型类型对齐编入远端意图�
 
 `dari_kg_discover` 返回集合的成员范围。`dari_kg_info` 接受集合的知识 ID，并展示已声明的公共属性分别覆盖哪些成员。
 
-使用 `from_union!(ic::AbstractDevice, ic::AbstractDevice::ALL)` 选择全部成员，或用 `from_union!(ic::AbstractDevice, [ic::NetworkDevice::SOURCE, ic::ServerDevice::SOURCE])` 选择子集。筛选可引用每个选中成员均具备筛选映射的公共属性。投影选择公共属性，排序和限行作用于合并结果。
+优先用 `from_union!` 读取公共行类型。公共条件用 `filter`。下例只要求网络设备名称非空，并在实现 `WithFan` 的成员中只保留有风扇的设备。网络设备同时满足两个条件才保留。两个范围之外的行原样保留。`n` 和 `f` 仅在各自谓词内有效。仅合并独立关系时用 `union_all!`。
 
 ```dari
 data matches = query! {
-  let d = from_union!(ic::AbstractDevice, ic::AbstractDevice::ALL);
-  let matched = d |> filter((d.sn == "SN-001") |> unwrap_or(False));
-  let output = matched |> project({name: d.name, ip: d.ip, kind: d.resource_domain});
-  output |> order_by(asc(output.name)) |> fit_to_view()
+  from_union!(ic::AbstractDevice, ic::ALL_DEVICES as d)
+  |> filter_in!(ic::NETWORK_DEVICE as n, n.name != "")
+  |> filter_in!(ic::WithFan as f, exists(f->fans))
+  |> count()
 };
+answer tree! { Answer [UseValue(ref=matches)] };
 ```
 
 投影列在所选成员均保证非空时为 `T`。所选成员中有可空来源或缺少映射时，结果为 `Option(T)`，缺映射的分支产生空值。所有选中成员均缺少映射时报错。具体执行仍以各成员的远端查询为基础。

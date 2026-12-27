@@ -335,7 +335,7 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   const matchesSymbol=(name?:string)=>name!==undefined&&[name,name.split('::').at(-1)!]
     .some(term=>normalizeLexical(term)===phrase);
   const unions=[...graph.abstractDatasetUnions?.values()??[]];
-  const exact=unions.filter(union=>[union.id,union.all].some(name=>name&&normalizeLexical(name)===phrase)||
+  const exact=unions.filter(union=>[union.id,union.all].some(matchesSymbol)||
     matchesSymbol(union.rowType)||unionTraits(union).some(t=>matchesSymbol(t.symbol)));
   const abstractDatasetUnions=(exact.length?exact:unions.filter(union=>
     union.names.some(name=>normalizeLexical(name)===phrase)
@@ -577,6 +577,7 @@ export function renderConcepts(_args:unknown,value:{domain?:string;manualHints?:
     const target=union.referenceTarget?' → `'+union.referenceTarget+'`':'';
     lines.push('- `'+(union.all??union.id)+'` · UnionSet · '+summary+target+traitSummary(union));
   }
+  if([...unions.values()].some(u=>u.rowType))lines.push('按成员或 Trait 分域筛选，先用 `from_union!`，再查 `ops::filter_in!`。');
   const extensions=new Map(queries.flatMap(query=>query.extensions.map(e=>[e.dataset,e.fields] as const)));
   const hits=new Map<string,Set<string>>();
   const relatedHits=new Map<string,Set<string>>();

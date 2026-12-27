@@ -1,0 +1,47 @@
+use crate::binding as binding;
+use crate::expression::{required};
+use crate::query_ast as ast;
+use crate::syntax as syntax;
+use std::array as array;
+use std::dict as dict;
+use std::json as json;
+use std::test as test;
+use std::value::{Value};
+
+def steps: Fn(String) -> Array(Value) = fn(step) {
+    let (root,tree) = syntax::parse_root(`data x = query! {from_union!(ic::AbstractDevice,ic::ALL_DEVICES as d) |> \{step} |> project({id:d.device_id})};`);
+    if tree.errors != [] { fail!("invalid query",tree.errors) } else { () };
+    let data = required(root.declarations()[0].data_decl());
+    let query = ast::lower(required(required(data.expr()).query_expr()));
+    let row = binding::bind(tree)[0];
+    if row.locals != [] || row.problems != [] || array::map(row.references,fn(r) { (r.name,r.query) }) != [("n",True),("d",True)] {
+        fail!("query aliases escaped into host scope",row)
+    } else { () };
+    match query {
+        Value::Object(fields) => match dict::get(fields,"steps") {
+            Some(Value::Array(xs)) => xs, _ => fail!("missing pipeline steps"),
+        },
+        _ => fail!("expected query"),
+    }
+};
+
+pub def member_predicate: test::Test = test::should_ok(fn() {
+    let ops = steps(`filter_in!(ic::NETWORK_DEVICE as n, n.name != "")`);
+    let expected = json::parse(`{"k":"call","name":"filter_in!","at":73,"end":122,"sourceStart":73,"args":[
+        {"k":"bind","name":"n","nameAt":106,"at":84,"end":107,"sourceStart":84,
+         "value":{"k":"ref","path":["ic::NETWORK_DEVICE"],"at":84,"end":102}},
+        {"k":"binary","op":"!=","at":109,"end":121,"sourceStart":109,
+         "left":{"k":"ref","path":["n","name"],"at":109,"end":115},
+         "right":{"k":"literal","literal":"String","value":"","at":119,"end":121}}]}`).unwrap!();
+    if array::length(ops) != 2 || ops[0] != expected { fail!("unexpected filter_in!",ops) } else { () }
+});
+
+pub def trait_predicate: test::Test = test::should_ok(fn() {
+    let ops = steps("filter_in!(ic::WithFan as n, exists(n->fans))");
+    if array::length(ops) != 2 { fail!("missing projection",ops) } else { () }
+});
+
+pub def predicate_alias_rejected: test::Test = test::should_fail_with(fn() {
+    let _ = steps("filter_in!(ic::NETWORK_DEVICE as n, True as another)");
+    ()
+}, "unexpected as binding");
