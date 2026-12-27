@@ -265,7 +265,7 @@ const host={
     :undefined;
    const built=buildOverviewChartOption(options.overview,parsed.spec,wide.fields,{
     suppressTitle:options.suppressTitle,
-    seriesLabels,
+    seriesLabels,seriesOrder:options.seriesOrder,
     valueMultiplier:ovPolicy?.multiplier??1,
     unitSuffix,
    });
@@ -317,7 +317,7 @@ const host={
   const seriesLabelMap=chartLabels(parsed.spec.series);
   const optionSpec=options?.suppressTitle?{...parsed.spec,title:null}:parsed.spec;
   const built=buildOption(renderRows,optionSpec,nodes,{
-   category:categoryLabelMap, series:seriesLabelMap
+   category:categoryLabelMap, series:seriesLabelMap, seriesOrder:options?.seriesOrder
   });
   const option=built.option;
   let height=built.height;

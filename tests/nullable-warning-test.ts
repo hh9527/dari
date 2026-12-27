@@ -6,7 +6,7 @@ import {type ModelDiagnostic,type DatasetSymbol,type ModelCheckPort} from '../pa
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
 
 import {fileURLToPath} from 'node:url';
-import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel} from './legacy-model.ts';
 const bridge=await openModel(process.argv[2]??fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm',import.meta.url)),'Sqlite');
 try{
 const {model: baseModel} = createFixtureModel();

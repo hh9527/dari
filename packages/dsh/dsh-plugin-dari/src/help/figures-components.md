@@ -1,5 +1,7 @@
 # 图表与表格的 `spec`
 
+组件参数用 `=`，记录字段用 `:`，例如 `Table(data = rows, spec = {title: "列表", columns: [$.name]})`。
+
 配置字段统一采用 snake_case，组件、类型和枚举成员采用 PascalCase。
 
 组件标签决定图表种类，`spec` 只声明映射和配置。常用字段有 `title`、`x_label`、`value_label`、`unit`、`style: {labels: True, colors: ["#..."], sort: "none"}` 和 `layout: {label_font: 12, title_font: 16, slant_ticks: False, tick_count: 8}`，具体字段由组件校验。

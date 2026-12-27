@@ -1,0 +1,16 @@
+mod syntax;
+use std::parser as par;
+use std::transform_service as service;
+use std::value::{Value};
+
+type Generator = struct {};
+impl service::TransformService for Generator {
+    def init = fn(ctx) { {}.ty!(Self) };
+    def transform = fn(self, input) { Value::String(par::emit_telora_bindings(syntax::grammar)) };
+};
+
+@service::ServiceCollection
+pub type MainService = struct {
+    @service::ServiceCollection::slot("grammar")
+    grammar: Generator,
+};

@@ -4,16 +4,16 @@
 
 ```js
 exam_connect({ ic: { kind: "local-dsh-port", port: 10924 } })
-exam_create_sessions({
+exam_create_sessions({ sessions: {
   warmup: { connection: "ic" },
   s1: { connection: "ic", fork_from: "warmup" },
   s2: { connection: "ic", fork_from: "warmup" }
-})
+} })
 ```
 
 ```js
 exam_connect({ na: { kind: "nextagent", url: "http://127.0.0.1:55937/dataseer" } })
-exam_create_sessions({ n1: { connection: "na" } })
+exam_create_sessions({ sessions: { n1: { connection: "na" } } })
 ```
 
 同一个考官会话可以同时接入两类考生，`exam_enqueue_tasks`、`exam_decide` 与 `exam_report` 对它们的用法相同。回执的 `driver` 标明考生框架。NextAgent 连接不接受 `workspace_dir`，会话也不指定工作区：工作区由考生侧 Agent 的隔离模式决定，稿件配置须在部署考生时放在其工作区根。本期只支持 `channel.auth.mode: none` 的 NextAgent 实例。
@@ -28,19 +28,19 @@ NextAgent 事件流断线后，考官以最近的持久化时间线事件为游�
 
 `fork_from` 支持声明式预热队列：创建 `warmup`（或共用一个预热队列）并把需要基于预热上下文继续作答的会话设为 `fork_from: "warmup"`（继承源会话工作区，不能同时传 `ws_rpath`，当前仅 DSH 连接支持）。可在开跑前把预热队列和各子队列一次性 `exam_enqueue_tasks` 入队；当 `warmup` 的 `Advance` 返回 `finished` 时，插件自动执行 `session/fork` 创建所有子会话并自动派发各自首题，同时在 `progress.forked_sessions` 中报告结果。若在 `warmup` 已经 `finished` 后再新建 `fork_from: "warmup"` 的会话，则会立即 fork。
 
-用 `exam_attach_sessions({ s1: { connection: "ic", session_id: "已有 DSH 会话 ID" } })` 接入会话。用 `Follow` 主动关注已有会话。
+用 `exam_attach_sessions({ sessions: { s1: { connection: "ic", session_id: "已有 DSH 会话 ID" } } })` 接入会话。用 `Follow` 主动关注已有会话。
 
 ## 按任务清单推进
 
 ```js
-exam_create_sessions({ s1: { connection: "ic" } })
+exam_create_sessions({ sessions: { s1: { connection: "ic" } } })
 exam_enqueue_tasks({
   s1: [
     { name: "_OPENING", path: "exam/开场白.md" },
     { name: "C2-001", path: "exam/questions/C2/C2-001.md" }
   ]
 })
-exam_decide({ items: { s1: { kind: "Advance" } } })
+exam_decide({ decides: { s1: { kind: "Advance" } } })
 ```
 
 1. 创建或接入会话成功后即可入队，作答期间也能追加到队尾，当前问继续作答。每项对应一个文件，`path` 相对于考官工作区。`name` 可以重复，每次追加都会生成独立的队列条目。`_OPENING` 在任意位置都合法，通常放在首位，文件全文作为一问。
@@ -52,7 +52,7 @@ exam_decide({ items: { s1: { kind: "Advance" } } })
 
 | 字段 | 含义 |
 | --- | --- |
-| `session_name` | 具名会话名，用作 `exam_decide.items` 的键 |
+| `session_name` | 具名会话名，用作 `exam_decide.decides` 的键 |
 | `item_id` | 待办 ID，用来定位本次决定 |
 | `kind` | `Completed` 带 `reply`，`TimedOut` 带 `elapsed_ms` 与 `timeout_seconds`，`Clarification` 带 `questions` 与 `presets`，`Approval` 带 `toolName` 和 `reason` |
 | `context` | `task_index`（队列索引）、`task_id`、`question_number`、`question_count`、`task_path`；未绑定队列任务的会话待办可为 `null` |
@@ -61,7 +61,7 @@ exam_decide({ items: { s1: { kind: "Advance" } } })
 
 ### 决策写法
 
-- `exam_decide.items` 以具名会话为键，每个会话传一个决定。省略 `items` 表示等待。`timeout` 的单位是秒，范围 0–300，默认 300，填 0 时检查当前待办并立即返回。
+- `exam_decide.decides` 以具名会话为键，每个会话传一个决定。省略 `decides` 表示等待。`timeout` 的单位是秒，范围 0–300，默认 300，填 0 时检查当前待办并立即返回。
 - `Advance` 只传 `kind`。首轮直接派发，后续由插件消费当前完成或超时待办（`Completed` / `TimedOut`）。作答中或有澄清、审批待办时拒绝推进。同一完成/超时待办只能被消费一次。
 - 澄清纯选择题：`Clarification` 待办内自带当前题的预设列表 `presets: [{ id: "p0", text: "..." }]`。考官只扮演派单员，`AnswerClarificationRequest.items` 中 `answers` 为问题 ID 到预设 ID 数组（`string[]`，`0..N` 个）的映射，如 `{"q0": ["p0"], "q1": []}`；**传空数组 `[]` 表示无匹配预设**，插件自动记录到报告的「未预设澄清请求」并回复「这个我不清楚，需求方没有给补充说明，你自行决定并在结果里写明口径就行。」；传无效或重复预设 ID 会报错。
 - 当前文件还有追问时，可回答全部澄清并附 `advance: true`。C1–C5 都是单问文件，收到 `Completed` / `TimedOut` 后调用 `Advance`。

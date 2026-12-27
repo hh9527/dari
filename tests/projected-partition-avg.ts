@@ -2,7 +2,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {parseQuery} from '../../lab-ontology/query/src/parser.ts';
 import assert from 'node:assert/strict';
 import {check,DiagnosticFailure} from '@local/dari-core';
-import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel} from './legacy-model.ts';
 
 const bridge=await openModel(process.argv[2],'Sqlite');
 const source=(expr:string,tail:string)=>`# 分区平均

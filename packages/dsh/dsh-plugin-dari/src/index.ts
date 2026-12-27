@@ -9,7 +9,7 @@ export { renderMarkdown } from '@local/dari-model';
 
 import { parentPort, workerData } from 'node:worker_threads';
 import { createServiceHandler, runService } from '@local/dari/service';
-import { createIntegration, installWebHydration, ModelAbiTimeout } from '@local/dari-model';
+import { createIntegration, createExecution, installWebHydration, ModelAbiTimeout } from '@local/dari-model';
 import { createKnowledge } from '@local/dari-model';
 import { loadUqlExecutor } from '@local/dari-model';
 import type { ModelDialect } from '@local/dari-model';
@@ -136,13 +136,8 @@ if (parentPort && workerData?.dariModelWorker === true) {
       handle ??= createServiceHandler(integration);
       if (request.method !== 'check' && request.method !== 'inspect' && request.method !== 'prepare') throw Error('Invalid model worker method');
       if (request.method === 'prepare') {
-        integration.bridge.startProofs();
-        try {
-          await createServiceHandler(integration)({...request, method: 'check'});
-          port.postMessage({id, result: integration.bridge.proofs()});
-        } finally {
-          integration.bridge.resetProofs();
-        }
+        const artifact = integration.compile(request.source);
+        port.postMessage({id, result: artifact});
       } else {
         port.postMessage({id, result: await handle(request)});
       }
@@ -157,15 +152,16 @@ if (parentPort && workerData?.dariExecutionWorker === true) {
   const port = parentPort;
   port.on('message', async ({request}) => {
     try {
-      const integration = await createIntegration({
-        proofs: request.proofs,
+      if (request.method !== 'resolve' && request.method !== 'viewport') throw Error('Invalid execution worker method');
+      const integration = createExecution({
+        model: request.model,
         database: request.database,
         postgresEnv: workerData.postgresEnv,
         dialect: workerData.dialect,
         uql: await loadUqlExecutor(workerData.uqlExecutor, { model: request.model }),
-      });
+      }, request.artifact, request.source);
       try {
-        const result = await createServiceHandler(integration)(request);
+        const result = await createServiceHandler(integration, integration.program)(request);
         await integration.close();
         port.postMessage({result});
       } catch (error) {

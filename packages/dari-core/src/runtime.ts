@@ -136,7 +136,7 @@ export function queryParameters(p:Program,inputs:Record<string,unknown>,context:
 
 function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,offline=false){
  const model=execution.model;
- if(!offline&&p.model&&(!model||model.contractId!==p.modelContractId||model.implementationId!==p.modelImplementationId||p.model.contractId!==p.modelContractId||p.model.implementationId!==p.modelImplementationId))throw Error(renderDiagnostics(p.source,[{at:0,message:'Model contract changed; check the plan again',stage:'runtime',code:'stale-model-proof',reason:'当前模型身份或实现与检查时不同，已有查询证明不能复用',suggestion:'对同一稿件重新执行检查，再提交；不要修改业务口径或放宽类型'}],'SubmitFailed'));
+ if(!offline&&p.modelContractId!==undefined&&(!model||model.contractId!==p.modelContractId||model.implementationId!==p.modelImplementationId||!!p.model&&(p.model.contractId!==p.modelContractId||p.model.implementationId!==p.modelImplementationId)))throw Error(renderDiagnostics(p.source,[{at:0,message:'Model contract changed; check the plan again',stage:'runtime',code:'stale-model-proof',reason:'当前模型身份或实现与检查时不同，已有查询证明不能复用',suggestion:'对同一稿件重新执行检查，再提交；不要修改业务口径或放宽类型'}],'SubmitFailed'));
  if(p.contextContractId!==execution.contextContractId)throw Error(renderDiagnostics(p.source,[{at:0,message:'Context contract changed; check the plan again',stage:'runtime',code:'stale-context-proof',reason:'当前 context 的类型契约与检查时不同',suggestion:'确认上下文契约后重新检查同一稿件，再提交'}],'SubmitFailed'));
  const context=execution.context;
  validateClientTimeZone(p,context,execution.clientTimeZoneStatus,'submit');
@@ -342,10 +342,13 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   if(!validate(t,v))throw Error('Value violates '+(t.name??t.kind));return v;
  }
  function validate(t:Type,v:any):boolean {if(t.kind==='option')return v===null||validate(t.inner!,v);if(t.kind==='nominal')return validate(t.inner!,v);if(t.kind==='schema')return v!==null&&typeof v==='object'&&Object.entries(t.fields!).every(([k,t])=>Object.hasOwn(v,k)&&validate(t,v[k]));if(['Int','Instant','Duration','EpochMillis'].includes(t.name??''))return Number.isSafeInteger(v);if(t.name==='Float')return typeof v==='number'&&Number.isFinite(v);if(t.name==='Bool')return typeof v==='boolean';if(t.name==='Rfc3339')return typeof v==='string'&&/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(v)&&Number.isFinite(Date.parse(v));return typeof v==='string';}
+ function localScope(n:Node){
+  return n.globalBinding?undefined:scopes.findLast(s=>Object.hasOwn(s,n.path[0]));
+ }
  async function value(n:Node):Promise<any> {
   if(n.k==='field'){const target=await value(n.base);if(['fetched_count','total_count'].includes(n.field)&&Array.isArray(target))return ((target as any)[TABLE_COUNTS]??{fetched_count:target.length,total_count:target.length})[n.field];if(n.field==='has_boundary_tie'){if(target&&typeof target==='object'&&TABLE_BOUNDARY_TIE in target)return Boolean((target as any)[TABLE_BOUNDARY_TIE]?.tied);if(Array.isArray(target))return false;}return target[n.field];}
   if(n.k==='ref'&&n.path.length===2&&n.path[1]==='has_boundary_tie'){
-   const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));
+   const scope=localScope(n);
    if(scope){
     const target=scope[n.path[0]];
     if(target&&typeof target==='object'&&TABLE_BOUNDARY_TIE in target)return Boolean((target as any)[TABLE_BOUNDARY_TIE]?.tied);
@@ -355,7 +358,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    return Boolean((val as any)?.[TABLE_BOUNDARY_TIE]?.tied??tableBoundaryTies.get(n.path[0])?.tied??false);
   }
   if(n.k==='ref'&&n.path.length===2&&['fetched_count','total_count'].includes(n.path[1])){
-   const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));
+   const scope=localScope(n);
    if(scope&&Array.isArray(scope[n.path[0]])){
     const target=scope[n.path[0]];
     return ((target as any)[TABLE_COUNTS]??{fetched_count:target.length,total_count:target.length})[n.path[1] as 'fetched_count'|'total_count'];
@@ -448,7 +451,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   }
   if(a===null||rawB===null)return null;
   const b=n.rightScale!==undefined?rawB*n.rightScale:rawB;
-  switch(n.op){case "+":return a+b;case "-":return a-b;case "*":return a*b;case "/":return b===0?null:a/b;case "%":return b===0?null:a%b;case "==":return a===b;case "!=":return a!==b;case "<":return a<b;case ">":return a>b;case "<=":return a<=b;case ">=":return a>=b;}}if(n.k==='literal')return n.value;if(n.k==='ref'){const scope=scopes.findLast(s=>Object.hasOwn(s,n.path[0]));let v=scope?scope[n.path[0]]:await binding(n.path[0]);for(const k of n.path.slice(1))v=v[k];return v;}if(n.k==='object')return Object.fromEntries(await mapSeq(n.fields,async(f:Node)=>[f.name,await value(f.value)]));if(n.k==='call'&&n.name==='is_empty')return (await value(n.args[0])).length===0;if(n.k==='call'&&p.types.get(n.name)?.kind==='nominal')return convert(p.types.get(n.name)!,await value(n.args[0]),'parse');throw Error('Unsupported runtime expression '+n.k);}
+  switch(n.op){case "+":return a+b;case "-":return a-b;case "*":return a*b;case "/":return b===0?null:a/b;case "%":return b===0?null:a%b;case "==":return a===b;case "!=":return a!==b;case "<":return a<b;case ">":return a>b;case "<=":return a<=b;case ">=":return a>=b;}}if(n.k==='literal')return n.value;if(n.k==='ref'){const scope=localScope(n);let v=scope?scope[n.path[0]]:await binding(n.path[0]);for(const k of n.path.slice(1))v=v[k];return v;}if(n.k==='object')return Object.fromEntries(await mapSeq(n.fields,async(f:Node)=>[f.name,await value(f.value)]));if(n.k==='call'&&n.name==='is_empty')return (await value(n.args[0])).length===0;if(n.k==='call'&&p.types.get(n.name)?.kind==='nominal')return convert(p.types.get(n.name)!,await value(n.args[0]),'parse');throw Error('Unsupported runtime expression '+n.k);}
  async function binding(name:string):Promise<any> {
   const saved=scopes;scopes=[];
   try{return await globalBinding(name);}
@@ -544,7 +547,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   const spec=await presentationSpec(n);
   const fields=input.result!.element.fields!;
   const indexMapping=spec.value_labels?.[index],columnMapping=spec.value_labels?.[columns];
-  const keys=pivotLabels(rows,columns,index,columnMapping);
+  const keys=pivotLabels(rows,columns,index,fields[columns],columnMapping);
   const byIndex=new Map<string,{axis:unknown;cells:Map<string,unknown>}>();
   for(const row of rows){
    const key=JSON.stringify(row[index]);
@@ -605,7 +608,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
  function buildReportDocument(name:string,report:{title?:string;page?:'scroll'|'portrait'|'landscape';pages?:string[];html:string}):string{
   const json=(v:unknown)=>JSON.stringify(v).replaceAll('<','\\u003c');
   const captured=contextLoaded?contextSnapshot:context??null;
-  const archive={version:1,context:{run:runId,batch:runId,sourceHash:createHash('sha256').update(p.source).digest('hex'),startedAt,model:p.model?{hash:p.modelImplementationId,domain:p.modelContractId}:null,captures:[{binding:'context',at:{line:1,column:1},value:captured},{binding:'input',at:{line:1,column:1},value:inputs}],acquisitions}};
+  const archive={version:1,context:{run:runId,batch:runId,sourceHash:createHash('sha256').update(p.source).digest('hex'),startedAt,model:p.modelContractId?{hash:p.modelImplementationId,domain:p.modelContractId}:null,captures:[{binding:'context',at:{line:1,column:1},value:captured},{binding:'input',at:{line:1,column:1},value:inputs}],acquisitions}};
   const source=p.source.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
   const titleText=html(report.title??name);
   const tsText=html(formatReportTimestamp(startedAt,captured));
@@ -827,12 +830,29 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
   const identity=rawValue&&typeof rawValue==='object'&&'tag' in rawValue?display(rawValue):rawValue;
   return mapping.entries.find(([k])=>k===identity)?.[1]??mapping.fallback;
  }
- function pivotLabels(rows:SqlRow[],column:string,index:string,labelMapping?:{entries:[unknown,string][];fallback?:string}):Map<string,string>{
+ // SQL orders only the cells present in each row. Reconstruct the global
+ // order from the checked column, including sparse and integer-backed enums.
+ function orderedKeys<T>(values:Iterable<T>,type:Type,read:(value:T)=>unknown):T[]{
+  const scalar=type.kind==='option'?type.inner!:type;
+  const order=scalar.codec?.order;
+  const ranks=new Map(order?.map((name,i)=>[name,i]));
+  const numeric=['Int','Float','EpochMillis'].includes(storage(scalar).type);
+  const entries=Array.from(values);
+  if(!ranks.size&&!numeric)return entries.sort((a,b)=>Buffer.compare(Buffer.from(String(read(a))),Buffer.from(String(read(b)))));
+  const rank=(value:T)=>{
+   const key=read(value);
+   const n=ranks.size?ranks.get(String(key)):Number(key);
+   if(n===undefined||!Number.isFinite(n))throw Error('Invalid pivot series key '+String(key));
+   return n;
+  };
+  return entries.map(value=>({value,key:rank(value)})).sort((a,b)=>a.key-b.key).map(item=>item.value);
+ }
+ function pivotLabels(rows:SqlRow[],column:string,index:string,type:Type,labelMapping?:{entries:[unknown,string][];fallback?:string}):Map<string,string>{
   const labels=new Map<string,string>(),used=new Set([index]);
-  for(const row of rows){
-   const key=JSON.stringify(row[column]);
-   if(labels.has(key))continue;
-   const label=mappedLabel(labelMapping,row[column])??display(row[column]);
+  const distinct=new Map(rows.map(row=>[JSON.stringify(row[column]),row[column]]));
+  const axis=(value:unknown)=>value&&typeof value==='object'&&'tag' in value?value.tag:encodeValue(type,value);
+  for(const [key,value] of orderedKeys(distinct,type,entry=>axis(entry[1]))){
+   const label=mappedLabel(labelMapping,value)??display(value);
    let unique=label;
    for(let suffix=2;used.has(unique);suffix++)unique=label+' ('+suffix+')';
    labels.set(key,unique);used.add(unique);
@@ -1041,7 +1061,7 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    const spec=await presentationSpec(n);
    const fields=input.result!.element.fields!;
    const indexMapping=spec.value_labels?.[index],columnMapping=spec.value_labels?.[columns];
-   const keys=pivotLabels(rows,columns,index,columnMapping);
+   const keys=pivotLabels(rows,columns,index,fields[columns],columnMapping);
    const byIndex=new Map<string,{axis:unknown;cells:Map<string,unknown>}>();
    for(const row of rows){
     const key=JSON.stringify(row[index]);
@@ -1081,9 +1101,26 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    const rows=async(name:string)=>(await dataRows(name)).map((row:any)=>Object.fromEntries(Object.entries(row).map(([k,v]:[string,any])=>[k,v&&typeof v==='object'&&typeof v.tag==='string'?display(v):v])));
    // Resolve inputs outside the rendering catch: an upstream failure keeps its own location.
    const data=overviewMode?[]:(await rows(ref('data'))).map((row:any)=>({...row,...Object.fromEntries((n.checkedPaths??[]).map((path:string[])=>[path.join('.'),readProjection(row,path)]))})),nodes=a.nodes?await rows(ref('nodes')):undefined;
+   let seriesOrder:string[]|undefined;
+   let buckets=activeOv?.overview;
+   if(pivot&&overviewMode&&buckets){
+    const type=input.result!.element.fields![pivot.columns];
+    const codec=(type.kind==='option'?type.inner!:type).codec;
+    // SQL may emit published variant names even when the source uses
+    // integers. Map only known wire keys and never decode a label twice.
+    if(codec?.order?.length){
+     const tags=new Set(codec.order);
+     const names=new Map(codec.order.map(tag=>[String(codec.encode({tag})),tag]));
+     buckets=buckets.map(bucket=>({...bucket,series:Object.fromEntries(
+      Object.entries(bucket.series??{}).map(([key,stat])=>[tags.has(key)?key:names.get(key)??key,stat])
+     )}));
+    }
+    seriesOrder=orderedKeys(new Set(buckets.flatMap(bucket=>Object.keys(bucket.series??{}))),type,key=>key);
+   }
    if(pivot&&!overviewMode){
     const raw:SqlRow[]=await dataRows(ref('data'));
-    const labels=pivotLabels(raw,pivot.columns,pivot.index);
+    const labels=pivotLabels(raw,pivot.columns,pivot.index,input.result!.element.fields![pivot.columns]);
+    seriesOrder=[...labels.values()];
     for(const [i,row] of data.entries()){
      row[pivot.columns]=labels.get(JSON.stringify(raw[i][pivot.columns]));
      row[pivot.values]=pivotCell(raw[i][pivot.values]);
@@ -1091,7 +1128,8 @@ function runtime(p:Program,inputs:Record<string,unknown>,execution:Execution,off
    }
    const mergedOptions:import('./host.ts').FigureRenderOptions={
     ...renderOptions,
-    ...(overviewMode&&activeOv?.overview?{overview:{mode:overviewMode,total:viewportData!.total,windowOffset:activeOffset,windowSize:activeWindowSize,buckets:activeOv.overview,xField:ovSpec.xField!,valueField:ovSpec.valueField!,...(ovSpec.seriesField?{seriesField:ovSpec.seriesField}:{})}}:{}),
+    seriesOrder,
+    ...(overviewMode&&buckets?{overview:{mode:overviewMode,total:viewportData!.total,windowOffset:activeOffset,windowSize:activeWindowSize,buckets,xField:ovSpec.xField!,valueField:ovSpec.valueField!,...(ovSpec.seriesField?{seriesField:ovSpec.seriesField}:{})}}:{}),
     ...(!overviewMode&&ovSpec.isBar&&dataScope!=='answer'&&globalOv?.overview&&viewportData&&viewportData.total>activeWindowSize?{barOverviewStrip:{total:viewportData.total,windowOffset:activeOffset,windowSize:activeWindowSize,buckets:globalOv.overview,valueField:ovSpec.valueField!}}:{}),
    };
    const resolvedSpec=await presentationSpec(n);

@@ -1,7 +1,7 @@
 import {mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
 import {basename, dirname, join, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
-import {check, DeferredParameter, queryParameters} from '@local/dari-core';
+import {DeferredParameter, queryParameters} from '@local/dari-core';
 import {createIntegration, loadWorkspaceConfig, ModelAbiTimeout, type ModelDialect} from '@local/dari-model';
 
 export const generateUsage = 'dari generate-sql -o directory -f sqlite,uql,postgres [--model model.wasm] [--now instant] [--timezone zone] [--inputs json] (file.dari ... | @list.txt)';
@@ -20,7 +20,7 @@ function files(args:string[]) {
 }
 
 async function exportSql(integration:Integration, source:string, context:Context, inputs:Record<string,unknown>) {
-    const program = check(source,integration.checker,integration.options);
+    const program = integration.checkProgram(source);
     const evaluate = queryParameters(program,inputs,context);
     const sections:string[] = [];
     const queries = [];

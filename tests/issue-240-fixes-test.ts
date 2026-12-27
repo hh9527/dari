@@ -3,13 +3,13 @@ import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
 import {analyze,check,resolve} from '../packages/dari-core/src/index.ts';
 import {renderInfo} from '../packages/dari-model/src/info-receipt.ts';
 import {routePoints} from '../packages/dari-model/src/point-navigation.ts';
-import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel} from './legacy-model.ts';
 import {dariHost} from '../packages/dari-model/src/dari-host.ts';
 import type {SemanticGraph} from '../packages/dari-model/src/knowledge-graph.ts';
 import {valueEntries} from '../packages/dsh/dsh-plugin-dari/src/value-entries.ts';
 
 import {artifact,surfaceTestModel} from './surface-test-model.ts';
-import {createIntegration} from '../packages/dari-model/src/dari-integration.ts';
+import {createIntegration} from './legacy-model.ts';
 const {model,compile,captured,close}=await surfaceTestModel();
 try {
 // 1. compiler.ts forwards projected text predicates into wire Calls
@@ -136,16 +136,20 @@ try {
  assert.equal(uProjConnect1.diagnostics[0].code,'removed-relation-connect');
  assert.match(uProjConnect1.diagnostics[0].suggestion??'',/node->role/);
 
- const uProjConnect3=analyze(`data u = query! {
+ // A single aligned branch can retain its endpoint through a renamed key.
+ const alignedPeer=`data u = query! {
   union_all!(ic::AbstractDevice, [from(ic::NETWORK_DEVICE)]) |> project({id: $.device_id})
  };
  data r = query! {
   from(ic::NETWORK_PORT as al) |> connect(al->device, u as d) |> project({id: al.id})
- }; answer tree! { Answer [Table(data = r)] };`,model);
- assert.ok(['projected-connect-relation','relation-endpoint-mismatch'].includes(uProjConnect3.diagnostics[0].code??''));
+   |> order_by(asc($.id)) |> top(10)
+ }; answer tree! { Answer [Table(data = r)] };`;
+ check(alignedPeer,model);
+ const missingKey=analyze(alignedPeer.replace('id: $.device_id','label: $.name'),model);
+ assert.equal(missingKey.diagnostics[0].code,'relation-endpoint-mismatch',JSON.stringify(missingKey.diagnostics));
 
- // 5c. union_all! branch with cross-query exists (blocked from alignment by distinct)
- const unionExists=analyze(`data peer = query! {
+ // 5c. Membership preserves the private identity until an explicit projection drops it.
+ const unionSource=`data peer = query! {
   from(ic::NETWORK_PORT) |> project({device_id: $.parent_device_id})
  };
  data r = query! {
@@ -153,9 +157,23 @@ try {
    from(ic::NETWORK_DEVICE as a) |> filter(exists(a.id, peer.device_id)) |> distinct(),
    from(ic::NETWORK_DEVICE)
   ]) |> project({id: $.id})
- }; answer tree! { Answer [Table(data = r)] };`,model);
- assert.equal(unionExists.diagnostics[0].code,'union-alignment');
- assert.match(unionExists.diagnostics[0].suggestion??'',/into_opt \+ map_opt/);
+ }; answer tree! { Answer [Table(data = r)] };`;
+ const unknown=analyze(unionSource,model).diagnostics[0];
+ assert.equal(unknown.code,'unknown-projected-column');
+ assert.equal(unknown.expression,'$.id');
+ const aligned=unionSource.replace('$.id})','$.device_id}) |> order_by(asc($.id)) |> top(5)');
+ check(aligned,model);
+ check(aligned.replace(' |> distinct()', ''),model);
+ check(aligned.replace('distinct()', 'project({key:a.id}) |> distinct()'),model);
+ const missing=aligned.replace('distinct()', 'project({key:a.name}) |> distinct()');
+ const branch='from(ic::NETWORK_DEVICE as a) |> filter(exists(a.id, peer.device_id)) |> project({key:a.name}) |> distinct()';
+ const issue=analyze(missing,model).diagnostics[0];
+ assert.equal(issue.code,'union-alignment');
+ assert.equal(issue.at,missing.indexOf(branch));
+ assert.equal(issue.expression,branch);
+ assert.match(issue.reason??'',/ic::AbstractDevice.*完整身份键/);
+ assert.match(issue.suggestion??'',/project.*全部身份键.*投影后调用 distinct\(\)/);
+ assert.doesNotMatch(issue.suggestion??'',/into_opt|map_opt/);
 
  // 5e. Inlined data plan error keeps original planOwner asset
  const spanReport=analyze(`
@@ -279,15 +297,18 @@ try {
  const badMacro=analyze(`data x = rolling_range(Instant("2026-12-19T00:00:00Z"), days(1)).foo!(); answer tree! { Answer [UseValue(ref = x)] };`,ctxModel);
  assert.match(badMacro.diagnostics[0].message,/Unknown postfix macro foo/);
 
- // 7a. exists-column suggestion (out-of-scope node column inside exists)
- const existsColErr=analyze(`data ids = query! {
+ // 7a. The local operand of exists uses ordinary alias binding.
+ const existsSource=`data ids = query! {
   from(ic::NETWORK_PORT) |> project({device_id: $.parent_device_id})
  };
  data r = query! {
   from(ic::NETWORK_DEVICE as d) |> filter(exists(wrong.id, ids.device_id)) |> project({id: $.id})
- }; answer tree! { Answer [Table(data = r)] };`,ctxModel);
- assert.equal(existsColErr.diagnostics[0].code,'exists-column');
- assert.match(existsColErr.diagnostics[0].suggestion??'',/\$\.列名|project/);
+ }; answer tree! { Answer [Table(data = r)] };`;
+ const aliasIssue=analyze(existsSource,ctxModel).diagnostics[0];
+ assert.equal(aliasIssue.code,'unknown-binding');
+ assert.equal(aliasIssue.expression,'wrong.id');
+ assert.match(aliasIssue.suggestion??'',/当前作用域的别名/);
+ check(existsSource.replace('wrong.id','d.id').replace('$.id})','$.id}) |> order_by(asc($.id)) |> top(5)'),ctxModel);
 
  // 7b. unknown-binding hint
  const selfRefErr=analyze(`data r = query! {

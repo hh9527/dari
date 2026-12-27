@@ -13,8 +13,14 @@ try{
  assert(existsSync(join(plugin,'lib/index.mjs')));
  assert(existsSync(join(plugin,'lib/model-worker.mjs')));
  const integration=join(root,'integration.mjs');
- // 集成模块从源码取 dariHost：若从插件 bundle 自身导入会形成循环（entry 正在 TLA 中）。
- writeFileSync(integration,`import {dariHost} from ${JSON.stringify(pathToFileURL(join(repo,'packages/dari-model/src/index.ts')).href)};export function createIntegration(){return {options:{host:dariHost}};}`);
+ // 自定义集成显式提供检查器。插件不再内置离线 TS 编译器。
+ writeFileSync(integration,`
+  import {dariHost} from ${JSON.stringify(pathToFileURL(join(repo,'packages/dari-model/src/index.ts')).href)};
+  import {check} from ${JSON.stringify(pathToFileURL(join(repo,'packages/dari-core/src/compiler.ts')).href)};
+  export function createIntegration(){
+   const options={host:dariHost};
+   return {checkProgram:source=>check(source,undefined,options),options};
+  }`);
  const database=join(root,'test.sqlite');new DatabaseSync(database).close();
  const source='data rows=table([{name:"A",n:1},{name:"B",n:2}]);answer tree! {Answer [BarChart(data=rows,spec={category:$.name,value:$.n})]};';
  const service=join(plugin,'lib/index.mjs');

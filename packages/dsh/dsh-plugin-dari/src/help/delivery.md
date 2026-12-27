@@ -1,6 +1,6 @@
 # `tree!` 与交付
 
-树节点写 `Component(attr = value) [children]`。`tree!` 组织文本、组件引用和条件。计算、映射和格式准备放在前序 `data` 或 `do`。
+树节点写 `Component(attr = value) [children]`。无属性时直接接方括号，例如 `ul [li ["第一项"], li ["第二项"]]`，有序列表用 `ol`。`tree!` 组织文本、组件引用和条件。计算、映射和格式准备放在前序 `data` 或 `do`。
 
 固定文案直接写字符串，查询结果用 `UseValue` 引用，例如 `p ["最近 7 天共 ", UseValue(ref = total), " 条"]`。
 

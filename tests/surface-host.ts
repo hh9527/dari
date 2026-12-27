@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
 import {analyze,check,resolve} from '../packages/dari-core/src/index.ts';
-import {createIntegration} from '../packages/dari-model/src/dari-integration.ts';
+import {createIntegration} from './legacy-model.ts';
 import type {SqliteExecutor} from '../packages/dari-model/src/sqlite-executor.ts';
 
 const model=process.argv[2];

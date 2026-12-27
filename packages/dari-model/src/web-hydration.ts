@@ -3,15 +3,16 @@ import {readFileSync} from 'node:fs';
 import {availableParallelism} from 'node:os';
 import type {IncomingMessage} from 'node:http';
 import type {Duplex} from 'node:stream';
-import {check,resolveWidgetViewport,validateClientTimeZone} from '@local/dari-core';
+import {resolveWidgetViewport,validateClientTimeZone} from '@local/dari-core';
 import {resolveSettings,type PluginConfig} from './config.ts';
-import {createIntegration} from './dari-integration.ts';
+import {createExecution} from './dari-integration.ts';
 import {resolveDialect} from './dialect.ts';
 import {isRecord,type AttachmentsService,type FileAttachmentRef,type LogFn,type PluginContext} from './host.ts';
 import {openPostgres,type PostgresExecutor} from './postgres-executor.ts';
 import {openSqlite,type SqliteExecutor} from './sqlite-executor.ts';
 import {PluginWorker} from './plugin-worker.ts';
-import type {ModelProofs} from './telora-model.ts';
+import type {CompiledProgram} from './program.ts';
+import {modelImplementationId} from './telora-model.ts';
 import {loadUqlExecutor,type UqlExecutor} from './uql-executor.ts';
 import {loadOrCreateDeliveryKey,parseDeliverableHtml,type ParsedDeliverable} from './delivery-html.ts';
 import {acceptWebSocketUpgrade,type WsConnection} from './ws-server.ts';
@@ -93,7 +94,7 @@ export function createViewportHandler(options:{
  const maxConcurrentExecutions=c.maxConcurrentExecutions??((postgresEnv||dialect==='Uql')?8:Math.min(4,availableParallelism()));
  const models=new Map<string,PluginWorker>();
  const cache=new Map<string,ParsedDeliverable>();
- const proofsCache=new Map<string,ModelProofs>();
+ const artifactCache=new Map<string,CompiledProgram>();
  let sharedPostgres:PostgresExecutor|undefined;
  const sharedUql=new Map<string,Promise<UqlExecutor>>();
  const sharedSqlite=new Map<string,SqliteExecutor>();
@@ -132,7 +133,9 @@ export function createViewportHandler(options:{
 
  function getModelWorker(modelPath:string){
   if(closed)throw Error('Web hydration service disposed');
-  const modelHash=createHash('sha256').update(readFileSync(modelPath)).digest('hex');
+  const bytes=readFileSync(modelPath);
+  const modelHash=createHash('sha256').update(bytes).digest('hex');
+  const implementationId=modelImplementationId(bytes,dialect);
   const key=JSON.stringify([modelHash,dialect]);
   let worker=models.get(key);
   if(!worker){
@@ -145,7 +148,7 @@ export function createViewportHandler(options:{
   }
   models.delete(key);
   models.set(key,worker);
-  return {worker,modelHash};
+  return {worker,modelHash,implementationId};
  }
 
  async function loadDeliverable(ref:FileAttachmentRef):Promise<ParsedDeliverable>{
@@ -184,38 +187,34 @@ export function createViewportHandler(options:{
    const exec=await getSharedUql(settings.model);
    nonClosingUql={read:(page,count)=>exec.read(page,count),close:async()=>{}};
   }
-  const {worker,modelHash}=getModelWorker(settings.model);
+  const {worker,modelHash,implementationId}=getModelWorker(settings.model);
   if(manifest.model?.modelHash&&manifest.model.modelHash!==modelHash){
    throw Error('Model has changed since this answer was delivered');
   }
-  const proofsKey=msg.attachmentRef.attachmentId+':'+modelHash;
-  let proofs=proofsCache.get(proofsKey);
-  if(!proofs){
-   proofs=await worker.request({
+  const artifactKey=msg.attachmentRef.attachmentId+':'+modelHash;
+  let artifact=artifactCache.get(artifactKey);
+  if(!artifact){
+   artifact=await worker.request({
     method:'prepare',
     source,
-    context:manifest.context,
-    clientTimeZoneStatus:manifest.clientTimeZoneStatus,
-    contextPhase:'submit',
    });
-   if(proofsCache.size>=MAX_LRU_ENTRIES)proofsCache.delete(proofsCache.keys().next().value!);
-   proofsCache.set(proofsKey,proofs!);
+   if(artifactCache.size>=MAX_LRU_ENTRIES)artifactCache.delete(artifactCache.keys().next().value!);
+   artifactCache.set(artifactKey,artifact!);
   }else{
-   proofsCache.delete(proofsKey);
-   proofsCache.set(proofsKey,proofs);
+   artifactCache.delete(artifactKey);
+   artifactCache.set(artifactKey,artifact);
   }
   const nonClosingPg=postgresEnv?(()=>{const pg=getSharedPostgres();return {read:pg.read,close:async()=>{}};})():undefined;
   const nonClosingSqlite=needsDataFile?(()=>{const sq=getSharedSqlite(settings.dataFile!);return {read:sq.read,close:async()=>{}};})():undefined;
-  const integration=await createIntegration({
-   proofs,
+  const integration=createExecution({
    dialect,
    ...(nonClosingPg?{postgresEnv,postgresExecutor:nonClosingPg}:{}),
    ...(nonClosingUql?{uql:nonClosingUql}:{}),
    ...(nonClosingSqlite?{database:settings.dataFile,sqlite:nonClosingSqlite}:{}),
-  });
+  },artifact!,source,implementationId);
   let slice;
   try{
-   const program=check(source,integration.checker,integration.options);
+   const program=integration.program;
    validateClientTimeZone(program,manifest.context,manifest.clientTimeZoneStatus,'submit');
    slice=await resolveWidgetViewport(program,{},{
     widgetId:msg.widgetId,
@@ -272,11 +271,11 @@ export function createViewportHandler(options:{
 
  return {
   onMessage,
-  clearCache(){cache.clear();proofsCache.clear();},
+  clearCache(){cache.clear();artifactCache.clear();},
   dispose(){
    closed=true;
    cache.clear();
-   proofsCache.clear();
+   artifactCache.clear();
    for(const model of models.values())model.close();
    models.clear();
    if(sharedPostgres){const pg=sharedPostgres;sharedPostgres=undefined;void pg.close();}

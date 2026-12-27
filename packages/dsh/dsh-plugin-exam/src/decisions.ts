@@ -5,18 +5,18 @@ const actions = new Map([
   ['Approve', 'approve'], ['Follow', 'follow'], ['Unfollow', 'unfollow'],
 ]);
 
-export async function runDecisions({items, timeout, request, wait}: {
-  items: Record<string, unknown>;
+export async function runDecisions({decides, timeout, request, wait}: {
+  decides: Record<string, unknown>;
   timeout: number;
   request: (method: string, path: string, session: string, payload?: Record<string, unknown>) => Promise<Record<string, any>>;
   wait: (timeout: number) => Promise<Record<string, unknown>>;
 }) {
-  if (items === null || typeof items !== 'object' || Array.isArray(items)) {
-    throw Error('exam_decide.items 须为以会话名为键的对象，例如 {"R1m":{"kind":"Advance"}}。澄清条目数组放在对应会话的决定内。');
+  if (decides === null || typeof decides !== 'object' || Array.isArray(decides)) {
+    throw Error('exam_decide.decides 须为以会话名为键的对象，例如 {"R1m":{"kind":"Advance"}}。澄清条目数组放在对应会话的决定内。');
   }
-  const requests = Object.entries(items).map(([session, value]) => {
+  const requests = Object.entries(decides).map(([session, value]) => {
     sessionName(session);
-    const path = 'exam_decide.items[' + JSON.stringify(session) + ']';
+    const path = 'exam_decide.decides[' + JSON.stringify(session) + ']';
     if (value === null || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, 'kind')) {
       throw Error(path + ' 须为包含 kind 的决定对象。');
     }

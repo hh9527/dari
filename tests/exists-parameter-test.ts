@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {parseQuery} from '../../lab-ontology/query/src/parser.ts';
-import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel} from './legacy-model.ts';
 import {artifact} from './surface-test-model.ts';
 
 // A literal encountered before a nested parameter must not occupy its slot.

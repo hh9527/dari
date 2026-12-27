@@ -90,12 +90,12 @@ const axisName = (label: string | null, unit: string | null): string | undefined
   valueAxisLabel(label, unit) ?? undefined;
 
 /** 单序列按行保留；显式序列按坐标对齐，重复坐标必须先由作者处理。 */
-const group = (rows: readonly Row[], spec: OptionInput) => {
+const group = (rows: readonly Row[], spec: OptionInput, seriesOrder?:readonly string[]) => {
   const rowMode = (spec.series === null || spec.kind === 'scatter' || spec.kind === 'histogram') && !['box', 'heatmap', 'radar'].includes(spec.kind);
   const labels = new Map<string, string>();
   const rowByCategory = new Map<string, Row>();
   const categories: string[] = [];
-  const seriesNames = spec.series === null ? [''] : [...new Set(rows.map(row => toLabel(row[spec.series!])))];
+  const seriesNames = spec.series === null ? [''] : seriesOrder ? [...seriesOrder] : [...new Set(rows.map(row => toLabel(row[spec.series!])))];
   const points = new Map(seriesNames.map(name => [name, new Map<string, number>()]));
   const coordinates = new Map<string, number>();
   rows.forEach((row, index) => {
@@ -174,7 +174,7 @@ export const buildOption = (
   rows: readonly Row[],
   spec: OptionInput,
   nodes: readonly Row[] | undefined = undefined,
-  valueLabels: {category?: ReadonlyMap<string,string>; series?: ReadonlyMap<string,string>} = {},
+  valueLabels: {category?: ReadonlyMap<string,string>; series?: ReadonlyMap<string,string>; seriesOrder?: readonly string[]} = {},
 ): { option: EChartsCoreOption; height: number } => {
   if (rows.length === 0) {
     const layout = resolveLayout({categories: [], overrides: spec.layout ?? {}});
@@ -443,7 +443,7 @@ export const buildOption = (
     };
   }
 
-  const { categories, seriesNames, points, labels, rowByCategory } = group(rows, spec);
+  const { categories, seriesNames, points, labels, rowByCategory } = group(rows, spec, valueLabels.seriesOrder);
   const categoryLabel = (key:string) => labels.get(key) ?? key;
   const displayCategory = (name:string) => valueLabels.category?.get(name) ?? name;
   const displaySeries = (name:string) => valueLabels.series?.get(name) ?? name;

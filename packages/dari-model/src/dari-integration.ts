@@ -1,40 +1,78 @@
-import {pivotSql} from './sqlite-pivot.ts';
-import type {ModelCheckPort,ModelExecutionPort,Type,BoundaryTieResult,SqlRow,OverviewBucket,OverviewStat} from '@local/dari-core';
+import {DiagnosticFailure} from '@local/dari-core';
+import {frontendProgram} from './frontend.ts';
+import {readFileSync} from 'node:fs';
+import {packProgram,loadProgram,type CompiledProgram} from './program.ts';
+import type {SourceHints,ModelCheckPort,ModelExecutionPort,Type,BoundaryTieResult,SqlRow,OverviewBucket,OverviewStat} from '@local/dari-core';
 import {openPostgres,type PostgresExecutor} from './postgres-executor.ts';
 import {openSqlite,type SqliteExecutor} from './sqlite-executor.ts';
-import {openModel,replayModel,type ModelProofs} from './telora-model.ts';
+import {openModel,createBinder,modelImplementationId} from './telora-model.ts';
 import {resolveDialect,type ModelDialect} from './dialect.ts';
 import type {UqlExecutor,UqlQuery,UqlResultColumn} from './uql-executor.ts';
 import {dariHost} from './dari-host.ts';
 import {infoContracts} from './dari-info-contract.ts';
 /** Trusted integration loaded by the independent DARI service/LSP, never by draft source. */
-export async function createIntegration(options:{model?:string;database?:string;postgres?:string;postgresEnv?:string;checkOnly?:boolean;proofs?:ModelProofs;dialect?:ModelDialect;uql?:UqlExecutor;sqlite?:SqliteExecutor;postgresExecutor?:PostgresExecutor}){
- if(!options.model&&!options.proofs)throw Error('DARI ontology integration requires model');
+type Options={model?:string;database?:string;postgres?:string;postgresEnv?:string;checkOnly?:boolean;dialect?:ModelDialect;uql?:UqlExecutor;sqlite?:SqliteExecutor;postgresExecutor?:PostgresExecutor};
+export async function createIntegration(options:Options){
+ if(!options.model)throw Error('DARI ontology integration requires model');
+ const config=configuration(options);
+ return integrateModel(options,config,await openModel(options.model,config.dialect));
+}
+
+export function integrateModel(options:Options,{dialect,connectionString}:ReturnType<typeof configuration>,bridge:Awaited<ReturnType<typeof openModel>>){
+ const checker:ModelCheckPort=bridge.model;
+ const execution=executionPorts(options,dialect,connectionString,checker);
+ const scalar=(name:string):Type=>({kind:'scalar',name});
+ const settings={host:dariHost,contextContractId:'dari-context/v2',contextType:{kind:'schema',fields:{now:scalar('Instant'),epochMillis:scalar('Instant'),timeZone:{kind:'option',inner:scalar('String')}}}};
+ function checkProgram(source:string){
+  if(typeof source!=='string'||Buffer.byteLength(source)>262144)throw Error('Expected source up to 256 KiB');
+  return frontendProgram(source,bridge,settings);
+ }
+ return {...execution,checker,checkProgram,modelAbiTimeout:()=>bridge.stats.timeout?.modelAbiOperation,
+  analyzeProgram(source:string){
+   if(typeof source!=='string'||Buffer.byteLength(source)>262144)throw Error('Expected source up to 256 KiB');
+   const partialTypes=new Map<string,Type>(),sourceHints:SourceHints=new Map();
+   try{return {program:frontendProgram(source,bridge,settings,partialTypes,sourceHints),sourceHints,diagnostics:[]};}
+   catch(error){if(error instanceof DiagnosticFailure)return {diagnostics:error.diagnostics,partialTypes,sourceHints};throw error;}
+  },
+  compile(source:string){
+   return packProgram(checkProgram(source),dialect,bridge.contract.codec_descriptors,bridge.codecs);
+  },
+  bridge:{stats:bridge.stats},options:settings,inspect:(points:unknown)=>{
+  if(!Array.isArray(points))throw Error('inspect expects a list of knowledge points');return infoContracts(bridge.model,points);
+ },close:async()=>{await Promise.all([execution.close(),bridge.close()]);}};
+}
+
+export function configuration(options:Options){
  const connectionString=options.postgres??(options.postgresEnv?process.env[options.postgresEnv]:undefined);
  if(options.postgresEnv&&!connectionString&&!options.postgresExecutor)throw Error('Missing PostgreSQL connection environment variable '+options.postgresEnv);
  if(options.database && connectionString)throw Error('Configure one remote database');
  const dialect=resolveDialect({dialect:options.dialect,postgres:!!connectionString || !!options.postgresExecutor || (!!options.checkOnly && options.dialect==='Postgres')});
  if(dialect==='Uql'&&!options.uql&&!options.checkOnly)throw Error('UQL dialect requires a UQL executor');
- if(options.proofs&&options.proofs.dialect!==dialect)throw Error('Execution dialect differs from checked model');
+ return {dialect,connectionString};
+}
+
+// Only internal worker messages supply compiled programs. Never interpret a
+// client-provided service request as a plan or as a codec registration.
+export function createExecution(options:Options,artifact:CompiledProgram,source:string,implementationId?:string){
+ const {dialect,connectionString}=configuration(options);
+ if(!implementationId&&!options.model)throw Error('Execution requires a model identity');
+ implementationId??=modelImplementationId(readFileSync(options.model!),dialect);
+ const program=loadProgram(artifact,source,dialect,implementationId,dariHost,'dari-context/v2');
+ const identity={contractId:program.modelContractId!,implementationId};
+ return {...executionPorts(options,dialect,connectionString,identity),program};
+}
+
+function executionPorts(options:Options,dialect:ModelDialect,connectionString:string|undefined,checker:Pick<ModelCheckPort,'contractId'|'implementationId'>){
+ const prepare=createBinder(dialect);
  const uql=dialect==='Uql'?options.uql:undefined;
- const bridge=await (options.proofs?replayModel(options.proofs):openModel(options.model!,dialect));
  const ownedPostgres=!options.postgresExecutor&&connectionString&&!options.checkOnly?openPostgres(connectionString):undefined;
  const postgres=options.postgresExecutor??ownedPostgres;
- const checker:ModelCheckPort=bridge.model;
  let ownedSqlite:SqliteExecutor|undefined;
  const getSqlite=()=>{
   if(options.sqlite)return options.sqlite;
   if(!options.database)throw Error('Remote IC execution requires a database path');
   return ownedSqlite??=openSqlite(options.database);
  };
- function prepare(plan:unknown,parameters:unknown[],total=false,bindingTypes?:string[],viewport?:import('@local/dari-core').ViewportSlice){
-  const query=bridge.bind(plan,parameters,total,bindingTypes,viewport);
-  if(total||query.isOverview||!query.pivot||query.pivotPacked)return query;
-  const {index,columns,values,max_rows,max_columns}=query.pivot;
-  const sql=pivotSql(query.sql,{index,columns,values,maxRows:max_rows!,maxColumns:max_columns,rankColumns:query.pivot.rank_columns,rankSql:query.rankSql},
-    dialect==='Postgres'?'postgres':dialect==='Uql'?'uql':'sqlite',query.columns.find(column=>column.name===columns)?.type==='String');
-  return {...query,sql};
- }
  type PreparedQuery=ReturnType<typeof prepare>;
  function uqlOverviewPage(query:PreparedQuery):UqlQuery{
   const column=(name:string)=>{
@@ -229,13 +267,9 @@ export async function createIntegration(options:{model?:string;database?:string;
   const {rows,boundaryTie}=finalizeBoundaryTie(result.rows,query.columns,query.boundary_tie);
   return {rows,columns:query.columns,max_rows:query.max_rows,...(includeTotal?{total:result.total}:{}),...(boundaryTie?{boundaryTie}:{})};
  }};
- const scalar=(name:string):Type=>({kind:'scalar',name});
- const proofCapture: {startProofs():void; resetProofs():void; proofs():ModelProofs}=bridge;
- return {checker,executor,modelAbiTimeout:()=>bridge.stats.timeout?.modelAbiOperation,prepare(plan:unknown,parameters:unknown[],total=false):{sql:string;bindings:unknown[];bindingTypes:string[]}{
+ return {executor,prepare(plan:unknown,parameters:unknown[],total=false):{sql:string;bindings:unknown[];bindingTypes:string[]}{
   const bindingTypes:string[]=[];
   const {sql,bindings}=prepare(plan,parameters,total,bindingTypes);
   return {sql,bindings,bindingTypes};
- },bridge:proofCapture,options:{host:dariHost,contextContractId:'dari-context/v2',contextType:{kind:'schema',fields:{now:scalar('Instant'),epochMillis:scalar('Instant'),timeZone:{kind:'option',inner:scalar('String')}}}},inspect:(points:unknown)=>{
-  if(!Array.isArray(points))throw Error('inspect expects a list of knowledge points');return infoContracts(bridge.model,points);
- },close:async()=>{await Promise.all([ownedSqlite?.close(),ownedPostgres?.close(),uql?.close(),bridge.close()]);}};
+ },close:async()=>{await Promise.all([ownedSqlite?.close(),ownedPostgres?.close(),uql?.close()]);}};
 }

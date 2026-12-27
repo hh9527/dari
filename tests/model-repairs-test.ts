@@ -8,7 +8,7 @@ import {ModelCheckFailure,parseModelDiagnostic,type SurfaceCheck} from '../packa
 import {SourceOffsets} from '../packages/dari-core/src/source.ts';
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
 import {sharedTypes} from '../packages/dari-core/src/shared-types.ts';
-import {openModel} from '../packages/dari-model/src/index.ts';
+import {openModel} from './legacy-model.ts';
 import {parseQuery} from '../../lab-ontology/query/src/parser.ts';
 import {compoundFixture,reply,located,type Ast} from './surface-fixture.ts';
 const {model}=createFixtureModel();
@@ -122,14 +122,16 @@ const dataset=model.datasets['demo::DeviceKpi'];
  assert.deepEqual(intent.steps.map((step:Ast)=>step.kind),['group_by','project','order_by','take']);
  const keys=intent.steps[0].body;
  assert.equal(keys.kind,'record');
- assert.deepEqual(keys.fields.map((f:Ast)=>f.value),[{kind:'identity',node:'node_0',policy:'default',site:'ref'}]);
+ assert.deepEqual(keys.fields.map((f:Ast)=>f.value),[{kind:'identity_column',name:'identity_input_1',site:'ref'}]);
  const [input]=source.steps;
  assert.equal(input.kind,'project');
  assert.equal(input.body.kind,'record');
- assert.deepEqual(input.body.fields.map((f:Ast)=>f.value),[{kind:'member',member:'cpu_usage',node:'node_0'}]);
+ assert.deepEqual(input.body.fields.map((f:Ast)=>f.value),[{kind:'member',member:'cpu_usage',node:'node_0'},{kind:'member',member:'res_id',node:'node_0'}]);
  const related=compilePlan(`from(ic::NETWORK_DEVICE as np) |> connect(np->parent_device as nd)
   |> group_by(np) |> project({name:nd.name,n:count()}) |> order_by(desc($.n)) |> top(5)`);
- assert.equal(related.steps[0].body.fields[0].value.node,'node_0');
+ const relatedKey=related.steps[0].body.fields[0].value;
+ assert.equal(relatedKey.kind,'identity_column');
+ assert.deepEqual(related.source.inputs[0].steps[1].body.fields.find((f:Ast)=>f.name===relatedKey.name).value,{kind:'member',node:'node_0',member:'id'});
  assert.deepEqual(related.source.inputs[0].steps[1].body.fields[0].value,{kind:'member',node:'node_1',member:'name'});
  const identityProjection=`data result=query! {${kpi} |> group_by(a) |> project({id:a,n:count()})};answer tree! {Answer []};`;
  const [relatedDiagnostic]=analyze(identityProjection,ic.model).diagnostics;

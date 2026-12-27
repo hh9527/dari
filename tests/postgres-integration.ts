@@ -6,8 +6,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {check, resolve} from '@local/dari-core';
-import {createIntegration} from '../packages/dari-model/src/dari-integration.ts';
-import {pivotSql} from '../packages/dari-model/src/sqlite-pivot.ts';
+import {createIntegration} from './legacy-model.ts';
 
 const model = process.argv[2];
 const postgres = process.env.DARI_TEST_POSTGRES;
@@ -21,7 +20,6 @@ const scoped = new URL(postgres);
 scoped.searchParams.set('options', '-c search_path=' + schema);
 const directory = mkdtempSync(join(tmpdir(), 'dari-postgres-'));
 const database = join(directory, 'fixture.sqlite');
-const local = new DatabaseSync(':memory:');
 const seed = `CREATE TABLE "ServerDeviceKPI" ("resId" text, "tenantId" text, ts text, "memUsage" double precision);
 INSERT INTO "ServerDeviceKPI" VALUES ('a','t','1',10),('a','t','2',85),('b','t','1',99),('b','t','2',NULL);
 CREATE TABLE "PhysicalServerView" (id text, name text, "oriResId" text);
@@ -142,19 +140,22 @@ try {
         assert.equal(output[1], output[0]);
         assert.match(output[1], expected);
     }
-    const coordinates = "SELECT * FROM (VALUES (1, 'A', 20), (2, 'B', 40), (2, 'A', 10)) AS grid";
-    const grid = `SELECT column1 AS day, column2 AS name, column3 AS value FROM (${coordinates}) AS cell`;
-    const options = {index: 'day', columns: 'name', values: 'value', maxRows: 2, maxColumns: 1, rankColumns: 'SumDescKeyAsc' as const};
-    const sqliteGrid = local.prepare(pivotSql(grid, options)).all();
-    const pgGrid = (await client.query(pivotSql(coordinates + '(day, name, value)', options, 'postgres', true))).rows;
-    assert.deepEqual(pgGrid.map(row => JSON.parse(row.cells)), sqliteGrid.map(row => JSON.parse(String(row.cells))));
-    assert.deepEqual(JSON.parse(pgGrid[0].cells), [['B', 40]]);
+    const grid = `data grid=query! {from(ic::NETWORK_DEVICE_KPI as k)
+        |> group_by({day:k.ts,device:k.res_id}) |> project({day:$.day,device:$.device,n:count()})
+        |> pivot({index:$.day,columns:$.device,values:$.n,max_columns:1,rank_columns:[desc(sum($.n)),asc($.device)]})
+    };answer tree! {Answer []};`;
+    const [sqliteGrid,pgGrid] = await Promise.all(integrations.map(async integration=>{
+        const program=check(grid,integration.checker,integration.options);
+        const result=await integration.executor.execute(program.bindings.get('grid')!.modelPlan,[]);
+        return result.pivot!.map(row=>row.cells);
+    }));
+    assert.deepEqual(pgGrid,sqliteGrid);
+    assert.deepEqual(pgGrid,[[[1,1]],[[1,1]]]);
     console.log('PostgreSQL and SQLite agree on UTC grouping and ranked sparse Pivot packing');
     console.log('SQLite and PostgreSQL agree on union_all, semi_join, anti_join, bindings, duplicate rows, ordering, and counts');
 } finally {
     await Promise.all(integrations.map(integration => integration.close()));
     if (seeded) await client.query('DROP SCHEMA ' + schema + ' CASCADE');
     await client.end();
-    local.close();
     rmSync(directory, {recursive: true, force: true});
 }

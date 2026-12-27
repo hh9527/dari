@@ -1,11 +1,11 @@
-import {analyze,parse,sourceMemberHints,show,editorFunctions,type Program,type Type,type DatasetSymbol,type ModelCheckPort, type CheckOptions} from '@local/dari-core';
+import {analyze,show,editorFunctions,type Diagnostic,type SourceHints,type Program,type Type,type DatasetSymbol,type ModelCheckPort, type CheckOptions} from '@local/dari-core';
 import {builtinTypes,contextSelectors,builtinComponents,commonAttributes,tokenize,Fault,type Token} from '@local/dari-core';
 import type {Integration} from '../integration.ts';
 import {offsetAt,positionAt,rangeAt,type Position} from './protocol.ts';
 import {formatType,renderDataHover,renderHover,renderTypeHover,trimText,type HoverContent} from './hover.ts';
 
 type Entry={name:string;at:number;end:number;visible:number;scope:number;scopeEnd:number;kind:string};
-type Document={uri:string;text:string;version:number;program?:Program;entries:Entry[]};
+type Document={uri:string;text:string;version:number;program?:Program;partialTypes?:Map<string,Type>;sourceHints?:SourceHints;entries:Entry[]};
 function datasetType(model:ModelCheckPort,dataset:DatasetSymbol){
  const subset=model.virtualSubDatasets?.get(dataset.id);
  if(subset){
@@ -43,7 +43,7 @@ function visible(doc:Document,at:number){return doc.entries.filter(e=>(e.scope==
 function declaration(doc:Document,name:string,at:number){return visible(doc,at).filter(e=>e.name===name).sort((a,b)=>b.scope-a.scope||b.at-a.at)[0];}
 function typeOf(doc:Document,name:string,at:number):Type|undefined {
  const symbol=declaration(doc,name,at);
- if(symbol?.scope===0)return doc.program?.bindings.get(name)?.type??doc.program?.types.get(name);
+ if(symbol?.scope===0)return doc.program?.bindings.get(name)?.type??doc.program?.types.get(name)??doc.partialTypes?.get(name);
  const checked=doc.program?.references.find(r=>r.at===symbol?.at&&r.path[0]===name);
  if(checked)return checked.rootType;
  const refs=doc.program?.references.filter(r=>r.path[0]===name&&(!symbol||r.at>=symbol.visible&&r.at<=symbol.scopeEnd)&&declaration(doc,name,r.at)?.at===symbol?.at)??[];
@@ -59,11 +59,19 @@ export class LanguageServer {
  setIntegration(next:Integration){this.integrationRef=next;}
  readonly notify:(method:string,params:unknown)=>void;
  constructor(integration:Integration={},notify:(method:string,params:unknown)=>void=()=>{}){this.integrationRef=integration;this.notify=notify;}
+ private analyzeSource(source:string):ReturnType<NonNullable<Integration['analyzeProgram']>>{
+  if(this.integration.analyzeProgram)return this.integration.analyzeProgram(source);
+  if(this.integration.checker||this.integration.checkProgram)return {diagnostics:[{
+   at:0,stage:'model',code:'missing-program-analyzer',message:'Model integration requires analyzeProgram for editor support',
+  }]};
+  return analyze(source,undefined,this.integration.options);
+ }
  private analyze(doc:Document){
+  doc.program=undefined;doc.partialTypes=undefined;doc.sourceHints=undefined;doc.entries=[];
   if(Buffer.byteLength(doc.text)>262144){this.notify('textDocument/publishDiagnostics',{uri:doc.uri,version:doc.version,diagnostics:[{range:rangeAt(doc.text,0,1),severity:1,source:'dari',message:'Document exceeds 256 KiB'}]});return;}
-  const result=analyze(doc.text,this.integration.checker,this.integration.options);doc.program=result.program;doc.entries=entries(doc.text);
-  const findings=[...result.diagnostics,...result.program?.warnings??[]];
-  this.notify('textDocument/publishDiagnostics',{uri:doc.uri,version:doc.version,diagnostics:findings.map(d=>({range:rangeAt(doc.text,d.at,d.end!==undefined?d.end-d.at:wordAt(doc.text,d.at).end-d.at||1),severity:d.severity==='warning'||d.code==='model-unavailable'||result.program?.warnings.includes(d)?2:1,source:'dari',code:d.code??d.stage,...(d.related?{data:{modelLocations:d.related}}:{}),message:[d.message,d.reason&&'原因：'+d.reason,d.suggestion&&'修复建议：'+d.suggestion].filter(Boolean).join('\n')}))});
+  const result=this.analyzeSource(doc.text);doc.program=result.program;doc.partialTypes=result.partialTypes;doc.sourceHints=result.sourceHints;doc.entries=entries(doc.text);
+  const findings:Diagnostic[]=[...result.diagnostics,...result.program?.warnings??[]];
+  this.notify('textDocument/publishDiagnostics',{uri:doc.uri,version:doc.version,diagnostics:findings.map(d=>({range:d.range??rangeAt(doc.text,d.at,d.end!==undefined?d.end-d.at:wordAt(doc.text,d.at).end-d.at||1),severity:d.severity==='warning'||d.code==='model-unavailable'||result.program?.warnings.includes(d)?2:1,source:'dari',code:d.code??d.stage,...(d.related?{data:{modelLocations:d.related}}:{}),message:[d.message,d.reason&&'原因：'+d.reason,d.suggestion&&'修复建议：'+d.suggestion].filter(Boolean).join('\n')}))});
  }
  handle(method:string,params:any):unknown {
   if(method==='initialize')return {capabilities:{positionEncoding:'utf-16',textDocumentSync:{openClose:true,change:2},completionProvider:{triggerCharacters:['.',':','$']},hoverProvider:true,definitionProvider:true,documentSymbolProvider:true},serverInfo:{name:'dari',version:'0.1.0'}};
@@ -137,26 +145,23 @@ export class LanguageServer {
    const opens:number[]=[];for(let i=0;i<tokens.length;i++){if(tokens[i].text==='(')opens.push(i);if(tokens[i].text===')')opens.pop();}
    const start=opens.at(-1);let data:string|undefined;
    if(start!==undefined)for(let i=start+1;i<tokens.length-2;i++)if(tokens[i].text==='data'&&tokens[i+1].text==='='&&tokens[i+2].kind==='id'){data=tokens[i+2].text;break;}
-   const row=data?doc.program?.bindings.get(data)?.type.inner:undefined;
+   const row=data?(doc.program?.bindings.get(data)?.type??doc.partialTypes?.get(data))?.inner:undefined;
    return {isIncomplete:!row,items:Object.entries(row?.fields??{}).filter(([name])=>name.startsWith(selector[1])).map(([label,t])=>({label,kind:5,detail:show(t)}))};
   }
   const match=/([A-Za-z_][A-Za-z_0-9]*)(?:\.([A-Za-z_][A-Za-z_0-9]*))*\.([A-Za-z_0-9]*)$/.exec(prefix);
   if(match){
    const start=match.index,path=prefix.slice(start).split('.'),partial=path.pop()!;
-   // Recover an unfinished field with a bare row reference, then ask the same checker.
-   const repaired=doc.text.slice(0,start)+path.join('.')+doc.text.slice(at),proof=analyze(repaired,this.integration.checker,this.integration.options);
-   const ref=proof.program?.references.find(r=>r.at===start),known=typeOf(doc,path[0],at);
-   let type=ref?.type??known;
-   if(!type&&path.length===1&&this.integration.checker){
+   // Completed bindings from the same edit already supply the row type.
+   const repaired=doc.text.slice(0,start)+path.join('.')+doc.text.slice(at);
+   const known=typeOf(doc,path[0],at);
+   if(doc.sourceHints&&path.length===1){
     const alias=declaration(doc,path[0],at);
-    if(alias)try{
-     const query=parse(repaired,[]).find(d=>d.value?.k==='query'&&d.value.at<=start&&start<=d.value.end);
-     if(query){
-      const hints=sourceMemberHints(query.value,alias.at,this.integration.checker,show);
-      return {isIncomplete:false,items:hints.filter(h=>h.label.startsWith(partial)).map(h=>({...h,kind:5}))};
-     }
-    }catch(error){if(!(error instanceof Fault))throw error;}
+    const hints=alias&&doc.sourceHints.get(alias.at);
+    if(hints)return {isIncomplete:false,items:at>hints.stop?[]:hints.fields.filter(h=>h.label.startsWith(partial)).map(h=>({...h,kind:5}))};
    }
+   const proof=known||this.integration.analyzeProgram||this.integration.checker||this.integration.checkProgram?undefined:this.analyzeSource(repaired);
+   const ref=proof?.program?.references.find(r=>r.at===start);
+   let type=known??ref?.type??typeOf({...doc,program:proof?.program,partialTypes:proof?.partialTypes},path[0],at);
    if(!ref)for(const part of path.slice(1))type=type?.fields?.[part];
    return {isIncomplete:!type,items:Object.entries(type?.fields??{}).filter(([name])=>name.startsWith(partial)).map(([label,t])=>({label,kind:5,detail:show(t)}))};
   }

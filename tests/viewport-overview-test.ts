@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { analyze, check, resolve, resolveWidgetViewport } from '@local/dari-core';
-import { createIntegration } from '@local/dari-model';
+import {createIntegration} from './legacy-model.ts';
 
 const wasmPath = process.argv[2] ?? fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm', import.meta.url));
 assert.ok(existsSync(wasmPath), 'Expected built ontology_ic.wasm');

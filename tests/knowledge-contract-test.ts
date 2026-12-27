@@ -71,7 +71,10 @@ for(const query of crossScope.queries.slice(0,2)){
 assert.deepEqual(crossScope.queries[2].results,[]);
 assert.deepEqual(crossScope.queries[3].results.map(r=>r.outsideScope),[undefined]);
 assert.ok(crossScope.queries[4].results.some(r=>r.dataset==='datasets/sample'&&r.outsideScope));
-assert.match(renderConcepts({}, {data:crossScope})[0].text,/其他数据集中的指标候选/);
+assert.match(renderConcepts({}, {data:{...crossScope,queries:crossScope.queries.slice(0,1)}})[0].text,/其他数据集中的指标候选/);
+
+const overlap = renderConcepts({}, {data:{...crossScope,queries:[crossScope.queries[0],crossScope.queries[3]]}})[0].text;
+assert.equal(overlap.split('datasets/sample/dimensions/cpu_usage').length,2);
 
 // Matching key names alone cannot establish a reference.
 const scope=(name:string,dataset:string)=>({

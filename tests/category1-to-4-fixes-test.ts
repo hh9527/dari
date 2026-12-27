@@ -5,7 +5,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {createIntegration} from '../packages/dari-model/src/dari-integration.ts';
+import {createIntegration} from './legacy-model.ts';
 import {reply,type Ast} from './surface-fixture.ts';
 import {check, resolve, type ModelPort} from '../packages/dari-core/src/index.ts';
 import {routePoints} from '../packages/dari-model/src/point-navigation.ts';

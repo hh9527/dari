@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {analyze,check,canonicalIntent,ModelCheckFailure,SourceOffsets,MODEL_ABI_VERSION} from '@local/dari-core';
-import {openModel} from '@local/dari-model';
+import {openModel} from '../../../../tests/legacy-model.ts';
 import {TeloraWasmGc} from '../../../dari-model/src/telora-wasm-gc.mjs';
 const artifact=process.argv[2];assert(artifact,'pass an IC DARI model artifact');
 const host=await openModel(artifact);

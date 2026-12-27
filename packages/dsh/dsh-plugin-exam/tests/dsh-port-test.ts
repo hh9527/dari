@@ -14,15 +14,15 @@ const decisionOptions = {
   wait: () => assert.fail('无效决定不应进入等待'),
 };
 await assert.rejects(
-  runDecisions({...decisionOptions, items: [{R1m: clarification}]}),
-  /exam_decide\.items 须为以会话名为键的对象/,
+  runDecisions({...decisionOptions, decides: [{R1m: clarification}]}),
+  /exam_decide\.decides 须为以会话名为键的对象/,
 );
 await assert.rejects(
-  runDecisions({...decisionOptions, items: {R2: {kind: 'Advance'}, R1m: {items: clarification.items}}}),
-  /exam_decide\.items\["R1m"\] 须为包含 kind 的决定对象/,
+  runDecisions({...decisionOptions, decides: {R2: {kind: 'Advance'}, R1m: {items: clarification.items}}}),
+  /exam_decide\.decides\["R1m"\] 须为包含 kind 的决定对象/,
 );
 const clarificationResult = await runDecisions({
-  items: {R1m: clarification},
+  decides: {R1m: clarification},
   timeout: 0,
   request(method, path, session, payload) {
     assert.deepEqual([method, path, session], ['POST', '/clarify', 'R1m']);

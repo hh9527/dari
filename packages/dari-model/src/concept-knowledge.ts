@@ -555,7 +555,7 @@ export function discoverConcepts(graph:SemanticGraph,args:Record<string,unknown>
   })};
 }
 
-export function renderConcepts(_args:unknown,value:{domain?:string;data:ReturnType<typeof discoverConcepts>;contracts?:Record<string,{dataset?:string;parentType?:string;rowType?:string;symbol?:string;type?:string;typeSymbol?:string;variants?:string[]}>}){
+export function renderConcepts(_args:unknown,value:{domain?:string;manualHints?:string[];data:ReturnType<typeof discoverConcepts>;contracts?:Record<string,{dataset?:string;parentType?:string;rowType?:string;symbol?:string;type?:string;typeSymbol?:string;variants?:string[]}>}){
   const lines:string[]=[];
   const contracts=value.contracts??{};
   const queries=value.data.queries;
@@ -605,6 +605,12 @@ export function renderConcepts(_args:unknown,value:{domain?:string;data:ReturnTy
     if(names.size)destination.set(dataset,names);
   }
   for(const [dataset,names] of hits)lines.push('- `'+dataset+'` · '+[...names].join('、'));
+  const hadFallback = relatedHits.size > 0;
+  // A batched query can discover the same member both directly and as a fallback.
+  for(const [dataset,names] of relatedHits){
+    for(const name of hits.get(dataset)??[])names.delete(name);
+    if(!names.size)relatedHits.delete(dataset);
+  }
   if(relatedHits.size){
     lines.push('其他数据集中的指标候选（请核对数据集范围及关联关系）：');
     for(const [dataset,names] of relatedHits)lines.push('- `'+dataset+'` · '+[...names].join('、'));
@@ -636,6 +642,7 @@ export function renderConcepts(_args:unknown,value:{domain?:string;data:ReturnTy
       nearSymbols.push('`'+sym+'`');
     }
   }
+  if(value.manualHints?.length)lines.push('相关语法与组件手册可直接查阅 `dari_kg_info({ids:'+JSON.stringify(value.manualHints)+'})`。');
   const helpDatasetsId=value.domain ? `help::${value.domain}::DATASETS` : undefined;
   if(!lines.length){
     lines.push('未找到匹配项。');
@@ -643,7 +650,7 @@ export function renderConcepts(_args:unknown,value:{domain?:string;data:ReturnTy
     if(nearSymbols.length)lines.push('相近候选：'+nearSymbols.slice(0,5).join('、'));
     if(helpDatasetsId)lines.push('可用 `dari_kg_info({ids:["'+helpDatasetsId+'"]})` 查看完整目录。');
   }else if(unmatchedParts.length){
-    lines.push((relatedHits.size?'原检索范围内未命中项：':'未命中项：')+unmatchedParts.join('；'));
+    lines.push((hadFallback?'原检索范围内未命中项：':'未命中项：')+unmatchedParts.join('；'));
     if(nearSymbols.length)lines.push('相近候选：'+nearSymbols.slice(0,5).join('、'));
     if(queries.some(query=>query.unmatched.member.length)){
       if(helpDatasetsId)lines.push('可用 `dari_kg_info({ids:["'+helpDatasetsId+'"]})` 核对指标所属数据集。');

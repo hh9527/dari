@@ -2,7 +2,7 @@ import {observeProgram} from './surface-fixture.ts';
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 import {check} from '@local/dari-core';
-import {openModel,replayModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel, replayModel} from './legacy-model.ts';
 
 const artifact=process.argv[2]??fileURLToPath(new URL('../../lab-ontology/dist/ontology_ic.wasm',import.meta.url));
 const bridge=await openModel(artifact,'Sqlite');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {parse} from '../packages/dari-core/src/syntax.ts';
-import {openModel,replayModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel, replayModel} from './legacy-model.ts';
 import {programInput} from '../../lab-ontology/query/src/surface.ts';
 import {SourceOffsets} from '../../lab-ontology/query/src/source.ts';
 

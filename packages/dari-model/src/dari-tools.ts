@@ -109,10 +109,10 @@ export function createDariTools(options:{config:PluginConfig['dari'];interactive
   const previous=submitQueues.get(env.key);
   const task=(previous?.catch(()=>{})??Promise.resolve()).then(async()=>{
    signal?.throwIfAborted();
-   const proofs=await modelRequest(env.entry,{method:'prepare',source:request.source,context:request.context,clientTimeZoneStatus:request.clientTimeZoneStatus,contextPhase:'submit'},signal,toolCall);
+   const artifact=await modelRequest(env.entry,{method:'prepare',source:request.source},signal,toolCall);
    signal?.throwIfAborted();
    if(closed)throw Error('DARI tools disposed');
-   return execution.request({...request,proofs,model:env.entry.settings.model,database:needsDataFile?env.entry.settings.dataFile:undefined},signal);
+   return execution.request({...request,artifact,model:env.entry.settings.model,database:needsDataFile?env.entry.settings.dataFile:undefined},signal);
   }).finally(()=>{
    pendingSubmits--;
    if(submitQueues.get(env.key)===task)submitQueues.delete(env.key);

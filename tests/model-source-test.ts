@@ -30,7 +30,7 @@ const rule={source:'ontology/check',start:{line:9,offset:2},end:{line:9,offset:8
 const failure={...model,compileSurface(){throw new ModelCheckFailure([{message:'not permitted',locs:[rule,input]},{message:'another error',locs:[input]}]);}};
 const result=analyze(source,failure);assert.equal(result.diagnostics.length,2);
 for(const d of result.diagnostics){assert.equal(d.at,source.indexOf('device.name'));assert.equal(d.end,d.at+'device.name'.length);assert.deepEqual(d.related?.[0],d.message==='not permitted'?rule:input);}
-const notes:any[]=[];const server=new LanguageServer({checker:failure},(method,params)=>notes.push({method,params}));
+const notes:any[]=[];const server=new LanguageServer({checker:failure,analyzeProgram:text=>analyze(text,failure)},(method,params)=>notes.push({method,params}));
 server.handle('textDocument/didOpen',{textDocument:{uri:'file:///source.dari',text:source,version:1}});
 const ds=notes.at(-1).params.diagnostics;assert.equal(ds.length,2);assert.equal(ds[0].range.end.character-ds[0].range.start.character,'device.name'.length);assert.deepEqual(ds[0].data.modelLocations,[input]);
 const bad={...model,compileSurface(){throw new ModelCheckFailure([{message:'invalid location',locs:[{source:'<input>',start:{offset:2},end:{offset:3}}]}]);}};

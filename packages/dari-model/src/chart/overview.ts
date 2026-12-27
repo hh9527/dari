@@ -39,7 +39,7 @@ export function buildOverviewChartOption(
  overview:NonNullable<FigureRenderOptions['overview']>,
  spec:ChartSpec,
  fields:Record<string,Type>,
- opts:{suppressTitle?:boolean;seriesLabels?:ReadonlyMap<string,string>;valueMultiplier:number;unitSuffix:string},
+ opts:{seriesOrder?:readonly string[];suppressTitle?:boolean;seriesLabels?:ReadonlyMap<string,string>;valueMultiplier:number;unitSuffix:string},
 ):{option:EChartsCoreOption;height:number;dataColumns:string[];dataRows:(string|number|boolean|null)[][]}{
  const {mode,buckets,xField,valueField}=overview;
  const mult=opts.valueMultiplier??1;
@@ -89,7 +89,8 @@ export function buildOverviewChartOption(
  const grid={left:60,right:28,top,bottom,containLabel:false};
 
  if(mode==='multi_mean'){
-  const seriesKeys:string[]=[...new Set(buckets.flatMap(b=>Object.keys(b.series??{})))].sort();
+  const seriesKeys=opts.seriesOrder;
+  if(!seriesKeys)throw Error('Pivot overview requires checked series order');
   const displayName=(key:string)=>opts.seriesLabels?.get(key)??key;
   const series=seriesKeys.map((key,idx)=>{
    const color=SERIES_COLORS[idx%SERIES_COLORS.length];

@@ -7,8 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check, resolve, analyze, type ModelPort, type DatasetSymbol } from '../packages/dari-core/src/index.ts';
 import {reply,type Ast} from './surface-fixture.ts';
-import { createIntegration } from '../packages/dari-model/src/dari-integration.ts';
-import { openModel } from '../packages/dari-model/src/telora-model.ts';
+import {createIntegration} from './legacy-model.ts';
+import {openModel} from './legacy-model.ts';
 import { dariHost } from '../packages/dari-model/src/dari-host.ts';
 
 // 1. Fixture tests for compiler, runtime, Table/Chart annotations, Option alias, and rejections

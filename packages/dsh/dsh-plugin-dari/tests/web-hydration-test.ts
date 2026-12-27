@@ -213,7 +213,7 @@ try {
 
   // 4. Full real IC Wasm + SQLite + built dsh-plugin-dari worker E2E cold recovery
   const bundlePath = fileURLToPath(new URL('../../../../dist/dsh-plugin-dari/lib/index.mjs', import.meta.url));
-  const wasmPath = fileURLToPath(new URL('../../../../../lab-ontology/dist/ontology_ic.wasm', import.meta.url));
+  const wasmPath = process.argv[2] ?? fileURLToPath(new URL('../../../../../lab-ontology/dist/ontology_ic.wasm', import.meta.url));
   if (existsSync(bundlePath) && existsSync(wasmPath)) {
     const dbPath = join(dir, 'ic.sqlite');
     const db = new DatabaseSync(dbPath);

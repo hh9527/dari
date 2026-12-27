@@ -2,7 +2,7 @@ import {observeProgram} from './surface-fixture.ts';
 import {DatabaseSync} from 'node:sqlite';
 import assert from 'node:assert/strict';
 import {check,type ModelCheckPort} from '@local/dari-core';
-import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel} from './legacy-model.ts';
 
 const artifact=process.argv[2];
 if(!artifact)throw Error('Usage: node tests/semantic-unions.ts <ontology_ic.wasm>');

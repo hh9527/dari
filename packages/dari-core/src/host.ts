@@ -48,6 +48,7 @@ export type ChartClientPayload={
  viewGranularity?:'detail'|'overview';
 };
 export type FigureRenderOptions={
+ seriesOrder?:readonly string[];
  suppressTitle?:boolean;
  overview?:{
   mode:'envelope'|'multi_mean';

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {parseQuery} from '../../lab-ontology/query/src/parser.ts';
-import {openModel} from '../packages/dari-model/src/telora-model.ts';
+import {openModel} from './legacy-model.ts';
 
 const artifact = process.argv[2];
 if (!artifact) throw Error('Usage: node tests/surface-kpi.ts <ontology_ic.wasm>');

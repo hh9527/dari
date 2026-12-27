@@ -4,7 +4,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {generateSql} from '../packages/dari/src/generate-sql.ts';
-import {openModel,replayModel,fetchWasmGcKnowledge} from '../packages/dari-model/src/telora-model.ts';
+import {openModel, replayModel} from './legacy-model.ts';
+import {fetchWasmGcKnowledge} from '../packages/dari-model/src/telora-model.ts';
 import {discoverConcepts} from '../packages/dari-model/src/concept-knowledge.ts';
 import {readUnionSets} from '../packages/dari-model/src/abstract-dataset-unions.ts';
 import {readPoints} from '../packages/dari-model/src/point-knowledge.ts';
@@ -120,7 +121,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             bridge.startProofs();
             check(program(aggregate),bridge.model);
             const base=JSON.parse(JSON.stringify(bridge.proofs().resolutions.at(-1)?.[1])).queries[0].result.intent;
-            assert.throws(()=>transform([...base.steps,{...terminal,kind:'into_scalar'}],base),/exact count column/);
+            assert.equal(transform([...base.steps,{...terminal,kind:'into_scalar'}],base).result_kind,'into_scalar');
             bridge.startProofs();
             const converted=program(top+' |> into_opt()');
             check(converted,bridge.model);
@@ -194,9 +195,13 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                 assert.equal(group.kind, 'group_by');
                 assert.equal(group.body.fields.length, 1);
                 const key = group.body.fields[0].value;
-                assert.equal(key.kind, 'identity');
-                assert.equal(key.node, source === matchedSlot ? 'node_1' : 'node_0');
-                assert.equal(request.source.inputs[0].steps.at(-1).body.fields.length, 1);
+                assert.equal(key.kind, source === matchedSlot ? 'output' : 'identity_column');
+                const inputs = request.source.inputs[0].steps.at(-1).body.fields;
+                assert.equal(inputs.length, 2);
+                const identity = inputs.find((f:{name:string})=>f.name === key.name);
+                const member = source === matchedSlot ? identity.value.args[0] : identity.value;
+                assert.equal(member.kind, 'member');
+                assert.equal(member.node, source === matchedSlot ? 'node_1' : 'node_0');
                 assert.equal(project.body.fields[0].value.name, 'group_input_0');
                 const result=response.shape;
                 const {sql} = bridge.bind(result.plan, []);
@@ -213,8 +218,8 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                             assert.deepEqual(db.prepare(sql).all().map(row => [row.name,row.n]), [['A',1],['A',1]]);
                         } finally { db.close(); }
                     }
-                    assert.equal(key.policy, 'deny_none');
-                    key.policy = 'allow_none';
+                    assert.equal(identity.value.name, 'deny_none');
+                    identity.value = member;
                     assert.throws(() => bridge.checkWire(JSON.stringify(request)), /Grouped projection requires/);
                 }
                 })});
@@ -337,7 +342,7 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             |> order_by(asc($.name)) |> top(5)
         `, avgRxDecl);
         check(related,bridge.model);
-        assert.throws(() => check(related.replace('key:k.res_id,',''),bridge.model), /complete endpoint|identity/i);
+        assert.throws(() => check(related.replace('key:k.res_id,',''),bridge.model), /complete endpoint|identity|端点完整身份/i);
 
         // A second edge can branch from the root after the cursor has
         // moved to another role. Both the alias and the next edge use it.
@@ -432,10 +437,10 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
                     CREATE VIEW V_SITE AS SELECT 1 SITE_ID, 'HQ' NAME;
                     CREATE VIEW EntNetworkElementView AS SELECT 2 id, 'Router' name, NULL ipAddress, 1 projectId, NULL refParentSubnet;
                     CREATE VIEW HuaweiStorageDevice AS SELECT 3 id, 'Array' name, NULL ipAddress, NULL projectId, 1 parentResId;
-                    CREATE TABLE EnterpriseFrame(name, tenantId, unifiedRunningStatus, refParentNE);
-                    CREATE TABLE SYS_Chassis(name, tenantId, unifiedRunningStatus, parentResId);
-                    INSERT INTO EnterpriseFrame VALUES ('A','T',1,2), ('B','T',1,NULL), ('C','T',5,2);
-                    INSERT INTO SYS_Chassis VALUES ('D','T',1,3), ('E','T',1,99), ('F','T',NULL,3);
+                    CREATE TABLE EnterpriseFrame(frameDn TEXT PRIMARY KEY, name, tenantId, unifiedRunningStatus, refParentNE);
+                    CREATE TABLE SYS_Chassis(id TEXT PRIMARY KEY, name, tenantId, unifiedRunningStatus, parentResId);
+                    INSERT INTO EnterpriseFrame VALUES ('1','A','T',1,2), ('2','B','T',1,NULL), ('3','C','T',5,2);
+                    INSERT INTO SYS_Chassis VALUES ('1','D','T',1,3), ('2','E','T',1,99), ('3','F','T',NULL,3);
                 `);
                 const rows = db.prepare(frames.sql).all(...frames.bindings);
                 assert.deepEqual(rows.map(r => [r.name,r.device,r.site,r.tenant,r.status]), [
@@ -522,12 +527,30 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             |> project({id:d.device_id}) |> order_by(asc($.id)) |> top(3)`,
             'data reference=query! {from(ic::ALL_DEVICES as r) |> filter(r.name == "Example") |> project({id:r.device_id,brand:r.manufacturer})};');
         check(identityMatch,bridge.model);
-        const nestedNull=query(`from(ic::NETWORK_INTERFACE_KPI as k)
-            |> project({total:deny_none(k.inbound_byte_rate) + deny_none(k.outbound_byte_rate)})
-            |> order_by(desc($.total)) |> top(5)`);
-        const nestedError=analyze(nestedNull,bridge.model).diagnostics[0];
-        assert.equal(nestedError.code,'nested-null-policy');
-        assert.match(nestedError.suggestion??'',/project 逐列/);
+        {
+            const rates=(projection:string)=>query(`from(ic::NETWORK_INTERFACE_KPI as k)
+                ${projection} |> order_by(desc($.total)) |> top(10)`);
+            const nested=statementFor(rates(`|> project({
+                total:deny_none(k.inbound_byte_rate) + deny_none(k.outbound_byte_rate)})`));
+            const staged=statementFor(rates(`
+                |> project({rx:deny_none(k.inbound_byte_rate),tx:deny_none(k.outbound_byte_rate)})
+                |> project({total:$.rx + $.tx})`));
+            if (dialect==='Sqlite') {
+                const db=new DatabaseSync(':memory:');
+                try {
+                    db.exec(`CREATE TABLE NetworkDeviceInterfaceKPI(ifHCInOctetsSpeed REAL,ifHCOutOctetsSpeed REAL);
+                        INSERT INTO NetworkDeviceInterfaceKPI VALUES
+                            (NULL,7),(8,NULL),(NULL,NULL),(0,0),(3,4),(5,2);`);
+                    const totals=(stmt:typeof nested)=>db.prepare(stmt.sql).all(...stmt.bindings).map(row=>row.total);
+                    const actual=totals(nested);
+                    assert.deepEqual(actual,[7,7,0]);
+                    assert.deepEqual(actual,totals(staged));
+                } finally { db.close(); }
+            }
+            const conditional=rates(`|> project({total:case_when(is_some(k.inbound_byte_rate),
+                deny_none(k.inbound_byte_rate),k.outbound_byte_rate)})`);
+            assert.throws(()=>check(conditional,bridge.model),/conditional|分步投影/);
+        }
         const invalidSite=query(`from(ic::PON_OLT as o) |> project({id:o.id})
             |> connect(allow_none($->site) as st) |> project({site:st.name}) |> order_by(asc($.site)) |> top(5)`);
         const siteError=analyze(invalidSite,bridge.model).diagnostics[0];
@@ -769,24 +792,23 @@ for (const dialect of ['Sqlite', 'Postgres', 'Uql'] as const) {
             assert.notEqual(keep,drop);
         }
 
-        // Reuse slots inside one fragment only. Each prefix and rank fragment starts a fresh allocation.
+        // The ranking CTE and the main query share a single packed statement.
+        // A placeholder is local to its fragment, even in a reused prefix.
         const slot = dialect === 'Postgres' ? '$1' : dialect === 'Sqlite' ? '?1' : '?';
         const prefix = [{sql: `WITH a AS (SELECT ${slot}, ${slot}), `, bindings: dialect === 'Uql' ? [11, 11] : [11]},
-                        {sql: `b AS (SELECT ${slot}) `, bindings: [22]}];
-        const checked = {columns: [], prefix, sql: `SELECT ${slot} FROM a,b`, bindings: [33],
-            total_sql: `SELECT ${slot} FROM a,b`, total_bindings: [44],
-            pivot_rank: {prefix: [{sql: `WITH r AS (SELECT ${slot}) `, bindings: [55]}],
-                         sql: `SELECT ${slot} FROM r`, bindings: [66]}};
+                        {sql: `b AS (SELECT ${slot}), `, bindings: [22]},
+                        {sql: `r AS (SELECT ${slot}), `, bindings: [55]},
+                        {sql: `ranked AS (SELECT ${slot} FROM r) `, bindings: [66]}];
+        const checked = {columns: [], prefix, sql: `SELECT ${slot} FROM a,b,ranked`, bindings: [33],
+            total_sql: `SELECT ${slot} FROM a,b,ranked`, total_bindings: [44]};
         const synthetic = {checked, constants: new Map(), parameterTypes: new Map()};
         const page = bridge.bind(synthetic, []);
-        const head = dialect === 'Postgres' ? [11, 22] : [11, 11, 22];
-        assert.deepEqual(page.bindings, [...head, 33, 55, 66]);
+        const head = dialect === 'Postgres' ? [11, 22, 55, 66] : [11, 11, 22, 55, 66];
+        assert.deepEqual(page.bindings, [...head, 33]);
         if (dialect === 'Postgres') {
-            assert.equal(page.sql, 'WITH a AS (SELECT $1, $1), b AS (SELECT $2) SELECT $3 FROM a,b');
-            assert.equal(page.rankSql, 'WITH r AS (SELECT $4) SELECT $5 FROM r');
+            assert.equal(page.sql, 'WITH a AS (SELECT $1, $1), b AS (SELECT $2), r AS (SELECT $3), ranked AS (SELECT $4 FROM r) SELECT $5 FROM a,b,ranked');
         }
-        const count = bridge.bind({...synthetic, checked: {...checked, pivot_rank: null}}, [], true);
-        assert.deepEqual(count.bindings, [...head, 44]);
+        assert.deepEqual(bridge.bind(synthetic, [], true).bindings, [...head, 44]);
 
         if (dialect === 'Sqlite') {
             const union = `data rows=query! {
