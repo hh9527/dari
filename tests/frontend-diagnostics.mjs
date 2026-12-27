@@ -1,6 +1,66 @@
 import assert from 'node:assert/strict';
 
+function testRecovery(prove) {
+  const head = '# 中文🧭\r\ndata ok=1; ';
+  for (const [broken, token] of [['data bad=2 + ', ';'], ['data bad=(2 + 3', ';'],
+    ['data bad=do { let local=2; local }', ''], ['data bad=(1 + 2', '']]) {
+    const before = head + broken;
+    const source = before + token + (token ? ' data tail=ok;' : '');
+    const result = prove(source);
+    assert.equal(result.operations,null);
+    assert.equal(result.parsed.text,source);
+    assert.deepEqual(result.parsed.bindings.map(d=>d.symbol.name),token ? ['ok','tail'] : ['ok']);
+    assert.ok(result.issues.length);
+    for (const issue of result.issues) {
+      assert.equal(issue.code,'syntax');
+      assert.equal(issue.start_byte,Buffer.byteLength(before));
+      assert.equal(issue.end_byte,Buffer.byteLength(before+token));
+      const character = before.split('\n').at(-1).length;
+      assert.deepEqual(issue.range,{start:{line:1,character},end:{line:1,character:character+token.length}});
+    }
+  }
+  // A missing terminator is reported on the next declaration's first token.
+  const prefix = head + 'data bad=ok\r\n';
+  const result = prove(prefix+'data tail=ok; data last=absent;');
+  assert.deepEqual(result.parsed.bindings.map(d=>d.symbol.name),['ok','tail','last']);
+  assert.equal(result.parsed.inferences.find(d=>d.name==='tail').logical,'Int');
+  assert.deepEqual(result.issues.map(i=>i.code),['syntax','unknown-binding']);
+  assert.equal(result.issues[0].start_byte,Buffer.byteLength(prefix));
+  assert.deepEqual(result.issues[1].range,{start:{line:2,character:24},end:{line:2,character:30}});
+  const scan = 'from(ic::NETWORK_DEVICE as d)';
+  for (const draft of ['from(',scan.slice(0,-1),scan,`${scan} |>`,`${scan} |> project(`,`${scan} |> filter(d.name == )};`]) {
+    const partial = prove(head+'data rows=query! {'+draft);
+    assert.equal(partial.operations,null);
+    assert.deepEqual(partial.parsed.bindings.map(d=>d.symbol.name),['ok']);
+    assert.ok(partial.issues.length && partial.issues.every(i=>i.code==='syntax'),draft);
+    assert.deepEqual(partial.hints.map(h=>h.source.dataset),draft.startsWith(scan) ? ['ic::NETWORK_DEVICE'] : []);
+  }
+}
+
+function testExpressionScopes(prove) {
+  const source = 'data a=1+2*3; data b=8-3-2; data c=(1+2)*3;';
+  const result = prove(source);
+  assert.deepEqual(result.issues,[]);
+  const [a,b,c] = result.operations.map(binding=>binding.operation.ValueExpr);
+  assert.deepEqual([a.op,a.right.op,b.op,b.left.op,c.op,c.left.op],['+','*','-','-','*','+']);
+  assert.equal(source.slice(a.right.at,a.right.end),'2*3');
+  assert.equal(source.slice(b.left.at,b.left.end),'8-3');
+
+  const branch = 'answer tree! {Answer [if let Some(r)=r [UseValue(ref=r)] else [UseValue(ref=r)],UseValue(ref=r)]};';
+  const scoped = prove('data r=1/2; '+branch);
+  assert.deepEqual(scoped.issues,[]);
+  const [outer,answer] = scoped.parsed.bindings;
+  assert.deepEqual(answer.references.map(r=>r.target),
+    [outer.symbol.at,answer.locals[0].at,outer.symbol.at,outer.symbol.at]);
+  const isolated = branch.replace('=r [','=1/2 [');
+  const errors = prove(isolated).issues.filter(i=>i.code==='unknown-binding');
+  assert.deepEqual(errors.map(i=>[i.start_byte,i.end_byte]),
+    [...isolated.matchAll(/ref=r/g)].slice(1).map(m=>[m.index+4,m.index+5]));
+}
+
 export function testQueryDiagnostics(prove) {
+  testRecovery(prove);
+  testExpressionScopes(prove);
   const source = predicate => `data daily = query! {
     from(ic::PON_OLT as o) |> connect(deny_none(o->tenant) as t)
     |> filter(${predicate}) |> project({id:o.id})

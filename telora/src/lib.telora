@@ -1,4 +1,5 @@
 mod output;
+mod expression;
 mod findings;
 mod components;
 mod display;
@@ -11,8 +12,8 @@ pub mod tree;
 pub mod scalar;
 use crate::scalar::{analyze, Inference};
 pub mod binding;
-use crate::binding::{bind, Declaration};
-use crate::syntax::{grammar, parse as parse_syntax};
+use crate::binding::{bind, declarations, Declaration};
+use crate::syntax::{grammar, parse as parse_syntax, TokenKind, token_to_id, QueryExprNode, CallNode, MacroNode};
 use ontology::publication as publication;
 use std::array as array;
 use std::value::{Value};
@@ -34,7 +35,7 @@ def syntax_diagnostics: Fn(par::CstTree,String) -> Array(par::ParseDiagnostic) =
     if tree.errors == [] {[]} else {grammar.diagnostics(tree,source)}
 };
 
-def inspect: Fn(publication::PublishedModel, par::CstTree, Array(par::ParseDiagnostic)) -> Parsed = fn(model, tree, diagnostics) {
+def inspect: Fn(publication::PublishedModel, par::CstTree, par::CstTree, Array(par::ParseDiagnostic),Bool) -> Parsed = fn(model, original, tree, diagnostics,infer) {
     let bindings = bind(tree);
     let errors = array::map(diagnostics, fn(d) {
         {
@@ -44,39 +45,65 @@ def inspect: Fn(publication::PublishedModel, par::CstTree, Array(par::ParseDiagn
     });
     {
         contract_id: model.contract_id,
-        text: par::node_text(tree, tree.root),
+        text: original.root_view().text(),
         errors,
-        bindings, inferences: if errors == [] { analyze(model,tree,bindings,[],False) } else { [] },
-        declarations: array::map(par::child_nodes(tree.root), fn(n) { par::node_trimmed_span(tree, n) }),
+        bindings, inferences: if infer { analyze(model,tree,bindings,[],False) } else { [] },
+        declarations: array::map(declarations(original), fn(d) { d.span() }),
     }.ty!(Parsed)
 };
 
 pub def parse: Fn(publication::PublishedModel, String) -> Parsed = fn(model, source) {
     let tree = parse_syntax(source);
-    inspect(model,tree,syntax_diagnostics(tree,source))
+    let diagnostics = syntax_diagnostics(tree,source);
+    inspect(model,tree,recover(tree,diagnostics),diagnostics,diagnostics == [])
 };
 
 pub type Input = struct {source:String,dialect:Dialect};
+def recover: Fn(par::CstTree,Array(par::ParseDiagnostic)) -> par::CstTree = fn(tree,diagnostics) {
+    if diagnostics == [] {tree} else {
+        # A missing terminator can point at the next declaration's first
+        # token. Keep the diagnostic, but charge it to the unfinished one.
+        let starts = array::map(declarations(tree),fn(d) {d.span().0});
+        let errors = array::flat_map(array::enumerate(diagnostics),fn(entry) {
+            let d = entry.1;
+            if d.expected_id == token_to_id(TokenKind::Semi) && array::any(starts,fn(at) {at == d.start}) {
+                []
+            } else {[tree.errors[entry.0]]}
+        });
+        let children = array::flat_map(declarations(tree <~ {errors}),fn(d) {
+            # EOF lies outside the half-open span. Require a real terminator
+            # directly on the declaration, including after a do block.
+            if d.semi_text() == Some(";") && !d.has_error() {[par::CstChild::Node(d.syntax().node)]} else {[]}
+        });
+        tree <~ {root:tree.root <~ {children},errors:[]}
+    }
+};
+
+def closed_call: Fn(par::SyntaxNode) -> Bool = fn(node) {
+    let args = match CallNode::cast(node) {
+        Some(call) => call.args(),
+        None => match MacroNode::cast(node) {Some(call) => call.args(),None => None}
+    };
+    match args {Some(a) => a.r_text() == Some(")"),None => False}
+};
+
+# A complete scan may end at the same byte as a missing query brace.
+# Descend through damaged ancestors without requiring their Pratt operands.
+def partial_hints: Fn(publication::PublishedModel,par::SyntaxNode,Option(Int),Bool) -> Array(program::Hint) = fn(model,node,scope,eof) {
+    if node.has_error() || (eof && node.node.end == node.tree.root.end && !closed_call(node)) {
+        let scope = match QueryExprNode::cast(node) {Some(_) => Some(node.node.end),None => scope};
+        array::flat_map(node.children(),fn(child) {partial_hints(model,child,scope,eof)})
+    } else {program::hints(model,node.tree,node.node,scope)}
+};
 pub type Analysis = struct {hints:Array(program::Hint),operations:Option(Array(output::Binding)),issues:Array(findings::Issue),parsed:Parsed,batch:Option(q::ProgramResult),diagnostics:Array(reports::Diagnostic)};
 pub def queries: Fn(publication::PublishedModel,Input,Bool) -> Analysis = fn(model,input,require_answer) {
-    let tree = parse_syntax(input.source);
-    let diagnostics = syntax_diagnostics(tree,input.source);
-    let original = inspect(model,tree,diagnostics);
-    let hints = if require_answer {[]} else {program::hints(model,tree,tree.root,None)};
-    # Parser recovery keeps original tokens and byte offsets. Only analyze
-    # complete declarations, never a synthesized operand or missing terminator.
-    let tree = if original.errors == [] || require_answer {tree} else {
-        let children = array::filter(tree.root.children,fn(child) { match child {
-            par::CstChild::Token(_) => False,
-            par::CstChild::Node(n) => par::node_kind_name(grammar,n) == "Declaration" &&
-                !array::any(original.errors,fn(e) {n.start <= e.start_byte && e.start_byte < n.end}) &&
-                array::any(par::child_token_indices(tree,n),fn(i) {par::token_text(tree,i) == ";"}),
-        }});
-        tree <~ {root:tree.root <~ {children},errors:[]}
-    };
-    let parsed = if original.errors == [] || require_answer {original} else {
-        let bindings = bind(tree);
-        original <~ {bindings,inferences:analyze(model,tree,bindings,[],False)}
+    let original = parse_syntax(input.source);
+    let diagnostics = syntax_diagnostics(original,input.source);
+    let tree = recover(original,diagnostics);
+    let parsed = inspect(model,original,tree,diagnostics,!require_answer || diagnostics == []);
+    let hints = if require_answer {[]} else if diagnostics == [] {program::hints(model,tree,tree.root,None)} else {
+        let eof = array::any(diagnostics,fn(d) {d.start == original.root.end});
+        partial_hints(model,original.root_view(),None,eof)
     };
     let syntax = array::map(diagnostics,findings::syntax_issue);
     let issues = if require_answer && syntax != [] {syntax} else {

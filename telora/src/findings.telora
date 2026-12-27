@@ -30,8 +30,10 @@ pub def locate: Fn(String,Array(Issue)) -> Array(Issue) = fn(source,issues) {
     }
 };
 def site: Fn(CstTree,Int,String,String,String) -> Issue = fn(tree,at,name,code,message) {
-    let stop = match array::find(tree.tokens,fn(tok) { tok.start == at }) {
-        Some(tok) => tok.end, None => at,
+    # Exact lookup keeps a boundary on the right-hand token and EOF empty.
+    let stop = match tree.token_at_offset(at) {
+        Some(tok) => if tok.is_trivia() {at} else {tok.span().1},
+        None => at,
     };
     error(code,message,at,stop,Some(name))
 };

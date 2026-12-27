@@ -1,4 +1,6 @@
-use crate::syntax::{grammar, ProgramNode, DeclarationNode};
+use crate::syntax::{grammar, ProgramNode, DeclarationNode, ConditionalNode, FieldNode, LocalNode, IndexedPathNode, NodeKind};
+use crate::tree::{branch};
+use crate::expression as ex;
 use std::array as array;
 use std::parser as par;
 use std::parser::{CstNode, CstTree};
@@ -15,12 +17,8 @@ pub type Declaration = struct {
 type Scope = struct { visible: Array(Symbol), current: Array(Symbol), query: Bool };
 type State = struct { scope: Scope, declaration: Declaration };
 
-def kind: Fn(CstNode) -> String = fn(node) { par::node_kind_name(grammar, node) };
-def spelling: Fn(CstTree, CstNode) -> String = fn(tree, node) {
-    string::join(array::map(par::all_token_indices(tree,node), fn(i) { par::token_text(tree,i) }), "")
-};
 def symbol: Fn(CstTree, CstNode, String) -> Symbol = fn(tree, node, tag) {
-    {name: spelling(tree,node), at: par::node_trimmed_span(tree,node).0, kind: tag}.ty!(Symbol)
+    {name: ex::text(tree,node), at: par::node_trimmed_span(tree,node).0, kind: tag}.ty!(Symbol)
 };
 def problem: Fn(Declaration, String, Symbol) -> Declaration = fn(d, code, s) {
     d <~ {problems: array::push(d.problems, {code,name:s.name,at:s.at}.ty!(Problem))}
@@ -58,18 +56,25 @@ def reference: Fn(State, Symbol, Bool) -> State = fn(state, s, type_name) {
 };
 
 def walk: Fn(CstTree, CstNode, State) -> State = fn(tree, node, state) {
-    let tag = kind(node);
-    let children = par::child_nodes(node);
-    if tag == "PathName" {
-        let s = symbol(tree,node,tag);
-        if s.name == "True" || s.name == "False" || s.name == "None" || array::length(children) > 1 {
+    let tag = ex::kind(node);
+    let view = ex::view(tree,node);
+    if tag == NodeKind::IndexedPath {
+        # The static indices qualify the value, not the name being resolved.
+        match ex::required(IndexedPathNode::cast(view)).path_name() {
+            Some(path) => walk(tree,path.syntax().node,state), None => state,
+        }
+    } else if tag == NodeKind::PathName {
+        let s = symbol(tree,node,"PathName");
+        if s.name == "True" || s.name == "False" || s.name == "None" || !ex::simple_path(tree,node) {
             state
         } else { reference(state,s,False) }
-    } else if tag == "Field" && array::length(children) == 1 {
-        match par::first_child_named(grammar,node,"Key") {
-            None => state,
-            Some(key) => {
-                let s = symbol(tree,key,"Name");
+    } else if tag == NodeKind::Field {
+        let field = ex::required(FieldNode::cast(view));
+        match (field.key(),field.expr()) {
+            (_,Some(expr)) => walk(tree,expr.syntax().node,state),
+            (None,None) => state,
+            (Some(key),None) => {
+                let s = symbol(tree,key.syntax().node,"Name");
                 if string::starts_with(s.name,"\"") {
                     match json::decode@[String](s.name) {
                         Ok(name) => reference(state,s <~ {name},False),
@@ -78,45 +83,53 @@ def walk: Fn(CstTree, CstNode, State) -> State = fn(tree, node, state) {
                 } else { reference(state,s,False) }
             },
         }
-    } else if tag == "Macro" && array::length(children) == 2 && !state.scope.query {
-        let callee = children[0];
-        let postfix = kind(callee) == "FieldAccess";
-        let name = if postfix {par::child_nodes(callee)[1]} else {callee};
-        let bound = if postfix {walk(tree,callee,state)} else {state};
-        let args = par::child_nodes(children[1]);
-        let target = if postfix {0} else {1};
-        array::fold(array::enumerate(args),bound,fn(acc,arg) {
-            if spelling(tree,name) == "convert" && arg.0 == target {
+    } else if tag == NodeKind::Macro && !state.scope.query && !view.has_error() {
+        # Both forms place the receiver before the conversion target.
+        let call = ex::invocation(tree,node);
+        array::fold(array::enumerate(call.args),state,fn(acc,arg) {
+            if call.name == "convert" && arg.0 == 1 {
                 reference(acc,symbol(tree,arg.1,"Type"),True)
             } else {walk(tree,arg.1,acc)}
         })
-    } else if tag == "Conditional" {
-        let pattern = par::first_child_named(grammar,node,"PatternName");
-        array::fold(children,state,fn(acc,child) {
-            match pattern {
-                Some(name) => if kind(child) == "ThenChildren" {
-                    let inner = enter(acc <~ {scope:acc.scope <~ {current:[]}},symbol(tree,name,"Pattern"));
-                    walk(tree,child,inner) <~ {scope:acc.scope}
-                } else { walk(tree,child,acc) },
-                None => walk(tree,child,acc),
-            }
-        })
+    } else if tag == NodeKind::Conditional {
+        match ConditionalNode::cast(view) {
+            None => state,
+            Some(n) => {
+                let parts = branch(n);
+                let tested = match parts.condition {
+                    Some(expr) => walk(tree,expr,state), None => state,
+                };
+                # Keep a parsed declaration available to the editor even
+                # before its body is complete. Only the yes arm sees it.
+                let inner = match parts.pattern {
+                    Some(name) => enter(tested <~ {scope:tested.scope <~ {current:[]}},symbol(tree,name,"Pattern")),
+                    None => tested,
+                };
+                let visited = match parts.yes {
+                    Some(list) => walk(tree,list.syntax().node,inner), None => inner,
+                };
+                let outer = visited <~ {scope:tested.scope};
+                match parts.no {
+                    Some(list) => walk(tree,list.syntax().node,outer), None => outer,
+                }
+            },
+        }
     } else {
-        let inner = if tag == "Block" { state <~ {scope:state.scope <~ {current:[]}} }
-            else if tag == "QueryExpr" { state <~ {scope:state.scope <~ {query:True}} }
+        let inner = if tag == NodeKind::Block { state <~ {scope:state.scope <~ {current:[]}} }
+            else if tag == NodeKind::QueryExpr { state <~ {scope:state.scope <~ {query:True}} }
             else { state };
-        let next = array::fold(children,inner,fn(acc,child) {
-            if tag == "TypeAtom" && kind(child) == "PathName" {
+        let next = array::fold(par::child_nodes(node),inner,fn(acc,child) {
+            if tag == NodeKind::TypeAtom && ex::kind(child) == NodeKind::PathName {
                 reference(acc,symbol(tree,child,"Type"),True)
-            } else if (tag == "Call" || tag == "Macro") && kind(child) == "PathName" { acc }
+            } else if (tag == NodeKind::Call || tag == NodeKind::Macro) && ex::kind(child) == NodeKind::PathName { acc }
             else { walk(tree,child,acc) }
         });
-        if tag == "Local" {
+        if tag == NodeKind::Local {
             # The initializer is outside the binding's scope.
-            match par::first_child_named(grammar,node,"Name") {
-                Some(name) => enter(next,symbol(tree,name,"Local")), None => next,
+            match ex::required(LocalNode::cast(view)).name() {
+                Some(name) => enter(next,symbol(tree,name.syntax().node,"Local")), None => next,
             }
-        } else if tag == "Block" || tag == "QueryExpr" { next <~ {scope:state.scope} }
+        } else if tag == NodeKind::Block || tag == NodeKind::QueryExpr { next <~ {scope:state.scope} }
         else { next }
     }
 };
@@ -143,7 +156,7 @@ pub def bind: Fn(CstTree) -> Array(Declaration) = fn(tree) {
     let defs = array::flat_map(declarations(tree),fn(d) {
         let named = fn(node:CstNode, name:Option(crate::syntax::NameNode)) {
             match name {
-                Some(n) => [(node,symbol(tree,n.syntax().node,kind(node)))],
+                Some(n) => [(node,symbol(tree,n.syntax().node,par::node_kind_name(grammar,node)))],
                 None => []
             }
         };

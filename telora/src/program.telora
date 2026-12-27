@@ -1,15 +1,15 @@
 use crate::binding::{declarations, body as declaration_body};
 use std::diagnostics as reports;
 use crate::binding::{Declaration};
-use crate::syntax::{grammar, QueryExprNode};
+use crate::syntax::{NodeKind,QueryExprNode,CallNode,MacroNode,ArgsNode};
+use crate::expression as ex;
+use crate::expression::{kind,bare,text,view,required};
 use crate::query_ast as ast;
 use ontology::surface_query as q;
 use ontology::typed_query::{Dialect};
 use ontology::publication::{PublishedModel};
 use std::array as array;
-use std::parser as par;
-use std::parser::{CstNode,CstTree};
-use std::string as string;
+use std::parser::{CstNode,CstTree,SyntaxNode};
 
 # Only collect demands from ordinary expressions. Ontology resolves all
 # references inside a query, including names shadowed by relation aliases.
@@ -17,72 +17,59 @@ type Demands = struct {
     queries:Array(q::Declaration), outputs:Array(String), visibility:Array(q::Visibility),
     conversions:Array(q::Conversion), projections:Array(q::ProjectionInput),
 };
-def kind: Fn(CstNode) -> String = fn(n) { par::node_kind_name(grammar,n) };
-def text: Fn(CstTree,CstNode) -> String = fn(t,n) {
-    string::join(array::map(par::all_token_indices(t,n),fn(i) { par::token_text(t,i) }),"")
-};
-def strip: Fn(CstNode) -> CstNode = fn(n) {
-    let tag = kind(n);
-    let children = par::child_nodes(n);
-    if (tag == "Expr" || tag == "Argument" || tag == "Parenthesized") && array::length(children) == 1 {
-        strip(children[0])
-    } else { n }
-};
-def args: Fn(CstNode) -> Array(CstNode) = fn(n) {
-    match par::first_child_named(grammar,n,"Args") {
-        Some(a) => array::map(par::child_nodes(a),strip), None => [],
-    }
-};
-def call: Fn(CstTree,CstNode) -> String = fn(t,n) {
-    if kind(n) == "Call" { text(t,par::child_nodes(n)[0]) } else { "" }
-};
 def source: Fn(Demands,String) -> Option(q::ProjectionInput) = fn(d,key) {
     if array::any(d.queries,fn(x) { x.name == key }) {
         Some({name:key,source:key,member:"",optional:False}.ty!(q::ProjectionInput))
     } else { array::find(d.projections,fn(p) { p.name == key }) }
 };
 def conversions: Fn(CstTree,Demands,CstNode) -> Array(q::Conversion) = fn(t,d,n) {
-    let children = par::child_nodes(n);
-    let pipe = kind(n) == "Pipeline" && array::length(children) == 2;
-    let f = if pipe {children[1]} else {n};
-    let op = call(t,f);
-    let inputs = if pipe {array::concat([[strip(children[0])],args(f)])} else {args(f)};
-    if (op == "into_one" || op == "into_opt") && array::length(inputs) == 1 {
-        match source(d,text(t,inputs[0])) {
-            Some(p) => [{name:p.source,kind:op}.ty!(q::Conversion)], None => [],
-        }
-    } else { array::flat_map(children,fn(child) { conversions(t,d,child) }) }
+    match ex::call(t,n) {
+        Some(op) => if (op.name == "into_one" || op.name == "into_opt") && array::length(op.args) == 1 {
+            match source(d,text(t,bare(op.args[0]))) {
+                Some(p) => [{name:p.source,kind:op.name}.ty!(q::Conversion)], None => [],
+            }
+        } else { nested_conversions(t,d,n) },
+        None => nested_conversions(t,d,n),
+    }
+};
+def nested_conversions: Fn(CstTree,Demands,CstNode) -> Array(q::Conversion) = fn(t,d,n) {
+    array::flat_map(view(t,n).children(),fn(child) { conversions(t,d,child.node) })
 };
 def projection: Fn(CstTree,Demands,String,CstNode) -> Array(q::ProjectionInput) = fn(t,d,name,n) {
-    let children = par::child_nodes(n);
-    let pipe = kind(n) == "Pipeline" && array::length(children) == 2;
-    let f = if pipe {children[1]} else {n};
-    let inputs = if pipe {array::concat([[strip(children[0])],args(f)])} else {args(f)};
-    let optional = call(t,f) == "map_opt" && array::length(inputs) == 2;
-    let parts = if optional {
-        let field = par::child_nodes(inputs[1]);
-        if kind(inputs[1]) == "FieldAccess" && kind(field[0]) == "Current" {[inputs[0],field[1]]} else {[n]}
-    } else if kind(n) == "FieldAccess" { children } else { [n] };
-    if kind(parts[0]) != "PathName" { [] } else {
-        match source(d,text(t,parts[0])) {
-            None => [],
-            Some(p) => if array::length(parts) == 1 { [p <~ {name}] }
-                else if p.member == "" { [p <~ {name,member:text(t,parts[1]),optional}] } else { [] },
+    let project = fn(base:CstNode,member:String,optional:Bool) {
+        if kind(base) != NodeKind::PathName { [] } else {
+            match source(d,text(t,base)) {
+                None => [],
+                Some(p) => if member == "" { [p <~ {name}] }
+                    else if p.member == "" { [p <~ {name,member,optional}] } else { [] },
+            }
+        }
+    };
+    if kind(n) == NodeKind::FieldAccess {
+        let access = ex::access(t,n);
+        project(access.base,text(t,access.name),False)
+    } else {
+        match ex::call(t,n) {
+            Some(op) => if op.name == "map_opt" && array::length(op.args) == 2 && kind(bare(op.args[1])) == NodeKind::FieldAccess {
+                let access = ex::access(t,bare(op.args[1]));
+                if kind(access.base) == NodeKind::Current { project(bare(op.args[0]),text(t,access.name),True) } else { [] }
+            } else { [] },
+            None => project(n,"",False),
         }
     }
 };
 
 pub def prove: Fn(PublishedModel,Dialect,CstTree,Array(Declaration),Array(q::External)) -> q::ProgramResult = fn(model,dialect,t,bindings,environment) {
-    let roots = declarations(t);
+    let entries = required(array::zip(declarations(t),bindings));
     let initial:Demands = {queries:[],outputs:[],visibility:[],conversions:[],projections:[]};
-    let demands = array::fold(array::enumerate(bindings),initial,fn(d,entry) {
-        let decl = roots[entry.0];
+    let demands = array::fold(entries,initial,fn(d,entry) {
+        let decl = entry.0;
         let name = entry.1.symbol.name;
         match declaration_body(decl) {
             None => d,
             Some(expr) => {
-                let n = strip(expr.syntax().node);
-                match QueryExprNode::cast({tree:t,node:n}.ty!(par::SyntaxNode)) {
+                let n = bare(expr.syntax().node);
+                match QueryExprNode::cast(view(t,n)) {
                     Some(node) => {
                         let query = {name,ast:ast::lower(node)}.ty!(q::Declaration);
                         let needed = match decl.data_decl() {Some(data) => data.type_expr() != None, None => True};
@@ -112,18 +99,47 @@ pub def prove: Fn(PublishedModel,Dialect,CstTree,Array(Declaration),Array(q::Ext
 # Preserve complete scan calls in an otherwise incomplete query. A failed
 # source is not a second diagnostic and never supplies a substitute schema.
 pub type Hint = struct {source:q::SourceHint,stop:Int};
+def scan: Fn(Option(SyntaxNode),Option(ArgsNode)) -> Bool = fn(base,args) {
+    match (base,args) {
+        (Some(name),Some(list)) => {
+            let op = name.non_trivia_text();
+            (op == "from" || op == "from_union") && list.r_text() == Some(")") && !list.has_error()
+        },
+        _ => False,
+    }
+};
+# Recovery can leave a pipeline without its right operand. Keep descending
+# through available children without requiring a complete invocation.
 pub def hints: Fn(PublishedModel,CstTree,CstNode,Option(Int)) -> Array(Hint) = fn(model,t,n,scope) {
-    let parts = par::child_nodes(n);
-    let scope = if kind(n) == "QueryExpr" {Some(n.end)} else {scope};
-    if scope != None && kind(n) == "Pipeline" && array::length(parts) == 2 {
-        # Keep the input available inside project, but not in subsequent steps.
-        let step = parts[1];
-        let stop = if call(t,step) == "project" {Some(step.end)} else {scope};
-        array::concat([hints(model,t,parts[0],stop),hints(model,t,step,scope)])
-    } else if scope != None && (kind(n) == "Call" || kind(n) == "Macro") && array::length(parts) == 2 &&
-        (text(t,parts[0]) == "from" || text(t,parts[0]) == "from_union") {
-        match reports::with_diagnostics(fn(call:CstNode) {(model.source_hint)(ast::scalar_expression(t,call))})(n) {
-            Ok((source,_)) => [{source,stop:match scope {Some(stop) => stop,None => n.end}}.ty!(Hint)],Err(_) => []
-        }
-    } else {array::flat_map(parts,fn(child) {hints(model,t,child,scope)})}
+    let node = view(t,n);
+    let scope = match QueryExprNode::cast(node) { Some(_) => Some(n.end), None => scope };
+    let descend = fn() { array::flat_map(node.children(),fn(child) { hints(model,t,child.node,scope) }) };
+    match scope {
+        None => descend(),
+        Some(stop) => match ex::pipeline(t,n) {
+            Some((input,step)) => {
+                let limit = match CallNode::cast(view(t,step)) {
+                    Some(call) => match call.base() {
+                        Some(base) => if base.non_trivia_text() == "project" { Some(step.end) } else { scope },
+                        None => scope,
+                    },
+                    None => scope,
+                };
+                array::concat([hints(model,t,input,limit),hints(model,t,step,scope)])
+            },
+            None => {
+                let complete = match CallNode::cast(node) {
+                    Some(call) => scan(call.base(),call.args()),
+                    None => match MacroNode::cast(node) {
+                        Some(call) => scan(call.base(),call.args()), None => False,
+                    },
+                };
+                if complete && !node.has_error() {
+                    match reports::with_diagnostics(fn(call:CstNode) {(model.source_hint)(ast::scalar_expression(t,call))})(n) {
+                        Ok((source,_)) => [{source,stop}.ty!(Hint)], Err(_) => [],
+                    }
+                } else { descend() }
+            },
+        },
+    }
 };

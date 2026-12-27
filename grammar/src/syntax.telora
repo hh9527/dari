@@ -33,6 +33,9 @@ pub def grammar: par::CompiledGrammar = par::define_grammar({
             seq([t("Answer"),r("Expr").req()]).node("AnswerDecl")]),expect("Semi")])),
         rule("Name",one(["Id","Data","Type","Report","Answer","Query","Tree","Context","As","Let","If","Some","Else","In","NotIn"])),
         rule("PathName",seq([r("Name"),seq([t("Path"),r("Name")]).many()])),
+        # A Pratt operand has one root, including all static indices.
+        rule("Index",seq([t("LS"),t("Num"),t("RS")])),
+        rule("IndexedPath",seq([r("PathName"),r("Index"),r("Index").try().many()])),
         rule("TypeExpr",seq([r("TypeAtom"),seq([t("Amp"),r("TypeAtom").req()]).many()])),
         rule("TypeAtom",seq([r("PathName"),choice([r("TypeField").sep_by_trailing("Comma").delim("LB","RB"),r("TypeExpr")]).delim("L","R").opt()])),
         rule("TypeField",seq([r("Key"),expect("Colon"),r("TypeExpr")])),
@@ -47,7 +50,7 @@ pub def grammar: par::CompiledGrammar = par::define_grammar({
                 seq([t("Tree"),t("Bang"),r("Child").sep_by_trailing("Comma").delim("LB","RB")]).try().node("TreeExpr"),
                 seq([t("Context"),t("Bang"),r("Object")]).try().node("ContextExpr"),
                 seq([t("Do"),seq([r("Local").many(),r("Expr"),t("Semi").opt()]).delim("LB","RB")]).node("Block"),
-                seq([r("PathName"),seq([t("LS"),t("Num"),t("RS")]).try().node("Index").many()]),one(["String","Num"]).node("Literal"),t("Dollar").node("Current"),r("Object"),
+                r("IndexedPath").try(),r("PathName"),one(["String","Num"]).node("Literal"),t("Dollar").node("Current"),r("Object"),
                 r("Expr").sep_by_trailing("Comma").delim("LS","RS").node("List"),r("Expr").delim("L","R").node("Parenthesized")]),
             prefix: [prefix(80,"Minus","Unary"),prefix(80,"Bang","Unary"),prefix(80,"Optional","OptionalTrait")],
             infix: [left(5,"Pipe","Pipeline"),left(10,"Or","Binary"),left(20,"And","Binary"),
@@ -64,9 +67,9 @@ pub def grammar: par::CompiledGrammar = par::define_grammar({
         rule("Children",r("Child").sep_by_trailing("Comma").delim("LS","RS")),
         # Each branch has the same TreeNodes type as the enclosing sequence.
         rule("Conditional",seq([
-            t("If"),seq([t("Let"),expect("Some"),r("Name").node("PatternName").delim("L","R"),expect("Eq")]).opt(),
-            r("Expr").req().node("Condition"),r("Children").req().node("ThenChildren"),
-            expect("Else"),r("Children").req().node("ElseChildren"),
+            t("If"),seq([t("Let"),expect("Some"),r("Name").field("pattern").delim("L","R"),expect("Eq")]).opt(),
+            r("Expr").field("condition").req(),r("Children").field("then_branch").req(),
+            expect("Else"),r("Children").field("else_branch").req(),
         ])),
     ],
 });

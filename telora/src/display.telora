@@ -1,5 +1,7 @@
-use crate::syntax::{grammar};
-use std::parser as par;
+use crate::syntax::{NodeKind,LiteralNode};
+use crate::expression as ex;
+use crate::expression::{kind,bare,required};
+use crate::binding::{declarations};
 use std::parser::{CstNode,CstTree};
 use std::array as array;
 use std::json as json;
@@ -38,15 +40,8 @@ pub def require: Fn(q::Shape,String,String) -> () = fn(row,component,attribute) 
     }
 };
 
-def kind: Fn(CstNode) -> String = fn(n) {par::node_kind_name(grammar,n)};
-def bare: Fn(CstNode) -> CstNode = fn(n) {
-    let parts = par::child_nodes(n);
-    if (kind(n) == "Expr" || kind(n) == "Argument" || kind(n) == "Parenthesized") && array::length(parts) == 1 {
-        bare(parts[0])
-    } else {n}
-};
 def label: Fn(CstTree,CstNode) -> String = fn(t,n) {
-    let raw = string::join(array::map(par::all_token_indices(t,n),fn(i) {par::token_text(t,i)}),"");
+    let raw = ex::text(t,n);
     if string::starts_with(raw,"\"") {json::decode@[String](raw).unwrap!()} else {raw}
 };
 def column: Fn(q::Shape,String) -> q::ResultColumn = fn(row,key) {
@@ -56,9 +51,10 @@ def column: Fn(q::Shape,String) -> q::ResultColumn = fn(row,key) {
 };
 def selector: Fn(CstTree,CstNode) -> String = fn(t,node) {
     let n = bare(node);
-    let parts = par::child_nodes(n);
-    if kind(n) == "FieldAccess" && kind(parts[0]) == "Current" {label(t,parts[1])}
-    else if kind(n) == "Literal" {text(t,n,"column selector")} else {fail!("expected a column selector")}
+    if kind(n) == NodeKind::FieldAccess {
+        let field = ex::access(t,n);
+        if kind(field.base) == NodeKind::Current {label(t,field.name)} else {fail!("expected a column selector")}
+    } else if kind(n) == NodeKind::Literal {text(t,n,"column selector")} else {fail!("expected a column selector")}
 };
 pub type ConstantCheck = Fn(CstNode) -> (CheckedExpression(Int),String);
 type Input = struct {constant:ConstantCheck,tree:CstTree, row:q::Shape, component:String, resolve:Fn(CstNode) -> Option(q::Shape)};
@@ -80,33 +76,30 @@ def needed: Fn(Options,String,String) -> CstNode = fn(opts,key,where) {
 # Static configuration references can only point to earlier data declarations.
 def config: Fn(CstTree,CstNode) -> CstNode = fn(t,node) {
     let n = bare(node);
-    if kind(n) != "Key" && (kind(n) != "PathName" || array::length(par::child_nodes(n)) != 1) {n} else {
+    if kind(n) != NodeKind::Key && !ex::simple_path(t,n) {n} else {
         let name = label(t,n);
-        let decl = array::find(par::child_nodes(t.root),fn(d) {
-            let item = par::child_nodes(d)[0];
-            d.end <= n.start && kind(item) == "DataDecl" && label(t,par::child_nodes(item)[0]) == name
+        let decl = array::find(declarations(t),fn(d) {
+            d.syntax().node.end <= n.start && match d.data_decl() {
+                Some(data) => required(data.name()).non_trivia_text() == name,None => False
+            }
         });
         match decl {
             None => n,
-            Some(d) => {
-                let parts = par::child_nodes(par::child_nodes(d)[0]);
-                config(t,parts[array::length(parts)-1])
-            },
+            Some(d) => config(t,required(required(d.data_decl()).expr()).syntax().node)
         }
     }
 };
-def entries: Fn(CstTree,Array(CstNode),String) -> Options = fn(t,nodes,where) {
-    let opts = array::map(nodes,fn(n) {
-        let parts = par::child_nodes(n);
-        {key:label(t,parts[0]),value:bare(parts[array::length(parts)-1])}.ty!(Entry)
-    });
+def entries: Fn(Options,String) -> Options = fn(opts,where) {
     unique(array::map(opts,fn(e) {e.key}),where);
     opts
 };
 def record: Fn(CstTree,CstNode,String,Array(String)) -> Options = fn(t,node,where,keys) {
     let n = config(t,node);
-    if kind(n) != "Object" {fail!(`\{where} requires a static record`)} else { () };
-    let opts = entries(t,par::child_nodes(n),where);
+    if kind(n) != NodeKind::Object {fail!(`\{where} requires a static record`)} else { () };
+    let opts = entries(array::map(ex::fields(t,n),fn(f) {
+        let value = match f.value {Some(v) => bare(v),None => f.key};
+        {key:label(t,f.key),value}.ty!(Entry)
+    }),where);
     array::fold(opts,(),fn(acc,e) {
         if keys != [] && !has(keys,e.key) {fail!(`unknown \{where} option \{e.key}`)} else { () }
     });
@@ -114,12 +107,13 @@ def record: Fn(CstTree,CstNode,String,Array(String)) -> Options = fn(t,node,wher
 };
 def items: Fn(CstTree,CstNode,String) -> Array(CstNode) = fn(t,node,where) {
     let n = config(t,node);
-    if kind(n) != "List" || par::child_nodes(n) == [] {fail!(`\{where} requires a nonempty list`)}
-    else {array::map(par::child_nodes(n),bare)}
+    let values = if kind(n) == NodeKind::List {ex::items(t,n)} else {[]};
+    if values == [] {fail!(`\{where} requires a nonempty list`)}
+    else {array::map(values,bare)}
 };
 def text: Fn(CstTree,CstNode,String) -> String = fn(t,node,where) {
     let n = config(t,node);
-    if kind(n) == "Literal" && string::starts_with(par::token_text(t,par::child_token_indices(t,n)[0]),"\"") {label(t,n)}
+    if kind(n) == NodeKind::Literal && required(LiteralNode::cast(ex::view(t,n))).string_tok() != None {label(t,n)}
     else {fail!(`\{where} requires static text`)}
 };
 def nonempty: Fn(CstTree,CstNode,String) -> String = fn(t,node,where) {
@@ -140,7 +134,7 @@ def mapping: Fn(Input,CstNode,Bool) -> String = fn(ctx,node,number) {
 # consumer decides whether the codomain must specifically be String.
 pub def lookup_type: Fn(CstTree,CstNode,CheckedExpression(Int),ConstantCheck) -> CheckedExpression(Int) = fn(t,source,target,constant) {
     let pairs = array::map(items(t,source,"lookup entries"),fn(item) {
-        if kind(item) != "Object" {fail!("lookup entries require value and label")} else { () };
+        if kind(item) != NodeKind::Object {fail!("lookup entries require value and label")} else { () };
         let pair = record(t,item,"lookup entry",["value","label"]);
         let (key,id) = constant(needed(pair,"value","lookup entry"));
         let (output,_) = constant(needed(pair,"label","lookup entry"));
@@ -158,31 +152,30 @@ pub type LabelPlan = struct {field:String,source:Option(String),key_column:Strin
 def lookup: Fn(Input,String,CstNode) -> LabelPlan = fn(ctx,key,node) {
     let t = ctx.tree;
     let expr = bare(node);
-    let n = if kind(expr) == "Pipeline" {
-        let steps = par::child_nodes(expr);
-        let call = bare(steps[1]);
-        let parts = par::child_nodes(call);
-        if kind(call) != "Call" || label(t,parts[0]) != "unwrap_or" || array::length(par::child_nodes(parts[1])) != 1 {
-            fail!("label fallback requires unwrap_or(text)")
-        } else { () };
-        let fallback = text(t,par::child_nodes(parts[1])[0],"label fallback");
-        bare(steps[0])
-    } else {expr};
-    let parts = par::child_nodes(n);
-    if kind(n) != "Macro" {fail!("expected $.field.lookup!(labels)")} else { () };
-    let args = par::child_nodes(parts[1]);
-    let method = kind(parts[0]) == "FieldAccess";
-    let callee = par::child_nodes(parts[0]);
-    let name = if method {label(t,callee[1])} else {label(t,parts[0])};
-    let offset = if method {0} else {1};
-    if name != "lookup" || array::length(args) < offset+1 || array::length(args) > offset+2 {fail!("invalid label arguments")} else { () };
-    let field = if method {bare(callee[0])} else {bare(args[0])};
-    if kind(field) != "FieldAccess" || selector(t,field) != key {fail!("lookup field must match its label key")} else { () };
-    let source = bare(args[offset]);
+    let n = match ex::pipeline(t,expr) {
+        None => expr,
+        Some((input,step)) => {
+            let target = bare(step);
+            if kind(target) != NodeKind::Call {fail!("label fallback requires unwrap_or(text)")} else { () };
+            let call = ex::invocation(t,target);
+            if call.name != "unwrap_or" || array::length(call.args) != 1 {
+                fail!("label fallback requires unwrap_or(text)")
+            } else { () };
+            let fallback = text(t,call.args[0],"label fallback");
+            bare(input)
+        }
+    };
+    if kind(n) != NodeKind::Macro {fail!("expected $.field.lookup!(labels)")} else { () };
+    let call = ex::invocation(t,n);
+    let args = call.args;
+    if call.name != "lookup" || array::length(args) < 2 || array::length(args) > 3 {fail!("invalid label arguments")} else { () };
+    let field = bare(args[0]);
+    if kind(field) != NodeKind::FieldAccess || selector(t,field) != key {fail!("lookup field must match its label key")} else { () };
+    let source = bare(args[1]);
     let target = column(ctx.row,key).scalar;
     match (ctx.resolve)(source) {
         None => {
-            if array::length(args) != offset+1 {fail!("label columns require a table")} else { () };
+            if array::length(args) != 2 {fail!("label columns require a table")} else { () };
             let output = lookup_type(t,source,target,ctx.constant);
             if output.logical != "String" {fail!("display labels require String")} else { () };
             {field:key,source:None,key_column:"value",columns:[],same_viewport:False}.ty!(LabelPlan)
@@ -192,8 +185,8 @@ def lookup: Fn(Input,String,CstNode) -> LabelPlan = fn(ctx,key,node) {
             let source_key = if array::any(labels.columns,fn(c){c.name == "value"}) {"value"} else {key};
             let actual = column(labels,source_key).scalar;
             if actual.nullable || actual.logical != target.logical {fail!("incompatible label key type")} else { () };
-            let names = if array::length(args) == offset+1 {["label"]} else {
-                array::map(items(t,args[offset+1],"label columns"),fn(item) {text(t,item,"label column")})
+            let names = if array::length(args) == 2 {["label"]} else {
+                array::map(items(t,args[2],"label columns"),fn(item) {text(t,item,"label column")})
             };
             if array::any(names,fn(name) {column(labels,name).scalar.logical != "String"}) {
                 fail!("labels require String columns")
@@ -225,17 +218,17 @@ def allowed: Fn(Input,String) -> Bool = fn(ctx,key) {
 };
 def number: Fn(CstTree,CstNode,String) -> Float = fn(t,node,key) {
     let n = config(t,node);
-    let parts = par::child_nodes(n);
-    if kind(n) == "Literal" {
-        match string::parse@[Float](par::token_text(t,par::child_token_indices(t,n)[0])) {
+    if kind(n) == NodeKind::Literal {
+        match string::parse@[Float](ex::text(t,n)) {
             Ok(v) => v, Err(_) => fail!(`\{key} requires a number`),
         }
-    } else if kind(n) == "Unary" || kind(n) == "Binary" {
-        let op = par::token_text(t,par::child_token_indices(t,n)[0]);
-        let left = number(t,parts[0],key);
-        if kind(n) == "Unary" && op == "-" {-left}
-        else if kind(n) == "Binary" {
-            let right = number(t,parts[1],key);
+    } else if kind(n) == NodeKind::Unary || kind(n) == NodeKind::Binary {
+        let arithmetic = ex::invocation(t,n);
+        let op = arithmetic.name;
+        let left = number(t,arithmetic.args[0],key);
+        if kind(n) == NodeKind::Unary && op == "-" {-left}
+        else if kind(n) == NodeKind::Binary {
+            let right = number(t,arithmetic.args[1],key);
             match op {"+" => left+right,"-" => left-right,"*" => left*right,_ => fail!("invalid static arithmetic")}
         } else {fail!("invalid numeric option")}
     } else {fail!(`\{key} requires a static number`)}
@@ -248,7 +241,7 @@ def number_in: Fn(CstTree,Entry,Float,Float) -> () = fn(t,e,low,high) {
 };
 def choice: Fn(CstTree,Entry,Array(String)) -> () = fn(t,e,values) {
     let n = config(t,e.value);
-    if kind(n) != "PathName" || !has(values,label(t,n)) {fail!(`invalid \{e.key} option`)} else { () }
+    if kind(n) != NodeKind::PathName || !has(values,label(t,n)) {fail!(`invalid \{e.key} option`)} else { () }
 };
 def metric: Fn(Input,CstNode,Bool) -> (String,String,String) = fn(ctx,n,wide) {
     let t = ctx.tree;
@@ -326,7 +319,7 @@ def chart: Fn(Input,Options) -> Array(String) = fn(ctx,opts) {
     if mode == "Axis::Time" && !instant(column(ctx.row,x).scalar) {fail!("Axis::Time requires Instant")} else { () };
     if mode == "Axis::Value" && !numeric(column(ctx.row,x)) {fail!("Axis::Value requires numeric x")} else { () };
     let wide = if c == "MultiBarChart" {Some(needed(opts,"metrics",c))} else {
-        match get(opts,"series") {Some(n) => if kind(config(t,n)) == "List" {Some(n)} else {None},None => None}
+        match get(opts,"series") {Some(n) => if kind(config(t,n)) == NodeKind::List {Some(n)} else {None},None => None}
     };
     let series = match wide {
         Some(list) => {
@@ -393,7 +386,9 @@ def scale: Fn(Input,q::ResultColumn,CstNode) -> () = fn(ctx,c,n) {
 };
 pub def validate: Fn(CstTree,CstNode,q::Shape,String,Fn(CstNode) -> Option(q::Shape),ZoneCheck,ConstantCheck) -> Array(LabelPlan) = fn(tree,element,row,component,resolve,zone,constant) {
     let ctx:Input = {tree,row,component,resolve,constant};
-    let attrs = entries(tree,par::child_nodes_named(grammar,element,"Attribute"),"attribute");
+    let attrs = entries(array::map(ex::element(tree,element).attributes(),fn(a) {
+        {key:required(a.name()).non_trivia_text(),value:bare(required(a.expr()).syntax().node)}.ty!(Entry)
+    }),"attribute");
     if component == "NetworkGraph" {
         let nodes = needed(attrs,"nodes",component);
         match resolve(nodes) {
