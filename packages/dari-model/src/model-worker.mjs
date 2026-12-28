@@ -4,6 +4,9 @@ import {encodeLocatedInput} from './located-input.mjs';
 import {TeloraWasm} from './telora-wasm.mjs';
 import {TeloraWasmGc} from './telora-wasm-gc.mjs';
 const state=workerData.buffer?new Int32Array(workerData.buffer,0,2):null,bytes=workerData.buffer?new Uint8Array(workerData.buffer,8):null;
+// Source workers read the generated model package. Published workers are self-contained.
+const hostUrl = new URL(import.meta.url.endsWith('/dari-model/src/model-worker.mjs')
+  ? '../dist/telora-host.wasm' : './telora-host.wasm', import.meta.url);
 let runtime,startupError;
 function finish(response,id){
  if(!state||!bytes){parentPort.postMessage({id,response});return;}
@@ -13,7 +16,7 @@ function finish(response,id){
 }
 try{
  runtime=workerData.wasmGc
-  ?new TeloraWasmGc(readFileSync(workerData.artifact),readFileSync(new URL('./telora-host.wasm',import.meta.url)))
+  ?new TeloraWasmGc(readFileSync(workerData.artifact),readFileSync(hostUrl))
   :new TeloraWasm(readFileSync(workerData.artifact));
 }catch(error){startupError=error;}
 parentPort.postMessage(startupError?{ready:false,error:startupError instanceof Error?startupError.message:String(startupError)}:{ready:true});

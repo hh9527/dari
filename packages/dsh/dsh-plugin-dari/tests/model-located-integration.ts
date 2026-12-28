@@ -29,7 +29,7 @@ try{
  const d=analyze(time,host.model).diagnostics[0];assert.equal(d.at,time.indexOf('"2026-'));assert.equal(d.end,d.at+'"2026-11-01T00:00:00Z"'.length);assert.match(d.message,/Cannot compare Instant and String/);
  check(good,host.model);assert.equal(original.member,'cpu_usage');
  // Exercise the actual Guest import/codec path, independent key/value spans and recovery.
- const runtime=new TeloraWasmGc(readFileSync(artifact),readFileSync(new URL('../../../dari-model/src/telora-host.wasm',import.meta.url))),input={method:'transform',input:{intent:recorded.wire,dialect:'Sqlite'}};
+ const runtime=new TeloraWasmGc(readFileSync(artifact),readFileSync(new URL('../../../dari-model/dist/telora-host.wasm',import.meta.url))),input={method:'transform',input:{intent:recorded.wire,dialect:'Sqlite'}};
  const malformed=structuredClone(input);malformed.input.intent.steps[index].body.fields[0].value.member=42;
  const path=['input','intent','steps',index,'body','fields',0,'value','member'];
  const offsets=new SourceOffsets(good),span=offsets.toBytes(good.indexOf('device.cpu_usage'),good.indexOf('device.cpu_usage')+'device.cpu_usage'.length)!;

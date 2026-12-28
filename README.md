@@ -14,7 +14,9 @@
 
 ## 开发与使用
 
-需要 Node.js 24 及以上版本。开发时按伞仓锁定的版本并排检出 `dari` 和 `lab-ontology`。`../lab-ontology/query` 负责 `query!` 内部语法、类型、证明请求和计划。构建会将该前端打进发行包。独立运行发行包无需源码目录。
+需要 Node.js 24 及以上版本。开发时按伞仓锁定的版本并排检出 `dari`、`telora` 和 `lab-ontology`。`../lab-ontology/query` 负责 `query!` 内部语法、类型、证明请求和计划。构建会将该前端打进发行包。独立运行发行包无需源码目录。
+
+构建和测试使用 `just`、Rust 与 `rustup target add wasm32-unknown-unknown` 安装的目标。默认调用相邻 Telora 的 `just build-host-wasm`，也可通过 `TELORA_HOST_WASM` 传入伞仓从配套 Telora 构建的绝对路径。源码 worker 从 `packages/dari-model/dist/` 读取 Host，CLI 和 DSH 插件从各自发布目录的 worker 旁加载同一文件。
 
 ```sh
 npm ci

@@ -176,7 +176,7 @@ console.log('artifact loader security OK');
 if(process.argv[2]){
  const {readFileSync}=await import('node:fs');
  const {TeloraWasmGc}=await import('../packages/dari-model/src/telora-wasm-gc.mjs');
- const compiler=new TeloraWasmGc(readFileSync(process.argv[2]),readFileSync(new URL('../packages/dari-model/src/telora-host.wasm',import.meta.url)));
+ const compiler=new TeloraWasmGc(readFileSync(process.argv[2]),readFileSync(new URL('../packages/dari-model/dist/telora-host.wasm',import.meta.url)));
  const source=readFileSync(new URL('../../../tests/dari-cases/D1-025/ok-consumed-time-row.dari',import.meta.url),'utf8');
  const response:any=compiler.request('ontology/model',{method:'dari.compile',input:{source,dialect:'Sqlite'}});
  const generated=response.ok?.artifact;
