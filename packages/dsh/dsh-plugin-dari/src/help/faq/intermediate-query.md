@@ -22,3 +22,5 @@ answer tree! { Answer [UseValue(ref = total), Table(data = page)] };
 普通表读回宿主时须证明至多 100 行。直接展示明细须先 `project`，再按需要排序并用 `fit_to_view()` 分页。只有业务要求取前 N 行时才用 `top(N)`，放在公共查询中会同时缩小统计范围。
 
 `connect` 和 `exists` 的参照输入保留普通关系计划。`fit_to_view()` 和 `pivot()` 放在单独的展示分支。详见 `ops::fit_to_view` 和 `syntax::query!`。
+
+未被引用的顶层查询也会校验。交付前删除未使用的声明，保留的独立结果应有可证明的行数上界或使用视口分页。

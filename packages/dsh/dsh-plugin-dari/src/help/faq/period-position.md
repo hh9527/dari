@@ -1,6 +1,6 @@
 # 如何按当地钟点、星期或月份跨周期对齐？
 
-用 `ops::time_bucket` 的 HourOfDay、DayOfWeek 或 MonthOfYear 生成周期内位置。
+标量计算可调用 `time_bucket(t, BucketUnit::HourOfDay, zone)`，也可选 DayOfWeek 或 MonthOfYear。详情见知识卡 `ops::time_bucket`。
 
 逐日比较同一钟点时同时保留日期和钟点。只按钟点分组会把各日同一钟点的采样合并，夏令时回拨的重复钟点也归入同一组。
 

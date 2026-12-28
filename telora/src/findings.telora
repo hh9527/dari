@@ -110,7 +110,15 @@ pub def collect: Fn(CstTree,Array(Declaration),Array(Inference),q::ProgramResult
                 Some(o) => {
                     let ds = array::map(o.diagnostics,fn(x) {
                         let (start,stop) = span();
-                        model_issue(x,Some(d.name),start,stop)
+                        let issue = model_issue(x,Some(d.name),start,stop);
+                        if issue.code == "remote-row-bound" && !array::any(bindings,fn(other) {
+                            other.symbol.at != decl.symbol.at && array::any(other.references,fn(r) {
+                                r.target == Some(decl.symbol.at) || r.external_candidate == Some(decl.symbol.at)
+                            })
+                        }) {
+                            let suggestion = match issue.suggestion {Some(s) => s,None => ""};
+                            issue <~ {suggestion:Some(`该声明未被下游引用时可直接删除。\{suggestion}`)}
+                        } else {issue}
                     });
                     match o.result {
                         None => ds,
