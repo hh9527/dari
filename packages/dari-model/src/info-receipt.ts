@@ -294,7 +294,7 @@ ${manual.body}`);
           return enumHint(member)??member.variants.length+' 个取值，完整清单见 `'+type+'` 的 info';
         }
         const dimensions:readonly GroupingDimension[] = c.dimensions??[];
-        if(dimensions.some(d=>d.temporal))details.push('分桶调用写 `time_bucket(...)`，时间粒度与周期位置见知识卡 `ops::time_bucket`。');
+        if(dimensions.some(d=>d.temporal))details.push('时间粒度与周期位置见 `ops::time_bucket`。');
         if(dimensions.length){
           details.push('', '### 分组维度', '');
           for(const dimension of dimensions){

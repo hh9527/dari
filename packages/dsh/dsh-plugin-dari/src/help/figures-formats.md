@@ -32,4 +32,4 @@ answer tree! { Answer [
 
 `LineChart` 和 `AreaChart` 从字段类型推导横轴：`Instant` 为连续时间轴，`LocalDate` 或 `String` 为类别轴，普通数值为数值轴。需要显式选择时，可将 `x_axis` 设为 `Axis::Time`、`Axis::Category` 或 `Axis::Value`；`Time` 要求 `Instant`，`Value` 要求数值。轴标签、axis pointer、tooltip 与交付数据采用同一时间格式；原始输入仍保留在 SVG 元数据。显式长表多序列的类别轴格式若把不同瞬时值压成同一标签会报错，避免坐标歧义；单序列与宽表多序列仍逐行保留重复标签。
 
-本地日期计算见 `ops::date_of`，分桶调用写 `time_bucket(...)`，用法见知识卡 `ops::time_bucket`。
+本地日期计算见 `ops::date_of`，分桶见 `ops::time_bucket`。
