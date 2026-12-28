@@ -10,6 +10,7 @@ use std::dict as dict;
 use std::json as json;
 use std::parser::{CstTree,CstNode,SyntaxNode};
 use crate::expression::{required,view};
+use ontology::diagnostics as diag;
 use std::string as string;
 use std::value::{Value};
 
@@ -100,6 +101,17 @@ def call_expression: Fn(Operation) -> Value = fn(op) {
         call_node(op.callee.span().0,op.span.1,op.span.0,"union_all!",[])
     } else { lower_call(op) }
 };
+def starts_query: Fn(SyntaxNode) -> Bool = fn(node) {
+    let n = bare(node);
+    match kind(n) {
+        NodeKind::Pipeline => starts_query(chain(n,NodeKind::Pipeline)[0]),
+        NodeKind::Parenthesized => starts_query(required(required(ParenthesizedNode::cast(n)).expr()).syntax()),
+        NodeKind::QueryExpr => True,
+        NodeKind::Call => operation(n).callee.non_trivia_text() == "from",
+        NodeKind::Macro => operation(n).callee.non_trivia_text() == "from_union",
+        _ => False,
+    }
+};
 def lower_call: Fn(Operation) -> Value = fn(op) {
     let postfix = op.is_macro && kind(op.callee) == NodeKind::FieldAccess;
     let target = if postfix {
@@ -122,6 +134,12 @@ def lower_call: Fn(Operation) -> Value = fn(op) {
         let arg = entry.1;
         let head = union && entry.0 == 0;
         let term = required(arg.expr()).syntax();
+        if raw == "exists" && entry.0 == 0 && starts_query(term) {
+            let (start,stop) = term.span();
+            fail!(diag::at(ast("argument",start,stop,[]),"exists-inline-query","exists does not accept an inline query",
+                "右侧集合需要独立的查询声明。",
+                "将子查询提取为顶层 data right = query! { ... };，再用 exists(left.key, right.key) 或按完整身份使用 exists(right)。"))
+        } else { () };
         let value = if head { union_type(term) } else { expression(term,inner) };
         match arg.name() {
             None => value,
