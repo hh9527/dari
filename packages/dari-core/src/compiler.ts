@@ -17,7 +17,7 @@ export const editorFunctions=[
  'distinct','top_per','wide_per','truncate_per','pivot','include_empty',
  'input','table','count','count_distinct','count_if','sum','avg','min','max','lookup!','convert!','unwrap_or','or',
  'deny_none','allow_none','is_some','is_none','is_empty','map_opt','ratio','growth_rate','difference',
- 'round','concat','case_when','contains','not_contains','starts_with','ends_with','contains_exact','starts_with_exact','ends_with_exact','in_subnet','not_in_subnet',
+ 'round','concat','case_when','least','greatest','contains','not_contains','starts_with','ends_with','contains_exact','starts_with_exact','ends_with_exact','in_subnet','not_in_subnet',
  'instant_from_epoch_millis','milliseconds','seconds','minutes','hours','days',
  'time_bucket','fixed_bucket','time_window',
  ...Object.keys(calendarFunctions)

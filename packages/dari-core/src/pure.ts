@@ -171,6 +171,10 @@ export function createPure(types:ReadonlyMap<string,Type>=new Map(),functions?:H
         if (b !== undefined && (!Number.isInteger(b) || b<0 || b>15)) throw Error('round precision must be 0..15');
         return a === null ? null : Number(a.toFixed(b??0));
       case 'concat': return args.includes(null) ? null : args.join('');
+      case 'least': case 'greatest': {
+        if (a === null || b === null) return null;
+        return binary(name === 'least' ? '<=' : '>=', a, b, action) ? a : b;
+      }
       case 'lookup': case 'lookup!':
         if (a === null) return null;
         for (const entry of b) if (binary('==',field(entry,'value'),a)) return field(entry,'label');
