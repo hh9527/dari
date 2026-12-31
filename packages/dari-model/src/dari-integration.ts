@@ -138,6 +138,31 @@ function fileImplementationId(path:string,dialect:ModelDialect){
 
 // Only internal worker messages supply compiled programs. Never interpret a
 // client-provided service request as a plan or as a codec registration.
+export function finalizeBoundaryTie(rawRows:SqlRow[],columns:{name:string}[],spec?:{limit:number;keys:string[];display_keys:string[]}):{rows:SqlRow[];boundaryTie?:BoundaryTieResult}{
+  if(!spec)return {rows:rawRows,boundaryTie:undefined};
+  const hasExtra=rawRows.length>spec.limit;
+  const tied=hasExtra&&spec.keys.every(key=>{
+   const rowA=rawRows[spec.limit-1];
+   const rowB=rawRows[spec.limit];
+   if(!Object.prototype.hasOwnProperty.call(rowA,key)||rowA[key]===undefined){
+    throw Error(`Boundary tie probe missing column '${key}' at rank ${spec.limit}`);
+   }
+   if(!Object.prototype.hasOwnProperty.call(rowB,key)||rowB[key]===undefined){
+    throw Error(`Boundary tie probe missing column '${key}' at rank ${spec.limit+1}`);
+   }
+   const a=rowA[key],b=rowB[key];
+   return (a===null&&b===null)||a===b;
+  });
+  const allowed=new Set(columns.map(c=>c.name));
+  const rows=rawRows.slice(0,spec.limit).map(row=>{
+   const keys=Object.keys(row);
+   if(keys.every(k=>allowed.has(k)))return row;
+   const cleaned:SqlRow={};
+   for(const k of keys)if(allowed.has(k))cleaned[k]=row[k];
+   return cleaned;
+  });
+  return {rows,boundaryTie:{tied,rank:spec.limit,keys:spec.display_keys}};
+}
 export function createExecution(options:Options,artifact:CompiledProgram,source?:string,implementationId?:string){
  const {dialect,connectionString}=configuration(options);
  // A pathless caller must supply a trusted identity from its compiler.
@@ -298,23 +323,6 @@ function executionPorts(options:Options,dialect:ModelDialect,connectionString:st
     metrics,
    };
   });
- }
- function finalizeBoundaryTie(rawRows:SqlRow[],columns:{name:string}[],spec?:{limit:number;keys:string[];display_keys:string[]}):{rows:SqlRow[];boundaryTie?:BoundaryTieResult}{
-  if(!spec)return {rows:rawRows,boundaryTie:undefined};
-  const hasExtra=rawRows.length>spec.limit;
-  const tied=hasExtra&&spec.keys.every(key=>{
-   const a=rawRows[spec.limit-1][key],b=rawRows[spec.limit][key];
-   return (a==null&&b==null)||a===b;
-  });
-  const allowed=new Set(columns.map(c=>c.name));
-  const rows=rawRows.slice(0,spec.limit).map(row=>{
-   const keys=Object.keys(row);
-   if(keys.every(k=>allowed.has(k)))return row;
-   const cleaned:SqlRow={};
-   for(const k of keys)if(allowed.has(k))cleaned[k]=row[k];
-   return cleaned;
-  });
-  return {rows,boundaryTie:{tied,rank:spec.limit,keys:spec.display_keys}};
  }
  function candidateCount(rows:SqlRow[]){
   const count=rows[0]?.candidate_count;

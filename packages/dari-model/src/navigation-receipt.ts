@@ -68,7 +68,7 @@ export function renderRoutes(_args:unknown,value:
         ?`->${navRole} →`
         :`${forward?'--[':'<--['}${label(edge.relation)}${forward?']-->':']--'}`;
       lines.push(`- ${label(p.nodes[j])} ${edgeText} ${label(p.nodes[j+1])} · ${cardinality}${published?'':' · key: '+keyText(edge.key)}`);
-      const cov=value.unionCoverage?.[edge.relation];
+      const cov=value.unionCoverage?.[`${edge.from}\0${edge.relation}`]??value.unionCoverage?.[`${edge.to}\0${edge.relation}`];
       if(cov){
         const parts:string[]=[];
         if(cov.mapped?.length)parts.push('已建模：'+cov.mapped.map(s=>'`'+s+'`').join('、'));
@@ -93,8 +93,8 @@ export function renderRoutes(_args:unknown,value:
       hasPriority:p.edges.some(edge=>edge.relationKind==='priority'),
       hasSubsetFilter:Boolean(p.filters?.length),
       mappedMembers:[],
-      absentMembers:[...new Set(p.edges.flatMap(edge=>value.unionCoverage?.[edge.relation]?.absent??[]))],
-      unmodeledMembers:[...new Set(p.edges.flatMap(edge=>value.unionCoverage?.[edge.relation]?.unmodeled??[]))],
+      absentMembers:[...new Set(p.edges.flatMap(edge=>(value.unionCoverage?.[`${edge.from}\0${edge.relation}`]??value.unionCoverage?.[`${edge.to}\0${edge.relation}`])?.absent??[]))],
+      unmodeledMembers:[...new Set(p.edges.flatMap(edge=>(value.unionCoverage?.[`${edge.from}\0${edge.relation}`]??value.unionCoverage?.[`${edge.to}\0${edge.relation}`])?.unmodeled??[]))],
     };
     if(p.edges.length>=1){
       if(summary.canExpand)lines.push('- 扩行提示：沿途存在多对端（0..* / 1..*）步，展开后单条来源主体可能占多行。');

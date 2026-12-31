@@ -132,10 +132,14 @@ export async function routesByDatasetSymbol(
     for (const ds of Object.values(contractModel.datasets)) datasetSymbolById.set(ds.id, ds.symbol);
   }
   const dsLabel = (id: string) => datasetSymbolById.get(id) ?? labels['datasets/' + encodeURIComponent(id)] ?? (typeof graph.datasets?.[id]?.symbol === 'string' ? graph.datasets[id].symbol as string : undefined) ?? id;
+  const unionsById = new Map((graph.abstractDatasetUnions ? [...graph.abstractDatasetUnions.values()] : []).map(u => [u.id, u]));
   for (const path of data.paths) {
     for (const edge of path.edges) {
-      if (unionCoverage[edge.relation]) continue;
-      for (const union of graph.abstractDatasetUnions?.values() ?? []) {
+      for (const endpointId of [edge.from, edge.to]) {
+        const union = unionsById.get(endpointId);
+        if (!union) continue;
+        const covKey = `${union.id}\0${edge.relation}`;
+        if (unionCoverage[covKey]) continue;
         const rel = union.relations?.find(r => r.symbol === edge.relation);
         if (!rel) continue;
         const byMember = new Map(rel.members.map(m => [m.dataset, m]));
@@ -149,7 +153,7 @@ export async function routesByDatasetSymbol(
           else mapped.push(dsLabel(id));
         }
         if (absent.length || unmodeled.length || (mapped.length && mapped.length < union.datasets.length)) {
-          unionCoverage[edge.relation] = {mapped, absent, unmodeled};
+          unionCoverage[covKey] = {mapped, absent, unmodeled};
         }
       }
     }
@@ -208,7 +212,7 @@ export async function routesByDatasetSymbol(
       if (edge.hasGuard || edge.guard !== null) hasGuard = true;
       if (edge.relationKind === 'disj') hasDisj = true;
       if (edge.relationKind === 'priority') hasPriority = true;
-      const cov = unionCoverage[edge.relation];
+      const cov = unionCoverage[`${edge.from}\0${edge.relation}`] ?? unionCoverage[`${edge.to}\0${edge.relation}`];
       if (cov) {
         for (const m of cov.mapped) mapped.add(m);
         for (const m of cov.absent) absent.add(m);
