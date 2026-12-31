@@ -64,7 +64,9 @@ export function integrateModel(options:Options,{dialect,connectionString}:Return
   return {artifact:sealArtifact(runtimeLayout(program,generated),generated,dialect,bridge.contract.codec_descriptors,bridge.codecs),summary:summary(program,generated)};
  }
  return {...execution,checker,checkProgram,compileWithSummary,checkSummary(source:string){
-  const {program,generated}=checked(source);
+  if(typeof source!=='string'||Buffer.byteLength(source)>262144)throw Error('Expected source up to 256 KiB');
+  const {program,generated}=frontendProgram(source,bridge,settings,undefined,undefined,true);
+  if(!generated)throw Error('Missing generated program');
   validateArtifact(generated,{contract_id:checker.contractId,dialect});
   return summary(program,generated);
  },previewProgram(source:string){

@@ -142,7 +142,7 @@ if (parentPort && workerData?.dariModelWorker === true) {
         dialect: workerData.dialect,
         checkOnly: true,
       });
-      handle ??= createServiceHandler({...integration, checkSummary: source => prepare(source).summary});
+      handle ??= createServiceHandler({...integration, checkSummary: source => cache.get(source)?.summary ?? integration!.checkSummary(source)});
       if (request.method !== 'check' && request.method !== 'inspect' && request.method !== 'prepare') throw Error('Invalid model worker method');
       if (request.method === 'prepare') {
         const artifact = prepare(request.source).artifact;

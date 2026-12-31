@@ -434,9 +434,21 @@ export async function buildModelSession(request:RequestModel,implementationId:st
         return {type,intent,plan:{...plan,constants,parameterTypes},dependencies,parameters,references,warnings};
     }
     const bind=createBinder(dialect);
-    function frontend(source:string,fragment=false){
+    function frontend(source:string,mode:'compile'|'check'|'analyze'|boolean=false){
+        const kind=mode===true?'analyze':mode===false?'compile':mode;
+        const method=kind==='check'?'dari.check':kind==='analyze'?'dari.analyze':'dari.compile';
+        const fallback=kind==='check'?'dari.compile':kind==='analyze'?'dari.queries':undefined;
         const start=performance.now();
-        try{return request('ontology/model',{method:fragment?'dari.queries':'dari.compile',input:{source,dialect}});}
+        try{
+            try{return request('ontology/model',{method,input:{source,dialect}});}
+            catch(err){
+                const msg=err instanceof Error?err.message:String(err);
+                if(fallback&&/unknown.*method|unsupported.*method|dispatch/i.test(msg)){
+                    return request('ontology/model',{method:fallback,input:{source,dialect}});
+                }
+                throw err;
+            }
+        }
         finally{
             const samples=stats.checkMs;
             samples.push(performance.now()-start);

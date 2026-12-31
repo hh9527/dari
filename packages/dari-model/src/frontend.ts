@@ -33,10 +33,10 @@ type Analysis={hints?:{stop:number;source:{at:number;dataset:string;row:string|n
 
 // Deserialize the result of one complete compiler request. No lookup here may
 // call back into the model, acquire a database or evaluate a runtime value.
-export function frontendProgram(source:string,bridge:Bridge,settings:CheckOptions,editorTypes?:Map<string,Type>,sourceHints?:SourceHints):{program:AnalysisLayout;generated?:Generated} {
+export function frontendProgram(source:string,bridge:Bridge,settings:CheckOptions,editorTypes?:Map<string,Type>,sourceHints?:SourceHints,checkOnly=false):{program:AnalysisLayout;generated?:Generated} {
  const {model}=bridge;
  const fragment=editorTypes!==undefined;
- const {hints,parsed,artifact,issues,batch}:Analysis=bridge.frontend(source,fragment);
+ const {hints,parsed,artifact,issues,batch}:Analysis=bridge.frontend(source,fragment?'analyze':checkOnly?'check':'compile');
  if(parsed.contract_id!==model.contractId)throw Error('Unexpected program contract');
  const offsets=new SourceOffsets(source);
  if(sourceHints)for(const {source:hint,stop} of hints??[]){
