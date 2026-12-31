@@ -346,7 +346,7 @@ try {
     const e2eSrc = `
       data alarms = query! {
         from(ic::CURRENT_ALARM as a)
-        |> project({ csn: a.alarm_sequence_number, name: a.alarm_name })
+        |> project({ csn: a.csn, name: a.alarm_name })
         |> order_by(asc($.csn))
         |> fit_to_view()
       };

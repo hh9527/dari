@@ -29,7 +29,7 @@ try {
  const requests=['syntax::query!', 'ops::connect', 'ops::exists', 'faq::INTERMEDIATE_QUERY', 'faq::KEEP_ZERO'];
  const response=await call('dari_kg_info',{ids:requests});
  assert.deepEqual(response.data.manuals.map((entry:any)=>entry.id),requests);
- assert.match(response.data.manuals[3].body,/全量/);
+ assert.match(response.data.manuals[3].body,/所有命中记录/);
  assert.match(response.data.manuals[4].body,/allow_none/);
  const redirected=await call('dari_kg_info',{ids:['syntax::query_remote!']});
  assert.equal(redirected.data.manuals[0].body,response.data.manuals[0].body);
