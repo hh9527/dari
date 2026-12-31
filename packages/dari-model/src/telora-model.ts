@@ -516,7 +516,7 @@ export function createBinder(dialect:ModelDialect){
                 }
                 if(constant===undefined&&parameter===undefined){
                     if(!positional||token!=='?')return token;
-                    if(occurrences>=allocated.length)throw Error('Model transform contradicts published UQL bindings');
+                    if(occurrences>=allocated.length)throw Error(`UQL binding mismatch: SQL has more than ${allocated.length} positional '?' placeholders`);
                     append(allocated[occurrences++]);
                     return '?';
                 }
@@ -562,7 +562,7 @@ export function createBinder(dialect:ModelDialect){
                 positions.set(token,bindings.length);
                 return dialect==='Postgres'?'$'+bindings.length:'?';
                 });
-                if(positional&&occurrences!==allocated.length)throw Error('Model transform contradicts published UQL bindings');
+                if(positional&&occurrences!==allocated.length)throw Error(`UQL binding mismatch: SQL has ${occurrences} positional '?' placeholders but ${allocated.length} bindings`);
                 return sql;
             };
             const statement=(source:Statement)=>[...(source.prefix??[]),source]

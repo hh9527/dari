@@ -20,7 +20,7 @@ type Component = {
  checkedSortHeader?:{column:string;direction:string}; checkedValueLabels?:Record<string,unknown>;
  widgetId?:string; instanceKey?:string; zoom?:boolean;
 };
-import {renderDiagnostics as renderSourceDiagnostics,repairSuggestion,type Diagnostic} from './diagnostics.ts';
+import {renderDiagnostics as renderSourceDiagnostics,type Diagnostic} from './diagnostics.ts';
 import type {SqlRow} from './database.ts';
 import type {ModelExecutionPort} from './model.ts';
 import {storage} from './model.ts';
@@ -36,8 +36,7 @@ function renderDiagnostics(source:string,diagnostics:Diagnostic[],status:string)
   lines.push(`- [${owner}]: ${d.message.replace(/[\r\n]+/g,' ')}`);
   if(d.expression)lines.push('  表达式：'+d.expression);
   if(d.reason)lines.push('  原因：'+d.reason);
-  const suggestion=d.suggestion??repairSuggestion(d.message);
-  if(suggestion)lines.push('  修复建议：'+suggestion);
+  if(d.suggestion)lines.push('  修复建议：'+d.suggestion);
  }
  if(diagnostics.length>20)lines.push(`- 另有 ${diagnostics.length-20} 条错误`);
  return lines.join('\n');
@@ -435,13 +434,11 @@ function runtime(p:RuntimeProgram,inputs:Record<string,unknown>,execution:Execut
   }finally{dataScope=previous;}
  }
  function throwBindingDiagnostic(name:string,error:unknown):never {
-   if(error instanceof DeferredParameter)throw error;
-   const message=(error as Error).message,b=p.bindings.get(name);
-   if(!b||/^(SubmitFailed|CheckFailed)\n/.test(message))throw error;
-   const contract=/Model (transform contradicts|result exceeds|result Schema does not match)|projection does not match|contract changed|no such function:|Unsupported SQL (function|expression)/i.test(message);
-   const at=b.pivotAt??b.at;
-   const input=module.manifest.nodes[name]?.reads.includes('inputs.'+name);
-   throw Error(renderDiagnostics(p.source,[{at,message,stage:'runtime',asset:b.owner??name,code:contract?'runtime-contract':input?'runtime-input':'runtime-value',...(contract?{reason:'运行实现或结果违背检查期已证明的契约',suggestion:'核对模型及宿主版本并修复实现；不要通过放宽类型或上界掩盖此错误'}:input?{reason:'运行期输入不符合声明的类型或编码',suggestion:'核对输入字段、业务类型编码及可空性；不要修改 Schema 来掩盖错误值'}:{})}],'SubmitFailed'));
+  if(error instanceof DeferredParameter)throw error;
+  const message=(error as Error).message,b=p.bindings.get(name);
+  if(!b||/^(SubmitFailed|CheckFailed)\n/.test(message))throw error;
+  const at=b.pivotAt??b.at;
+  throw Error(renderDiagnostics(p.source,[{at,message,stage:'runtime',asset:b.owner??name}],'SubmitFailed'));
  }
  async function tableCounts(name:string):Promise<{fetched_count:number;total_count:number}>{
   const rows=await binding(name),fetched_count=rows.length;

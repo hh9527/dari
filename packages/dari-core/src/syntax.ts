@@ -33,7 +33,7 @@ export function parse(source:string,findings?:Fault[]):Node[]{
    const t=ts[state.pos],name=ident(),attrs:Node[]=[];let invalid=false;
    if(is('(')){
     const open=state.pos;
-    try{take();while(!is(')')){const a=take();if(a.kind!=='id')throw new Fault('Expected attribute name',a.at);if(is(':'))throw new Fault('Node attributes use "=", not ":"; write '+name+'('+a.text+' = ...)',ts[state.pos].at);need('=');const start=ts[state.pos].at,value=expr(),end=ts[state.pos-1];attrs.push({k:'field',name:a.text,value,sourceText:source.slice(start,end.at+end.text.length),at:a.at});if(!eat(','))break;}need(')');}
+    try{take();while(!is(')')){const a=take();if(a.kind!=='id')throw new Fault('Expected attribute name',a.at);if(is(':'))throw new Fault('Node attributes use "=", not ":"; write '+name+'('+a.text+' = ...)',ts[state.pos].at,{suggestion:'tree! 节点属性使用 =，例如 UseValue(ref = prepared)，对象字段才使用冒号'});need('=');const start=ts[state.pos].at,value=expr(),end=ts[state.pos-1];attrs.push({k:'field',name:a.text,value,sourceText:source.slice(start,end.at+end.text.length),at:a.at});if(!eat(','))break;}need(')');}
     catch(error){if(!findings||!(error instanceof Fault)||!skipAttributes(open))throw error;report(error);attrs.length=0;invalid=true;}
    }
    const nodes=is('[')?children():[];return{k:'element',name,attrs,children:nodes,invalid,at:t.at};
