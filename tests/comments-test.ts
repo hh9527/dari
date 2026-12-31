@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import {check} from '../packages/dari-core/src/compiler.ts';
 import {Fault,parse} from '../packages/dari-core/src/syntax.ts';
-const source='// 文档注释\r\ndata value = 6.0 / 2.0; // 行尾注释\r\n/* 块注释\r\n   多行 */ /**/ /***/ /* a*b/c */\r\ndata label = "https://example.com/#part /* text */";\nanswer tree! {Answer [UseValue(ref =value),p ["# 文本"]]}; // 文件末尾';
+const source='// 文档注释\r\ndata value = 6.0 / 2.0; // 行尾注释\r\n/* 块注释\r\n   /* 嵌套 /* 深层 */ 内层 */ 多行 */ /**/ /***/ /* a*b/c */\r\ndata label = "https://example.com/#part /* text */";\nanswer tree! {Answer [UseValue(ref =value),p ["# 文本"]]}; // 文件末尾';
 assert.equal(parse(source).length,3);
 assert(check(source).bindings.has('value'));
 assert.equal(parse('data label="a#b // c /* d */";')[0].value.value,'a#b // c /* d */');
 assert.throws(()=>parse('# old comment\ndata x = 1;'),Fault);
 assert.throws(()=>parse('data x = 1; /* unclosed'),(e:unknown)=>e instanceof Fault&&e.details.code==='unterminated-comment');
-console.log('Comments: //, /* */, CRLF, EOF, literals, division and rejection of #/unterminated /* passed');
+assert.throws(()=>parse('data x = 1; /* outer /* inner */'),(e:unknown)=>e instanceof Fault&&e.details.code==='unterminated-comment');
+assert.throws(()=>parse('data x = 1; /*/*/'),(e:unknown)=>e instanceof Fault&&e.details.code==='unterminated-comment');
+console.log('Comments: //, nested /* */, CRLF, EOF, literals, division and rejection of #/unterminated /* passed');
