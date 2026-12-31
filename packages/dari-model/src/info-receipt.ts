@@ -76,7 +76,8 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
     if(item.kind==='Measure'&&Array.isArray(facts.allowed_reductions)){
       const verbMap:Record<string,string>={Mean:'avg',Sum:'sum',Min:'min',Max:'max',Count:'count',CountDistinct:'count_distinct',Latest:'latest'};
       const formatted=facts.allowed_reductions.map((r:unknown)=>{const s=String(r);return verbMap[s]??s.toLowerCase();});
-      lines.push('# 声明允许归约 = '+(formatted.length?formatted.join(', '):'无'));
+      const stateNote=facts.allow_state==='forbidden'?'（显式禁止）':facts.allow_state==='undeclared'?'（未声明授权）':facts.allow_state==='explicit'?'（显式声明）':'';
+      lines.push('# 声明允许归约 = '+(formatted.length?formatted.join(', '):'无')+stateNote);
       if(!facts.allowed_reductions.includes('Sum'))lines.push('# 明确禁止：未声明 sum 归约（不提供 sum）');
       lines.push('# 需条件证明：当前分组和连接仍须保留合法观测贡献');
       if(Array.isArray(facts.additive_axes)&&facts.additive_axes.length){

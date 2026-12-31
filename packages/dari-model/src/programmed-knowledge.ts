@@ -339,6 +339,7 @@ export function buildKnowledgeFromData(data: Record<string, any>): ModelKnowledg
         ...(quant ? { quant } : {}),
         ...(typeof m.unit === 'string' && m.unit ? { unit: m.unit } : {}),
         ...(allowedReductions ? { allowed_reductions: allowedReductions } : {}),
+        ...(typeof m.allow_state === 'string' && m.allow_state ? { allow_state: m.allow_state } : {}),
         ...(typeof m.additive === 'boolean' ? { additive: m.additive } : {}),
         ...(additiveAxes && additiveAxes.length ? { additive_axes: additiveAxes } : {}),
         ...(m.computed_op ? { computed: { op: m.computed_op, left: m.computed_left, right: m.computed_right } } : {}),
