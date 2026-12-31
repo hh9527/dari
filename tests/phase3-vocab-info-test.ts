@@ -298,8 +298,8 @@ assert.match(skBrief, /成员概览/);
 assert.match(skBrief, /detail:"full"/);
 assert.ok(skBrief.length < skFull.length, `brief (${skBrief.length}) should be shorter than full (${skFull.length})`);
 
-// STORAGE_FC_SWITCH extension card
-const fcText = readIcCard([semanticId('datasets/storage_fc_switch')]);
+// FC_SWITCH extension card
+const fcText = readIcCard([semanticId('datasets/fc_switch')]);
 assert.match(fcText, /Extension/);
 assert.match(fcText, /port_count/);
 assert.match(fcText, /父集不自动获得这些字段/);
