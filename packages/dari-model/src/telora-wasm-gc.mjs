@@ -196,13 +196,15 @@ export class TeloraWasmGc {
      const kArr = model.__telora_gc_val_dict_keys_new(olen);
      const vArr = model.__telora_gc_val_dict_vals_new(olen);
      for (let i = 0; i < olen; i++) {
+      const kloc = view.getBigInt64(off, true);
+      off += 8;
       const klen = view.getUint32(off, true);
       off += 4;
       const kb = planBytes.subarray(off, off + klen);
       off += klen;
       const childIdx = view.getUint32(off, true);
       off += 4;
-      model.__telora_gc_val_dict_keys_set(kArr, i, allocGcStr(loc, kb));
+      model.__telora_gc_val_dict_keys_set(kArr, i, allocGcStr(kloc, kb));
       model.__telora_gc_val_dict_vals_set(vArr, i, built[childIdx]);
      }
      const dict = model.__telora_gc_val_dict_new(loc, kArr, vArr, olen);
