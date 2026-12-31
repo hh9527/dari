@@ -8,7 +8,7 @@ use std::parser::{CstTree};
 use std::parser as par;
 use std::diagnostics as reports;
 
-# Byte spans remain authoritative. Editor ranges use zero-based UTF-16 positions.
+// Byte spans remain authoritative. Editor ranges use zero-based UTF-16 positions.
 pub type Issue = struct {
     code:String, message:String, start_byte:Int, end_byte:Int, range:Option(par::LspRange),
     model:Bool, reason:Option(String), params:Option(Value), related:Array(reports::SourceRange),
@@ -30,7 +30,7 @@ pub def locate: Fn(String,Array(Issue)) -> Array(Issue) = fn(source,issues) {
     }
 };
 def site: Fn(CstTree,Int,String,String,String) -> Issue = fn(tree,at,name,code,message) {
-    # Exact lookup keeps a boundary on the right-hand token and EOF empty.
+    // Exact lookup keeps a boundary on the right-hand token and EOF empty.
     let stop = match tree.token_at_offset(at) {
         Some(tok) => if tok.is_trivia() {at} else {tok.span().1},
         None => at,
@@ -134,8 +134,8 @@ pub def collect: Fn(CstTree,Array(Declaration),Array(Inference),q::ProgramResult
             array::concat([query,local,guards,elements])
         };
         let failed = blocked || array::any(issues,fn(issue) {issue.severity == reports::Severity::Error});
-        # Only suppress a failed external after Ontology resolves the query scope.
-        # A relation alias may shadow the same spelling and have its own errors.
+        // Only suppress a failed external after Ontology resolves the query scope.
+        // A relation alias may shadow the same spelling and have its own errors.
         let issues = array::filter(issues,fn(issue) {
             !issue.model || (issue.code != "unknown-external" && issue.code != "unknown-binding") ||
             !array::any(decl.references,fn(r) {

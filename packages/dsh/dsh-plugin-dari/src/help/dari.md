@@ -4,7 +4,7 @@
 
 ## 声明与类型
 
-`data name = expr;` 声明数据节点，`report name = tree! { Report [...] };` 声明报告，唯一交付根写 `answer tree! { Answer [...] };`。顶层 `data` 或纯 `do { let x = ...; x }` 可以准备时间边界和标量。行末注释用 `#`。对象字段用 `:`，展示组件属性用 `=`。`!` 表示专门语法，例如 `query! { ... }`、`from_union!(Type, [Dataset, ...])`。
+`data name = expr;` 声明数据节点，`report name = tree! { Report [...] };` 声明报告，唯一交付根写 `answer tree! { Answer [...] };`。顶层 `data` 或纯 `do { let x = ...; x }` 可以准备时间边界和标量。行末注释用 `#`。对象字段用 `:`，展示组件属性用 `=`。`!` 表示专门语法，例如 `query! { ... }`、`filter_in!(Dataset as x, ...)`。
 
 ## 选择、联合与关联数据集
 
@@ -17,14 +17,14 @@
 ```
 
 - **读单个数据集或子集（`from`）**：`from(demo::A as a)` 读取全集，`from(demo::A_ACTIVE as a)` 读取模型发布的子集（已含行条件并继承父集身份与成员）。`Extension` 按完整身份一对一补充字段，可直接从所属节点读取。
-- **同口径联合多来源（`from` / `from_union!`）**：`from(demo::ALL_BASES as rows)` 按公共行类型读取模型发布的全部联合成员，也可用 `from_union!(demo::Base, [demo::A, demo::B] as rows)` 指定互斥成员（父集与其子集范围重叠）。需要按能力筛选成员时，在公共类型上叠加 Trait：
+- **同口径联合多来源（`from` / `narrow`）**：`from(demo::ALL_BASES as rows)` 按公共行类型读取模型发布的全部联合成员；需要按能力筛选成员时，在管道上接 `narrow(T + Trait)`：
   ```dari
-  from_union!(demo::Base + demo::WithParts,
-              [demo::A, demo::B] as rows)
+  from(demo::ALL_BASES as rows)
+  |> narrow(demo::Base + demo::WithParts)
   |> project({id: rows.id, parts: count(rows.parts)})
   ```
   多个必选 Trait 取交集（为空时检查失败）。具备能力但无子项时计数为零。
-- **分域筛选** 用 `from_union!(demo::Base, demo::ALL_BASES as rows) |> filter_in!(demo::A as a, a.active)`。也可指定 Trait。域内筛选，域外保留。别名仅在本次谓词内有效，连续调用时重叠范围的条件叠加。公共条件用 `filter`。详见 `faq::WORK_WITH_DATASET`。
+- **分域筛选** 用 `from(demo::ALL_BASES as rows) |> filter_in!(demo::A as a, a.active)`。也可指定 Trait。域内筛选，域外保留。别名仅在本次谓词内有效，连续调用时重叠范围的条件叠加。公共条件用 `filter`。详见 `faq::WORK_WITH_DATASET`。
 
 - **沿模型关系导航（`connect` 与 `exists`）**：用 `node->role` 沿模型关系引入对端并通过 `as` 命名节点，例如 `from(demo::ALL_BASES as rows) |> connect(allow_none(rows->site) as site) |> project({id: rows.id, site_id: site.id})`。同一管道内可随时从先前已绑定节点继续导航；联合后使用公共关系前先核对各成员的关系覆盖。一对多导航会展开行，随后 `count()` 统计展开后的行数；只判断是否存在匹配而不改变原粒度时用 `filter(exists(x->role as y, ...))` 或 `filter(exists(right))`。
 - **身份分组与投影后关联**：模型声明实体身份。用已绑定的节点别名分组，例如 `from(demo::EVENT as e) |> group_by(e)`。组合身份和维度可写 `group_by({event: e, category: e.category})`。每组一行，`project` 输出键、身份决定的属性及聚合值。`project` 之后的扁平列一律用 `$.列名` 访问；需跨多处复用的中间表提取为顶层 `data`，明细投影保留完整身份键且右侧按该身份唯一时，可继续用 `connect(right)` / `exists(right)` 按身份匹配（详见 `faq::JOIN_AFTER_PROJECT`）。

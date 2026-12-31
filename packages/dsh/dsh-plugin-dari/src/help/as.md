@@ -1,6 +1,6 @@
 # 查询节点绑定 `as`
 
-`query!` 内在 `from`、`from_union!`、`connect` 和 `exists` 中用 `as <名称>` 直接命名图节点；`project` 之后统一使用 `$.列名`。
+`query!` 内在 `from`、`connect` 和 `exists` 中用 `as <名称>` 直接命名图节点；`project` 之后统一使用 `$.列名`。
 
 `filter_in!(Dataset as x, predicate)` 和 `filter_in!(Trait as x, predicate)` 的局部别名 `x` 仅在本次谓词内有效。后续步骤继续使用联合来源的别名。
 

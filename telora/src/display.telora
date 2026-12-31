@@ -11,8 +11,8 @@ use ontology::typed_expression::{CheckedExpression};
 use ontology::surface_query as q;
 use ontology::protocol_wire::{OverviewSpec};
 
-# Presentation limits consume only bounds in the result type. SQL and the
-# producing pipeline are deliberately outside this interface.
+// Presentation limits consume only bounds in the result type. SQL and the
+// producing pipeline are deliberately outside this interface.
 def bounded: Fn(Option(Int),Int) -> Bool = fn(n,cap) {
     match n { Some(size) => size >= 0 && size <= cap, None => False }
 };
@@ -74,7 +74,7 @@ def get: Fn(Options,String) -> Option(CstNode) = fn(opts,key) {
 def needed: Fn(Options,String,String) -> CstNode = fn(opts,key,where) {
     match get(opts,key) {Some(n) => n, None => fail!(`\{where} requires \{key}`)}
 };
-# Static configuration references can only point to earlier data declarations.
+// Static configuration references can only point to earlier data declarations.
 def config: Fn(CstTree,CstNode) -> CstNode = fn(t,node) {
     let n = bare(node);
     if kind(n) != NodeKind::Key && !ex::simple_path(t,n) {n} else {
@@ -131,8 +131,8 @@ def mapping: Fn(Input,CstNode,Bool) -> String = fn(ctx,node,number) {
     let c = column(ctx.row,key);
     if number && !numeric(c) {fail!(`numeric mapping \{key} requires Int or Float storage`)} else {key}
 };
-# Both scalar and presentation lookups require a finite function. The
-# consumer decides whether the codomain must specifically be String.
+// Both scalar and presentation lookups require a finite function. The
+// consumer decides whether the codomain must specifically be String.
 pub def lookup_type: Fn(CstTree,CstNode,CheckedExpression(Int),ConstantCheck) -> CheckedExpression(Int) = fn(t,source,target,constant) {
     let pairs = array::map(items(t,source,"lookup entries"),fn(item) {
         if kind(item) != NodeKind::Object {fail!("lookup entries require value and label")} else { () };
@@ -301,8 +301,8 @@ def instant: Fn(CheckedExpression(Int)) -> Bool = fn(c) {
     let s = c.storage;
     c.logical == "Instant" || s == ResultType::EpochMillis || s == ResultType::DateTimeUtc || s == ResultType::DateTime
 };
-# Use the resolved chart mapping, including pivot defaults. A query may
-# provide overview buckets for a different metric than this component uses.
+// Use the resolved chart mapping, including pivot defaults. A query may
+// provide overview buckets for a different metric than this component uses.
 def zoom: Fn(Option(OverviewSpec),String,String,String) -> Bool = fn(overview,component,x,value) {
     match overview {
         None => False,

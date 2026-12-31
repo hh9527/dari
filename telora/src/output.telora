@@ -9,8 +9,8 @@ use std::json as json;
 use std::parser::{CstTree};
 use std::value::{Value};
 
-# Query slots refer to the proof batch returned in the same response. The
-# sequence has no database, renderer, context values or host callbacks.
+// Query slots refer to the proof batch returned in the same response. The
+// sequence has no database, renderer, context values or host callbacks.
 pub type Attribute = struct {name:String,at:Int,value:Value};
 pub type Element = struct {name:String,at:Int,attrs:Array(Attribute),children:Array(Node)};
 pub type Branch = struct {at:Int,pattern:Option(String),test:Value,yes:Array(Node),no:Array(Node)};

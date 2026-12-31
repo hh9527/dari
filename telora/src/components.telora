@@ -10,7 +10,7 @@ def has: Fn(Array(String),String) -> Bool = fn(names,key) {
     array::any(names,fn(name) { name == key })
 };
 
-# dari-host/v8 COMPONENT_KINDS. The standalone ColumnChart is disabled by this host.
+// dari-host/v8 COMPONENT_KINDS. The standalone ColumnChart is disabled by this host.
 pub def figure: Fn(String) -> Bool = fn(name) {
     has(["Table","BarChart","GroupedBarChart","MultiBarChart","StackedBarChart",
         "LineChart","AreaChart","PieChart","ScatterChart","Histogram","BoxPlot",
@@ -87,7 +87,7 @@ def check_value: Fn(CstTree,String,String,CstNode) -> () = fn(tree,name,key,node
 
 pub type Problem = struct {message:String,span:(Int,Int)};
 
-# Only this element is checked. The caller walks branches and checks typed bindings.
+// Only this element is checked. The caller walks branches and checks typed bindings.
 pub def validate: Fn(CstTree,CstNode,Bool) -> Array(Problem) = fn(tree,node,top) {
     let component = element(tree,node);
     let name = required(component.name()).non_trivia_text();

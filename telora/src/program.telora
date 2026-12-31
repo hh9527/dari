@@ -11,8 +11,8 @@ use ontology::publication::{PublishedModel};
 use std::array as array;
 use std::parser::{CstNode,CstTree,SyntaxNode};
 
-# Only collect demands from ordinary expressions. Ontology resolves all
-# references inside a query, including names shadowed by relation aliases.
+// Only collect demands from ordinary expressions. Ontology resolves all
+// references inside a query, including names shadowed by relation aliases.
 type Demands = struct {
     queries:Array(q::Declaration), outputs:Array(String), visibility:Array(q::Visibility),
     conversions:Array(q::Conversion), projections:Array(q::ProjectionInput),
@@ -96,8 +96,8 @@ pub def prove: Fn(PublishedModel,Dialect,CstTree,Array(Declaration),Array(q::Ext
         visibility:Some(demands.visibility),projections:Some(demands.projections)}.ty!(q::Program))
 };
 
-# Preserve complete scan calls in an otherwise incomplete query. A failed
-# source is not a second diagnostic and never supplies a substitute schema.
+// Preserve complete scan calls in an otherwise incomplete query. A failed
+// source is not a second diagnostic and never supplies a substitute schema.
 pub type Hint = struct {source:q::SourceHint,stop:Int};
 def scan: Fn(Option(SyntaxNode),Option(ArgsNode)) -> Bool = fn(base,args) {
     match (base,args) {
@@ -108,8 +108,8 @@ def scan: Fn(Option(SyntaxNode),Option(ArgsNode)) -> Bool = fn(base,args) {
         _ => False,
     }
 };
-# Recovery can leave a pipeline without its right operand. Keep descending
-# through available children without requiring a complete invocation.
+// Recovery can leave a pipeline without its right operand. Keep descending
+// through available children without requiring a complete invocation.
 pub def hints: Fn(PublishedModel,CstTree,CstNode,Option(Int)) -> Array(Hint) = fn(model,t,n,scope) {
     let node = view(t,n);
     let scope = match QueryExprNode::cast(node) { Some(_) => Some(n.end), None => scope };

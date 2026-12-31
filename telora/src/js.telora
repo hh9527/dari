@@ -1,6 +1,6 @@
 use crate::expression::{required};
-# The only user-controlled JS tokens are encoded data. Lexical variables
-# introduced by the emitter use compiler offsets, never source spellings.
+// The only user-controlled JS tokens are encoded data. Lexical variables
+// introduced by the emitter use compiler offsets, never source spellings.
 use crate::scalar::{Inference};
 use std::array as array;
 use std::codec as codec;
@@ -71,7 +71,7 @@ pub def reference: Fn(Context,Array(Value)) -> Expr = fn(ctx,path) {
                 merge(`ix.pure.variant(\{quote(owner)},\{quote(parts[last])})`,[]) <~ {type_names:[owner]}
             } else {dep(name)},
     };
-    # A private binding has its own slot even when it shadows a global view.
+    // A private binding has its own slot even when it shadows a global view.
     let key = match local {Some(slot) => slot,None => name};
     let viewport = array::find(ctx.viewports,fn(v) {v.0 == key});
     match viewport {
@@ -81,13 +81,13 @@ pub def reference: Fn(Context,Array(Value)) -> Expr = fn(ctx,path) {
         None => access(base,array::slice(path,1,array::length(path))),
     }
 };
-# Bind once so nested option projections and local blocks are linear in size.
+// Bind once so nested option projections and local blocks are linear in size.
 def let_value: Fn(String,Expr,Expr) -> Expr = fn(slot,value,body) {
     merge(`((\{slot})=>(\{body.code}))(\{value.code})`,[value,body])
 };
-# Hoist a do binding to a private value node so a branch can depend on it
-# without capturing a JS lexical variable outside its function. Lower every
-# checked initializer in its lexical scope, but only a reference creates an edge.
+// Hoist a do binding to a private value node so a branch can depend on it
+// without capturing a JS lexical variable outside its function. Lower every
+// checked initializer in its lexical scope, but only a reference creates an edge.
 def block: Fn(Context,Array(Value),Value) -> Expr = fn(ctx,bindings,result) {
     let scope = array::fold(bindings,(ctx,[].ty!(Array(Node))),fn(acc,b) {
         let at = position(b,"at");
@@ -104,8 +104,8 @@ def block: Fn(Context,Array(Value),Value) -> Expr = fn(ctx,bindings,result) {
     body <~ {nodes:array::concat([scope.1,body.nodes])}
 };
 
-# A JS ternary alone would request both sets of dependencies before invocation.
-# Only the guard is unconditional. The scheduler owns the two activation edges.
+// A JS ternary alone would request both sets of dependencies before invocation.
+// Only the guard is unconditional. The scheduler owns the two activation edges.
 def choice: Fn(Context,Value,String,Array(Value)) -> Expr = fn(ctx,v,name,args) {
     let at = position(v,"at");
     let id = `\{ctx.inference.name}#choice\{at}`;
@@ -114,7 +114,7 @@ def choice: Fn(Context,Value,String,Array(Value)) -> Expr = fn(ctx,v,name,args) 
     let no = `\{id}#no`;
     let value = expr(ctx,args[0]);
     let (guard,some,none,extra) = if name == "case_when" {
-        # A nullable condition selects the false arm when null.
+        // A nullable condition selects the false arm when null.
         (value <~ {code:`(\{value.code}?true:false)`},expr(ctx,args[1]),expr(ctx,args[2]),[].ty!(Array(Node)))
     } else {
         let from = `\{id}#source`;
@@ -127,8 +127,8 @@ def choice: Fn(Context,Value,String,Array(Value)) -> Expr = fn(ctx,v,name,args) 
     dep(id) <~ {nodes:array::concat([extra,[node(input,"value",at,guard,[]),node(yes,"value",at,some,[]),
         node(no,"value",at,none,[]),node(id,"if",at,merge("",[]),edges)]])}
 };
-# Each guarded receiver is evaluated once. Put the entire remaining path
-# inside its present arm so an absent intermediate skips ordinary fields too.
+// Each guarded receiver is evaluated once. Put the entire remaining path
+// inside its present arm so an absent intermediate skips ordinary fields too.
 def projection: Fn(Expr,Array(Value),Int) -> Expr = fn(base,path,index) {
     if index == array::length(path) {base} else {
         let segment = str(path[index]);
@@ -160,8 +160,8 @@ pub def expr: Fn(Context,Value) -> Expr = fn(ctx,v) {
     let tag = text(v,"k");
     let child = fn(key:String) {expr(ctx,get(v,key))};
     if tag == "literal" {
-        # None already carries Value::None. Its encoding is independent of
-        # the enclosing declaration's result shape.
+        // None already carries Value::None. Its encoding is independent of
+        // the enclosing declaration's result shape.
         merge(json::stringify(get(v,"value")),[])
     } else if tag == "ref" {reference(ctx,items(v,"path"))}
     else if tag == "field" {

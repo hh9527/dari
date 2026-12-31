@@ -21,8 +21,8 @@ use std::parser as par;
 use std::parser::{CstTree,CstNode};
 use std::string as string;
 
-# Runtime choices are computed with operand types, including nested expressions.
-# References inherit the type but never re-emit their producer's instructions.
+// Runtime choices are computed with operand types, including nested expressions.
+// References inherit the type but never re-emit their producer's instructions.
 pub type Action = enum { Lookup(String), Projection(Array(q::ResultColumn)), Calendar, Convert(Float), ScaleRight(Float), Bucket(String), ZonedBucket(String) };
 pub type Step = struct {at:Int,end:Int,action:Action};
 type Plan = struct {at:Int,steps:Array(Step),known:Option(Int)};
@@ -52,7 +52,7 @@ pub type Inference = struct {
 
 type Context = struct { model:PublishedModel, tree:CstTree, bindings:Array(Declaration), declaration:Declaration, prior:Array(Inference), outcomes:Array(q::Outcome), complete:Bool };
 
-# All paths are qualified. The host supplies their values at execution time.
+// All paths are qualified. The host supplies their values at execution time.
 pub def external_fields: Fn(Array(Inference),String) -> Array(ExternalField) = fn(inferences,name) {
     match array::find(inferences,fn(d) { d.name == name && d.fields != [] }) {
         Some(d) => d.fields, None => [],
@@ -75,8 +75,8 @@ def operation: Fn(String) -> Option(Op) = fn(name) {
         } },
     }
 };
-# Resolve public names through the model's symbol table. The logical key is
-# opaque and can differ from both the spelling and the storage type.
+// Resolve public names through the model's symbol table. The logical key is
+// opaque and can differ from both the spelling and the storage type.
 def named_scalar: Fn(Context,Int,String) -> Option(Scalar) = fn(ctx,at,name) {
     match array::find(ctx.prior,fn(d) { d.role == "TypeDecl" && d.name == name }) {
         Some(d) => match d.declared {
@@ -166,8 +166,8 @@ def member: Fn(q::Shape,String,Int,Bool) -> Scalar = fn(row,key,at,lift) {
     else if key == "total_count" || (key == "fetched_count" && row.kind == "table") {builtin(at,"Int")}
     else {fail!(`cannot read \{key} directly from \{row.kind}`)}
 };
-# A selector is rooted at $, not at another declaration. The optional
-# marker follows the selected key and unwraps that field before the next step.
+// A selector is rooted at $, not at another declaration. The optional
+// marker follows the selected key and unwraps that field before the next step.
 def selector: Fn(CstTree,CstNode) -> Array((String,Bool)) = fn(tree,n) {
     if kind(n) == NodeKind::Current {[]}
     else if kind(n) == NodeKind::Macro {fail!("Unknown macro in map_opt selector")}
@@ -225,8 +225,8 @@ def mapped: Fn(Context,Environment,Array(CstNode),Int,Int) -> Option(Scalar) = f
         },
         None => match result_shape(ctx,env,args[0],None) {
             Some((row,steps)) => {
-                # Model result columns are scalar. Preserve result-specific
-                # diagnostics, cardinality proofs and the projection step.
+                // Model result columns are scalar. Preserve result-specific
+                // diagnostics, cardinality proofs and the projection step.
                 if array::length(path) != 1 || path[0].1 {fail!("map_opt requires a direct field selection")} else { () };
                 let output = member(row,path[0].0,at,True);
                 let step:Step = {at,end,action:Action::Projection(row.columns)};
@@ -236,8 +236,8 @@ def mapped: Fn(Context,Environment,Array(CstNode),Int,Int) -> Option(Scalar) = f
     }
 };
 
-# A lookup may use a nominal constructor around a literal, but never an
-# arbitrary call or runtime reference. Compare keys by their scalar value.
+// A lookup may use a nominal constructor around a literal, but never an
+// arbitrary call or runtime reference. Compare keys by their scalar value.
 def constant_id: Fn(Context,CstNode) -> String = fn(ctx,node) {
     let n = bare(node);
     let raw = text(ctx.tree,n);
@@ -269,8 +269,8 @@ def constant_check: Fn(Context,Environment) -> display::ConstantCheck = fn(ctx,e
     }
 };
 
-# None means the expression needs a non-scalar, host or query type. It never
-# counts as a proof, and no dependent expression can use it as a value.
+// None means the expression needs a non-scalar, host or query type. It never
+// counts as a proof, and no dependent expression can use it as a value.
 def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) {
     let tree = ctx.tree;
     let node = bare(node);
@@ -372,8 +372,8 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
     } else if tag == NodeKind::ContextExpr { fail!("context! must directly initialize a data declaration") }
     else if tag == NodeKind::Block {
         let block = required(BlockNode::cast(ex::view(tree,node)));
-        # Table aliases retain the original shape and query source. Bind by
-        # declaration position so shadowing stays local to this block.
+        // Table aliases retain the original shape and query source. Bind by
+        // declaration position so shadowing stays local to this block.
         let (local,prior) = array::fold(block.locals(),(env,ctx.prior),fn(scope,binding) {
             let name = required(binding.name());
             let expr = required(binding.expr()).syntax().node;
@@ -406,7 +406,7 @@ def infer: Fn(Context,Environment,CstNode) -> Option(Scalar) = fn(ctx,env,node) 
                 if name == "time_window" && entry.0 == 2 { [window_options(tree,entry.1)] }
                 else { match infer(ctx,env,entry.1) { Some(t) => [t], None => [] } }
             });
-            # Only a successful calendar overload selects the calendar evaluator.
+            // Only a successful calendar overload selects the calendar evaluator.
             let selected = if named && array::length(inferred) == array::length(args) {calendar(name,inferred,at)} else {None};
             let result = if selected != None {selected}
             else if name == "is_empty" && array::length(args) == 1 && inferred == [] {
@@ -539,9 +539,9 @@ def local_table: Fn(Context,Environment,Array(CstNode),Option(Declared)) -> (q::
             })
         }
     });
-    # Each distinct literal contributes at most one value. Each dynamic
-    # expression can add one more. These bounds travel with aliases and are
-    # independent of the component that eventually consumes the relation.
+    // Each distinct literal contributes at most one value. Each dynamic
+    // expression can add one more. These bounds travel with aliases and are
+    // independent of the component that eventually consumes the relation.
     let columns = array::map(columns,fn(c) {
         let domain = array::fold(rows,([].ty!(Array(String)),0),fn(acc,row) {
             let obj = bare(row);
@@ -593,8 +593,8 @@ def element: Fn(Context,Environment,CstNode,Bool) -> Component = fn(ctx,env,node
     let checked = reports::with_diagnostics(fn(n:CstNode) {
         let problems = components::validate(tree,n,top);
         if problems != [] {([].ty!(Array(InputType)),problems)} else {
-            # A shared format record keeps the bindings of its declaration, even
-            # when used inside an if-let branch that shadows a referenced name.
+            // A shared format record keeps the bindings of its declaration, even
+            // when used inside an if-let branch that shadows a referenced name.
             let zone = fn(value:CstNode) {
                 let scope = if value.start >= ctx.declaration.symbol.at {ctx.declaration} else {
                     array::fold(ctx.bindings,ctx.declaration,fn(owner,d) {
@@ -641,8 +641,8 @@ def element: Fn(Context,Environment,CstNode,Bool) -> Component = fn(ctx,env,node
                     }
                 } else {[]}
             });
-            # Validate the options after resolving the scalar, regardless of
-            # whether the ref attribute precedes or follows them in source.
+            // Validate the options after resolving the scalar, regardless of
+            // whether the ref attribute precedes or follows them in source.
             let options = if name != "UseValue" {[]} else {match inputs[0].scalar {
                 None => [],
                 Some(c) => array::flat_map(attrs,fn(attr) {
@@ -665,7 +665,7 @@ def element: Fn(Context,Environment,CstNode,Bool) -> Component = fn(ctx,env,node
     }
 };
 
-# Both alternatives have type TreeNodes. Only their scopes differ.
+// Both alternatives have type TreeNodes. Only their scopes differ.
 def visit: Fn(Context,Environment,TreeNodes,Bool) -> Array(Check) = fn(ctx,env,sequence,top) {
     array::flat_map(sequence.items,fn(item) { match item {
         TreeNode::Text(_) => [],
@@ -752,8 +752,8 @@ def result_shape: Fn(Context,Environment,CstNode,Option(Declared)) -> Option((q:
     }
 };
 
-# Schema columns carry the same scalar contracts as projections. An annotation
-# constrains an inferred value without supplying row bounds or other evidence.
+// Schema columns carry the same scalar contracts as projections. An annotation
+// constrains an inferred value without supplying row bounds or other evidence.
 pub type NestedSchema = struct {fields:Array((String,Declared)),nullable:Bool};
 pub type Declared = enum { Nested(NestedSchema), Atom(Scalar), Schema(Array(q::ResultColumn)), OptionalRow(Array(q::ResultColumn)), Table(Array(q::ResultColumn)) };
 
@@ -835,8 +835,8 @@ def declared_type: Fn(Context,CstNode) -> Declared = fn(ctx,node) {
     }
 };
 
-# Only scalar siblings are SQL parameter candidates. Never treat this
-# subset as the entire row for a table, list, or annotation check.
+// Only scalar siblings are SQL parameter candidates. Never treat this
+// subset as the entire row for a table, list, or annotation check.
 def input_record: Fn(Inference,Declared) -> Inference = fn(result,t) {
     let (nullable,columns) = match t {
         Declared::Nested(row) => (row.nullable,scalar_fields(row.fields)),
@@ -891,8 +891,8 @@ pub def analyze: Fn(PublishedModel,CstTree,Array(Declaration),Array(q::Outcome),
             None => if complete && expected != "" {empty <~ {errors:[`expected tree! with a \{expected} root`]}} else {empty},
         };
         let checked = reports::with_diagnostics(fn(root:DeclarationNode) {
-            # A local type must not gain the capabilities of a model logical
-            # key merely by sharing a spelling with it.
+            // A local type must not gain the capabilities of a model logical
+            // key merely by sharing a spelling with it.
             if role == "TypeDecl" && (
                 array::any(["Int","Float","Bool","String","Instant","Duration","TimeZone","LocalDate","Schema","Table","Option","None"],fn(n) { n == name }) ||
                 array::any(model.units,fn(u) {u.name == name}) ||
@@ -1152,7 +1152,7 @@ def apply: Fn(Context,Int,String,Array(Scalar)) -> Option(Scalar) = fn(ctx,at,na
     } else { ordinary(ctx,at,name,args) }
 };
 
-# Calendar parts are integers, while aligned bucket boundaries are instants.
+// Calendar parts are integers, while aligned bucket boundaries are instants.
 def bucket_type: Fn(CstTree,Int,Array(CstNode),Array(Scalar)) -> Scalar = fn(tree,at,nodes,args) {
     let size = array::length(args);
     if size < 2 || size > 3 || args[0].logical != "Instant" ||

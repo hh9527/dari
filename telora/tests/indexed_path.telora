@@ -4,7 +4,7 @@ use crate::syntax as syntax;
 use std::json as json;
 use std::test as test;
 
-# Exercise the query protocol before model checks. Offsets are UTF-8 bytes.
+// Exercise the query protocol before model checks. Offsets are UTF-8 bytes.
 def check: Fn(String,String) -> () = fn(source,expected) {
     let (root,tree) = syntax::parse_root(`data x = \{source};`);
     if tree.errors != [] { fail!("invalid indexed expression",source,tree.errors) } else { () };

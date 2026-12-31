@@ -66,7 +66,7 @@ export function isManualId(id: string): boolean {
 // Old conversations can still request a previous ID without publishing a second catalog.
 const redirects = new Map([
   ['faq::UNION_BY_TRAIT', 'faq::WORK_WITH_DATASET'],
-  ['help::REMOTE_UNION', 'ops::from_union!'], ['help::UNIONSET', 'ops::from_union!'],
+  ['help::REMOTE_UNION', 'ops::narrow'], ['help::UNIONSET', 'ops::narrow'],
   ['help::DATASET', 'ops::from'], ['help::LET_BINDING', 'syntax::let'],
   ['help::REMOTE_GROUPING', 'ops::group_by'], ['help::REMOTE_IDENTITY', 'faq::GROUP_BY_ENTITY'],
   ['help::REMOTE_RELATIONS', 'ops::connect'], ['help::REMOTE_RESULTS', 'ops::project'],

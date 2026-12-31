@@ -7,7 +7,7 @@ use std::parser::{CstNode, CstTree};
 use std::string as string;
 use std::json as json;
 
-# Byte offsets identify declarations within a single source snapshot.
+// Byte offsets identify declarations within a single source snapshot.
 pub type Symbol = struct { name: String, at: Int, kind: String };
 pub type Reference = struct { name: String, at: Int, target: Option(Int), external_candidate: Option(Int), query: Bool, type_name: Bool };
 pub type Problem = struct { code: String, name: String, at: Int };
@@ -41,8 +41,8 @@ def reference: Fn(State, Symbol, Bool) -> State = fn(state, s, type_name) {
     let target = match array::find(scope.visible,fn(x) { x.name == s.name && (x.kind == "TypeDecl") == type_name }) {
         Some(x) => Some(x.at), None => None,
     };
-    # In a query the matching external is only a candidate. Ontology owns
-    # relation aliases, projection visibility and navigation.
+    // In a query the matching external is only a candidate. Ontology owns
+    // relation aliases, projection visibility and navigation.
     let entry = {
         name:s.name, at:s.at, query:scope.query, type_name,
         target:if scope.query { None } else { target },
@@ -59,7 +59,7 @@ def walk: Fn(CstTree, CstNode, State) -> State = fn(tree, node, state) {
     let tag = ex::kind(node);
     let view = ex::view(tree,node);
     if tag == NodeKind::IndexedPath {
-        # The static indices qualify the value, not the name being resolved.
+        // The static indices qualify the value, not the name being resolved.
         match ex::required(IndexedPathNode::cast(view)).path_name() {
             Some(path) => walk(tree,path.syntax().node,state), None => state,
         }
@@ -84,7 +84,7 @@ def walk: Fn(CstTree, CstNode, State) -> State = fn(tree, node, state) {
             },
         }
     } else if tag == NodeKind::Macro && !state.scope.query && !view.has_error() {
-        # Both forms place the receiver before the conversion target.
+        // Both forms place the receiver before the conversion target.
         let call = ex::invocation(tree,node);
         array::fold(array::enumerate(call.args),state,fn(acc,arg) {
             if call.name == "convert" && arg.0 == 1 {
@@ -99,8 +99,8 @@ def walk: Fn(CstTree, CstNode, State) -> State = fn(tree, node, state) {
                 let tested = match parts.condition {
                     Some(expr) => walk(tree,expr,state), None => state,
                 };
-                # Keep a parsed declaration available to the editor even
-                # before its body is complete. Only the yes arm sees it.
+                // Keep a parsed declaration available to the editor even
+                // before its body is complete. Only the yes arm sees it.
                 let inner = match parts.pattern {
                     Some(name) => enter(tested <~ {scope:tested.scope <~ {current:[]}},symbol(tree,name,"Pattern")),
                     None => tested,
@@ -125,7 +125,7 @@ def walk: Fn(CstTree, CstNode, State) -> State = fn(tree, node, state) {
             else { walk(tree,child,acc) }
         });
         if tag == NodeKind::Local {
-            # The initializer is outside the binding's scope.
+            // The initializer is outside the binding's scope.
             match ex::required(LocalNode::cast(view)).name() {
                 Some(name) => enter(next,symbol(tree,name.syntax().node,"Local")), None => next,
             }

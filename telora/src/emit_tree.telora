@@ -1,13 +1,13 @@
-# RFC 0006. TreeNodes is an array of strings and {name,at,attrs,children,viewId,inputs}.
-# attrs is a record of evaluated values. UseValue consumes attrs.ref, attrs.format,
-# attrs.precision and inputs[0] (scalar, logical, nullable).
-# refPath is the original path used for the UseValue label. UseReport consumes
-# attrs.ref (TreeNodes) and inputs[0].source. Inputs are scalar::InputType[].
-# A branch is a scheduler edge. Its result is a sequence, spliced in place.
-# viewId is the declaration followed by static child ordinals and arm tags.
-# Repeated report invocations use their UseReport path chain as host instance key.
-# js_program calls specialize(nodes,batch) before reachability, then views(active).
-# Each active query uses extra.plan as the plan key, independent of its node ID.
+// RFC 0006. TreeNodes is an array of strings and {name,at,attrs,children,viewId,inputs}.
+// attrs is a record of evaluated values. UseValue consumes attrs.ref, attrs.format,
+// attrs.precision and inputs[0] (scalar, logical, nullable).
+// refPath is the original path used for the UseValue label. UseReport consumes
+// attrs.ref (TreeNodes) and inputs[0].source. Inputs are scalar::InputType[].
+// A branch is a scheduler edge. Its result is a sequence, spliced in place.
+// viewId is the declaration followed by static child ordinals and arm tags.
+// Repeated report invocations use their UseReport path chain as host instance key.
+// js_program calls specialize(nodes,batch) before reachability, then views(active).
+// Each active query uses extra.plan as the plan key, independent of its node ID.
 use crate::components as components;
 use crate::display::{LabelPlan};
 use crate::expression::{required};
@@ -46,8 +46,8 @@ def branch: Fn(js::Context,String,output::Branch) -> Fragment = fn(ctx,path,b) {
     {expr:js::dep(path),nodes:array::concat([[guard],root(scope,yes,b.at,b.yes),root(ctx,no,b.at,b.no),[choice]])}
 };
 
-# A display selector denotes a column, never an ambient row. A checked lookup
-# describes labels for that column and must not run as a scalar lookup now.
+// A display selector denotes a column, never an ambient row. A checked lookup
+// describes labels for that column and must not run as a scalar lookup now.
 def presentation: Fn(js::Context,Value,Array(LabelPlan),String) -> js::Expr = fn(ctx,v,labels,data) {
     let tag = js::get(v,"k");
     let nested = fn(item:Value) {presentation(ctx,item,labels,data)};
@@ -82,7 +82,7 @@ def presentation: Fn(js::Context,Value,Array(LabelPlan),String) -> js::Expr = fn
     } else {js::expr(ctx,v)}
 };
 
-# Preserve the label independently of the bound value or local slot identity.
+// Preserve the label independently of the bound value or local slot identity.
 def ref_path: Fn(Value) -> Array(String) = fn(v) {
     if js::get(v,"k") == Value::String("field") {
         array::push(ref_path(js::get(v,"base")),codec::decode@[String](js::get(v,"field")).unwrap!())
@@ -94,8 +94,8 @@ def element: Fn(js::Context,String,output::Element) -> Fragment = fn(ctx,path,e)
     let inputs = match array::find(ctx.inference.components,fn(c) {c.at == e.at && c.name == e.name}) {
         Some(c) => c.inputs, None => [],
     };
-    # Scalar checking publishes one input for each data/nodes attribute, in
-    # source order. In particular a pivot Table may select a #complete plan.
+    // Scalar checking publishes one input for each data/nodes attribute, in
+    // source order. In particular a pivot Table may select a #complete plan.
     let figure = components::figure(e.name);
     let keys = array::flat_map(e.attrs,fn(a) {if a.name == "data" || a.name == "nodes" {[a.name]} else {[]}});
     let input = fn(key:String) {
@@ -132,7 +132,7 @@ def element: Fn(js::Context,String,output::Element) -> Fragment = fn(ctx,path,e)
     {expr:js::merge(code,array::push(attrs,children.expr)),nodes:array::concat([children.nodes,requests])}
 };
 
-# Static ordinals include both branches regardless of activation or row count.
+// Static ordinals include both branches regardless of activation or row count.
 def sequence: Fn(js::Context,String,Array(output::Node)) -> Fragment = fn(ctx,parent,items) {
     let parts = array::map(array::enumerate(items),fn(pair) {
         let path = `\{parent}#\{pair.0}`;
@@ -158,8 +158,8 @@ pub def emit: Fn(output::Binding,Array(output::Node),js::Context) -> Array(js::N
     root(ctx,binding.name,binding.at,items)
 };
 
-# The query function and its parameter dependencies are shared by construction.
-# Only the component's request reads state. A bounded table has no request here.
+// The query function and its parameter dependencies are shared by construction.
+// Only the component's request reads state. A bounded table has no request here.
 pub def viewport: Fn(js::Node,js::Node,ViewportContract) -> js::Node = fn(request,source,contract) {
     let meta = Value::Object(dict::from_pairs(request.extra));
     let component = js::get(meta,"component");
@@ -168,9 +168,9 @@ pub def viewport: Fn(js::Node,js::Node,ViewportContract) -> js::Node = fn(reques
     let limit = contract.max_limit;
     if limit < 1 || source.kind != "query" {fail!("invalid viewport source",source.id)} else { () };
     let initial = if limit < preferred {limit} else {preferred};
-    # Zoom changes the business range summarized by bounded buckets. The
-    # detail request still obeys max_limit; only its initial window is shared.
-    # The Host requires an integer max and checks offset + windowSize as a safe integer.
+    // Zoom changes the business range summarized by bounded buckets. The
+    // detail request still obeys max_limit; only its initial window is shared.
+    // The Host requires an integer max and checks offset + windowSize as a safe integer.
     let maximum = if contract.has_overview && js::get(meta,"zoom") == codec::encode(True) {9007199254740991} else {limit};
     let state = Value::Object({
         offset:Value::Object({kind:Value::String("int"),min:Value::Int(0),initial:Value::Int(0)}),

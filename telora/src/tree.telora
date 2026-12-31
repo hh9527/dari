@@ -2,8 +2,8 @@ use crate::syntax::{TreeExprNode, ChildNode, ChildrenNode, ConditionalNode};
 use std::array as array;
 use std::parser::{CstTree, CstNode, SyntaxNode};
 
-# A branch produces a sequence. The selected branch is spliced at the
-# conditional's position, without introducing a wrapper component.
+// A branch produces a sequence. The selected branch is spliced at the
+// conditional's position, without introducing a wrapper component.
 pub type TreeNodes = struct { items: Array(TreeNode) };
 pub type TreeNode = enum {
     Text(CstNode),
@@ -11,8 +11,8 @@ pub type TreeNode = enum {
     Conditional((CstNode, Option(CstNode), TreeNodes, TreeNodes)),
 };
 
-# Binding also runs on recovered syntax. Keep each missing field independent
-# so a surviving else arm cannot be mistaken for the pattern's scope.
+// Binding also runs on recovered syntax. Keep each missing field independent
+// so a surviving else arm cannot be mistaken for the pattern's scope.
 pub type BranchSyntax = struct {
     condition: Option(CstNode), pattern: Option(CstNode),
     yes: Option(ChildrenNode), no: Option(ChildrenNode),

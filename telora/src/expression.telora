@@ -1,5 +1,5 @@
-# Shared CST translation for scalar inference, display and program demands.
-# Keep the original nodes for source spans and declaration bindings.
+// Shared CST translation for scalar inference, display and program demands.
+// Keep the original nodes for source spans and declaration bindings.
 use crate::syntax::{NodeKind,node_from_id,node_to_id,FieldAccessNode,CallNode,MacroNode,
     PipelineNode,BinaryNode,UnaryNode,ArgsNode,ListNode,ObjectNode,ElementNode,PathNameNode};
 use std::array as array;
@@ -12,7 +12,7 @@ pub def required: for(A) Fn(Option(A)) -> A = fn(value) {
 pub def view: Fn(CstTree,CstNode) -> SyntaxNode = fn(tree,node) { {tree,node} };
 pub def kind: Fn(CstNode) -> NodeKind = fn(n) {required(node_from_id(n.kind))};
 pub def text: Fn(CstTree,CstNode) -> String = fn(t,n) {view(t,n).non_trivia_text()};
-# Preserve argument aliases and IndexedPath atoms when stripping transparent wrappers.
+// Preserve argument aliases and IndexedPath atoms when stripping transparent wrappers.
 pub def bare: Fn(CstNode) -> CstNode = fn(n) {
     par::unwrap_kinds(n,[node_to_id(NodeKind::Expr),node_to_id(NodeKind::Argument),node_to_id(NodeKind::Parenthesized)])
 };
@@ -34,7 +34,7 @@ pub type Invocation = struct {name:String,args:Array(CstNode),named:Bool};
 def arguments: Fn(ArgsNode) -> Array(CstNode) = fn(args) {
     array::map(args.arguments(),fn(a) {a.syntax().node})
 };
-# Pipeline input and postfix macro receivers occupy the first argument slot.
+// Pipeline input and postfix macro receivers occupy the first argument slot.
 pub def invocation: Fn(CstTree,CstNode) -> Invocation = fn(t,n) {
     let sn = view(t,n);
     match kind(n) {

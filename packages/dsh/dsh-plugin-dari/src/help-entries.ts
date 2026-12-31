@@ -5,7 +5,7 @@ export const operatorGroups = {
   '数据集与关系': relationEntries,
   '投影、筛选、排名与标量': valueEntries,
   '分组与聚合': {
-    count: "`count()` 统计输入行，`count(列)` 统计非空值，在 `project({...})` 内返回 Int；也可作为查询管道末尾算子（`... |> count()` 或 `... |> count($.col)`）直接返回 `Int`（不经过 `Option(Schema)`）。保留零条匹配见 `faq::KEEP_ZERO`。联合集合属性的计数见 `ops::from_union!`。",
+    count: "`count()` 统计输入行，`count(列)` 统计非空值，在 `project({...})` 内返回 Int；也可作为查询管道末尾算子（`... |> count()` 或 `... |> count($.col)`）直接返回 `Int`（不经过 `Option(Schema)`）。保留零条匹配见 `faq::KEEP_ZERO`。联合集合属性的计数见 `ops::narrow`。",
     count_distinct: "`count_distinct(列)` 在聚合投影中按组统计不同非空值。作为查询管道末尾算子，投影前用 `count_distinct(k.res_id)`，投影后用 `count_distinct($.key)`，都直接返回 `Int`。见 `faq::DEDUPLICATE`。",
     count_if: "`count_if(条件)` 统计条件为真的行，返回 Int。可空条件可用 `条件 |> unwrap_or(False)` 排除未知行。",
     latest: "`group_by(d) |> project({id:d.id, power:latest(k.system_power)})` 按设备身份取最新合格采样的观测值。info 标注支持 latest 的原始观测列可用。采样时间降序，时间并列按剩余记录键升序。同一组多个 latest 取同一行，保留该行空值。最新有效值需先 filter(is_some(k.system_power))。比较最新值在聚合后 filter；取整行或自定并列规则见 `faq::LATEST_PER_ENTITY`。",

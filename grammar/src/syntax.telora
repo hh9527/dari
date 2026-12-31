@@ -33,7 +33,7 @@ pub def grammar: par::CompiledGrammar = par::define_grammar({
             seq([t("Answer"),r("Expr").req()]).node("AnswerDecl")]),expect("Semi")])),
         rule("Name",one(["Id","Data","Type","Report","Answer","Query","Tree","Context","As","Let","If","Some","Else","In","NotIn"])),
         rule("PathName",seq([r("Name"),seq([t("Path"),r("Name")]).many()])),
-        # A Pratt operand has one root, including all static indices.
+        // A Pratt operand has one root, including all static indices.
         rule("Index",seq([t("LS"),t("Num"),t("RS")])),
         rule("IndexedPath",seq([r("PathName"),r("Index"),r("Index").try().many()])),
         rule("TypeExpr",seq([r("TypeAtom"),seq([t("Amp"),r("TypeAtom").req()]).many()])),
@@ -65,7 +65,7 @@ pub def grammar: par::CompiledGrammar = par::define_grammar({
         rule("Attribute",seq([r("Name"),expect("Eq"),r("Expr").req()])),
         rule("Child",choice([r("Conditional"),t("String").node("Text"),r("Element"),r("Children")])),
         rule("Children",r("Child").sep_by_trailing("Comma").delim("LS","RS")),
-        # Each branch has the same TreeNodes type as the enclosing sequence.
+        // Each branch has the same TreeNodes type as the enclosing sequence.
         rule("Conditional",seq([
             t("If"),seq([t("Let"),expect("Some"),r("Name").field("pattern").delim("L","R"),expect("Eq")]).opt(),
             r("Expr").field("condition").req(),r("Children").field("then_branch").req(),

@@ -12,8 +12,8 @@ use std::dict as dict;
 use std::string as string;
 use std::value::{Value};
 
-# Parameters already carry the names resolved by Ontology. A member access
-# consumes the root value once. Never scan query syntax for dependencies.
+// Parameters already carry the names resolved by Ontology. A member access
+// consumes the root value once. Never scan query syntax for dependencies.
 def query: Fn(js::Context,String,Int,q::Result) -> js::Node = fn(ctx,id,at,result) {
     let bindings = array::map(result.parameters,fn(p) {
         let path = string::split(p.name,".");
@@ -31,8 +31,8 @@ def edges: Fn(js::Node) -> Array(String) = fn(n) {
     else if n.kind == "match" {[edge("input"),arm("some"),arm("none")]}
     else {n.expr.depends}
 };
-# Include both possible arms in the static closure, but never promote either
-# to an unconditional dependency of the scheduler node.
+// Include both possible arms in the static closure, but never promote either
+// to an unconditional dependency of the scheduler node.
 def reachable: Fn(Array(js::Node),String,Array(String)) -> Array(String) = fn(nodes,id,seen) {
     if array::any(seen,fn(x) {x == id}) {seen} else {
         let n = match array::find(nodes,fn(x) {x.id == id}) {

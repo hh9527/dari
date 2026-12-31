@@ -11,28 +11,26 @@ from(demo::A_ACTIVE as active)
 
 `SOURCE` 读取全集。模型发布的 `Subset` 已包含行条件，继承父集的身份和成员。`Extension` 按完整身份一对一补充字段，可从所属节点直接读取。
 
-## 多个来源采用同一口径，用 `from_union!` / `from`
+## 多个来源采用同一口径，用 `from` 接 `narrow`
 
 ```dari
 from(demo::ALL_BASES as rows)
 ```
 
-`Base` 决定公共行类型，`ALL_BASES` 给出模型发布的候选范围。也可用 `from_union!(demo::Base, [demo::A, demo::B] as rows)` 指定互斥成员。父集与其子集范围重叠。
-
-需要按能力自动选择成员时，在公共类型上加 Trait。假设 `WithParts` 提供 `parts`。
+`ALL_BASES` 给出模型发布的候选范围。需要按能力自动选择成员时，在管道上接 `narrow(T + Trait)`。假设 `WithParts` 提供 `parts`。
 
 ```dari
-from_union!(demo::Base + demo::WithParts,
-            [demo::A, demo::B] as rows)
+from(demo::ALL_BASES as rows)
+|> narrow(demo::Base + demo::WithParts)
 |> project({id: rows.id, parts: count(rows.parts)})
 ```
 
-显式列表与 `ALL_BASES` 使用相同规则。多个必选能力取交集，交集为空时检查失败。具备能力但没有子项时计数为零。
+多个必选能力取交集，交集为空时检查失败。具备能力但没有子项时计数为零。
 
-## 只在部分成员内筛选，用 `from_union!` 接 `filter_in!`
+## 只在部分成员内筛选，用 `from` 接 `filter_in!`
 
 ```dari
-from_union!(demo::Base, demo::ALL_BASES as rows)
+from(demo::ALL_BASES as rows)
 |> filter_in!(demo::A as a, a.active)
 |> filter_in!(demo::WithParts as p, exists(p->parts))
 |> project({id: rows.id})

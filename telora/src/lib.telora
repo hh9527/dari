@@ -33,7 +33,7 @@ pub type Parsed = struct {
     declarations: Array((Int, Int)),
 };
 
-# grammar.diagnostics builds its own LineIndex. Skip it for clean parses.
+// grammar.diagnostics builds its own LineIndex. Skip it for clean parses.
 def syntax_diagnostics: Fn(par::CstTree,String) -> Array(par::ParseDiagnostic) = fn(tree,source) {
     if tree.errors == [] {[]} else {grammar.diagnostics(tree,source)}
 };
@@ -64,8 +64,8 @@ pub def parse: Fn(publication::PublishedModel, String) -> Parsed = fn(model, sou
 pub type Input = struct {source:String,dialect:Dialect};
 def recover: Fn(par::CstTree,Array(par::ParseDiagnostic)) -> par::CstTree = fn(tree,diagnostics) {
     if diagnostics == [] {tree} else {
-        # A missing terminator can point at the next declaration's first
-        # token. Keep the diagnostic, but charge it to the unfinished one.
+        // A missing terminator can point at the next declaration's first
+        // token. Keep the diagnostic, but charge it to the unfinished one.
         let starts = array::map(declarations(tree),fn(d) {d.span().0});
         let errors = array::flat_map(array::enumerate(diagnostics),fn(entry) {
             let d = entry.1;
@@ -74,8 +74,8 @@ def recover: Fn(par::CstTree,Array(par::ParseDiagnostic)) -> par::CstTree = fn(t
             } else {[tree.errors[entry.0]]}
         });
         let children = array::flat_map(declarations(tree <~ {errors}),fn(d) {
-            # EOF lies outside the half-open span. Require a real terminator
-            # directly on the declaration, including after a do block.
+            // EOF lies outside the half-open span. Require a real terminator
+            // directly on the declaration, including after a do block.
             if d.semi_text() == Some(";") && !d.has_error() {[par::CstChild::Node(d.syntax().node)]} else {[]}
         });
         tree <~ {root:tree.root <~ {children},errors:[]}
@@ -90,8 +90,8 @@ def closed_call: Fn(par::SyntaxNode) -> Bool = fn(node) {
     match args {Some(a) => a.r_text() == Some(")"),None => False}
 };
 
-# A complete scan may end at the same byte as a missing query brace.
-# Descend through damaged ancestors without requiring their Pratt operands.
+// A complete scan may end at the same byte as a missing query brace.
+// Descend through damaged ancestors without requiring their Pratt operands.
 def partial_hints: Fn(publication::PublishedModel,par::SyntaxNode,Option(Int),Bool) -> Array(program::Hint) = fn(model,node,scope,eof) {
     if node.has_error() || (eof && node.node.end == node.tree.root.end && !closed_call(node)) {
         let scope = match QueryExprNode::cast(node) {Some(_) => Some(node.node.end),None => scope};
@@ -118,7 +118,7 @@ pub def queries: Fn(publication::PublishedModel,Input,Bool) -> Analysis = fn(mod
         !array::any(parsed.inferences,fn(d) {d.logical == Some("TreeNodes")});
     let result = if (require_answer && syntax != []) || ambiguous || only_blocked {empty} else {
         let env = array::flat_map(parsed.inferences,fn(d) {
-            # A range owns its endpoint slots. Exporting them again shifts literal bindings.
+            // A range owns its endpoint slots. Exporting them again shifts literal bindings.
             let fields = if d.logical == Some("TimeRange") || d.logical == Some("DateRange") {
                 array::filter(d.fields,fn(f) {f.name == d.name})
             } else {d.fields};
