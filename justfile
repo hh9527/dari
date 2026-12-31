@@ -4,16 +4,16 @@
 default:
     @just --list
 
-# 把编辑器查询同步进本机 Helix（HELIX_DIR 可覆盖配置目录）。
+# 把编辑器查询同步进本机 Helix（HELIX_DIR 可覆盖配置目录，QUERIES_DIR 可覆盖查询目录）。
 install-into-helix:
     #!/usr/bin/env bash
     set -euo pipefail
     HELIX_DIR="${HELIX_DIR:-$HOME/.config/helix}"
     RUNTIME="$HELIX_DIR/runtime"
-    FROM="editors/tree-sitter-dari/queries"
+    FROM="${QUERIES_DIR:-../lab-ontology/tree-sitter-dari/queries}"
     TO="$RUNTIME/queries/dari"
     [ -d "$RUNTIME" ] || { printf '找不到 Helix runtime：%s\n' "$RUNTIME" >&2; exit 1; }
-    [ -d "$FROM" ] || { printf '找不到查询目录：%s\n' "$FROM" >&2; exit 1; }
+    [ -d "$FROM" ] || { printf '找不到查询目录：%s（可通过 QUERIES_DIR 指定 tree-sitter-dari/queries）\n' "$FROM" >&2; exit 1; }
     mkdir -p "$TO"
     changed=0
     for name in highlights indents textobjects; do

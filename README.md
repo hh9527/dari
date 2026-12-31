@@ -65,7 +65,7 @@ node packages/dari/lib/dari.mjs lsp --integration /path/to/integration.mjs --opt
 
 LSP 使用标准 stdio 协议，提供多错误诊断、修复建议、补全、悬停、局部定义跳转和文档符号，支持增量文本变更与 UTF-16 位置。解析和类型来自同一编译前端。未配置模型时，远端证明明确显示为待完成，独立的本地节点仍继续检查；已发布的模型源位置可由 integration.symbols 提供。
 
-Helix 配置与能力边界见 [编辑器集成](docs/EDITORS.md)。tree-sitter 位于 `editors/tree-sitter-dari` 子模块，初始化使用 `git submodule update --init`。
+Helix 配置与能力边界见 [编辑器集成](docs/EDITORS.md)。tree-sitter 语法仓（`tree-sitter-dari`）独立维护并挂载为 `lab-ontology` 的子模块（`tree-sitter-dari`）。
 
 ## 打包与部署
 
