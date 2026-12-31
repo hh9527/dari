@@ -38,7 +38,11 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
     if(c.latest)lines.push('# 分组后用 latest(k.'+name+') 取最新采样值，保留空值。见 ops::latest。');
     const values=enumHint(c);
     if(values)lines.push('# '+singleLine(values));
-    if(c.measure?.metric&&c.measure?.quant)lines.push('# metric = '+singleLine(c.measure.metric)+', quant = '+singleLine(c.measure.quant));
+    const metricName=typeof facts.metric==='string'&&facts.metric?facts.metric:c.measure?.metric;
+    const quantName=c.measure?.quant??(typeof facts.quant==='string'&&facts.quant?facts.quant:typeof facts.unit==='string'&&facts.unit?facts.unit:undefined);
+    if(metricName){
+      lines.push('# metric = '+singleLine(metricName)+(quantName?', quant = '+singleLine(quantName):''));
+    }
     if(Array.isArray(c.convertTargets)&&c.convertTargets.length)lines.push('# 可换算单位 convert!(..., Target): '+c.convertTargets.map(singleLine).join(', '));
     for(const dimension of c.dimensions??[])lines.push('# '+dimensionLabel(dimension));
     if(!c.dimensions?.length && (c.capabilities?.groupable??facts.groupable))lines.push('# dimension '+name+' ['+name+']');
@@ -48,7 +52,17 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
         if((capabilities?(key==='filterable'?capabilities.filters.length>0:capabilities[key]):facts[key])===true)lines.push('# @'+key);
       }
       const ops=capabilities?.filters??facts.ops??facts.filters;
-      if(Array.isArray(ops)&&ops.length)lines.push('# filters = '+ops.map(String).map(singleLine).join(', '));
+      if(Array.isArray(ops)&&ops.length){
+        lines.push('# filters = '+ops.map(String).map(singleLine).join(', '));
+        if(ops.length===1&&ops[0]==='Eq')
+          lines.push('# 过滤限制：仅声明 Eq 精确匹配，明确禁止未声明的 Contains 或范围比较');
+      }
+      const groupable=capabilities?.groupable??facts.groupable;
+      if(groupable===false)lines.push('# 明确禁止：未声明 group_by 授权');
+      const orderable=capabilities?.orderable??facts.orderable;
+      if(orderable===false)lines.push('# 明确禁止：未声明 order_by 授权');
+      if((typeof c.type==='string'&&c.type.startsWith('Option('))||facts.nullable===true)
+        lines.push('# 需条件证明：可空字段，过滤/否定比较须注意三值逻辑，分组请显式选择 deny_none/allow_none');
     }
     if(item.origin?.length)lines.push('# @origin('+item.origin.map((source:{symbol:string})=>singleLine(source.symbol)).join(', ')+')');
     if(c.capabilities?.orderable)lines.push('# @orderable');
@@ -59,8 +73,19 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
         lines.push('# 计算口径 '+singleLine(left)+' '+operator+' '+singleLine(right));
       return lines;
     }
-    for(const key of ['aggregate','statistic']){
-      if(typeof facts[key]==='string')lines.push('# '+key+' = '+singleLine(facts[key]));
+    if(item.kind==='Measure'&&Array.isArray(facts.allowed_reductions)){
+      const verbMap:Record<string,string>={Mean:'avg',Sum:'sum',Min:'min',Max:'max',Count:'count',CountDistinct:'count_distinct',Latest:'latest'};
+      const formatted=facts.allowed_reductions.map((r:unknown)=>{const s=String(r);return verbMap[s]??s.toLowerCase();});
+      lines.push('# 声明允许归约 = '+(formatted.length?formatted.join(', '):'无'));
+      if(!facts.allowed_reductions.includes('Sum'))lines.push('# 明确禁止：未声明 sum 归约（不提供 sum）');
+      lines.push('# 需条件证明：当前分组和连接仍须保留合法观测贡献');
+      if(Array.isArray(facts.additive_axes)&&facts.additive_axes.length){
+        lines.push('# 可加轴 = '+facts.additive_axes.map(String).map(singleLine).join(', ')+'（可加轴只描述哪一维可以相加，不能单凭此项推荐 sum，须同时核对声明允许归约）');
+      }
+    }else{
+      for(const key of ['aggregate','statistic']){
+        if(typeof facts[key]==='string')lines.push('# '+key+' = '+singleLine(facts[key]));
+      }
     }
   }else if(item.kind==='Type'&&c.cast){
     for(const dimension of c.cast.dimensions)lines.push('attribute '+dimension.name+': '+dimension.type_name);
@@ -114,7 +139,8 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
 }
 
 /** Preserve exact definitions, presenting only nonredundant public metadata. */
-export function renderInfo(_args:unknown,value:{data:ReturnType<typeof readPoints> & {manuals?: {id:string; title:string; body:string}[]}}):RenderBlock[]{
+export function renderInfo(args:unknown,value:{detail?:'brief'|'full';data:ReturnType<typeof readPoints> & {manuals?: {id:string; title:string; body:string}[]}}):RenderBlock[]{
+  const detail=((args&&typeof args==='object'&&'detail' in args?(args as {detail?:unknown}).detail:value.detail)==='brief')?'brief':'full';
   const sections:string[]=[];
   const datasets = new Map(value.data.items
     .filter(item => item.kind === 'Dataset' && item.dari?.dataset && item.dari.available !== false)
@@ -221,9 +247,17 @@ ${manual.body}`);
         const grain=matchGrain(cardinality);
         return '- '+label+' `'+from+'` → `'+to+'`'+(role?' 用 `'+alias+'->'+role+'`':'')+(grain?'，'+grain:'');
       };
+      const kindLines:string[]=[];
+      if(item.facts.relation_kind==='priority')
+        kindLines.push('- 关系形态：优先级链（priority），按模型声明顺序优先匹配首个命中分支。');
+      else if(item.facts.relation_kind==='disj')
+        kindLines.push('- 关系形态：析取多条件（disj），多条连接条件平权并列，无先后顺序（可能产生多重匹配）。');
+      if(item.facts.has_guard===true)
+        kindLines.push('- 模型守卫：含限定条件（guard），仅满足守卫的关联行参与连接。');
       sections.push([`## ${c.symbol}`,'',...(item.doc?.trim()?[item.doc.trim(),'']:[]),
         direction('正向',c.from,c.to,'a',c.fromRole,c.toCardinality),
         direction('反向',c.to,c.from,'b',c.toRole,c.fromCardinality),
+        ...kindLines,
         ...(paths.length?[
           ...(c.fromRole?['`filter(exists(source->'+c.fromRole+' as target, ...))` 只筛选来源行，不展开。']:[]),
           ...paths.map(([a,b])=>'- `'+a+'` → `'+b+'`')
@@ -272,16 +306,20 @@ ${manual.body}`);
         }
         if(facts.abstractDatasets?.length)details.push('- 所属抽象类型 '+facts.abstractDatasets.map((id:string)=>'`'+id+'`').join('、'));
         if(facts.implements?.length)details.push('- 实现 Trait '+facts.implements.map((id:string)=>'`'+id+'`').join('、'));
-        if(facts.extension)details.push('- Extension 按完整身份一对一补充 '+facts.extension.fields.map((name:string)=>'`'+name+'`').join('、'));
+        if(facts.extension)details.push('- Extension 按完整身份一对一补充 '+facts.extension.fields.map((name:string)=>'`'+name+'`').join('、')+'（从 `'+c.dataset+'` 读取，父集不自动获得这些字段）');
         if(facts.abstractDatasetUnions?.length)
           details.push('- 所属 UnionSet '+facts.abstractDatasetUnions.map((id:string)=>'`'+id+'`').join('、'));
         if(facts.kind==='Event')details.push('每行是一条事件记录。');
         const grainKeys:readonly string[] = c.grainKeys??[];
         const identityKeys:readonly string[] = c.identityKeys??[];
         const keyList=(keys:readonly string[])=>keys.map(key=>'`'+key+'`').join(' + ');
-        if(grainKeys.length)details.push('源记录唯一键为 '+keyList(grainKeys)+'。');
-        if(identityKeys.length)details.push('按节点身份分组 `group_by(node)` 使用'+
-          (isDeepStrictEqual(grainKeys,identityKeys)?'源记录唯一键':keyList(identityKeys))+'。');
+        if(grainKeys.length&&identityKeys.length&&!isDeepStrictEqual(grainKeys,identityKeys)){
+          details.push('源记录唯一键（grain）为 '+keyList(grainKeys)+'，主体身份键（subject）为 '+keyList(identityKeys)+'（按节点身份分组 `group_by(node)` 使用 '+keyList(identityKeys)+'；同主体可能有多条源记录，聚合前须区分主体口径与源行口径）。');
+        }else{
+          if(grainKeys.length)details.push('源记录唯一键为 '+keyList(grainKeys)+'。');
+          if(identityKeys.length)details.push('按节点身份分组 `group_by(node)` 使用'+
+            (isDeepStrictEqual(grainKeys,identityKeys)?'源记录唯一键':keyList(identityKeys))+'。');
+        }
         if(facts.clock&&facts.kind==='Event')details.push('时间口径为事件发生时间。');
         const members:DirectoryMember[]=c.members??[];
         const bySymbol=new Map(members.map(m=>[m.symbol,m]));
@@ -296,20 +334,22 @@ ${manual.body}`);
           return enumHint(member)??member.variants.length+' 个取值，完整清单见 `'+type+'` 的 info';
         }
         const dimensions:readonly GroupingDimension[] = c.dimensions??[];
-        if(dimensions.some(d=>d.temporal))details.push('时间粒度与周期位置见 `ops::time_bucket`。');
-        if(dimensions.length){
-          details.push('', '### 分组维度', '');
-          for(const dimension of dimensions){
-            const [identity,domain]=[dimension.lookup_identity,dimension.lookup_domain];
-            // A dimension name can denote a classification over a differently typed raw key.
-            const field=dimension.keys.length===1?bySymbol.get(dimension.keys[0]):undefined;
-            const values=field&&enumDetails(field);
-            const policy=dimension.keys.length>1&&dimension.nullable_keys.length
-              ? '，`group_by(deny_none({'+dimension.keys.map(key=>key+': node.'+key).join(', ')+'}))` 排空，保留空组换用 `allow_none`'
-              :field?' · `'+field.type+'`'+(values?' · '+values:''):dimension.nullable_keys.length?'，可空':'';
-            details.push('- `'+dimensionLabel(dimension)+'`'+policy+
-              (dimension.description?'。'+dimension.description:'')+
-              (identity&&domain?' 排除空值并保留完整键后，可用 `lookup_identity(rows.'+identity+', rows.'+domain+', "label")` 补实体名称。':''));
+        if(detail!=='brief'){
+          if(dimensions.some(d=>d.temporal))details.push('时间粒度与周期位置见 `ops::time_bucket`。');
+          if(dimensions.length){
+            details.push('', '### 分组维度', '');
+            for(const dimension of dimensions){
+              const [identity,domain]=[dimension.lookup_identity,dimension.lookup_domain];
+              // A dimension name can denote a classification over a differently typed raw key.
+              const field=dimension.keys.length===1?bySymbol.get(dimension.keys[0]):undefined;
+              const values=field&&enumDetails(field);
+              const policy=dimension.keys.length>1&&dimension.nullable_keys.length
+                ? '，`group_by(deny_none({'+dimension.keys.map(key=>key+': node.'+key).join(', ')+'}))` 排空，保留空组换用 `allow_none`'
+                :field?' · `'+field.type+'`'+(values?' · '+values:''):dimension.nullable_keys.length?'，可空':'';
+              details.push('- `'+dimensionLabel(dimension)+'`'+policy+
+                (dimension.description?'。'+dimension.description:'')+
+                (identity&&domain?' 排除空值并保留完整键后，可用 `lookup_identity(rows.'+identity+', rows.'+domain+', "label")` 补实体名称。':''));
+            }
           }
         }
 
@@ -375,16 +415,41 @@ ${manual.body}`);
           for(const relation of c.inheritedRelations)
             details.push('- `'+relation.symbol+'` · `'+relation.from+'` → `'+relation.to+'`');
         }
-        const entries=differences.map(member=>{
-          if(!member.variants?.length)return member;
-          const values=enumDetails(member);
-          if(!values)return {...member,variants:undefined};
-          if(enumHint(member))return member;
-          return {...member,badges:[...member.badges??[],values]};
-        });
-        const example=members.find(m=>m.variants?.length)?.variants?.[0];
-        const notes=example?['枚举常量写作 `类型::取值`，例如 `'+example+'`。']:[];
-        directory=memberDirectory(c.rowType??c.dataset,entries,3,false,notes);
+        if(detail==='brief'){
+          const dimCount=members.filter(m=>m.kind==='dimension').length;
+          const measureCount=members.filter(m=>m.kind==='measure').length;
+          details.push('- 成员概览：共 '+dimCount+' 个维度、'+measureCount+' 个指标、'+navs.length+' 条导航；完整成员清单与精确能力请调用 `dari_kg_info({ids:["'+c.dataset+'"], detail:"full"})` 或点读具体成员。');
+          directory=[];
+        }else{
+          const entries=differences.map(member=>{
+            if(!member.variants?.length)return member;
+            const values=enumDetails(member);
+            if(!values)return {...member,variants:undefined};
+            if(enumHint(member))return member;
+            return {...member,badges:[...member.badges??[],values]};
+          });
+          const example=members.find(m=>m.variants?.length)?.variants?.[0];
+          const notes=example?['枚举常量写作 `类型::取值`，例如 `'+example+'`。']:[];
+          directory=memberDirectory(c.rowType??c.dataset,entries,3,false,notes);
+        }
+      }
+      if(item.kind==='Measure'&&Array.isArray(facts.same_metric_providers)&&facts.same_metric_providers.length){
+        const metricLabel=typeof facts.metric==='string'?facts.metric:(c.measure?.metric??'');
+        const list=facts.same_metric_providers.map((p:{dataset:string;symbol?:string;measure:string})=>'`'+(p.symbol??p.dataset)+'::'+p.measure+'`').join('、');
+        details.push('同指标 `'+metricLabel+'` 其他提供方：'+list+'（同指标不等于同一统计口径，选字段前请确认口径与数据集范围）。');
+      }
+      if(item.kind==='Value'){
+        const owning=typeof c.type==='string'?c.type.replace(/^Option\((.+)\)$/,'$1'):facts.owning_type;
+        if(owning)details.push('所属域 `'+owning+'`。');
+        if(Array.isArray(facts.used_in)&&facts.used_in.length){
+          const used=facts.used_in.map((u:{dataset:string;symbol?:string;dimension:string;nullable?:boolean})=>'`'+(u.symbol??u.dataset)+'.'+u.dimension+'`'+(u.nullable?'（可空）':'')).join('、');
+          details.push('使用位置：'+used+'。');
+        }
+        if(Array.isArray(facts.related_subsets)&&facts.related_subsets.length){
+          const subs=facts.related_subsets.map((s:{dataset:string;symbol?:string})=>'`'+(s.symbol??s.dataset)+'`').join('、');
+          details.push('相关子集：'+subs+'。');
+        }
+        details.push('枚举比较写作 `field == '+heading+'`；比较产生可空条件时须明确缺失值是否入选。');
       }
       if(item.kind==='Measure' && facts.sampling && facts.aggregate==='Avg' && item.origin?.length===1 && item.origin[0].kind==='dimension'){
         details.push('按实际采样时刻绘图时，投影逐点观测成员 `'+item.origin[0].symbol+'` 与采样时间。');

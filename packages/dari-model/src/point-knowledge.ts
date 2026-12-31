@@ -117,6 +117,49 @@ function unionRelationFacts(union:UnionSet){
     })
   }));
 }
+function measureMetricProviders(graph:SemanticGraph,currentDsId:string,currentMeasureId:string,metric:string){
+  const out:{dataset:string;symbol?:string;measure:string}[]=[];
+  for(const [dsId,ds] of Object.entries(graph.datasets??{})){
+    if(!record(ds)||!record(ds.measures))continue;
+    const symbol=typeof ds.symbol==='string'&&ds.symbol?ds.symbol:undefined;
+    for(const [mId,m] of Object.entries(ds.measures)){
+      if(dsId===currentDsId&&mId===currentMeasureId)continue;
+      if(record(m)&&m.metric===metric){
+        out.push({dataset:'datasets/'+encodePart(dsId),...(symbol?{symbol}:{}),measure:mId});
+      }
+    }
+  }
+  return out.sort((a,b)=>a.dataset.localeCompare(b.dataset)||a.measure.localeCompare(b.measure));
+}
+function valueUsageContext(graph:SemanticGraph,typeRoot:string,variant:string){
+  const used_in:{dataset:string;symbol?:string;dimension:string;nullable:boolean}[]=[];
+  const matchingDatasets=new Set<string>();
+  for(const [dsId,ds] of Object.entries(graph.datasets??{})){
+    if(!record(ds)||!record(ds.dimensions))continue;
+    const symbol=typeof ds.symbol==='string'&&ds.symbol?ds.symbol:undefined;
+    for(const [dimId,d] of Object.entries(ds.dimensions)){
+      if(!record(d))continue;
+      const dimType=typeof d.type==='string'?publicRef(d.type):undefined;
+      if(dimType===typeRoot){
+        matchingDatasets.add(dsId);
+        used_in.push({dataset:'datasets/'+encodePart(dsId),...(symbol?{symbol}:{}),dimension:dimId,nullable:d.nullable===true});
+      }
+    }
+  }
+  used_in.sort((a,b)=>a.dataset.localeCompare(b.dataset)||a.dimension.localeCompare(b.dimension));
+  const related_subsets:{dataset:string;symbol?:string}[]=[];
+  for(const sub of graph.virtualSubDatasets?.values()??[]){
+    const eq=sub.predicate?.equals;
+    if(typeof eq!=='string')continue;
+    if(eq!==variant&&!eq.endsWith('::'+variant))continue;
+    if(matchingDatasets.size&&!matchingDatasets.has(sub.parent))continue;
+    const ds=graph.datasets?.[sub.dataset];
+    const symbol=record(ds)&&typeof ds.symbol==='string'&&ds.symbol?ds.symbol:undefined;
+    related_subsets.push({dataset:'datasets/'+encodePart(sub.dataset),...(symbol?{symbol}:{})});
+  }
+  related_subsets.sort((a,b)=>a.dataset.localeCompare(b.dataset));
+  return {used_in,related_subsets};
+}
 export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
   if(Object.keys(args).some(k=>k!=='ids')||!Array.isArray(args.ids)||!args.ids.length||args.ids.length>64||args.ids.some((id:any)=>typeof id!=='string'))throw new Error('info accepts ids: 1..64 exact knowledge point IDs');
   const items:any[]=[],errors:any[]=[];
@@ -191,7 +234,18 @@ export function readPoints(graph:SemanticGraph,args:Record<string,any>) {
       if(path[0]==='datasets'){query.dataset=path[1];if(path.length===4){const member:Record<string,string>={fields:'field',dimensions:'dimension',measures:'measure',roles:'role'};if(member[path[2]])query[member[path[2]]]=path[3];if(path[2]==='relations')query.relation=p.fact.relation??path[3];}}
       else if(path[0]==='entities')query.entity=path[1];else if(path[0]==='relations')query.relation=path[1];
       const references=graph.polymorphicReferences?.filter(ref=>ref.datasetId===query.dataset);
-      items.push({id,kind:p.kind,...(references?.length?{references}:{}),...(hasOwnedNodes(graph)?{node:inherited?parts.slice(0,2).join('/'):p.root,path:path.slice(2)}:{}),...query,...(p.names.length?{names:p.names}:{}),...(p.doc.trim()?{doc:p.doc}:{}),facts:{...definition(p),...(inherited?{inheritedFrom:inherited}:{}),...(p.kind==='Dataset'?datasetRelationships(graph,path[1]):{})}});
+      const extraFacts:Fact={};
+      if(p.kind==='Measure'&&typeof p.fact.metric==='string'&&p.fact.metric&&path[0]==='datasets'){
+        const providers=measureMetricProviders(graph,path[1],path[3],p.fact.metric);
+        if(providers.length)extraFacts.same_metric_providers=providers;
+      }
+      if(p.kind==='Value'){
+        extraFacts.owning_type=p.root;
+        const {used_in,related_subsets}=valueUsageContext(graph,p.root,path[3]);
+        if(used_in.length)extraFacts.used_in=used_in;
+        if(related_subsets.length)extraFacts.related_subsets=related_subsets;
+      }
+      items.push({id,kind:p.kind,...(references?.length?{references}:{}),...(hasOwnedNodes(graph)?{node:inherited?parts.slice(0,2).join('/'):p.root,path:path.slice(2)}:{}),...query,...(p.names.length?{names:p.names}:{}),...(p.doc.trim()?{doc:p.doc}:{}),facts:{...definition(p),...extraFacts,...(inherited?{inheritedFrom:inherited}:{}),...(p.kind==='Dataset'?datasetRelationships(graph,path[1]):{})}});
     }catch(error){errors.push({id,error:(error as Error).message});}
   }
   return {items,...(errors.length?{errors}:{})};

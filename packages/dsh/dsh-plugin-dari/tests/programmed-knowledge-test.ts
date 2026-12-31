@@ -153,8 +153,8 @@ const collectionIndex = {
     }], ['ic::DISKS', {id: 'ic::DISKS', names: []}]]) },
 } as any;
 const collections = renderWholeVocabulary(collectionIndex);
-assert.deepEqual(renderVocabularyHints(collectionIndex).split('\n').slice(1), ['- ALL_DEVICES → DISKS：WithDisk']);
-assert.deepEqual(words(collections), ['ALL_DEVICES', 'device', 'DISKS', 'FC_SWITCH', 'IsManaged', 'WithDisk']);
+assert.deepEqual(renderVocabularyHints(collectionIndex).split('\n').slice(1), ['- ALL_DEVICES → DISKS：WithDisk', '', '### 角色与接收者范围', '- ALL_DEVICES → DISKS：disks']);
+assert.deepEqual(words(collections), ['ALL_DEVICES', 'device', 'disks', 'DISKS', 'FC_SWITCH', 'IsManaged', 'WithDisk']);
 const dictionary = render([
   term('datasets/a#fields/raw_secret', 'raw_secret', 'Field'),
   term('datasets/a#dimensions/x', 'CPU'),

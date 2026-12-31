@@ -290,6 +290,7 @@ export function buildKnowledgeFromData(data: Record<string, any>): ModelKnowledg
         projectable: d.projectable,
         filterable: d.filterable,
         groupable: d.groupable,
+        ...(typeof d.orderable === 'boolean' ? { orderable: d.orderable } : {}),
         ops: d.ops,
         ...(fieldSet.has(d.field_name) ? { field: memberAddr(dsId, 'fields', d.field_name) } : {}),
         ...(Array.isArray(d.canonical_order) && d.canonical_order.length ? { canonical_order: d.canonical_order } : {}),
@@ -315,6 +316,17 @@ export function buildKnowledgeFromData(data: Record<string, any>): ModelKnowledg
         parentNotes.byField.get(m.field_name);
       const names = note ? uniq(note.names) : [];
       const doc = note ? uniq(note.docs).join('\n') : '';
+      const metric =
+        typeof m.metric === 'string' && m.metric
+          ? m.metric
+          : cm && cm.measure
+            ? cm.measure.metric
+            : undefined;
+      const quant =
+        (cm && cm.measure && cm.measure.quant) ||
+        (typeof m.unit === 'string' && m.unit ? m.unit : undefined);
+      const allowedReductions = Array.isArray(m.allowed_reductions) ? m.allowed_reductions : undefined;
+      const additiveAxes = Array.isArray(m.additive_axes) ? m.additive_axes : undefined;
       measures[m.id] = {
         type: typeVal,
         aggregate: m.aggregate,
@@ -323,7 +335,12 @@ export function buildKnowledgeFromData(data: Record<string, any>): ModelKnowledg
         ...(fieldSet.has(m.field_name)
           ? { field: memberAddr(dsId, 'fields', m.field_name), anchor_field: memberAddr(dsId, 'fields', m.field_name) }
           : {}),
-        ...(cm && cm.measure ? { metric: cm.measure.metric, quant: cm.measure.quant } : {}),
+        ...(metric ? { metric } : {}),
+        ...(quant ? { quant } : {}),
+        ...(typeof m.unit === 'string' && m.unit ? { unit: m.unit } : {}),
+        ...(allowedReductions ? { allowed_reductions: allowedReductions } : {}),
+        ...(typeof m.additive === 'boolean' ? { additive: m.additive } : {}),
+        ...(additiveAxes && additiveAxes.length ? { additive_axes: additiveAxes } : {}),
         ...(m.computed_op ? { computed: { op: m.computed_op, left: m.computed_left, right: m.computed_right } } : {}),
         ...(names.length ? { names } : {}),
         ...(doc ? { doc } : {}),
@@ -407,6 +424,8 @@ export function buildKnowledgeFromData(data: Record<string, any>): ModelKnowledg
         cardinality: { from: r.from_cardinality, to: r.to_cardinality },
         ...(r.nav_from_role ? { nav_from_role: r.nav_from_role } : {}),
         ...(r.nav_to_role ? { nav_to_role: r.nav_to_role } : {}),
+        ...(typeof r.kind === 'string' && r.kind ? { relation_kind: r.kind } : {}),
+        ...(typeof r.has_guard === 'boolean' ? { has_guard: r.has_guard } : {}),
         ...(names.length ? { names } : {}),
         ...(r.summary ? { doc: r.summary } : {}),
         ...(srcNames.length ? { source_names: srcNames } : {}),

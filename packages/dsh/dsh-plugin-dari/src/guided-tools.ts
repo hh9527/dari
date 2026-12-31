@@ -177,6 +177,9 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
     if(name==='info'){
       if(!Array.isArray(args.ids)||args.ids.length<1||args.ids.length>64||args.ids.some(id=>typeof id!=='string'))
         throw new Error('info accepts ids: 1..64 exact knowledge or manual IDs');
+      if(args.detail!==undefined&&args.detail!=='brief'&&args.detail!=='full')
+        throw new Error('info detail must be "brief" or "full"');
+      const detail=args.detail==='brief'||args.detail==='full'?args.detail:undefined;
       const ids=[...new Set<string>(args.ids)];
       const modelIds=ids.filter(id=>!isManualId(id));
       const manualIds=ids.filter(isManualId);
@@ -257,9 +260,9 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
         }
         return {id,error:'请按 dari-work 目录选择完整的参考或 FAQ 条目 ID（领域目录须带命名空间，如 `help::<domain>::DATASETS`）。'};
       });
-      if(!modelIds.length)return {ok:true,data:{items:[],manuals:orderedHelp,errors:helpErrors}};
+      if(!modelIds.length)return {ok:true,...(detail?{detail}:{}),data:{items:[],manuals:orderedHelp,errors:helpErrors}};
       const {model,data}=await modelInfo(modelIds,exec,'dari_kg_'+name,args);
-      return {ok:true,model,data:{...data,manuals:orderedHelp,errors:[...(data.errors??[]),...helpErrors]}};
+      return {ok:true,model,...(detail?{detail}:{}),data:{...data,manuals:orderedHelp,errors:[...(data.errors??[]),...helpErrors]}};
     }
     const entry=knowledge.ensureWorkspace(exec);
     const index=await knowledge.ensureIndex(entry);
@@ -363,10 +366,10 @@ export function guidedTools(definitions: ToolDefinition[], knowledge: Knowledge,
       },
     },
     {
-      name: 'dari_kg_info', description: 'Read 1..64 exact model IDs from knowledge tools and help::, syntax::, ops::, figures:: or faq:: IDs listed in the dari-work skill. Both kinds can be read in one call.',
-      parameters:{type:'object',properties:{ids:{type:'array',minItems:1,maxItems:64,items:{type:'string'}}},required:['ids'],additionalProperties:false},
+      name: 'dari_kg_info', description: 'Read 1..64 exact model IDs from knowledge tools and help::, syntax::, ops::, figures:: or faq:: IDs listed in the dari-work skill. Both kinds can be read in one call. Optional detail ("brief" or "full") controls Dataset member directory verbosity.',
+      parameters:{type:'object',properties:{ids:{type:'array',minItems:1,maxItems:64,items:{type:'string'}},detail:{type:'string',enum:['brief','full'],description:'Optional verbosity: brief shows summary and drill-down hints; full (default) shows full member directories.'}},required:['ids'],additionalProperties:false},
       output: {schema:OBJECT_OUTPUT,render:renderInfo},
-      async execute(raw,exec){return method('info',check(raw,['ids']),exec);},
+      async execute(raw,exec){return method('info',check(raw,['ids','detail']),exec);},
     },
 
   ];

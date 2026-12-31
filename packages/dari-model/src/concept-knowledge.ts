@@ -280,8 +280,9 @@ function discoveryIndex(graph:SemanticGraph):DiscoveryIndex {
         const member:DiscoveryMember={name:raw.name,field:semanticId(raw.field),dimensions:raw.dimensions.map(semanticId),measures:raw.measures.map(semanticId),counters:raw.counters.map(semanticId),types:raw.types};
         const refs=[member.field,...member.dimensions,...member.measures,...member.counters];
         if(refs.some(ref=>!points.has(ref)))throw new Error('Unresolved conceptual member in '+datasetId);
-        const names=unique([member.name,...refs.flatMap(ref=>[decodeURIComponent(ref.split('/').at(-1)!),...points.get(ref)!.names])]);
-        members.push({entity,dataset:datasetId,subject:subjectField,member,names,words:unique([member.name,...refs.flatMap(ref=>points.get(ref)?.words??[])])});
+        const metricNames=refs.flatMap(ref=>{const metric=points.get(ref)?.fact?.metric;return typeof metric==='string'&&metric?[metric]:[];});
+        const names=unique([member.name,...refs.flatMap(ref=>[decodeURIComponent(ref.split('/').at(-1)!),...points.get(ref)!.names]),...metricNames]);
+        members.push({entity,dataset:datasetId,subject:subjectField,member,names,words:unique([member.name,...refs.flatMap(ref=>points.get(ref)?.words??[]),...metricNames])});
       }
     }
   }
@@ -443,6 +444,34 @@ function discoverQuery(graph:SemanticGraph,args:Record<string,unknown>){
   if(quantUnits.length||metricMatchedCandidates.length){
     const idx=unmatched.entity.indexOf(args.entity);
     if(idx!==-1)unmatched.entity.splice(idx,1);
+  }
+  // Exact declared navigation roles always surface their owning dataset(s),
+  // even if the role name is a near-word (e.g. "ports" vs entity "Port").
+  if(summaryOnly&&!classificationMatches.length&&!abstractDatasetUnions.length&&!quantUnits.length&&!metricMatchedCandidates.length){
+    const roleDatasets=new Set<string>();
+    const addOwner=(ref?:unknown)=>{
+      if(typeof ref!=='string'||!ref)return;
+      const dsId=ref.startsWith('datasets/')?semanticId(ref):semanticId('datasets/'+encodePart(ref));
+      if(index.datasets.has(dsId))roleDatasets.add(dsId);
+    };
+    for(const rel of Object.values(graph.relations??{})){
+      if(!record(rel))continue;
+      if(typeof rel.nav_from_role==='string'&&rel.nav_from_role!=='none'&&normalizeLexical(rel.nav_from_role)===phrase)addOwner(rel.from_dataset);
+      if(typeof rel.nav_to_role==='string'&&rel.nav_to_role!=='none'&&normalizeLexical(rel.nav_to_role)===phrase)addOwner(rel.to_dataset);
+    }
+    for(const dsId of roleDatasets){
+      scores.set(dsId,Math.max(2,scores.get(dsId)??0));
+      for(const [entId,dsSet] of index.datasetsByEntity){
+        if(dsSet.has(dsId)){
+          scopes.add(scopeKey(entId,dsId));
+          if(!matchedEntities.has(entId))matchedEntities.set(entId,[{q:args.entity,score:2}]);
+        }
+      }
+    }
+    if(roleDatasets.size){
+      const idx=unmatched.entity.indexOf(args.entity);
+      if(idx!==-1)unmatched.entity.splice(idx,1);
+    }
   }
   if(directMembers.length){
     scores.clear();
