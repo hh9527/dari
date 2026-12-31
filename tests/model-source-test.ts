@@ -5,7 +5,7 @@ import {SourceOffsets,canonicalIntent} from '../packages/dari-core/src/source.ts
 import {createFixtureModel} from '../packages/dari-core/src/testing/model.ts';
 import {LanguageServer} from '../packages/dari/src/lsp/server.ts';
 const {model}=createFixtureModel();
-const source='# 中文😀\r\ndata rows=query! {\r\n from(demo::DeviceKpi as device)\r\n |> project({label:device.name,cpu:device.cpu_usage})\r\n |> order_by(desc($.cpu)) |> top(2)\r\n};answer tree! {Answer []};';
+const source='// 中文😀\r\ndata rows=query! {\r\n from(demo::DeviceKpi as device)\r\n |> project({label:device.name,cpu:device.cpu_usage})\r\n |> order_by(desc($.cpu)) |> top(2)\r\n};answer tree! {Answer []};';
 function capture(text:string){
  let recorded:{ast:Parameters<SurfaceCheck>[0],origins:Parameters<SurfaceCheck>[2],digest:string}|undefined;
  check(text,{...model,compileSurface(ast,environment,origins){
@@ -38,7 +38,7 @@ assert.equal(analyze(source,bad).diagnostics[0].at,source.indexOf('query!'));
 assert.equal(offsets.toChars({start:2,end:3}),undefined);assert.equal(offsets.toChars({start:0,end:0}),undefined);
 assert.deepEqual(new SourceOffsets('abc').toChars({start:0,end:1}),{start:0,end:1});
 assert.equal(canonicalIntent({z:1,a:{z:2,a:'中\r\n😀'}}),'\u007b"a":{"a":"中\\r\\n😀","z":2},"z":1}');
-const shifted=source.replace('# 中文😀','# different');
+const shifted=source.replace('// 中文😀','// different');
 const shiftedEncoded=capture(shifted);
 assert.equal(recorded.digest,shiftedEncoded!.digest);assert.notDeepEqual(recorded.origins,shiftedEncoded!.origins);
 console.log('Model source spans: UTF-8/UTF-16, CRLF, postfix bindings, projection keys, structured multi-diagnostics, LSP ranges and position-independent receipts passed');

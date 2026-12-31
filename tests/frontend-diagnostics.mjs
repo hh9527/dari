@@ -3,7 +3,7 @@ import {pure} from '../packages/dari-core/src/pure.ts';
 import assert from 'node:assert/strict';
 
 function testRecovery(prove) {
-  const head = '# 中文🧭\r\ndata ok=1; ';
+  const head = '// 中文🧭\r\ndata ok=1; ';
   for (const [broken, token] of [['data bad=2 + ', ';'], ['data bad=(2 + 3', ';'],
     ['data bad=do { let local=2; local }', ''], ['data bad=(1 + 2', '']]) {
     const before = head + broken;
@@ -56,7 +56,7 @@ function testExpressionScopes(prove) {
   assert.deepEqual(['a','b','c'].map(id=>invoke(id,pure.binary)),[7,3,9]);
   // Plain arithmetic has no runtime action. Use checked conversion steps to
   // verify the right and left subexpression spans independently of JS text.
-  const located = '# 中文🧭\r\ndata a=MB(1)==convert!(GB(2*3),MB); data b=convert!(MB(8-3),GB)==GB(2);';
+  const located = '// 中文🧭\r\ndata a=MB(1)==convert!(GB(2*3),MB); data b=convert!(MB(8-3),GB)==GB(2);';
   const checked = prove(located);
   assert.deepEqual(checked.issues,[]);
   assert.deepEqual(checked.parsed.inferences.flatMap(d=>d.steps.map(({at,end})=>
@@ -86,9 +86,9 @@ export function testQueryDiagnostics(prove) {
   answer tree! {Answer []};`;
   const errors = text => prove(text).issues.filter(i => i.severity === 'Error');
   // Compiler spans are byte offsets, editor positions are UTF-16 code units.
-  const header = '# 中文🧭\r\n';
+  const header = '// 中文🧭\r\n';
   const prefix = 'data label = "甲🧭"; data x = ';
-  for (const [before, token] of [[header + prefix, ';'], [header + prefix + '# 注释\r\n  ', ';'], [header + prefix + '(1', '']]) {
+  for (const [before, token] of [[header + prefix, ';'], [header + prefix + '// 注释\r\n  ', ';'], [header + prefix + '/* 注释\r\n */\r\n  ', ';'], [header + prefix + '(1', '']]) {
     const issue = errors(before + token).find(i => i.code === 'syntax');
     assert.ok(issue, before);
     assert.match(issue.message, /^expected .+, found /);

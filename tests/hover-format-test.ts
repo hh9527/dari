@@ -21,10 +21,10 @@ assert.equal(details.value, '`Table`\n\n展示有界表格\n\n- `data`（必填�
 console.log('hover 渲染：行内签名、长类型展开、说明与细节分层');
 
 assert.equal(renderTypeHover('win', 'Array(Int)').value, '```dari\ntype win = Array(Int);\n```');
-assert.equal(renderTypeHover('TimeUnit::Day', 'TimeUnit').value, '```dari\n# TimeUnit::Day\ntype _ = TimeUnit;\n```');
-assert.equal(renderTypeHover('TimeUnit', 'String', ['取值：Day、Week']).value, '```dari\n# 取值：Day、Week\ntype TimeUnit = String;\n```');
+assert.equal(renderTypeHover('TimeUnit::Day', 'TimeUnit').value, '```dari\n// TimeUnit::Day\ntype _ = TimeUnit;\n```');
+assert.equal(renderTypeHover('TimeUnit', 'String', ['取值：Day、Week']).value, '```dari\n// 取值：Day、Week\ntype TimeUnit = String;\n```');
 console.log('hover 渲染：纯类型走合法 dari 声明，非标识符名称退化为注释');
 
 assert.equal(renderDataHover('win', 'Array(Int)').value, '```dari\ndata win: Array(Int);\n```');
-assert.equal(renderDataHover('a.name', 'Int').value, '```dari\n# a.name\ndata _: Int;\n```');
+assert.equal(renderDataHover('a.name', 'Int').value, '```dari\n// a.name\ndata _: Int;\n```');
 console.log('hover 渲染：data 绑定用类型注解');

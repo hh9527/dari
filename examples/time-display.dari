@@ -1,4 +1,4 @@
-# One typed instant; the presentation chooses its local calendar labels.
+// One typed instant; the presentation chooses its local calendar labels.
 data ctx = context! { now: Context::Now, tz: Context::ClientTz };
 data date_format = { time_zone: ctx.tz, date_style: DateStyle::Date };
 data zoned_now = to_datetime_tz(ctx.now, ctx.tz);

@@ -4,7 +4,7 @@
 
 ## 声明与类型
 
-`data name = expr;` 声明数据节点，`report name = tree! { Report [...] };` 声明报告，唯一交付根写 `answer tree! { Answer [...] };`。顶层 `data` 或纯 `do { let x = ...; x }` 可以准备时间边界和标量。行末注释用 `#`。对象字段用 `:`，展示组件属性用 `=`。`!` 表示专门语法，例如 `query! { ... }`、`filter_in!(Dataset as x, ...)`。
+`data name = expr;` 声明数据节点，`report name = tree! { Report [...] };` 声明报告，唯一交付根写 `answer tree! { Answer [...] };`。顶层 `data` 或纯 `do { let x = ...; x }` 可以准备时间边界和标量。注释用 `//`（行注释）或 `/* ... */`（块注释）。对象字段用 `:`，展示组件属性用 `=`。`!` 表示专门语法，例如 `query! { ... }`、`filter_in!(Dataset as x, ...)`。
 
 ## 选择、联合与关联数据集
 

@@ -6,7 +6,7 @@ import {Fault as QueryFault,tokenize as queryTokens} from '../../lab-ontology/qu
 assert.equal(Fault,QueryFault);
 assert.equal(tokenize,queryTokens);
 const prefix='data label = "设备📡";\r\ndata rows = ';
-const macro=`query # } is part of the comment
+const macro=`query // } is part of the comment
  ! { from(ic::DEVICE as d)
  |> filter(exists(d->ports as p, exists(p->samples as s, s.value > 1)))
  |> project({name: d.name, text: "} # {", nested: {n: 42}});
@@ -25,6 +25,9 @@ assert.equal(declarations[2].value.start.path[0],'rows');
 assert.equal(declarations[3].value.root.name,'Answer');
 // The standalone parser cannot assume that adjacent host text is lexically valid.
 assert.deepEqual(parseQuery('@'+macro+'@',1),parseQuery(' '+macro,1));
+const blockMacro='query /* } */ ! { from(ic::DEVICE as d) }';
+assert.equal(parseQuery(blockMacro,0).node.end,blockMacro.length);
+assert.equal(parseQuery(blockMacro,0).end,blockMacro.length);
 for(const body of [
  'from_union!(ic::Device + ?ic::Managed, [A, B] as d) |> filter_in!(A as a, a.id == 1)',
  'pair(from(A as a) |> top(1), from(B as b))',

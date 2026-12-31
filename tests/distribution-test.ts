@@ -14,7 +14,7 @@ try{
  const file=join(root,'sample.dari'),dbfile=join(root,'sample.sqlite');
  const model=resolve(process.argv[2]??fileURLToPath(new URL('../../../dist/dari_ic.wasm',import.meta.url)));
  const options=['--options',JSON.stringify({model})];
- writeFileSync(file,`# Dataset and member references come from the host model.
+ writeFileSync(file,`// Dataset and member references come from the host model.
 type Params = Schema({floor: Percent});
 data request: Params = input();
 

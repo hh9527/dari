@@ -6,7 +6,7 @@ import {SourceOffsets} from '../../lab-ontology/query/src/source.ts';
 
 const artifact=process.argv[2]??new URL('../../lab-ontology/dist/ontology_ic.wasm',import.meta.url).pathname;
 const bridge=await openModel(artifact);
-const source=`# 设备📡
+const source=`// 设备📡
 data devices=query! {from(ic::NETWORK_DEVICE as d) |> filter(d.name==target) |> project({label:d.name})};
 data rows=query! {from(devices as r) |> order_by(asc($.label)) |> top(3)};
 data n=query! {from(devices as r) |> count()};

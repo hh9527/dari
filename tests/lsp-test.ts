@@ -144,7 +144,7 @@ assert.equal(notifications.at(-1).params.diagnostics[0].code,'missing-program-an
 
 // The LSP forwards the compiler's range, including a zero-width EOF diagnostic.
 {
- const text = '# 甲🧭\r\ndata x = "中文🧭"';
+ const text = '// 甲🧭\r\ndata x = "中文🧭"';
  const eof = positionAt(text,text.length);
  const range = {start:eof,end:eof};
  const received:any[]=[];

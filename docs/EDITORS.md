@@ -13,7 +13,8 @@ args = ["/absolute/path/dari/packages/dari/lib/dari.mjs", "lsp", "--workspace", 
 name = "dari"
 scope = "source.dari"
 file-types = ["dari"]
-comment-token = "#"
+comment-token = "//"
+block-comment-tokens = { start = "/*", end = "*/" }
 roots = ["dari.json", "package.json", ".git"]
 language-servers = ["dari"]
 ```

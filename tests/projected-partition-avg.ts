@@ -5,7 +5,7 @@ import {check,DiagnosticFailure} from '@local/dari-core';
 import {openModel} from './legacy-model.ts';
 
 const bridge=await openModel(process.argv[2],'Sqlite');
-const source=(expr:string,tail:string)=>`# 分区平均
+const source=(expr:string,tail:string)=>`// 分区平均
 data rows=query! {from(ic::NETWORK_DEVICE_KPI as k) |> project({device:k.res_id, value:k.cpu_usage})};
 data means=query! {rows |> project({device:$.device, value:$.value, mean:${expr}})};
 data result=query! {means |> ${tail}}; answer tree! {Answer []};`;

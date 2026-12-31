@@ -1,4 +1,4 @@
-# 本年二月前两个相交自然周，跨月部分裁到二月内。
+// 本年二月前两个相交自然周，跨月部分裁到二月内。
 data ctx = context! { now: Context::Now, tz: Context::ClientTz };
 data february = do {
     let today = date_of(ctx.now, ctx.tz);

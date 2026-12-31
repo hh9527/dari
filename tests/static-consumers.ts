@@ -12,7 +12,7 @@ import {generateSql} from '../packages/dari/src/generate-sql.ts';
 const model=process.argv[2];
 assert.ok(model,'Supply dari_ic.wasm');
 const compiler=await createIntegration({model,checkOnly:true});
-const query='# 中文 🧭\r\ndata rows=query! {from(ic::NETWORK_DEVICE as d) |> project({name:d.name}) |> order_by(asc($.name)) |> top(1)};';
+const query='// 中文 🧭\r\ndata rows=query! {from(ic::NETWORK_DEVICE as d) |> project({name:d.name}) |> order_by(asc($.name)) |> top(1)};';
 const source=query+'\r\nanswer tree! {Answer [Table(data=rows)]};';
 try {
  const before=compiler.bridge.stats.requests;
@@ -42,7 +42,7 @@ try {
 const directory=mkdtempSync(join(tmpdir(),'dari-static-'));
 try {
  const file=join(directory,'preview.dari');
- writeFileSync(file,`# 中文 🧭
+ writeFileSync(file,`// 中文 🧭
 data prev_data = query! { from(ic::TENANT as t) |> group_by({}) |> project({n:count()}) |> into_opt() };
 data total = map_opt(prev_data, $.n);
 data result = query! {

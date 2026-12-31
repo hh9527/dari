@@ -54,14 +54,14 @@ export function renderHover({signature,type,description,details}:HoverContent):{
 const IDENT=/^[A-Za-z_][A-Za-z0-9_]*$/;
 /** data 绑定用类型注解展示：`data win: Array(...)`。 */
 export function renderDataHover(name:string,type:string,notes:string[]=[]):{kind:'markdown';value:string}{
- const comments=(IDENT.test(name)?[]:['# '+name]).concat(notes.map((note)=>'# '+note));
+ const comments=(IDENT.test(name)?[]:['// '+name]).concat(notes.map((note)=>'// '+note));
  // 末尾分号不能省：没有它解析器连 type_identifier 都建不出来，类型名会退化成普通标识符。
  const declaration='data '+(IDENT.test(name)?name:'_')+': '+type+';';
  return {kind:'markdown',value:['```dari',...comments,declaration,'```'].join('\n')};
 }
 /** 纯类型用合法 dari 声明承载，编辑器同一套语法查询就能给 Int/ic:: 上色。 */
 export function renderTypeHover(name:string,type:string,notes:string[]=[]):{kind:'markdown';value:string}{
- const comments=(IDENT.test(name)?[]:['# '+name]).concat(notes.map((note)=>'# '+note));
+ const comments=(IDENT.test(name)?[]:['// '+name]).concat(notes.map((note)=>'// '+note));
  const declaration='type '+(IDENT.test(name)?name:'_')+' = '+type+';';
  return {kind:'markdown',value:['```dari',...comments,declaration,'```'].join('\n')};
 }
