@@ -234,7 +234,9 @@ const routeRes = await routesTool.execute({from: 'demo::Port::SOURCE', to: 'demo
 const routeText = routesTool.output.render({from: 'demo::Port::SOURCE', to: 'demo::Site::SOURCE'} as never, routeRes as never)[0].text;
 assert.match(routeText, /### 行证据桥接提示/);
 assert.match(routeText, /deny_none\(node\.ref_device\).*\$->site/);
-assert.match(routeText, /导航骨架：`from\(demo::Port::SOURCE as n0\) \|> connect\(deny_none\(n0->device\) as n1\) \|> connect\(deny_none\(n1->site\) as n2\)`/);
+assert.match(routeText, /导航链：`demo::Port::SOURCE` ->device \(demo::Device::SOURCE\) ->site \(demo::Site::SOURCE\)/);
+assert.match(routeText, /`allow_none` 保留无匹配主体或 `deny_none` 仅保留有匹配主体/);
+assert.doesNotMatch(routeText, /导航骨架：.*deny_none/);
 
 const unionRoute = await routesByDatasetSymbol(
   graph,

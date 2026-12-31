@@ -58,7 +58,7 @@ export function searchPoints(graph:SemanticGraph,args:Record<string,any>){
 }
 
 type Edge={from:string;to:string;relation:string;cardinality:Record<string,unknown>|null;key:unknown;guard:unknown;from_role?:string;to_role?:string;fromNavRole?:string;toNavRole?:string};
-type Path={nodes:string[];edges:Edge[];filters?:{endpoint:'from'|'to';predicate:Subset['predicate']}[]};
+type Path={nodes:string[];edges:Edge[];directions?:('to'|'from')[];filters?:{endpoint:'from'|'to';predicate:Subset['predicate']}[]};
 const isManySide=(c:unknown)=>c==='Many0'||c==='Many1'||c==='Many';
 const isOneSide=(c:unknown)=>c==='One'||c==='Optional'||c==='One0'||c==='One1';
 const isNullUnionEdge=(edge:Edge)=>edge.cardinality===null&&!edge.relation.startsWith('relations/');
@@ -90,7 +90,7 @@ function pathFanoutScore(path:Path):number{
   let count=0;
   for(let i=0;i+1<path.edges.length;i++){
     const a=path.edges[i],b=path.edges[i+1],mid=path.nodes[i+1];
-    const da=a.to===mid?'to':'from',db=b.from===mid?'to':'from';
+    const da=path.directions?.[i]??(a.to===mid?'to':'from'),db=path.directions?.[i+1]??(b.from===mid?'to':'from');
     if(isVFanout({edge:a,direction:da},{edge:b,direction:db}))count++;
   }
   return count;
@@ -152,7 +152,7 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>,requireRelation=
   function connectIn(targetMap:Map<string,{to:string;edge:Edge;direction:'from'|'to'}[]>,edge:Edge){
     for(const direction of ['to','from'] as const){
       const from=edge[direction==='to'?'from':'to'],to=edge[direction];
-      if(from===to&&direction==='from')continue;
+      if(from===to&&direction==='from'&&!(edge.fromNavRole!==edge.toNavRole||edge.from_role!==edge.to_role))continue;
       const list=targetMap.get(from)??[];
       list.push({to,edge,direction});
       targetMap.set(from,list);
@@ -206,10 +206,16 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>,requireRelation=
       }).map(point=>point.id));
       peers.add(args.from);
       const seen=new Set<string>();
-      for(const source of peers)for(const {edge} of adjacency.get(source)??[]){
-        if(!peers.has(edge.from)||!peers.has(edge.to)||seen.has(edge.relation))continue;
-        seen.add(edge.relation);
-        paths.push({nodes:[edge.from,edge.to],edges:[edge]});
+      for(const source of peers)for(const {edge,direction} of adjacency.get(source)??[]){
+        if(!peers.has(edge.from)||!peers.has(edge.to))continue;
+        const key=`${edge.relation}\0${direction}`;
+        if(seen.has(key))continue;
+        seen.add(key);
+        paths.push({
+          nodes:[direction==='to'?edge.from:edge.to, direction==='to'?edge.to:edge.from],
+          edges:[edge],
+          directions:[direction],
+        });
       }
       if(paths.length)return result('connected');
     }
@@ -255,7 +261,7 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>,requireRelation=
           const node=nodes.at(-1)!;
           const neighbors=adjacency.get(node)??[];
           if(frame.position===waypoints.length&&targets.has(node)&&(!requireRelation||edges.length>0)){
-            paths.push({nodes:[...nodes],edges:[...edges]});
+            paths.push({nodes:[...nodes],edges:[...edges],directions:steps.map(s=>s.direction)});
             if(paths.length>maxPaths)return result('connected');
           }else if(edges.length<depth&&frame.next<neighbors.length){
             if(boundedSearch&&edgeBudget--===0)return result('search_incomplete');

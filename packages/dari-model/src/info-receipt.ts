@@ -6,7 +6,7 @@ import {isDeepStrictEqual} from 'node:util';
 import type {RenderBlock} from './host.ts';
 import type {readPoints} from './point-knowledge.ts';
 
-const scopedFilter = '公共条件用 `filter`。分域条件在 `from_union!` 后接 `filter_in!(Dataset as x, predicate)` 或 `filter_in!(Trait as x, predicate)`。在投影、排名前调用。域内筛选，域外保留。局部别名 `x` 仅在本次谓词内有效。连续调用时重叠范围的条件叠加。见 `ops::filter_in!`。';
+const scopedFilter = '公共条件用 `filter`。保留全集且仅限制某类成员时，用 `filter_in!(Dataset as x, predicate)` 或 `filter_in!(Trait as x, predicate)`（域内筛选，域外保留，在投影、排名前调用，局部别名 `x` 仅在本次谓词内有效，连续调用时重叠范围的条件叠加，见 `ops::filter_in!`）。需要按能力收窄全集（排除未实现成员）时再使用 `|> narrow(...)`，不要把 `filter_in!` 与 `narrow` 混用。';
 
 // Cardinality belongs to the reached end, including when following a reverse role.
 function matchGrain(cardinality?:string) {
@@ -69,12 +69,12 @@ function publicDeclaration(item:ReturnType<typeof readPoints>['items'][number], 
       lines.push('AbstractDataset `'+c.type+'`');
       if(c.memberList.identityKeys?.length)lines.push('完整身份 `'+c.memberList.identityKeys.join(' + ')+'`，每个身份一行。');
       lines.push('全量成员清单 `'+c.memberList.symbol+'`');
-      lines.push('全量查询 `from('+c.memberList.symbol+' as d)`（或 `from_union!('+c.type+', '+c.memberList.symbol+' as d)`）');
+      lines.push('全量查询 `from('+c.memberList.symbol+' as d)`');
       lines.push('成员 '+c.memberList.members.map((member:string)=>'`'+member+'`').join('、'));
       const extra=c.cast.sources.filter((symbol:string)=>!c.memberList.members.includes(symbol));
       if(extra.length)lines.push('另可显式选择的实现 '+extra.map((id:string)=>'`'+id+'`').join('、'));
-      for(const scope of c.memberList.scopes??[])lines.push('指定范围 `from_union!('+c.type+', '+scope+')`');
-      if(c.memberList.traits?.length)lines.push('可组合的能力 '+c.memberList.traits.map((name:string)=>'`'+name+'`').join('、'));
+      for(const scope of c.memberList.scopes??[])lines.push('指定范围 `'+scope+'`');
+      if(c.memberList.traits?.length)lines.push('可组合的能力 '+c.memberList.traits.map((name:string)=>'`'+name+'`').join('、')+'；需要额外能力时按需收窄 `from('+c.memberList.symbol+' as d) |> narrow('+c.type+' + Trait)`（会排除未实现成员）');
       lines.push(scopedFilter);
       lines.push('公共关系覆盖见 `'+c.memberList.symbol+'`');
     }
@@ -137,7 +137,9 @@ ${manual.body}`);
         '分域筛选 '+traits.map(({symbol})=>'`filter_in!('+symbol+' as x, predicate)`').join('、'),
         scopedFilter,
         '逐行投影 `count(d.'+item.facts.member+')`，无关联项时返回 0。',
-        ...traits.map(({symbol})=>'`+ '+symbol+'` 在 `from_union!` 中选取实现该能力的成员。')].join('\n'));
+        ...traits.map(({symbol,rowTypes})=>rowTypes.length
+          ? '按能力收窄 `|> narrow('+rowTypes[0]+' + '+symbol+')`（会排除未实现该能力的成员）。'
+          : '按能力收窄 `|> narrow('+symbol+')`（会排除未实现该能力的成员）。')].join('\n'));
       continue;
     }
     if(item.kind==='UnionSet'||item.kind==='UnionSetRelation'){
@@ -162,9 +164,9 @@ ${manual.body}`);
         const revNav=relation.toRole&&`peer->${relation.toRole}`;
         const reverseGrain=matchGrain(relation.cardinality?.from);
         sections.push([`## ${heading}`,'',
-          ...(fwdNav?['从 `'+item.facts.source+'` 用 `connect(deny_none('+fwdNav+') as target)` 取得 `'+endpoint+'`。',
+          ...(fwdNav?['从 `'+item.facts.source+'` 沿 `'+fwdNav+'` 导航至 `'+endpoint+'`（展开明细时须按总体口径显式选择 `connect(allow_none('+fwdNav+') as target)` 保留无匹配主体或 `connect(deny_none('+fwdNav+') as target)` 仅保留有匹配主体）。',
             '`filter(exists('+fwdNav+' as target, target.字段 == ...))` 只筛选集合行，不展开。']:[]),
-          ...(revNav?['从 `'+endpoint+'` 反向用 `connect(deny_none('+revNav+') as d)` 取得 `'+(item.facts.defaultScope??item.facts.source)+'`'+(reverseGrain?'，'+reverseGrain:'')+'。']:[]),
+          ...(revNav?['从 `'+endpoint+'` 反向沿 `'+revNav+'` 导航至 `'+(item.facts.defaultScope??item.facts.source)+'`'+(reverseGrain?'，'+reverseGrain:'')+'（展开明细时按总体口径显式选择 `allow_none` 或 `deny_none`）。']:[]),
           ...relations].join('\n'));
         continue;
       }
@@ -188,7 +190,7 @@ ${manual.body}`);
       sections.push([`## ${heading} · UnionSet`,'',
         ...(item.facts.rowType?['`'+heading+' : UnionSet('+item.facts.rowType+')`','']:[]),
         ...(item.facts.rowType && (item.facts.all || item.facts.attributes)
-          ? ['使用 `from_union!('+item.facts.rowType+', '+(item.facts.all??heading)+' as d)` 查询成员，也可简写为 `from('+(item.facts.all??heading)+' as d)`。', scopedFilter]
+          ? ['全量查询 `from('+(item.facts.all??heading)+' as d)`。需要额外能力时再接 `|> narrow('+item.facts.rowType+' + Trait)`（会排除未实现成员）；保留全集仅限某类成员时使用 `filter_in!`。', scopedFilter]
           : ['使用成员数据集构造查询。']),
         ...(item.facts.description?[item.facts.description]:[]),
         ...(item.facts.otherScopes??[]).map((scope:{id:string;description:string})=>'同类型其他范围 `'+scope.id+'` '+scope.description),

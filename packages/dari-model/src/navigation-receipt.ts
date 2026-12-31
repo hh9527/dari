@@ -55,7 +55,7 @@ export function renderRoutes(_args:unknown,value:
     if(!p.edges.length)lines.push(`- 同一数据集：${label(p.nodes[0])}（无需跨表连接）`);
     const navRoles:string[]=[];
     p.edges.forEach((edge,j)=>{
-      const forward=edge.from===p.nodes[j],card=edge.cardinality;
+      const forward=p.directions?p.directions[j]==='to':edge.from===p.nodes[j],card=edge.cardinality;
       const cardinality=card?`${card[forward?'from':'to']}→${card[forward?'to':'from']}，沿路径每行匹配${matchCount(card[forward?'to':'from'])}对端记录`:'未声明';
       const published=label(edge.relation)!==edge.relation||edge.relation.includes('::');
       const navRole=forward?edge.fromNavRole:edge.toNavRole;
@@ -75,8 +75,8 @@ export function renderRoutes(_args:unknown,value:
       if(!published&&(edge.from_role||edge.to_role))lines.push(`  roles: ${edge.from_role??'未声明'} → ${edge.to_role??'未声明'}`);
     });
     if(p.edges.length>=1&&!p.filters?.length&&navRoles.length===p.edges.length){
-      const steps=navRoles.map((role,idx)=>`connect(deny_none(n${idx}->${role}) as n${idx+1})`).join(' |> ');
-      lines.push(`- 导航骨架：\`from(${label(p.nodes[0])} as n0) |> ${steps}\``);
+      const chain=navRoles.map((role,idx)=>`->${role} (${label(p.nodes[idx+1])})`).join(' ');
+      lines.push(`- 导航链：\`${label(p.nodes[0])}\` ${chain}（\`connect\` 须按总体口径显式选择 \`allow_none\` 保留无匹配主体或 \`deny_none\` 仅保留有匹配主体；仅按对端存在性筛选可用 \`filter(exists(...))\` 不展开行）`);
     }
     if(r.to!==p.nodes.at(-1)&&!p.filters?.some(filter=>filter.endpoint==='to'))lines.push('',`终点承载：${label(r.to)} in ${label(p.nodes.at(-1)!)}`);
     for(const {endpoint,predicate} of p.filters??[]){

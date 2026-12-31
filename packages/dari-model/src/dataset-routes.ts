@@ -134,7 +134,7 @@ export async function routesByDatasetSymbol(
           for (const path of data.paths) {
             if (path.edges.length >= 2 && path.nodes[1] === targetNode) {
               const e1 = path.edges[1];
-              const fwd = e1.from === targetNode;
+              const fwd = path.directions ? path.directions[1] === 'to' : e1.from === targetNode;
               const nextRole = fwd ? e1.fromNavRole : e1.toNavRole;
               const key = `${target.member}\0${targetDs.symbol}\0${nextRole ?? ''}`;
               if (seen.has(key)) continue;

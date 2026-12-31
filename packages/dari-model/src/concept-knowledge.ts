@@ -577,7 +577,7 @@ export function renderConcepts(_args:unknown,value:{domain?:string;manualHints?:
     const target=union.referenceTarget?' → `'+union.referenceTarget+'`':'';
     lines.push('- `'+(union.all??union.id)+'` · UnionSet · '+summary+target+traitSummary(union));
   }
-  if([...unions.values()].some(u=>u.rowType))lines.push('按成员或 Trait 分域筛选，先用 `from_union!`，再查 `ops::filter_in!`。');
+  if([...unions.values()].some(u=>u.rowType))lines.push('全集查询用 `from(UnionSet as d)`；保留全集按成员或 Trait 分域筛选见 `ops::filter_in!`，按能力收窄成员见 `ops::narrow`。');
   const extensions=new Map(queries.flatMap(query=>query.extensions.map(e=>[e.dataset,e.fields] as const)));
   const hits=new Map<string,Set<string>>();
   const relatedHits=new Map<string,Set<string>>();

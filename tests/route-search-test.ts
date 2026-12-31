@@ -157,3 +157,23 @@ assert.equal(readSubsets([
 assert.throws(() => readSubsets([
   {dataset:'physical_port', parent:'port', predicate:{member:'is_port', equals:'foo'}},
 ], id => known.has(id)), /Invalid virtual subdataset declaration/);
+
+// Phase 1 regression: self-loop relations preserve both distinct directional roles & neutral receipt
+const {renderRoutes} = await import('../packages/dari-model/src/navigation-receipt.ts');
+const selfGraph = graph(['device'], [['device','device']]);
+selfGraph.relations.edge000 = {
+  from_dataset:'datasets/device',
+  to_dataset:'datasets/device',
+  cardinality:{from:'Many0', to:'Optional'},
+  nav_from_role:'parent',
+  nav_to_role:'children',
+};
+const selfRoutes = routePoints(selfGraph, {from:'datasets/device', to:'datasets/device'});
+assert.equal(selfRoutes.status, 'connected');
+assert.equal(selfRoutes.paths.length, 2);
+assert.deepEqual(selfRoutes.paths.map(p => p.directions), [['to'], ['from']]);
+const selfText = renderRoutes({}, {data:selfRoutes, labels:{'datasets/device':'demo::DEVICE','relations/edge000':'demo::PARENT_OF'}})[0].text;
+assert.match(selfText, /->parent → demo::DEVICE · Many0→Optional/);
+assert.match(selfText, /->children → demo::DEVICE · Optional→Many0/);
+assert.doesNotMatch(selfText, /导航骨架：.*deny_none/);
+assert.match(selfText, /`allow_none` 保留无匹配主体或 `deny_none` 仅保留有匹配主体/);
