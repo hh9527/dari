@@ -245,7 +245,7 @@ const unionRoute = await routesByDatasetSymbol(
   contractModel,
 );
 const unionRouteText = renderRoutes({}, unionRoute)[0].text;
-assert.match(unionRouteText, /联合覆盖提示：无此关系：`demo::Server::SOURCE`/);
+assert.match(unionRouteText, /联合覆盖提示：已建模：`demo::Device::SOURCE`，明确无此关系：`demo::Server::SOURCE`/);
 
 // 3. dari_kg_discover reports unmatched terms and near-candidate public symbols
 const missArgs = {queries: [{entity: 'devce'}]};

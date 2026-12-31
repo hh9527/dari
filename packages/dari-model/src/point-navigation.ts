@@ -57,8 +57,17 @@ export function searchPoints(graph:SemanticGraph,args:Record<string,any>){
   return {results};
 }
 
-type Edge={from:string;to:string;relation:string;cardinality:Record<string,unknown>|null;key:unknown;guard:unknown;from_role?:string;to_role?:string;fromNavRole?:string;toNavRole?:string};
+export type RouteIntent = 'filter_source' | 'read_target' | 'count_target';
+type Edge={from:string;to:string;relation:string;cardinality:Record<string,unknown>|null;key:unknown;guard:unknown;from_role?:string;to_role?:string;fromNavRole?:string;toNavRole?:string;relationKind?:string;hasGuard?:boolean};
 type Path={nodes:string[];edges:Edge[];directions?:('to'|'from')[];filters?:{endpoint:'from'|'to';predicate:Subset['predicate']}[]};
+export function isPathNavigable(path:Path):boolean{
+  if(path.edges.length===0)return true;
+  return path.edges.every((edge,j)=>{
+    const forward=path.directions?path.directions[j]==='to':edge.from===path.nodes[j];
+    const role=forward?edge.fromNavRole:edge.toNavRole;
+    return typeof role==='string'&&role.length>0&&role!=='none';
+  });
+}
 const isManySide=(c:unknown)=>c==='Many0'||c==='Many1'||c==='Many';
 const isOneSide=(c:unknown)=>c==='One'||c==='Optional'||c==='One0'||c==='One1';
 const isNullUnionEdge=(edge:Edge)=>edge.cardinality===null&&!edge.relation.startsWith('relations/');
@@ -86,7 +95,7 @@ const isHubFanout=(prev:{edge:Edge;direction:'from'|'to'},curr:{edge:Edge;direct
   const currOutMany=isOneSide(curr.edge.cardinality?.[currDepart])&&isManySide(curr.edge.cardinality?.[currTarget]);
   return (isNullUnionEdge(prev.edge)&&currOutMany)||(prevIntoOne&&isNullUnionEdge(curr.edge));
 };
-function pathFanoutScore(path:Path):number{
+export function pathFanoutScore(path:Path):number{
   let count=0;
   for(let i=0;i+1<path.edges.length;i++){
     const a=path.edges[i],b=path.edges[i+1],mid=path.nodes[i+1];
@@ -107,7 +116,7 @@ export function routePoints(graph:SemanticGraph,args:Record<string,any>){
     'datasets/'+encodePart(p.from)===direct.from&&'datasets/'+encodePart(p.to)===direct.to);
   const annotations=compositions?.length?{compositions}:{};
   const alternatives:Path[]=[];
-  let incomplete=false,truncated=direct.truncated;
+  let incomplete=false,truncated=direct.truncated,extendedSearchIncomplete=Boolean((direct as {extendedSearchIncomplete?:boolean}).extendedSearchIncomplete);
   for(const [start,end] of [[undefined,to],[from,undefined],...(from&&to?[[from,to] as const]:[])] as const){
     if(!start&&!end)continue;
     const routes=findRoutes(graph,{
@@ -121,18 +130,20 @@ export function routePoints(graph:SemanticGraph,args:Record<string,any>){
     for(const path of routes.paths)alternatives.push({...path,filters});
     truncated ||= routes.truncated;
     incomplete ||= routes.status==='search_incomplete';
+    extendedSearchIncomplete ||= Boolean((routes as {extendedSearchIncomplete?:boolean}).extendedSearchIncomplete);
   }
   // Keep a declared parent route visible even when ordinary paths fill the limit.
   const paths=[...direct.paths.slice(0,alternatives.length?19:20),...alternatives]
     .sort((a,b)=>a.edges.length-b.edges.length||pathFanoutScore(a)-pathFanoutScore(b)).slice(0,20);
   const roots=new Set([direct.from,direct.to,...paths.flatMap(path=>path.nodes)]);
   const references=graph.polymorphicReferences?.filter(ref=>roots.has('datasets/'+encodePart(ref.datasetId)));
-  return {...direct,...annotations,...(matches.length?{matches}:{}),...(references?.length?{references}:{}),paths,truncated:truncated||direct.paths.length+alternatives.length>20,
+  return {...direct,...annotations,...(matches.length?{matches}:{}),...(references?.length?{references}:{}),...(extendedSearchIncomplete?{extendedSearchIncomplete:true}:{}),paths,truncated:truncated||direct.paths.length+alternatives.length>20,
     status:paths.length||matches.length?'connected' as const:incomplete?'search_incomplete' as const:direct.status};
 }
 function findRoutes(graph:SemanticGraph,args:Record<string,any>,requireRelation=args.from===args.to){
-  if(Object.keys(args).some(k=>!['from','to','via'].includes(k))||typeof args.from!=='string'||typeof args.to!=='string')throw new Error('routes requires from and to root IDs');
+  if(Object.keys(args).some(k=>!['from','to','via','extraDepthForNavigable'].includes(k))||typeof args.from!=='string'||typeof args.to!=='string')throw new Error('routes requires from and to root IDs');
   if(args.via!==undefined&&(!Array.isArray(args.via)||args.via.some((id:unknown)=>typeof id!=='string')))throw new Error('routes via must be an ordered array of Dataset/Entity root IDs');
+  const extraDepthForNavigable=args.extraDepthForNavigable===true;
   const index=knowledgePoints(graph),maxPaths=20;
   function endpoint(id:string,expandUnions:boolean){
     const union=graph.abstractDatasetUnions?.get(id);
@@ -161,7 +172,11 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>,requireRelation=
   for(const p of index.values())if(p.kind==='Relation'&&p.id===p.root){
     const f=p.fact;if(typeof f.from_dataset!=='string'||typeof f.to_dataset!=='string')continue;
     const from=semanticId(f.from_dataset),to=semanticId(f.to_dataset);if(!index.has(from)||!index.has(to))continue;
-    const edge:Edge={from,to,relation:p.id,cardinality:f.cardinality??null,key:f.key??null,guard:f.guard??null,...(f.from_role?{from_role:semanticId(f.from_role)}:{}),...(f.to_role?{to_role:semanticId(f.to_role)}:{}),...(typeof f.nav_from_role==='string'&&f.nav_from_role?{fromNavRole:f.nav_from_role}:{}),...(typeof f.nav_to_role==='string'&&f.nav_to_role?{toNavRole:f.nav_to_role}:{})};
+    const fromNav=typeof f.nav_from_role==='string'&&f.nav_from_role&&f.nav_from_role!=='none'?f.nav_from_role:undefined;
+    const toNav=typeof f.nav_to_role==='string'&&f.nav_to_role&&f.nav_to_role!=='none'?f.nav_to_role:undefined;
+    const relKind=typeof f.relation_kind==='string'&&f.relation_kind?f.relation_kind:undefined;
+    const hasGuard=f.has_guard===true||f.guard!=null;
+    const edge:Edge={from,to,relation:p.id,cardinality:f.cardinality??null,key:f.key??null,guard:f.guard??null,...(f.from_role?{from_role:semanticId(f.from_role)}:{}),...(f.to_role?{to_role:semanticId(f.to_role)}:{}),...(fromNav?{fromNavRole:fromNav}:{}),...(toNav?{toNavRole:toNav}:{}),...(relKind?{relationKind:relKind}:{}),...(hasGuard?{hasGuard:true}:{})};
     connectIn(baseAdjacency,edge);
   }
   // Only introduce requested unions: do not create shortcuts between unrelated concrete endpoints.
@@ -169,7 +184,9 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>,requireRelation=
     const union=graph.abstractDatasetUnions?.get(from);
     for(const relation of union?.relations??[]){
       const to='datasets/'+encodePart(relation.peer);
-      const edge:Edge={from,to,relation:relation.symbol,cardinality:relation.cardinality??null,key:null,guard:null,...(relation.fromRole?{fromNavRole:relation.fromRole}:{}),...(relation.toRole?{toNavRole:relation.toRole}:{})};
+      const fromNav=relation.fromRole&&relation.fromRole!=='none'?relation.fromRole:undefined;
+      const toNav=relation.toRole&&relation.toRole!=='none'?relation.toRole:undefined;
+      const edge:Edge={from,to,relation:relation.symbol,cardinality:relation.cardinality??null,key:null,guard:null,...(fromNav?{fromNavRole:fromNav}:{}),...(toNav?{toNavRole:toNav}:{})};
       connectIn(baseAdjacency,edge);
     }
   }
@@ -185,10 +202,16 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>,requireRelation=
       return position;
     }
     const paths:Path[]=[];
-    const result=(status:'connected'|'not_connected'|'search_incomplete')=>({
-      from:args.from as string,to:args.to as string,via,
-      paths:paths.slice(0,maxPaths),truncated:paths.length>maxPaths,status
-    });
+    const result=(status:'connected'|'not_connected'|'search_incomplete',extendedSearchIncomplete=false)=>{
+      const ordered=extraDepthForNavigable
+        ?[...paths.filter(isPathNavigable),...paths.filter(p=>!isPathNavigable(p))]
+        :paths;
+      return {
+        from:args.from as string,to:args.to as string,via,
+        paths:ordered.slice(0,maxPaths),truncated:ordered.length>maxPaths,status,
+        ...(extendedSearchIncomplete?{extendedSearchIncomplete:true}:{}),
+      };
+    };
 
     if(!expandUnions&&requireRelation&&args.from===args.to&&!via.length&&index.get(args.from)?.kind==='Dataset'){
       const dataset=graph.datasets[decodeURIComponent(args.from.slice('datasets/'.length))];
@@ -249,9 +272,14 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>,requireRelation=
     const minDepth=starts.reduce((depth,start)=>Math.min(depth,
       Math.max(requireRelation?1:0,lowerBound(start.node,start.position))),Infinity);
     const boundedSearch=requireRelation||via.length>0;
-    const maxDepth=boundedSearch?Math.max(0,adjacency.size-(allowReturn?0:1)):minDepth;
+    const maxDepth=boundedSearch
+      ?Math.max(0,adjacency.size-(allowReturn?0:1))
+      :extraDepthForNavigable&&Number.isFinite(minDepth)
+        ?Math.min(Math.max(0,adjacency.size-(allowReturn?0:1)),minDepth+1)
+        :minDepth;
     let edgeBudget=100_000;
     for(let depth=minDepth;Number.isFinite(depth)&&depth<=maxDepth;depth++){
+      const isExtraLayer=extraDepthForNavigable&&paths.length>0&&depth>minDepth;
       for(const start of starts){
         if(lowerBound(start.node,start.position)>depth)continue;
         const nodes=[start.node],edges:Edge[]=[],steps:{edge:Edge;direction:'from'|'to'}[]=[],visited=new Set(nodes);
@@ -260,11 +288,13 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>,requireRelation=
           const frame=stack.at(-1)!;
           const node=nodes.at(-1)!;
           const neighbors=adjacency.get(node)??[];
-          if(frame.position===waypoints.length&&targets.has(node)&&(!requireRelation||edges.length>0)){
+          if(edges.length===depth&&frame.position===waypoints.length&&targets.has(node)&&(!requireRelation||edges.length>0)){
             paths.push({nodes:[...nodes],edges:[...edges],directions:steps.map(s=>s.direction)});
-            if(paths.length>maxPaths)return result('connected');
+            if(paths.length>maxPaths&&(!extraDepthForNavigable||paths.some(isPathNavigable)||depth>=minDepth+1))return result('connected');
           }else if(edges.length<depth&&frame.next<neighbors.length){
-            if(boundedSearch&&edgeBudget--===0)return result('search_incomplete');
+            if((boundedSearch||isExtraLayer)&&edgeBudget--===0){
+              return paths.length?result('connected',true):result('search_incomplete');
+            }
             const step=neighbors[frame.next++];
             const position=advance(step.to,frame.position);
             const closesRoute=allowReturn&&step.to===start.node&&position===waypoints.length;
@@ -291,7 +321,9 @@ function findRoutes(graph:SemanticGraph,args:Record<string,any>,requireRelation=
           steps.pop();
         }
       }
-      if(paths.length)return result('connected');
+      if(paths.length){
+        if(!extraDepthForNavigable||paths.some(isPathNavigable)||depth>=minDepth+1)return result('connected');
+      }
     }
     return result('not_connected');
   }
