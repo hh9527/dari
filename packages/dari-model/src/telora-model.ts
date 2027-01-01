@@ -1,4 +1,4 @@
-import {buildCodecArtifacts,type CodecDescriptors} from './codec-descriptors.ts';
+import {buildCodecArtifacts,wrapCodecWithWireDecode,type CodecDescriptors,type WireDecode} from './codec-descriptors.ts';
 import {readRelationPaths} from './relation-paths.ts';
 import type {GroupingDimension,IdentityTarget,IdentityLift} from "../../dari-core/src/model.ts";
 import {readUnionSets} from './abstract-dataset-unions.ts';
@@ -17,13 +17,13 @@ import {primaryCodecs} from '@local/dari-core/codecs';
 import type {ModelDialect} from './dialect.ts';
 import type {UqlResultColumn} from './uql-executor.ts';
 
-export type WireScalar={logical:string;storage:string;nullable:boolean;measure?:WireMeasure|null};
+export type WireScalar={logical:string;storage:string;nullable:boolean;measure?:WireMeasure|null;wire_decode?:WireDecode|null};
 type WireMeasure={metric:string;quant:string|Record<string,unknown>;calculations?:string[]|null};
 type WireMember={id:string;symbol:string;kind:'dimension'|'measure';logical:string;storage:string;nullable:boolean;observation?:boolean;latest?:boolean;sum_source?:string|null;measure?:WireMeasure|null}&Partial<import("../../dari-core/src/model.ts").MemberCapabilities>;
 type WireDataset={id:string;symbol:string;row_type?:string|null;identity_keys?:string[]|null;grain_keys?:string[]|null;identity_attributes?:string[]|null;identity_targets?:IdentityTarget[];identity_lifts?:IdentityLift[];dimensions?:GroupingDimension[];members:WireMember[]};
 type Fragment={sql:string;bindings?:any[]|null};
 type Statement=Fragment&{prefix?:Fragment[]|null};
-export type WireTemplate=Statement&{ordering?:{key:string;direction:'asc'|'desc'}[];result_evidence?:import('../../dari-core/src/model.ts').ColumnEvidence[];result_kind?:import('../../dari-core/src/model.ts').ResultKind;pivot_column_bound?:number|null;pivot_index_bound?:number|null;pivot_packed?:boolean|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;viewport?:import('../../dari-core/src/model.ts').ViewportContract|null;overview_prefix?:Fragment[]|null;overview_sql?:string|null;overview_pivot_packed?:boolean|null;overview_numeric_cols?:string[]|null;overview_axis_cols?:string[]|null;boundary_tie?:{limit:number;keys:string[];display_keys:string[]}|null;container:'table'|'option'|'viewport';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(UqlResultColumn&{logical:string;measure?:WireMeasure|null})[];min_rows?:number|null;max_rows:number|null;key_columns?:string[]|null};
+export type WireTemplate=Statement&{ordering?:{key:string;direction:'asc'|'desc'}[];result_evidence?:import('../../dari-core/src/model.ts').ColumnEvidence[];result_kind?:import('../../dari-core/src/model.ts').ResultKind;pivot_column_bound?:number|null;pivot_index_bound?:number|null;pivot_packed?:boolean|null;pivot?:import('../../dari-core/src/model.ts').PivotOptions|null;viewport?:import('../../dari-core/src/model.ts').ViewportContract|null;overview_prefix?:Fragment[]|null;overview_sql?:string|null;overview_pivot_packed?:boolean|null;overview_numeric_cols?:string[]|null;overview_axis_cols?:string[]|null;boundary_tie?:{limit:number;keys:string[];display_keys:string[]}|null;container:'table'|'option'|'viewport';receipt:ProofReceipt;sql:string;total_sql?:string|null;total_bindings?:any[]|null;bindings?:any[]|null;columns:(UqlResultColumn&{logical:string;measure?:WireMeasure|null;wire_decode?:WireDecode|null})[];min_rows?:number|null;max_rows:number|null;key_columns?:string[]|null};
 export type QueryExternal={name:string;logical:string;nullable:boolean;value?:unknown;type?:Type};
 export type Outcome<T>={exports:{name:string;column:number;lift:boolean}[];name:string;diagnostics:import('@local/dari-core').ModelDiagnostic[];blocked:string[];result:T|null};
 export type CompiledQuery={
@@ -204,9 +204,15 @@ async function parseContractModel(
     }
     // Model columns and scalar results use the same physical codec, including
     // when a row is projected into a local optional value.
-    function decodeScalar({logical,storage,nullable,measure}:WireScalar,local?:ReadonlyMap<string,Type>):Type{
+    function decodeScalar({logical,storage,nullable,measure,wire_decode}:WireScalar,local?:ReadonlyMap<string,Type>):Type{
         const base=local?.get(logical)??business(logical,storage);
         const value=withMeasure(base,measure);
+        if(wire_decode){
+            const baseCodec=value.codec??primaryCodecs[storage];
+            if(!baseCodec)throw Error('Missing base codec for wire_decode on '+logical);
+            const decoded:Type={...value,codec:wrapCodecWithWireDecode(baseCodec,wire_decode,nullable)};
+            return nullable&&decoded.kind!=='option'?{kind:'option',inner:decoded}:decoded;
+        }
         return nullable&&value.kind!=='option'?{kind:'option',inner:value}:value;
     }
     const datasets:Record<string,DatasetSymbol>=Object.create(null);
@@ -581,7 +587,7 @@ export function createBinder(dialect:ModelDialect){
                 .map(part=>bindSql(part.sql,part.bindings??[])).join('');
             const effectivePrefix=isOverview?(checked.overview_prefix??checked.prefix):checked.prefix;
             const sql=statement({...checked,prefix:effectivePrefix,sql:template,bindings:total?checked.total_bindings??checked.bindings:checked.bindings});
-            return {sql,bindings,columns:checked.columns.map(({logical,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined,isViewportPivot:Boolean(checked.viewport&&checked.pivot),isOverview,isPivotOverview:Boolean(isOverview&&checked.pivot),overviewPivotPacked:isOverview&&checked.overview_pivot_packed===true,overviewBuckets:ovBuckets,overviewNumericCols:checked.overview_numeric_cols??[],overviewAxisCols:checked.overview_axis_cols??[],boundary_tie:total?undefined:(checked.boundary_tie??undefined)};
+            return {sql,bindings,columns:checked.columns.map(({logical,wire_decode,...column})=>column),max_rows:checked.pivot?.max_rows??checked.max_rows??undefined,pivot:checked.pivot??undefined,isViewportPivot:Boolean(checked.viewport&&checked.pivot),isOverview,isPivotOverview:Boolean(isOverview&&checked.pivot),overviewPivotPacked:isOverview&&checked.overview_pivot_packed===true,overviewBuckets:ovBuckets,overviewNumericCols:checked.overview_numeric_cols??[],overviewAxisCols:checked.overview_axis_cols??[],boundary_tie:total?undefined:(checked.boundary_tie??undefined)};
     }
 }
 

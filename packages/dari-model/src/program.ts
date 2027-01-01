@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {builtinTypes,instantWireCodec,type Binding,type RuntimeProgram,type Program,type HostPort,type Type,type ValueCodec} from '@local/dari-core';
 import {primaryCodecs} from '@local/dari-core/codecs';
-import {makeCodec,type CodecDescriptors} from './codec-descriptors.ts';
+import {makeCodec,unwrapWireDecode,wrapCodecWithWireDecode,type CodecDescriptors,type WireDecode} from './codec-descriptors.ts';
 import {loadArtifact,validateArtifact} from './artifact-loader.ts';
 import type {ModelDialect} from './dialect.ts';
 import type {CompiledQuery} from './telora-model.ts';
@@ -15,7 +15,7 @@ export type Generated={manifest:Manifest<Plan>;executable:string};
 type CodecRef = {builtin:string} | {descriptor:CodecDescriptors['codecs'][number]};
 type Descriptor=Omit<Type,'fields'|'inner'|'meanResult'|'input'|'output'|'codec'>&{
  fields?:Record<string,number>;inner?:number;meanResult?:number;input?:number;output?:number;
- codec?:CodecRef;operations?:ValueCodec['operations'];
+ codec?:CodecRef;operations?:ValueCodec['operations'];wireDecode?:WireDecode;wireDecodeNullable?:boolean;
 };
 export type Statement<T>={checked:Plan['plan'];constants:Map<number,unknown>;parameterTypes:Map<number,T>};
 type Slot<T>=Omit<Binding,'ast'|'parameters'|'result'|'type'|'modelPlan'>&{at:number;owner:string;type:T;
@@ -75,9 +75,15 @@ export function sealArtifact(layout:Layout,generated:Generated,dialect:ModelDial
   const d:Descriptor={...base,fields:fields&&mapFields(fields,describe),inner:inner&&describe(inner),
    meanResult:meanResult&&describe(meanResult),input:input&&describe(input),output:output&&describe(output)};
   if(codec){
-   d.codec=refs.get(codec)??[...refs].find(([c])=>c.parse===codec.parse&&c.decode===codec.decode&&c.encode===codec.encode)?.[1];
+   const wrapped=unwrapWireDecode(codec);
+   const lookupCodec=wrapped?wrapped.base:codec;
+   d.codec=refs.get(lookupCodec)??[...refs].find(([c])=>c.parse===lookupCodec.parse&&c.decode===lookupCodec.decode&&c.encode===lookupCodec.encode)?.[1];
    if(!d.codec)throw Error('Unregistered runtime codec '+t.name);
    d.operations=codec.operations;
+   if(wrapped){
+    d.wireDecode=wrapped.wireDecode;
+    d.wireDecodeNullable=wrapped.nullable;
+   }
   }
   const id=table.push(d)-1;ids.set(t,id);return id;
  }
@@ -121,12 +127,13 @@ export function openArtifact(input:CompiledProgram,source:string|undefined,diale
   return table[id];
  }
  const child=(id?:number)=>id===undefined?undefined:type(id);
- for(const {codec:ref,operations,fields,inner,input,output,meanResult,...base} of p.descriptors){
+ for(const {codec:ref,operations,wireDecode,wireDecodeNullable,fields,inner,input,output,meanResult,...base} of p.descriptors){
   const t:Type={...base,fields:fields&&mapFields(fields,type),inner:child(inner),input:child(input),output:child(output),meanResult:child(meanResult)};
   if(ref){
-   const codec='builtin' in ref?known.get(ref.builtin):makeCodec(ref.descriptor,primaryCodecs);
-   if(!codec)throw Error('Unknown runtime codec');
-   t.codec=operations?{...codec,operations}:codec;
+   const baseCodec='builtin' in ref?known.get(ref.builtin):makeCodec(ref.descriptor,primaryCodecs);
+   if(!baseCodec)throw Error('Unknown runtime codec');
+   const withOps=operations?{...baseCodec,operations}:baseCodec;
+   t.codec=wireDecode?wrapCodecWithWireDecode(withOps,wireDecode,Boolean(wireDecodeNullable)):withOps;
   }
   table.push(t);
  }

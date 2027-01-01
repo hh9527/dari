@@ -36,6 +36,56 @@ export interface CodecArtifacts {
   mappings: Record<string, { cases: readonly { name: string; wires: readonly unknown[] }[]; fallback: string | null; map(value: unknown): unknown }>;
 }
 
+export type WireDecode = {
+  wire_kind: 'String' | 'Int';
+  entries: [string, string][];
+  fallback: string | null;
+};
+
+type WireDecodeMeta = {
+  base: ValueCodec;
+  wireDecode: WireDecode;
+  nullable: boolean;
+};
+
+const wireDecodeMeta = new WeakMap<ValueCodec, WireDecodeMeta>();
+
+export function wrapCodecWithWireDecode(
+  base: ValueCodec,
+  wireDecode: WireDecode,
+  nullable: boolean,
+): ValueCodec {
+  const isInt = wireDecode.wire_kind === 'Int';
+  const parseWire = (raw: string): string | number => {
+    if (!isInt) return raw;
+    const n = Number(raw);
+    if (!Number.isSafeInteger(n)) throw new TypeError('invalid Int wire_decode entry');
+    return n;
+  };
+  const byWire = new Map<string | number, string | number>(
+    wireDecode.entries.map(([w, t]) => [parseWire(w), parseWire(t)]),
+  );
+  const fallbackVal = wireDecode.fallback === null ? null : parseWire(wireDecode.fallback);
+  const wrapped: ValueCodec = freeze({
+    ...base,
+    decode: (value: unknown) => {
+      const validType = isInt ? Number.isSafeInteger(value) : typeof value === 'string';
+      if (validType && byWire.has(value as string | number)) {
+        return base.decode(byWire.get(value as string | number)!);
+      }
+      if (fallbackVal !== null) return base.decode(fallbackVal);
+      if (nullable) return null;
+      throw new TypeError('unmapped wire value');
+    },
+  });
+  wireDecodeMeta.set(wrapped, { base, wireDecode, nullable });
+  return wrapped;
+}
+
+export function unwrapWireDecode(codec: ValueCodec): WireDecodeMeta | undefined {
+  return wireDecodeMeta.get(codec);
+}
+
 const freeze = Object.freeze;
 
 export function makeCodec(d: CodecDescriptor, primary: Record<string, ValueCodec>): ValueCodec {
