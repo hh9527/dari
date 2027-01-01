@@ -69,6 +69,7 @@ export function wrapCodecWithWireDecode(
   const wrapped: ValueCodec = freeze({
     ...base,
     decode: (value: unknown) => {
+      if (value === null && nullable) return null;
       const validType = isInt ? Number.isSafeInteger(value) : typeof value === 'string';
       if (validType && byWire.has(value as string | number)) {
         return base.decode(byWire.get(value as string | number)!);
